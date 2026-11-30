@@ -36,6 +36,10 @@ struct VoiceAgentApp: App {
         // 要在这里接：通知点击的 delegate 必须在启动完成前装好（见 `CCAskNotifier.attach`）。
         CCAskNotifier.shared.attach(rooms: rooms)
         #endif
+        #if os(iOS) && canImport(WatchConnectivity)
+        // 手表按住说话。启动就激活：手表发消息会在后台把 app 叫起来，那时候 delegate 得已经装好。
+        CCWatchLink.shared.attach(rooms: rooms)
+        #endif
 
         // ⭐ **要在连任何房间之前。** SDK 文档明确说
         //    `isAutomaticConfigurationEnabled` 得在连接前设；而且连上的那一刻
