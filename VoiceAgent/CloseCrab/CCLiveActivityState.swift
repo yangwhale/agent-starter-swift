@@ -97,6 +97,14 @@ nonisolated struct CCLiveActivityState: Codable, Hashable, Sendable {
 
     // 按钮上的字、什么时候出现、「已回复」多久 —— 全在 `CCQuickReply`（app 主界面和这里共用一份）。
 
+    // MARK: 点卡片开 / 闭麦（2026-11-30 加）
+
+    /// 卡片 / 手表从界面以外开的麦，此刻什么状态：`CCActivityMic.rawValue`。
+    /// nil ＝ 没开（旧 app 推的卡也是 nil）。**必须可选**，理由同上。
+    var mic: String?
+
+    var micPhase: CCActivityMic { mic.flatMap(CCActivityMic.init(rawValue:)) ?? .off }
+
     var quickReplyShown: Bool { showsQuickReply == true }
 
     // MARK: - 扩展那边用的访问器（认不出的值退回安全默认，理由见类型注释）
@@ -186,7 +194,20 @@ nonisolated struct CCLiveActivityState: Codable, Hashable, Sendable {
     }
 
     /// 状态行完整的那句：有子任务就在后面带上个数。
+    ///
+    /// ⚠️ `staleVersion` **故意不清 `mic`**：过期 ≠ 麦关了。麦开着时卡片过期了（后台 25 秒后系统
+    /// 标的），要是把绿框一起抹掉，人会以为麦已经关了 —— 麦开着却看不出来，比反过来糟。
     var statusLine: String {
         subtasks > 0 ? "\(headline)（\(subtasks) 个子任务）" : headline
     }
+}
+
+/// 点卡片开的麦此刻什么状态。扩展照着画边框。
+nonisolated enum CCActivityMic: String, Codable, Hashable, Sendable {
+    /// 没开。
+    case off
+    /// 点下去了，还没通 —— 灰框「连接中」。
+    case warming
+    /// 引擎真的在采集了 —— 整张卡描一圈绿框。
+    case live
 }

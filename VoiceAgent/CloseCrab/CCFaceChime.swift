@@ -60,6 +60,24 @@ final class CCFaceChime {
         }
     }
 
+    /// 锁屏卡片点开的麦**真的通了**：短促一声（G6 1568 Hz 0.18 s），提示「可以说了」。
+    ///
+    /// 跟上面 `note` 不一样，**不看前台、不看开关**：这一声就是给锁屏时用的（震不起来），
+    /// 而且是人刚点下去等着的那个回应，不是打扰。音高放在「等你回话」那两声之上、时长短得多，
+    /// 一听就跟 bot 那两种叮区分开。
+    func micLive() {
+        do {
+            let p = try AVAudioPlayer(data: micLiveWAV)
+            p.prepareToPlay()
+            p.play()
+            player = p
+        } catch {
+            print("⚠️ [CCFaceChime] 开麦提示音播放失败: \(error)")
+        }
+    }
+
+    private lazy var micLiveWAV: Data = Self.wav(Self.render([(1568, 0.18)]))
+
     private static var appIsForeground: Bool {
         #if os(iOS)
             UIApplication.shared.applicationState == .active
