@@ -170,6 +170,14 @@ final class CCMicPolicy {
         }
     }
 
+    /// 手动常开：麦开着，而且不是按住说话出来的。按着的、松手后尾巴还没落地的都不算。
+    ///
+    /// 麦克风总闸（`CCRooms.enforceGlobalMic`）靠它区分「用户主动常开」和「临时开麦」——
+    /// 前者锁屏 / 切后台都保留，后者照旧一进后台就关。
+    func isManuallyOn(isMicrophoneEnabled: Bool) -> Bool {
+        isMicrophoneEnabled && !isHolding && releaseTask == nil
+    }
+
     /// 把还没落地的尾巴撤掉并立刻闭麦。切房间、断线重连这种场合用 ——
     /// 那时候留着尾巴等于把麦克风交给下一个房间。
     private func cancelTail() {

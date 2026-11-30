@@ -849,11 +849,15 @@ final class CCRooms {
     ///
     /// ## 规则（只有一条）
     ///
-    /// **只有「当前这个房间」＋「app 在前台」时，麦克风才可能开着。**
+    /// **只有「当前这个房间」时，麦克风才可能开着；进了后台还得是手动常开的。**
     /// 其余一律关。
     ///
     /// - 后台房间：永远关，不管它自己怎么想
-    /// - app 进后台：**全部**关，没有「后台开麦」这回事
+    /// - app 进后台 / 锁屏：当前房间**手动常开**的麦保留，其余全部关
+    ///   （按住说话的临时麦、松手后还没落地的尾巴都算临时，照关）。
+    ///   Chris 2026-11-30：「手动常开的麦锁屏和切后台都保持开着，其他照旧关」——
+    ///   原来是 09-22 定的「没有后台开麦」，锁屏一下 scenePhase 掉到 `.inactive`
+    ///   就把常开的麦也断了。
     /// - 当前房间在前台：**不在这里开** —— 开麦是用户按出来的，
     ///   这里只负责「该关的都关掉」，不负责替谁开
     ///
@@ -862,7 +866,9 @@ final class CCRooms {
     /// 或者反过来。**总闸只管断电，不管谁开灯。**
     func enforceGlobalMic(foreground: Bool) {
         for slot in slots {
-            let mayKeep = foreground && slot.name == activeName
+            let mayKeep = slot.name == activeName
+                && (foreground || slot.micPolicy.isManuallyOn(
+                    isMicrophoneEnabled: slot.localMedia.isMicrophoneEnabled))
             guard !mayKeep else { continue }
             Task { [weak slot] in
                 guard let slot else { return }
