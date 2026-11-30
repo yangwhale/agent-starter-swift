@@ -131,14 +131,6 @@
         private var armed = false
         private var wake: (at: Date, task: Task<Void, Never>)?
         private var foregroundObserver: (any NSObjectProtocol)?
-        /// 点卡片开的麦：60 秒没再点就自己关（防忘了关）。
-        private var micAutoOff: Task<Void, Never>?
-        /// 上一次看到的卡片麦状态，抓「刚变成通了」那一下响提示音。
-        private var lastMicPhase: CCActivityMic = .off
-        /// 在 `CCRemoteMic` 里登记用的来源名。
-        private static let micSource = "card"
-        /// 点卡片开麦后多久自动关。
-        private static let micAutoOffAfter: TimeInterval = 60
         private var backgroundObserver: (any NSObjectProtocol)?
 
         // MARK: - 接线
@@ -225,18 +217,12 @@
             var peers: [(name: String, dot: CCPresenceDot)] = []
             var finishedAt: Date?
             var speechEndedAt: Date?
-            /// 界面以外开的麦（卡片 / 手表）此刻的状态，只算当前房间的。
-            var mic: CCActivityMic = .off
         }
 
         /// ⚠️ **无条件把要用的属性全读一遍**，不要写成「没连上就不读 bot 状态」——
         /// 观察登记的是**这次实际读到的**属性；条件读的话，那个条件翻转时没人通知我们。
         private func readInputs(now: Date) -> Inputs {
             guard let rooms else { return Inputs(want: false, room: "") }
-            // 麦的状态放最前面无条件读（观察只登记实际读到的属性，理由见上）。
-            let remote = CCRemoteMic.shared
-            let micPhase = remote.phase
-            let micRoom = remote.room
             let peers = rooms.slots.map { (name: $0.name, dot: rooms.presence(for: $0)) }
             guard let slot = rooms.active else {
                 return Inputs(want: rooms.wantConnected, room: "", peers: peers)
@@ -293,17 +279,8 @@
                 playback: slot.playback,
                 peers: peers,
                 finishedAt: slot.botStatus.finishedAt,
-                speechEndedAt: nil,
-                mic: micRoom == slot.name ? Self.activityMic(micPhase) : .off
+                speechEndedAt: nil
             )
-        }
-
-        private static func activityMic(_ p: CCRemoteMic.Phase) -> CCActivityMic {
-            switch p {
-            case .off: .off
-            case .warming: .warming
-            case .live: .live
-            }
         }
 
         private func sync() {
@@ -351,13 +328,6 @@
                 lastAlert = .init(room: i.room, text: i.wait.trimmingCharacters(in: .whitespacesAndNewlines), at: now)
                 pendingAlert = (i.room, CCLiveActivityPolicy.alertBody(wait: i.wait))
             }
-
-            // 卡片开的麦刚通：响一声（锁屏时震不起来，用声音代替 —— Chris 2026-11-30）。
-            // 手表开的不响：手表自己会震。
-            if i.mic == .live, lastMicPhase != .live, CCRemoteMic.shared.isHeld(by: Self.micSource) {
-                CCFaceChime.shared.micLive()
-            }
-            lastMicPhase = i.mic
 
             let state = makeState(i, now: now)
             let life = CCLiveActivityPolicy.lifecycle(
@@ -433,13 +403,11 @@
                 previous: playMemo?.room == i.room ? playMemo?.mark : nil, now: now)
             playMemo = (i.room, play)
             let line = CCQuickReply.repliedLine(text: i.repliedText, at: i.repliedAt, now: now)
-            var s = CCLiveActivityPolicy.makeState(
+            return CCLiveActivityPolicy.makeState(
                 room: i.room, mood: i.mood, skin: i.skin, presence: i.presence,
                 snapHeadline: i.snapHeadline, runningSubtasks: i.subs, timerStart: start,
                 isActive: i.isActive, isPaused: i.isPaused, canReplay: i.canReplay,
                 peers: i.peers, play: play, wait: i.wait, repliedLine: line, options: i.opts, labels: i.optl, emoji: i.emoji)
-            s.mic = i.mic == .off ? nil : i.mic.rawValue
-            return s
         }
 
         // MARK: - ActivityKit
@@ -457,7 +425,7 @@
             case .growing: play = "在播(生成中)"
             case let .still(p, t): play = "停@\(Int(p))/\(t.map { String(Int($0)) } ?? "?")"
             }
-            return "\(s.headline) · \(s.mood) · \(play)\(s.quickReplyShown ? " · 快捷回复" : "")\(s.mic.map { " · 麦 \($0)" } ?? "")"
+            return "\(s.headline) · \(s.mood) · \(play)\(s.quickReplyShown ? " · 快捷回复" : "")"
         }
 
         /// 判断「系统收没收」用的指纹：卡片上看得见的字段，时间取整到秒。
@@ -534,10 +502,7 @@
         }
 
         private func push(_ state: CCLiveActivityState, now: Date, wakeAt: inout [Date]) {
-            var decision = CCLiveActivityPolicy.push(next: state, last: lastPushed, lastPushAt: lastPushAt, now: now)
-            // 麦的状态变了：**不节流**。绿框晚两秒出来，人就会以为没开上、开口晚了或者再点一下把它关掉。
-            if lastPushed != nil, state.mic != lastPushed?.mic { decision = .now }
-            switch decision {
+            switch CCLiveActivityPolicy.push(next: state, last: lastPushed, lastPushAt: lastPushAt, now: now) {
             case .skip:
                 return
             case let .wait(dt):
@@ -648,52 +613,7 @@
                 // 卡片的重算靠观察 activeName（readInputs 读了 rooms.active），不用手动 sync。
                 rooms?.activate(slot.name)
                 print("[CCLiveActivity] 按钮 切到 \(room)")
-            case .mic:
-                await toggleMic(slot)
             }
-        }
-
-        /// 点卡片空白处：没开就开、开着就关。
-        ///
-        /// 开麦后**等到「通了」再返回**（最多 4 秒）：intent 执行期间推的卡片更新系统一定收，
-        /// 而 app 在后台久了以后自己推的系统多半不收（类文档「后台」那节）—— 绿框必须赶在这个窗口里出来。
-        private func toggleMic(_ slot: CCRoomSlot) async {
-            let remote = CCRemoteMic.shared
-            if remote.isHeld(by: Self.micSource) {
-                micAutoOff?.cancel()
-                micAutoOff = nil
-                remote.end(source: Self.micSource, reason: "再点一下")
-                CCLiveActivityLog.shared.log("点卡片 → 闭麦 \(slot.name)")
-                sync()
-                // 闭麦那份更新同样要赶在 intent 窗口里落地。
-                try? await Task.sleep(for: .milliseconds(400))
-                return
-            }
-            // 卡片写的是哪个房间就开哪个：这一秒 app 里已经切走的话先切回来。
-            if rooms?.activeName != slot.name { rooms?.activate(slot.name) }
-            guard remote.begin(source: Self.micSource) else {
-                CCLiveActivityLog.shared.log("点卡片 → 开麦失败：\(slot.name) 没连着")
-                return
-            }
-            let t0 = Date()
-            CCLiveActivityLog.shared.log("点卡片 → 开麦 \(slot.name)")
-            micAutoOff?.cancel()
-            micAutoOff = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(Self.micAutoOffAfter))
-                guard !Task.isCancelled, let self, remote.isHeld(by: Self.micSource) else { return }
-                remote.end(source: Self.micSource, reason: "60 秒没再点，自动关")
-                CCLiveActivityLog.shared.log("开麦 60 秒没再点 → 自动闭麦")
-                self.micAutoOff = nil
-                self.sync()
-            }
-            sync()
-            while remote.phase != .live, remote.isHeld(by: Self.micSource), Date().timeIntervalSince(t0) < 4 {
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-            let dt = Int(Date().timeIntervalSince(t0) * 1000)
-            CCLiveActivityLog.shared.log(remote.phase == .live ? "开麦 → 通了（\(dt) ms）" : "⚠️ 开麦 4 秒还没通（\(remote.phase.rawValue)）")
-            // 给「通了」那份推送留一点落地时间，再让 intent 结束。
-            try? await Task.sleep(for: .milliseconds(400))
         }
 
         /// 快捷回复：**走 app 本来的文字通道** —— 跟聊天框（`ChatInputView`）同一个

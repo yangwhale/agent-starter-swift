@@ -28,8 +28,8 @@ final class CCWatchLink {
 
     /// 手表那边按着没有（以手机收到的为准）。
     private var holding = false
-    /// 在 `CCRemoteMic` 里登记用的来源名。
-    private static let source = "watch"
+    /// 按下时是哪个房间 —— 松手要松**同一个**，中途切了房间也不能去松别人的。
+    private weak var heldSlot: CCRoomSlot?
     private var lastPing = Date.distantPast
     private var watchdog: Task<Void, Never>?
     private var lastPushed: CCWatchProtocol.Phase?
@@ -62,14 +62,17 @@ final class CCWatchLink {
     }
 
     private func begin() {
-        lastPing = .now
-        if holding { return }
-        // 开麦走跟锁屏卡片共用的入口（`CCRemoteMic`）：记房间、多来源叠加、算「通没通」都在那。
-        guard CCRemoteMic.shared.begin(source: Self.source) else {
+        guard let slot = rooms?.active, slot.isConnected else {
+            print("[CCWatchLink] 按下：没有连着的房间")
             push(force: true)
             return
         }
+        lastPing = .now
+        if holding { return }
         holding = true
+        heldSlot = slot
+        slot.micPolicy.beginHold(isMicrophoneEnabled: slot.localMedia.isMicrophoneEnabled)
+        print("[CCWatchLink] 按下 → \(slot.name) beginHold")
         push(force: true)
         startWatchdog()
     }
@@ -77,7 +80,9 @@ final class CCWatchLink {
     private func end(reason: String) {
         guard holding else { return }
         holding = false
-        CCRemoteMic.shared.end(source: Self.source, reason: reason)
+        heldSlot?.micPolicy.endHold()
+        print("[CCWatchLink] \(reason) → \(heldSlot?.name ?? "?") endHold")
+        heldSlot = nil
         watchdog?.cancel()
         watchdog = nil
         push(force: true)
@@ -102,12 +107,19 @@ final class CCWatchLink {
     // MARK: - 判
 
     private func currentPhase() -> (CCWatchProtocol.Phase, String) {
-        let mic = CCRemoteMic.shared
-        if holding, let room = mic.room {
-            return (mic.phase == .live ? .live : .warming, room)
+        if holding, let slot = heldSlot {
+            return (Self.isLive(slot) ? .live : .warming, slot.name)
         }
         guard let slot = rooms?.active, slot.isConnected else { return (.noRoom, "") }
         return (.idle, slot.name)
+    }
+
+    /// 跟 `CCTalkBar.isLive` 同一条判据 —— 改那边记得改这边。
+    private static func isLive(_ slot: CCRoomSlot) -> Bool {
+        if CCAudioSessionPolicy.isEnabled {
+            return slot.localMedia.isMicrophoneEnabled && CCAudioSessionPolicy.shared.isCapturing
+        }
+        return slot.localMedia.isMicrophoneEnabled
     }
 
     // MARK: - 发

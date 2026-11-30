@@ -60,14 +60,9 @@ struct CCLiveActivityWidget: Widget {
                 // 过期版本来就不带快捷回复（staleVersion 清掉了），`!stale` 是第二道保险。
                 let waiting = !stale && shown.quickReplyShown
                 let keys = waiting && (shown.playDisplay != .hidden || shown.canReplay)
-                // 展开态没有「整张卡」可以垫一颗按钮（四块区域各管各的），所以把开麦放在
-                // 头像和名字这两块的底层：点它们 ＝ 开 / 闭麦；最下面那排按钮照旧。
                 DynamicIslandExpandedRegion(.leading) {
                     CCActivityAvatar(state: shown, side: 40)
-                        .overlay { CCActivityMicRing(mic: context.state.micPhase) }
                         .padding(.leading, 6)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                        .background { CCActivityMicTapArea(room: shown.room) }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     VStack(alignment: .trailing, spacing: 1) {
@@ -76,7 +71,6 @@ struct CCLiveActivityWidget: Widget {
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
                             CCActivityDot(dot: shown.dot, size: 7)
-                            CCActivityMicBadge(mic: context.state.micPhase, size: 12)
                         }
                         Text(shown.statusLine)
                             .font(.caption)
@@ -86,8 +80,6 @@ struct CCLiveActivityWidget: Widget {
                     }
                     // 右上角是大圆弧（之前那列小圆点就是在这儿被切掉一半的）：往里收一点。
                     .padding(.trailing, 8)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-                    .background { CCActivityMicTapArea(room: shown.room) }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     // 展开态同样有 160pt 上限：中间名字＋状态 ≈64、这里 进度 16 ＋ 6 ＋ 按钮 44 ＝ 66。
@@ -109,16 +101,11 @@ struct CCLiveActivityWidget: Widget {
             } compactLeading: {
                 CCActivityAvatar(state: shown, side: 22)
             } compactTrailing: {
-                // 麦开着时这一格换成麦克风图标（黄 ＝ 连接中，绿 ＝ 在听），不然还是在线点。
-                if context.state.micPhase == .off {
-                    CCActivityDot(dot: shown.dot, size: 6)
-                } else {
-                    CCActivityMicBadge(mic: context.state.micPhase, size: 12)
-                }
+                CCActivityDot(dot: shown.dot, size: 6)
             } minimal: {
                 CCActivityAvatar(state: shown, side: 20)
             }
-            .keylineTint(CCActivityMicFrame.color(context.state.micPhase) ?? CCIdentityColor.color(for: shown.room))
+            .keylineTint(CCIdentityColor.color(for: shown.room))
         }
     }
 }
@@ -173,7 +160,6 @@ struct CCActivityLockScreen: View {
                             .lineLimit(1)
                             .layoutPriority(1)
                         CCActivityDot(dot: shown.dot, size: 8)
-                        CCActivityMicBadge(mic: state.micPhase, size: 13)
                         Spacer(minLength: 4)
                         // 放不下名字就只画点，再放不下就不画 —— 绝不把自己的名字挤没。
                         ViewThatFits(in: .horizontal) {
@@ -196,12 +182,6 @@ struct CCActivityLockScreen: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        // 点卡片空白处开 / 闭麦（Chris 2026-11-30）：一颗铺满整张卡的按钮垫在**最底层**，
-        // 上面那些按钮（暂停、重播、切房间、快捷回复）叠在它上面、先吃到点击。
-        // 它同时顶掉了「点卡片打开 app」那个默认行为 —— 这正是要的。
-        .background { CCActivityMicTapArea(room: shown.room) }
-        // 绿框 / 黄框用描边画在边上，不占高度（160pt 预算已经用满）。
-        .overlay { CCActivityMicFrame(mic: state.micPhase) }
         // 读屏：一句话念完（脸是纯图形，不能只靠形状传信息 —— 跟 app 里活脸同一条）。
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(verbatim: "\(shown.room)，\(shown.faceMood.spoken)，\(shown.statusLine)，\(shown.dot.spoken)"))
@@ -562,75 +542,6 @@ struct CCActivityPeers: View {
             }
         }
         .foregroundStyle(.white.opacity(0.9))
-    }
-}
-
-// MARK: - 点卡片开 / 闭麦（2026-11-30）
-
-/// 铺满所在区域的透明按钮：点一下 ＝ 开 / 闭麦。**只许垫在最底层**（`.background`），
-/// 上面的按钮才吃得到自己的点击。
-struct CCActivityMicTapArea: View {
-    let room: String
-
-    var body: some View {
-        Button(intent: CCLiveActivityMicIntent(room: room)) {
-            Color.clear
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: "开麦或闭麦"))
-    }
-}
-
-/// 整张卡的边框：连接中黄、在听绿、没开不画。描边画在边上，不占布局高度。
-struct CCActivityMicFrame: View {
-    let mic: CCActivityMic
-
-    static func color(_ mic: CCActivityMic) -> Color? {
-        switch mic {
-        case .off: nil
-        case .warming: .yellow
-        case .live: .green
-        }
-    }
-
-    var body: some View {
-        if let c = Self.color(mic) {
-            // 跟系统给实时活动裁的圆角走同一条边（不自己猜一个圆角半径）。
-            ContainerRelativeShape()
-                .strokeBorder(c, lineWidth: mic == .live ? 4 : 3)
-                .allowsHitTesting(false)
-        }
-    }
-}
-
-/// 灵动岛展开态头像外的一圈（展开态没有整张卡的边可以描）。
-struct CCActivityMicRing: View {
-    let mic: CCActivityMic
-
-    var body: some View {
-        if let c = CCActivityMicFrame.color(mic) {
-            Circle()
-                .strokeBorder(c, lineWidth: 3)
-                .padding(-4)
-                .allowsHitTesting(false)
-        }
-    }
-}
-
-/// 名字旁边的小麦克风：连接中黄、在听绿、没开不画。
-struct CCActivityMicBadge: View {
-    let mic: CCActivityMic
-    let size: CGFloat
-
-    var body: some View {
-        if let c = CCActivityMicFrame.color(mic) {
-            Image(systemName: "mic.fill")
-                .font(.system(size: size, weight: .bold))
-                .foregroundStyle(c)
-                .accessibilityLabel(Text(verbatim: mic == .live ? "麦克风在听" : "麦克风连接中"))
-        }
     }
 }
 

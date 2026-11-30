@@ -46,8 +46,6 @@
         case replay
         /// 把卡片（连同 app 的当前房间）切到 `room` —— 锁屏上点其他房间的名字。
         case activate
-        /// 点卡片空白处：没开麦就开、开着就关（Chris 2026-11-30）。
-        case mic
     }
 
     /// 按钮在 app 进程里落到哪。**只有 app 会给它赋值**（`CCLiveActivity.attach`）。
@@ -154,35 +152,6 @@
         @MainActor
         func perform() async throws -> some IntentResult {
             await CCLiveActivityBridge.replyHandler?(room, text)
-            return .result()
-        }
-    }
-
-    /// 点卡片空白处开 / 闭麦（Chris 2026-11-30：「点卡片不再打开 app，改成切换开麦」）。
-    ///
-    /// **同时遵守 `AudioRecordingIntent`**：这是苹果给「锁屏不解锁直接开始录音」留的正路 ——
-    /// `LiveActivityIntent` 让它在 app 进程里跑（文件头那节），`AudioRecordingIntent` 让系统允许
-    /// app 在后台**开始**录音（否则 AVAudioSession 可能报 cannotStartRecording），代价是要求录音期间
-    /// 有实时活动挂着 —— 我们本来就有。iOS 18 起才有这个协议，工程最低 iOS 26，不用加 available。
-    ///
-    /// `perform` 会等到「通了」（最多几秒）才返回：intent 执行的这段时间里 app 推的卡片更新
-    /// 系统一定收，绿框和提示音都要赶在这个窗口里出来（后台推更新的那套限制见 CCLiveActivity 类文档）。
-    struct CCLiveActivityMicIntent: AudioRecordingIntent, LiveActivityIntent {
-        static let title: LocalizedStringResource = "开麦或闭麦"
-        static var isDiscoverable: Bool { false }
-
-        @Parameter(title: "房间")
-        var room: String
-
-        init() {}
-
-        init(room: String) {
-            self.room = room
-        }
-
-        @MainActor
-        func perform() async throws -> some IntentResult {
-            await CCLiveActivityBridge.handler?(.mic, room)
             return .result()
         }
     }
