@@ -458,6 +458,12 @@
             }
             if CCLiveActivityPolicy.goneMeansUserDismissed(age: age, enabled: enabled) { dismissedByUser = true }
             CCLiveActivityLog.shared.log("卡片没了（已开 \(Int(age)) 秒）→ \(dismissedByUser ? "当成用户划掉" : "系统到点收走")")
+            // 系统到点结束的卡**不会自己消失**，会以结束态在锁屏上再挂最多 4 小时。
+            // 只 forget 不收的话，下一张新卡开出来就是两张并排（Chris 2026-11-30 报的那个）。
+            Task {
+                guard let a = Self.find(id) else { return }
+                await a.end(nil, dismissalPolicy: .immediate)
+            }
             forget()
         }
 
@@ -472,6 +478,15 @@
                     pushType: nil)
                 activityID = a.id
                 watchLanded(a.id)
+                // ⭐ **只许一张。** 新卡开出来，系统里其余的一律收掉 —— 不管它是
+                //    系统到点结束后还挂在锁屏上的、换卡时没收干净的，还是丢了 id 的。
+                //    靠各条路径各自收尾总有漏的，这一句兜住「两张并排」这个结果本身。
+                let keep = a.id
+                Task {
+                    for other in Activity<CCLiveActivityAttributes>.activities where other.id != keep {
+                        await other.end(nil, dismissalPolicy: .immediate)
+                    }
+                }
                 cardStartedAt = now
                 lastPushed = state
                 lastPushAt = now
