@@ -39,7 +39,6 @@ struct CCTalkBar: View {
     @EnvironmentObject private var localMedia: LocalMedia
     @Environment(CCMicPolicy.self) private var mic
     @Environment(CCRoomSlot.self) private var slot
-    @Environment(\.scenePhase) private var scenePhase
 
     private var note: CCVoiceNote { slot.voiceNote }
 
@@ -93,18 +92,10 @@ struct CCTalkBar: View {
         )
         .accessibilityLabel(Text(verbatim: look.label))
         .accessibilityAddTraits(.isButton)
-        #if os(iOS) || os(visionOS)
-        // 预热音频会话：条在屏幕上、App 在前台、房间连着时，让会话提前待在能录的类别上，
-        // 按下时不用再切（「按下 3 秒才变绿」的修法，理由见 CCAudioSessionPolicy.setVoiceNoteReady）。
-        .onChange(of: prewarm, initial: true) { _, on in
-            CCAudioSessionPolicy.shared.setVoiceNoteReady(on)
-            if on { note.prepareNext() }
-        }
-        .onDisappear { CCAudioSessionPolicy.shared.setVoiceNoteReady(false) }
-        #endif
+        // 下一台录音机先建好，按下只剩 record()。会话常驻与否跟控制栏上的「耳机控制」开关绑定
+        // （CCAudioSessionPolicy.setHeadsetControl），这里不管。
+        .onAppear { note.prepareNext() }
     }
-
-    private var prewarm: Bool { scenePhase == .active && slot.isConnected }
 
     // MARK: - 样式
 
