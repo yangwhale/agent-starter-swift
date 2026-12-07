@@ -54,11 +54,6 @@ final class CCWatchModel {
     @ObservationIgnored private var releasedEarly = false
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var maxTimer: Task<Void, Never>?
-    /// 录音期间读电平，记整段峰值（dBFS）。整段没声音就不发（规则见 `CCVoiceNoteRules.silencePeakDBFS`）。
-    @ObservationIgnored private var meterTask: Task<Void, Never>?
-    @ObservationIgnored private var peakDBFS: Float?
-    /// 整段 100 ms 平均电平的最小值（相对判据的「底子」）。
-    @ObservationIgnored private var floorDBFS: Float?
     @ObservationIgnored private var flashTask: Task<Void, Never>?
     /// 正在等手机回结果的那段。结果按 id 对号，晚到的 / 重复的（双发）不认。
     @ObservationIgnored private var pendingID: String?
@@ -112,8 +107,6 @@ final class CCWatchModel {
             cancelArmed = false
             maxTimer?.cancel()
             maxTimer = nil
-            meterTask?.cancel()
-            meterTask = nil
             recorder?.stop()
             recorder = nil
             if let url = fileURL { try? FileManager.default.removeItem(at: url) }
@@ -141,7 +134,7 @@ final class CCWatchModel {
 
         let session = AVAudioSession.sharedInstance()
         do {
-            // 默认模式，保留系统自动增益；静音靠相对起伏判（CCVoiceNoteRules.silenceMinDynamicDB）
+            // 默认模式（保留系统自动增益）。客户端不判静音，交给服务端 chirp_3。
             try session.setCategory(.record, mode: .default)
             try session.setActive(true)
         } catch {
@@ -158,7 +151,6 @@ final class CCWatchModel {
         ]
         do {
             let rec = try AVAudioRecorder(url: url, settings: settings)
-            rec.isMeteringEnabled = true
             guard rec.record() else {
                 deactivate()
                 fail("录音机起不来")
@@ -174,15 +166,6 @@ final class CCWatchModel {
         note = .recording
         // 录音机真的起来了才震 —— 「可以开口了」。
         WKInterfaceDevice.current().play(.start)
-        peakDBFS = nil
-        floorDBFS = nil
-        meterTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(CCVoiceNoteRules.meterInterval))
-                guard let self, let rec = self.recorder else { return }
-                self.samplePeak(rec)
-            }
-        }
         maxTimer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(CCVoiceNoteRules.maxDuration))
             guard !Task.isCancelled else { return }
@@ -191,41 +174,21 @@ final class CCWatchModel {
         if releasedEarly { finish() }
     }
 
-    private func samplePeak(_ rec: AVAudioRecorder) {
-        rec.updateMeters()
-        peakDBFS = max(peakDBFS ?? -160, rec.peakPower(forChannel: 0))
-        // -120 以下是「还没有采样」（刚起录音机时报 -160），不当底子 —— 否则起伏永远够大，
-        // 相对判据形同虚设。真正的数字静音峰值也低，绝对判据会拦住。
-        let avg = rec.averagePower(forChannel: 0)
-        if avg > -120 { floorDBFS = min(floorDBFS ?? 0, avg) }
-    }
-
     private func finish() {
         guard note == .recording, let rec = recorder, let url = fileURL else { return }
         let duration = rec.currentTime
-        samplePeak(rec)
-        let peak = peakDBFS
         maxTimer?.cancel()
         maxTimer = nil
-        meterTask?.cancel()
-        meterTask = nil
         rec.stop()
         recorder = nil
         fileURL = nil
         deactivate()
         let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
 
-        switch CCVoiceNoteRules.verdict(duration: duration, bytes: bytes, peakDBFS: peak,
-                                             floorDBFS: floorDBFS) {
+        switch CCVoiceNoteRules.verdict(duration: duration, bytes: bytes) {
         case .tooShort:
             try? FileManager.default.removeItem(at: url)
             flash(.tooShort, for: CCVoiceNoteRules.flashOK)
-        case .silent:
-            // 不发：服务端大模型 STT 会把静音编成一段话（2026-12-07 实测）。
-            print("[CCWatch] 整段没声音（峰值 \(peak ?? -160) dBFS），不发")
-            try? FileManager.default.removeItem(at: url)
-            WKInterfaceDevice.current().play(.failure)
-            flash(.silent, for: CCVoiceNoteRules.flashFail)
         case let .bad(why):
             try? FileManager.default.removeItem(at: url)
             fail(why)

@@ -4,7 +4,7 @@
 //   ① 跟服务端逐字对齐的常量：topic `cc.voice`、bot identity `<房间>-speaker`、
 //      最小 / 最大字节数（livekit_out._VOICE_MIN_BYTES / _VOICE_MAX_BYTES）；
 //   ② 能不能开始：没连上 / 麦常开 / 正在准备、录、发 ⇒ 不录；结果提示期间能接下一次；
-//   ③ 松手判：< 0.5 秒是误触（左闭右开）、空文件、超大，各自分开；
+//   ③ 松手判：< 0.5 秒是误触（左闭右开）、空文件、超大，各自分开；客户端不判静音；
 //   ④ 界面每一档的文案 / 图标 / 色调，含「松开发送」只出现在真在录时、
 //      Mac 热键 / 手表按着开麦时显示「松开结束」不显示「按住说话」；
 //   ⑤ 脸「在听」认准备中＋在录（跟原来按下即算一样），结果提示不算。
@@ -49,9 +49,9 @@ check("失败提示停得比成功久", R.flashFail > R.flashOK)
 
 // MARK: - ② 能不能开始
 
-let all: [P] = [.idle, .starting, .recording, .sending, .sent, .tooShort, .silent, .cancelled, .failed("x")]
+let all: [P] = [.idle, .starting, .recording, .sending, .sent, .tooShort, .cancelled, .failed("x")]
 for p in all {
-    let expect = [P.idle, .sent, .tooShort, .silent, .cancelled, .failed("x")].contains(p)
+    let expect = [P.idle, .sent, .tooShort, .cancelled, .failed("x")].contains(p)
     check("acceptsPress \(p)", p.acceptsPress == expect)
     check("连着、麦没常开 \(p)", R.canBegin(phase: p, isConnected: true, micAlwaysOn: false) == expect)
     check("没连上一律不录 \(p)", !R.canBegin(phase: p, isConnected: false, micAlwaysOn: false))
@@ -106,30 +106,12 @@ check("clip n=0 不崩", R.clip("abc", 0) == "abc")
 
 check("⭐ 准备中＋在录算按着", P.starting.isHeld && P.recording.isHeld)
 check("发送中、结果提示、待机不算按着",
-      [P.idle, .sending, .sent, .tooShort, .silent, .cancelled, .failed("x")].allSatisfy { !$0.isHeld })
+      [P.idle, .sending, .sent, .tooShort, .cancelled, .failed("x")].allSatisfy { !$0.isHeld })
 
-// MARK: - ⑥ 整段静音不发（2026-12-07：静音被服务端大模型 STT 编成一段话）
+// MARK: - ⑥ 客户端不判静音（Chris 12-07 16:29：录到什么都发，静音交给服务端 chirp_3）
 
-check("绝对阈值放宽到 -70 dBFS（只拦近乎数字静音）", R.silencePeakDBFS == -70)
-check("电平采样间隔 100 ms", R.meterInterval == 0.1)
-check("⭐ 峰值 -75（麦克风没出声）⇒ 不发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -75) == .silent)
-check("⭐ 峰值 -55、没测到底子（开着自动增益的小声）⇒ 发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -55) == .send)
-check("峰值 -70.01 ⇒ 不发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -70.01) == .silent)
-check("⭐ 恰好 -70 ⇒ 发（偏向放过）", R.verdict(duration: 3, bytes: 10000, peakDBFS: -70) == .send)
-check("正常说话 -12 ⇒ 发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -12) == .send)
-check("⭐ 没测到电平（nil）⇒ 不拦", R.verdict(duration: 3, bytes: 10000, peakDBFS: nil) == .send)
-check("太短优先于静音（误触不说没听到）", R.verdict(duration: 0.2, bytes: 10000, peakDBFS: -90) == .tooShort)
-check("静音优先于空文件", R.verdict(duration: 3, bytes: 0, peakDBFS: -90) == .silent)
-check("相对判据阈值 10 dB", R.silenceMinDynamicDB == 10)
-check("⭐ AGC 放大的底噪：峰值 -30、底 -36（只差 6）⇒ 不发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -30, floorDBFS: -36) == .silent)
-check("差 9.9 ⇒ 不发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -30, floorDBFS: -39.9) == .silent)
-check("⭐ 恰好差 10 ⇒ 发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -30, floorDBFS: -40) == .send)
-check("正常说话：峰值 -10、底 -50 ⇒ 发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -10, floorDBFS: -50) == .send)
-check("没测到底子 ⇒ 只看绝对电平", R.verdict(duration: 3, bytes: 10000, peakDBFS: -30, floorDBFS: nil) == .send)
-check("没测到峰值 ⇒ 底子单独不拦", R.verdict(duration: 3, bytes: 10000, peakDBFS: nil, floorDBFS: -30) == .send)
-check("绝对电平太低时不管起伏都不发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -80, floorDBFS: -110) == .silent)
-check("⭐ 小声说话 峰值 -50、底 -70（起伏 20）⇒ 发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -50, floorDBFS: -70) == .send)
-check("没听到声音的样子", look(.silent).label == "没听到声音" && look(.silent).tone == .warn)
+check("⭐ 只要够长、文件正常就发（不看电平）", R.verdict(duration: 3, bytes: 10000) == .send)
+check("太短仍然丢", R.verdict(duration: 0.2, bytes: 10000) == .tooShort)
 
 // MARK: - ⑦ 上滑取消
 

@@ -37,24 +37,6 @@ public nonisolated enum CCVoiceNoteRules {
     /// 跟服务端 `_VOICE_MAX_BYTES` 对齐：超了服务端整段丢，这边就别白传了。
     public static let maxBytes = 5 * 1024 * 1024
 
-    /// 整段峰值低于这个（dBFS）直接当没声音 —— **只拦近乎数字静音的情况**。
-    ///
-    /// 原来是 -40（12-07 下午第一版）。Chris 16:28 定：录音保留系统自动增益（不用 measurement 模式），
-    /// 判静音**只靠相对起伏**（`silenceMinDynamicDB`）；绝对电平开着自动增益时说不准 ——
-    /// 小声说话被增益前可能很低，绝对门会误拦。所以放宽到 -70：正常环境里麦克风底噪都比这高，
-    /// 只有麦克风根本没出声（被别的 App 占着、硬件静音）才会低到这里。漏过去的还有服务端 chirp_3（静音返回空）。
-    public static let silencePeakDBFS: Float = -70
-    /// 峰值比整段最安静的那一截（100 ms 平均电平的最小值）至少高这么多 dB 才算有人说话。
-    ///
-    /// **这是判静音的主判据。** 手机麦克风有自动增益（录音保留它，不切 measurement 模式），
-    /// 安静房间的底噪会被放大到峰值不低，绝对电平判不准；但底噪再怎么被放大也是稳态的，
-    /// 峰值跟底子差不了几 dB。人说话有音节、有停顿，100 ms 平均电平起伏通常 20 dB 以上。
-    /// 10 dB 偏向放过。
-    public static let silenceMinDynamicDB: Float = 10
-    /// 录音时多久读一次电平。`AVAudioRecorder.peakPower` 只报「上次 updateMeters 以来」的峰值，
-    /// 读得太稀会漏掉短促的字；100 ms 一个音节都漏不掉。
-    public static let meterInterval: TimeInterval = 0.1
-
     // MARK: - 上滑取消（2026-12-07 Chris：「像飞书 / 微信那样，按住时手指上滑取消」）
 
     /// 手机上手指往上拖多远进入「松开取消」（pt）。
@@ -107,20 +89,14 @@ public nonisolated enum CCVoiceNoteRules {
         case send
         /// 按得太短（误触）
         case tooShort
-        /// 整段都没声音（峰值低于 `silencePeakDBFS`）
-        case silent
         /// 录下来是空的 / 太大 —— 录音本身出了问题
         case bad(String)
     }
 
-    /// - Parameter peakDBFS: 整段录音的峰值电平。`nil` ＝ 没测到（电平计没开起来）——
-    ///   判不了就不拦，交给服务端那两道闸。
-    ///   - floorDBFS: 整段 100 ms 平均电平里最小的那个。`nil` ＝ 没测到，不用相对判据。
-    public static func verdict(duration: TimeInterval, bytes: Int, peakDBFS: Float? = nil,
-                               floorDBFS: Float? = nil) -> Verdict {
+    /// **客户端不判静音**（Chris 12-07 16:29）：录到什么都发，静音交给服务端 chirp_3（静音返回空，
+    /// bot 不回话）。手机麦克风开着自动增益，客户端拿电平判静音判不准，误拦一句话比多发一段静音糟。
+    public static func verdict(duration: TimeInterval, bytes: Int) -> Verdict {
         if duration < minDuration { return .tooShort }
-        if let p = peakDBFS, p < silencePeakDBFS { return .silent }
-        if let p = peakDBFS, let f = floorDBFS, p - f < silenceMinDynamicDB { return .silent }
         if bytes < minBytes { return .bad("没录到声音") }
         if bytes > maxBytes { return .bad("太长了，分段说") }
         return .send
@@ -175,8 +151,6 @@ public nonisolated enum CCVoiceNoteRules {
             return Look(label: "已发给 \(who)", icon: "checkmark.circle", tone: .ok)
         case .tooShort:
             return Look(label: "太短了，按住再说", icon: "hand.raised", tone: .warn)
-        case .silent:
-            return Look(label: "没听到声音", icon: "speaker.slash", tone: .warn)
         case .cancelled:
             return Look(label: "已取消", icon: "xmark", tone: .warn)
         case let .failed(why):
@@ -202,8 +176,6 @@ public nonisolated enum CCVoiceNotePhase: Equatable, Sendable {
     /// 下面几个是结果提示，停一会儿自己回 idle
     case sent
     case tooShort
-    /// 录了但整段没声音，没发
-    case silent
     /// 上滑取消了，没发
     case cancelled
     case failed(String)
@@ -212,7 +184,7 @@ public nonisolated enum CCVoiceNotePhase: Equatable, Sendable {
     /// 结果提示期间接 —— 提示只是给眼睛看的，不该挡住下一句。
     public var acceptsPress: Bool {
         switch self {
-        case .idle, .sent, .tooShort, .silent, .cancelled, .failed: true
+        case .idle, .sent, .tooShort, .cancelled, .failed: true
         case .starting, .recording, .sending: false
         }
     }

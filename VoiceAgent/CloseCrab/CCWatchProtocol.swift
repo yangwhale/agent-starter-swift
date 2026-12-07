@@ -98,7 +98,7 @@ nonisolated enum CCWatchProtocol {
                           room: String) -> (title: String, hint: String, icon: String, tone: CCVoiceNoteRules.Tone) {
         let busyOrResult: Bool = switch note {
         case .idle, .starting, .recording: false
-        case .sending, .sent, .tooShort, .silent, .cancelled, .failed: true
+        case .sending, .sent, .tooShort, .cancelled, .failed: true
         }
         if !busyOrResult {
             if !reachable { return ("手机没连上", "打开手机上的 CloseCrab", "iphone.slash", .idle) }

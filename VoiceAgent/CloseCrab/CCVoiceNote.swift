@@ -36,11 +36,6 @@ final class CCVoiceNote {
     /// 还在 `.starting` 时手指就抬起来了 —— 起完录音机马上收尾。
     @ObservationIgnored private var releasedEarly = false
     @ObservationIgnored private var maxTimer: Task<Void, Never>?
-    /// 录音期间按 `meterInterval` 读电平，记下整段的峰值（dBFS）。没读到过就是 nil。
-    @ObservationIgnored private var meterTask: Task<Void, Never>?
-    @ObservationIgnored private var peakDBFS: Float?
-    /// 整段 100 ms 平均电平的最小值（相对判据的「底子」）。
-    @ObservationIgnored private var floorDBFS: Float?
     @ObservationIgnored private var flashTask: Task<Void, Never>?
     /// 第几次按下。`start()` 里等权限是异步的，等的时候可能已经 cancel 又按了一次 ——
     /// 旧的那次醒来时靠它认出自己过期了，不然会起两台录音机。
@@ -149,7 +144,6 @@ final class CCVoiceNote {
         do {
             CCPTTTrace.mark("录音机：创建")
             let rec = try AVAudioRecorder(url: url, settings: settings)
-            rec.isMeteringEnabled = true
             CCPTTTrace.mark("录音机：prepareToRecord 开始")
             _ = rec.prepareToRecord()
             CCPTTTrace.mark("录音机：prepareToRecord 返回，record() 开始")
@@ -172,15 +166,6 @@ final class CCVoiceNote {
         CCPTTTrace.mark("变绿（松开发送）")
         // 「可以开口了」那一记 —— 跟原来「麦真的通了」同一个位置、同一个震感。
         CCHaptics.toggleMute()
-        peakDBFS = nil
-        floorDBFS = nil
-        meterTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(CCVoiceNoteRules.meterInterval))
-                guard let self, let rec = self.recorder else { return }
-                self.samplePeak(rec)
-            }
-        }
         maxTimer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(CCVoiceNoteRules.maxDuration))
             guard !Task.isCancelled else { return }
@@ -189,36 +174,18 @@ final class CCVoiceNote {
         if releasedEarly { finish() }
     }
 
-    private func samplePeak(_ rec: AVAudioRecorder) {
-        rec.updateMeters()
-        let p = rec.peakPower(forChannel: 0)
-        peakDBFS = max(peakDBFS ?? -160, p)
-        // -120 以下是「还没有采样」（刚起录音机时报 -160），不当底子 —— 否则起伏永远够大，
-        // 相对判据形同虚设。真正的数字静音峰值也低，绝对判据会拦住。
-        let avg = rec.averagePower(forChannel: 0)
-        if avg > -120 { floorDBFS = min(floorDBFS ?? 0, avg) }
-    }
-
     /// 停录、判、发。
     private func finish() {
         guard phase == .recording, let rec = recorder, let url = fileURL else { return }
         let duration = rec.currentTime
-        samplePeak(rec)                 // 最后一小段（距上次采样不到 100 ms）也算进去
-        let peak = peakDBFS
         stopRecorder()
         let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
         CCPTTTrace.mark("文件写完 \(bytes) 字节 \(String(format: "%.1f", duration)) 秒")
 
-        switch CCVoiceNoteRules.verdict(duration: duration, bytes: bytes, peakDBFS: peak,
-                                             floorDBFS: floorDBFS) {
+        switch CCVoiceNoteRules.verdict(duration: duration, bytes: bytes) {
         case .tooShort:
             discardFile()
             flash(.tooShort, for: CCVoiceNoteRules.flashOK)
-        case .silent:
-            // 不发：服务端的大模型 STT 会把静音编成一段话（2026-12-07 实测）。
-            print("[CCVoiceNote] \(roomName) 整段没声音（峰值 \(peak ?? -160) / 底 \(floorDBFS ?? 0) dBFS），不发")
-            discardFile()
-            flash(.silent, for: CCVoiceNoteRules.flashFail)
         case let .bad(why):
             discardFile()
             fail(why)
@@ -231,8 +198,6 @@ final class CCVoiceNote {
     private func stopRecorder() {
         maxTimer?.cancel()
         maxTimer = nil
-        meterTask?.cancel()
-        meterTask = nil
         recorder?.stop()
         recorder = nil
         releaseSession()
