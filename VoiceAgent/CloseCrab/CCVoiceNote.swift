@@ -61,7 +61,8 @@ final class CCVoiceNote {
         guard CCVoiceNoteRules.canBegin(phase: phase, isConnected: session.isConnected,
                                         micAlwaysOn: micAlwaysOn) else { return }
         CCPTTTrace.begin("按下（\(roomName)）" + (touchLagMs.map { "，触摸发生到回调 \($0) ms" } ?? ""))
-        CCHaptics.pttPrepare()          // 变绿那一记先预热，录音机一起来就震
+        // 手指一接触：同一帧变绿 ＋ 震（Chris 17:17 / 17:45），不等录音机起来。
+        CCHaptics.pttLive()
         flashTask?.cancel()
         releasedEarly = false
         cancelArmed = false
@@ -179,8 +180,6 @@ final class CCVoiceNote {
         phase = .recording
         CCPTTTrace.mark("变绿（松开发送）")
         logRoute()
-        // 「可以开口了」那一记 —— 跟原来「麦真的通了」同一个位置、同一个震感。
-        CCHaptics.pttLive()
         maxTimer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(CCVoiceNoteRules.maxDuration))
             guard !Task.isCancelled else { return }

@@ -37,9 +37,10 @@ final class CCVoiceClips {
         load()
     }
 
-    /// 收下一段刚录好的（把文件挪进来），返回 clip id。
+    /// 收下一段刚录好的（把文件挪进来），返回 clip id。`duration` 传 nil 就从文件里读（手表那段）。
     @discardableResult
-    func add(from file: URL, duration: TimeInterval, sent: Bool) -> String? {
+    func add(from file: URL, duration: TimeInterval?, sent: Bool) -> String? {
+        let duration = duration ?? ((try? AVAudioPlayer(contentsOf: file))?.duration ?? 0)
         let id = UUID().uuidString
         let date = Date()
         // 文件名带时间戳和时长，跨重启能读回来

@@ -110,7 +110,7 @@ nonisolated enum CCWatchProtocol {
         if case let .failed(why) = note {
             return ("没发出去", CCVoiceNoteRules.clip(why, 14), look.icon, look.tone)
         }
-        let title = note == .starting ? "先别说" : look.label
+        let title = look.label
         return (title, room, look.icon, look.tone)
     }
 

@@ -82,6 +82,8 @@ final class CCWatchModel {
         releasedEarly = false
         cancelArmed = false
         note = .starting
+        // 手指一接触：同一帧变绿 ＋ 震，跟手机一致（Chris 17:45），不等录音机起来。
+        WKInterfaceDevice.current().play(.start)
         generation += 1
         let gen = generation
         Task { await start(gen) }
@@ -188,8 +190,7 @@ final class CCWatchModel {
             return
         }
         note = .recording
-        // 录音机真的起来了才震 —— 「可以开口了」。
-        WKInterfaceDevice.current().play(.start)
+        print("[CCWatch] 录音开始：采样率 \(Int(AVAudioSession.sharedInstance().sampleRate)) Hz，输入声道 \(AVAudioSession.sharedInstance().inputNumberOfChannels)")
         maxTimer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(CCVoiceNoteRules.maxDuration))
             guard !Task.isCancelled else { return }

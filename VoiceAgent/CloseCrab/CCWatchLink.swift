@@ -120,7 +120,9 @@ final class CCWatchLink {
     // MARK: - 手表录的一段 → bot
 
     private func relayVoice(url: URL, id: String) async {
-        defer { try? FileManager.default.removeItem(at: url) }
+        // 发完之后挪进聊天框的原声里（跟手机按住说话同一套气泡，Chris 17:45）；挪不走才删。
+        var kept = false
+        defer { if !kept { try? FileManager.default.removeItem(at: url) } }
         guard let slot = rooms?.active, slot.isConnected else {
             print("[CCWatchLink] 手表语音 \(id)：没有连着的房间")
             replyVoice(id: id, error: "手机上没有连着的房间", room: "")
@@ -128,6 +130,7 @@ final class CCWatchLink {
         }
         let err = await slot.voiceNote.upload(url)
         print("[CCWatchLink] 手表语音 \(id) → \(slot.name)：\(err ?? "已发出")")
+        kept = slot.voiceNote.clips.add(from: url, duration: nil, sent: err == nil) != nil
         replyVoice(id: id, error: err, room: slot.name)
     }
 

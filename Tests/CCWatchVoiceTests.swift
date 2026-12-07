@@ -6,7 +6,7 @@
 //      跟 state 消息互不误认；只用 plist 安全的值（String / Int）；
 //   ③ 按钮外观：手机没连上 / 没房间压过待机和录音中，但**压不过发送中和结果** ——
 //      松手后手机一断也得看见结果；文案跟手机说话条同一套（「松开发送」「已发给 jarvis」）、
-//      失败时按钮上只写「没发出去」、原因放下一行并截断；准备中写「先别说」。
+//      失败时按钮上只写「没发出去」、原因放下一行并截断；准备中就显示「松开发送」（手指一接触就变绿）。
 //
 // 跑法（Tests/README.md 同一套）：
 //
@@ -82,7 +82,7 @@ check("⭐ 发送中手机断了 ⇒ 仍显示发送中", look(false, .idle, .se
 check("⭐ 结果压过没连上：已发", look(false, .idle, .sent).title == "已发给 jarvis")
 check("结果压过没房间：失败", look(true, .noRoom, .failed("x")).title == "没发出去")
 check("松得太快压过没连上", look(false, nil, .tooShort).title.contains("松得太快"))
-check("准备中：先别说、黄档", look(true, .idle, .starting).title == "先别说" && look(true, .idle, .starting).tone == .warming)
+check("⭐ 手指一接触（准备中）就变绿：松开发送", look(true, .idle, .starting).title == "松开发送" && look(true, .idle, .starting).tone == .live)
 check("⭐ 在录：松开发送、绿档", look(true, .idle, .recording).title == "松开发送" && look(true, .idle, .recording).tone == .live)
 check("失败：按钮只写没发出去，原因在下一行", look(true, .idle, .failed("手机没回应")) == ("没发出去", "手机没回应", "exclamationmark.triangle", .warn))
 check("失败原因截到 14 字", look(true, .idle, .failed(String(repeating: "长", count: 30))).hint.count == 14)

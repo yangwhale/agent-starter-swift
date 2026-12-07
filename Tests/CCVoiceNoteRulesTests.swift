@@ -71,7 +71,7 @@ func look(_ p: P, on: Bool = false, held: Bool = false) -> R.Look {
 
 check("待机：按住说话", look(.idle).label == "按住说话" && look(.idle).tone == .idle)
 check("麦常开：说清楚这条此刻不起作用", look(.idle, on: true).label == "麦克风常开中" && look(.idle, on: true).tone == .micOn)
-check("准备中：黄、先别说", look(.starting).tone == .warming && look(.starting).label.contains("先别说"))
+check("⭐ 手指一接触（准备中）就变绿：松开发送", look(.starting).tone == .live && look(.starting).label == "松开发送")
 check("⭐ 在录：松开发送、绿", look(.recording).label == "松开发送" && look(.recording).tone == .live)
 check("发送中", look(.sending).tone == .busy && look(.sending).label.hasPrefix("发送中"))
 check("⭐ 已发：说出发给谁", look(.sent).label == "已发给 jarvis" && look(.sent).tone == .ok)
@@ -80,7 +80,7 @@ check("失败：带原因", look(.failed("jarvis 不在房间里")).label == "�
 check("失败原因太长截断带省略号",
       look(.failed(String(repeating: "长", count: 40))).label == "没发出去：" + String(repeating: "长", count: 17) + "…")
 check("「发送」只在真在录时出现",
-      all.filter { look($0).label.contains("发送") && !look($0).label.hasPrefix("发送中") } == [.recording])
+      all.filter { look($0).label.contains("发送") && !look($0).label.hasPrefix("发送中") } == [.starting, .recording])
 check("⭐ 热键 / 手表按着开麦：显示松开结束，不显示按住说话",
       look(.idle, on: false, held: true).label == "松开结束" && look(.idle, held: true).tone == .live)
 check("热键按着时自己的录音状态优先（不会同时发生，但别被盖掉）", look(.sending, held: true).tone == .busy)

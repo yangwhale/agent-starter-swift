@@ -149,7 +149,9 @@ public nonisolated enum CCVoiceNoteRules {
                 ? Look(label: "麦克风常开中", icon: "mic.fill", tone: .micOn)
                 : Look(label: "按住说话", icon: "mic", tone: .idle)
         case .starting:
-            return Look(label: "准备录音，先别说", icon: "hourglass", tone: .warming)
+            // Chris 12-07 17:17 / 17:45：手指一接触就变绿 ＋ 震，跟 press 同一帧，不等录音机起来。
+            // （实测录音本身是即时开始的，开头的字录得进去；慢的只是视觉反馈。）
+            return Look(label: "松开发送", icon: "waveform", tone: .live)
         case .recording:
             return Look(label: "松开发送", icon: "waveform", tone: .live)
         case .sending:

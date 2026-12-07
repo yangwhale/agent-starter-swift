@@ -106,7 +106,10 @@ struct CCTalkBar: View {
         .accessibilityAddTraits(.isButton)
         // 下一台录音机先建好，按下只剩 record()。会话常驻与否跟控制栏上的「耳机控制」开关绑定
         // （CCAudioSessionPolicy.setHeadsetControl），这里不管。
-        .onAppear { note.prepareNext() }
+        .onAppear {
+            note.prepareNext()
+            CCHaptics.pttPrepare()      // 第一下按下的震动不迟半拍
+        }
     }
 
     // MARK: - 样式
