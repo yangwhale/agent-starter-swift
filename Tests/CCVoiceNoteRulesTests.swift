@@ -110,11 +110,12 @@ check("发送中、结果提示、待机不算按着",
 
 // MARK: - ⑥ 整段静音不发（2026-12-07：静音被服务端大模型 STT 编成一段话）
 
-check("阈值 -40 dBFS", R.silencePeakDBFS == -40)
+check("绝对阈值放宽到 -70 dBFS（只拦近乎数字静音）", R.silencePeakDBFS == -70)
 check("电平采样间隔 100 ms", R.meterInterval == 0.1)
-check("⭐ 峰值 -60 ⇒ 不发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -60) == .silent)
-check("峰值 -40.01 ⇒ 不发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -40.01) == .silent)
-check("⭐ 恰好 -40 ⇒ 发（偏向放过）", R.verdict(duration: 3, bytes: 10000, peakDBFS: -40) == .send)
+check("⭐ 峰值 -75（麦克风没出声）⇒ 不发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -75) == .silent)
+check("⭐ 峰值 -55、没测到底子（开着自动增益的小声）⇒ 发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -55) == .send)
+check("峰值 -70.01 ⇒ 不发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -70.01) == .silent)
+check("⭐ 恰好 -70 ⇒ 发（偏向放过）", R.verdict(duration: 3, bytes: 10000, peakDBFS: -70) == .send)
 check("正常说话 -12 ⇒ 发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -12) == .send)
 check("⭐ 没测到电平（nil）⇒ 不拦", R.verdict(duration: 3, bytes: 10000, peakDBFS: nil) == .send)
 check("太短优先于静音（误触不说没听到）", R.verdict(duration: 0.2, bytes: 10000, peakDBFS: -90) == .tooShort)
@@ -126,7 +127,8 @@ check("⭐ 恰好差 10 ⇒ 发", R.verdict(duration: 3, bytes: 10000, peakDBFS:
 check("正常说话：峰值 -10、底 -50 ⇒ 发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -10, floorDBFS: -50) == .send)
 check("没测到底子 ⇒ 只看绝对电平", R.verdict(duration: 3, bytes: 10000, peakDBFS: -30, floorDBFS: nil) == .send)
 check("没测到峰值 ⇒ 底子单独不拦", R.verdict(duration: 3, bytes: 10000, peakDBFS: nil, floorDBFS: -30) == .send)
-check("绝对电平太低时不管起伏都不发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -50, floorDBFS: -90) == .silent)
+check("绝对电平太低时不管起伏都不发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -80, floorDBFS: -110) == .silent)
+check("⭐ 小声说话 峰值 -50、底 -70（起伏 20）⇒ 发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -50, floorDBFS: -70) == .send)
 check("没听到声音的样子", look(.silent).label == "没听到声音" && look(.silent).tone == .warn)
 
 // MARK: - ⑦ 上滑取消

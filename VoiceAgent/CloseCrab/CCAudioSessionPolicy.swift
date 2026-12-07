@@ -128,7 +128,8 @@ final class CCAudioSessionPolicy {
 
     func log(_ text: String) {
         timeline.append("\(Self.stamp.string(from: Date())) \(text)")
-        if timeline.count > 14 { timeline.removeFirst(timeline.count - 14) }
+        // 40 条：按住说话一次按下就有十来行分步计时（CCPTTTrace），14 条装不下一次完整的。
+        if timeline.count > 40 { timeline.removeFirst(timeline.count - 40) }
     }
 
     private let observer = Observer()
@@ -229,14 +230,36 @@ final class CCAudioSessionPolicy {
     ///   模式，录音退化成 8/16 kHz 窄带，正在放的声音也跟着变差。按住说话时手机在手上，
     ///   用机身麦克风；输出照旧走 A2DP 耳机（`.allowBluetoothA2DP`）。
     /// - `.defaultToSpeaker`：没戴耳机时 bot 的声音别跑到听筒去。
-    /// - `mode: .measurement`：关掉系统的自动增益和其他输入处理。2026-12-07 真机上
-    ///   `.default` 模式下自动增益把安静房间的底噪放大到「像有人说话」，静音判定拦不住，
-    ///   服务端大模型 STT 就把它编成了一段话。录一段给 STT 用，原样的电平最好判。
+    /// - `mode: .default`：12-07 下午试过 `.measurement`（关自动增益），又换回来了：
+    ///   这套配置现在**在前台常驻**（预热，见 `setVoiceNoteReady`），bot 说话也走它，
+    ///   而 measurement 连输出处理一起去掉，外放会变小。自动增益把底噪放大的问题
+    ///   由相对起伏判据兜住（`CCVoiceNoteRules.silenceMinDynamicDB`：放大的底噪是稳态的，
+    ///   起伏不够），再后面还有服务端的 chirp_3（静音返回空）。
     nonisolated static let voiceNoteConfig = AudioSessionConfiguration(
         category: .playAndRecord,
         categoryOptions: [.defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay],
-        mode: .measurement
+        mode: .default
     )
+
+    /// 按住说话条在屏幕上、App 在前台时为真 —— **预热**：让会话提前待在能录的类别上。
+    ///
+    /// ## 为什么（2026-12-07 Chris：按下去要等约 3 秒才变绿）
+    ///
+    /// 原来每次按下才把类别从「只放音」切到 `.playAndRecord`。bot 正在放音的时候，
+    /// 运行中的引擎被切类别要重新配置路由、重启音频单元 —— 这段就是按下到变绿的大头
+    /// （具体每一步多久见 `CCPTTTrace` 打的日志）。现在条一出现就切好：
+    ///
+    /// - 引擎在放音：直接用 `voiceNoteConfig` 放（不再用 nowPlayable），按下时什么都不用切
+    /// - 引擎闲着：会话照旧释放（不占麦、不打断别的 App 的音乐），**只把类别先设好**，
+    ///   按下时只剩一次 `setActive(true)`
+    ///
+    /// 只在前台：退到后台就关掉预热，回到原来的「只放音 + 锁屏卡片 / 耳机按键」那套
+    /// （那些只在后台有用）。没接管会话时（设置里关了「让出麦克风」）不预热。
+    func setVoiceNoteReady(_ on: Bool) {
+        guard installed else { return }
+        CCPTTTrace.mark("预热 \(on ? "开" : "关")")
+        observer.setVoiceNoteReady(on)
+    }
 
     /// 未接管会话（「不说话时让出麦克风」关着）时，录之前的那份配置。录完原样还回去。
     private var beforeVoiceNote: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
@@ -249,6 +272,7 @@ final class CCAudioSessionPolicy {
     @discardableResult
     func beginVoiceNote() -> Bool {
         let session = AVAudioSession.sharedInstance()
+        CCPTTTrace.mark("会话：开始切到可录（当前 \(session.category.rawValue)/\(session.mode.rawValue)）")
         if installed {
             observer.setVoiceNote(true)
         } else {
@@ -262,7 +286,7 @@ final class CCAudioSessionPolicy {
             }
         }
         let ok = session.category == .playAndRecord
-        log("按住说话：开始录（\(ok ? "会话可录" : "⚠️ 会话不可录 \(session.category.rawValue)")）")
+        CCPTTTrace.mark("会话：切完（\(ok ? "可录" : "⚠️ 不可录 \(session.category.rawValue)")）")
         return ok
     }
 
@@ -278,7 +302,7 @@ final class CCAudioSessionPolicy {
                 log("⚠️ 按住说话：还原会话失败 \(error.localizedDescription)")
             }
         }
-        log("按住说话：录完，会话交还")
+        CCPTTTrace.mark("会话：交还")
     }
 
     private init() {}
@@ -609,6 +633,8 @@ final class CCAudioSessionPolicy {
         private var headsetControl = true
         /// 正在录一段按住说话（`CCVoiceNote`）。为真时就算引擎没在录，也要能录的类别。
         private var voiceNote = false
+        /// 预热（按住说话条在屏幕上、前台）：放音也用 `voiceNoteConfig`，闲着时先把类别设好。
+        private var voiceNoteReady = false
         private let lock = NSLock()
 
         /// 切模式：记下新值，并且**如果正在放音就立刻重设类别**（清掉去重键再算一遍）。
@@ -618,6 +644,15 @@ final class CCAudioSessionPolicy {
         func setVoiceNote(_ on: Bool) {
             lock.lock()
             voiceNote = on
+            lastKey = nil
+            let state = last ?? (playout: false, recording: false)
+            lock.unlock()
+            apply(isPlayoutEnabled: state.playout, isRecordingEnabled: state.recording)
+        }
+
+        func setVoiceNoteReady(_ on: Bool) {
+            lock.lock()
+            voiceNoteReady = on
             lastKey = nil
             let state = last ?? (playout: false, recording: false)
             lock.unlock()
@@ -638,7 +673,7 @@ final class CCAudioSessionPolicy {
             defer { lock.unlock() }
             last = (isPlayoutEnabled, isRecordingEnabled)
             // 去重键带上模式：同一个放音状态、模式变了，也要重设。
-            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)"
+            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)-\(voiceNoteReady)"
             guard key != lastKey else { return }   // 同一个状态别反复 setCategory
             lastKey = key
 
@@ -650,7 +685,14 @@ final class CCAudioSessionPolicy {
                 // App（音乐、导航）不会自己恢复。
                 do {
                     try session.setActive(false, options: .notifyOthersOnDeactivation)
-                    report("已释放（麦克风让出去了）", capturing: false, released: true)
+                    if voiceNoteReady {
+                        // 预热：会话照旧释放，只把类别先设好 —— 按下时只剩一次 setActive。
+                        // 不激活的会话设类别很便宜，也不会打断别的 App。
+                        let c = CCAudioSessionPolicy.voiceNoteConfig
+                        try session.setCategory(c.category, mode: c.mode, options: c.categoryOptions)
+                    }
+                    report(voiceNoteReady ? "已释放（类别已预设为可录）" : "已释放（麦克风让出去了）",
+                           capturing: false, released: true)
                 } catch {
                     report("释放失败: \(error)", capturing: false)
                 }
@@ -662,18 +704,28 @@ final class CCAudioSessionPolicy {
             let config: AudioSessionConfiguration = isRecordingEnabled
                 ? (AudioManager.shared.audioSession.isSpeakerOutputPreferred
                     ? .playAndRecordSpeaker : .playAndRecordReceiver)
-                : voiceNote ? CCAudioSessionPolicy.voiceNoteConfig
+                : (voiceNote || voiceNoteReady) ? CCAudioSessionPolicy.voiceNoteConfig
                 : (headsetControl ? CCAudioSessionPolicy.nowPlayable : .playback)
 
             do {
-                try session.setCategory(config.category,
-                                        mode: config.mode,
-                                        options: config.categoryOptions)
+                // 类别 / 模式 / 选项都没变就不再 setCategory —— 运行中的引擎被重设一次类别
+                // 就要重配路由（按住说话「按下 3 秒才变绿」的嫌疑之一）。
+                let same = session.category == config.category && session.mode == config.mode
+                    && session.categoryOptions == config.categoryOptions
+                if !same {
+                    CCPTTTrace.mark("setCategory 开始 → \(config.category.rawValue)/\(config.mode.rawValue)")
+                    try session.setCategory(config.category,
+                                            mode: config.mode,
+                                            options: config.categoryOptions)
+                    CCPTTTrace.mark("setCategory 返回")
+                }
                 // WebRTC 想要 20 ms 的 IO 缓冲。SDK 自己管类别时也会设这一句，
                 // 我们接管了就得跟着设 —— 不设的话某些机器会协商出更大的缓冲，
                 // 报 kAudioUnitErr_TooManyFramesToProcess (-10874)。
                 try session.setPreferredIOBufferDuration(0.02)
+                CCPTTTrace.mark("setActive(true) 开始")
                 try session.setActive(true)
+                CCPTTTrace.mark("setActive(true) 返回")
                 report("\(isRecordingEnabled ? "录音中" : voiceNote ? "按住说话录一段" : "只放音") → \(config.category.rawValue)",
                        capturing: isRecordingEnabled, released: false, config: config)
             } catch {

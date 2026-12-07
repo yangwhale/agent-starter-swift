@@ -61,6 +61,7 @@ final class CCVoiceNote {
     func press(micAlwaysOn: Bool) {
         guard CCVoiceNoteRules.canBegin(phase: phase, isConnected: session.isConnected,
                                         micAlwaysOn: micAlwaysOn) else { return }
+        CCPTTTrace.begin("按下（\(roomName)）")
         flashTask?.cancel()
         releasedEarly = false
         cancelArmed = false
@@ -83,6 +84,7 @@ final class CCVoiceNote {
 
     /// 手指抬起。在取消区里松手 ⇒ 丢掉这段、不发。
     func release() {
+        if phase.isHeld { CCPTTTrace.mark("松手\(cancelArmed ? "（取消区）" : "")") }
         if cancelArmed, phase.isHeld {
             cancelArmed = false
             stopRecorder()
@@ -112,7 +114,14 @@ final class CCVoiceNote {
     // MARK: - 录
 
     private func start(_ gen: Int) async {
-        let granted = await AVAudioApplication.requestRecordPermission()
+        // 已经授权过就同步判，不走异步请求 —— 少一次跨线程往返。只有没问过时才弹窗。
+        let granted: Bool
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted: granted = true
+        case .denied: granted = false
+        default: granted = await AVAudioApplication.requestRecordPermission()
+        }
+        CCPTTTrace.mark("麦克风权限：\(granted ? "有" : "没有")")
         // 等权限期间被 cancel 了（或者 cancel 之后又按了一次 —— 那次有自己的 start）
         guard gen == generation, phase == .starting else { return }
         guard granted else {
@@ -138,9 +147,15 @@ final class CCVoiceNote {
             AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
         ]
         do {
+            CCPTTTrace.mark("录音机：创建")
             let rec = try AVAudioRecorder(url: url, settings: settings)
             rec.isMeteringEnabled = true
-            guard rec.record() else {
+            CCPTTTrace.mark("录音机：prepareToRecord 开始")
+            _ = rec.prepareToRecord()
+            CCPTTTrace.mark("录音机：prepareToRecord 返回，record() 开始")
+            let started = rec.record()
+            CCPTTTrace.mark("录音机：record() 返回 \(started)")
+            guard started else {
                 releaseSession()
                 fail("录音机起不来")
                 return
@@ -154,6 +169,7 @@ final class CCVoiceNote {
         }
 
         phase = .recording
+        CCPTTTrace.mark("变绿（松开发送）")
         // 「可以开口了」那一记 —— 跟原来「麦真的通了」同一个位置、同一个震感。
         CCHaptics.toggleMute()
         peakDBFS = nil
@@ -191,6 +207,7 @@ final class CCVoiceNote {
         let peak = peakDBFS
         stopRecorder()
         let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        CCPTTTrace.mark("文件写完 \(bytes) 字节 \(String(format: "%.1f", duration)) 秒")
 
         switch CCVoiceNoteRules.verdict(duration: duration, bytes: bytes, peakDBFS: peak,
                                              floorDBFS: floorDBFS) {
@@ -239,7 +256,10 @@ final class CCVoiceNote {
 
     private func send(_ url: URL) async {
         defer { discardFile() }
-        if let why = await upload(url) {
+        CCPTTTrace.mark("字节流：开始发")
+        let why = await upload(url)
+        CCPTTTrace.mark("字节流：\(why == nil ? "发完" : "失败 \(why!)")")
+        if let why {
             fail(why)
         } else {
             flash(.sent, for: CCVoiceNoteRules.flashOK)

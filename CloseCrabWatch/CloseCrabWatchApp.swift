@@ -141,8 +141,8 @@ final class CCWatchModel {
 
         let session = AVAudioSession.sharedInstance()
         do {
-            // .measurement：关掉自动增益，静音判定才判得准（理由见 CCVoiceNoteRules.silenceMinDynamicDB）
-            try session.setCategory(.record, mode: .measurement)
+            // 默认模式，保留系统自动增益；静音靠相对起伏判（CCVoiceNoteRules.silenceMinDynamicDB）
+            try session.setCategory(.record, mode: .default)
             try session.setActive(true)
         } catch {
             fail("音频会话起不来")
