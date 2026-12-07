@@ -23,7 +23,7 @@ struct CloseCrabWatchApp: App {
         WindowGroup {
             CCWatchTalkView(model: model)
                 .onChange(of: scenePhase, initial: true) { _, phase in
-                    if phase == .active { model.hello() }
+                    if phase == .active { model.hello(); model.prewarmSession() }
                     // 抬腕放下 / 切走时手指可能还「按着」—— 当成松手（录了的照发）。
                     if phase != .active, model.pressing { model.release() }
                 }
@@ -128,19 +128,36 @@ final class CCWatchModel {
     // MARK: - 录
 
     private func start(_ gen: Int) async {
-        let granted = await AVAudioApplication.requestRecordPermission()
+        let granted: Bool
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted: granted = true
+        case .denied: granted = false
+        default: granted = await AVAudioApplication.requestRecordPermission()
+        }
         guard gen == generation, note == .starting else { return }
         guard granted else { fail("手表没有麦克风权限"); return }
 
-        let session = AVAudioSession.sharedInstance()
-        do {
-            // 默认模式（保留系统自动增益）。客户端不判静音，交给服务端 chirp_3。
-            try session.setCategory(.record, mode: .default)
-            try session.setActive(true)
-        } catch {
-            fail("音频会话起不来")
+        // 激活会话放到后台线程：可能要几百毫秒，主线程这期间照常收手势。类别在 App 进前台时
+        // 已经设好（prewarmSession），这里只剩 setActive。
+        let activated: Bool = await Task.detached(priority: .userInitiated) {
+            let session = AVAudioSession.sharedInstance()
+            do {
+                if session.category != .record { try session.setCategory(.record, mode: .default) }
+                try session.setActive(true)
+                return true
+            } catch {
+                return false
+            }
+        }.value
+        guard gen == generation, note == .starting else { return }
+        if releasedEarly {
+            // 会话还没起来手指就松了：作废，不录 0 秒。
+            deactivate()
+            WKInterfaceDevice.current().play(.directionDown)
+            flash(.tooShort, for: CCVoiceNoteRules.flashFail)
             return
         }
+        guard activated else { fail("音频会话起不来"); return }
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("cc-watch-\(UUID().uuidString).m4a")
         let settings: [String: Any] = [
@@ -185,11 +202,7 @@ final class CCWatchModel {
         deactivate()
         let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
 
-        switch CCVoiceNoteRules.verdict(duration: duration, bytes: bytes) {
-        case .tooShort:
-            try? FileManager.default.removeItem(at: url)
-            WKInterfaceDevice.current().play(.directionDown)   // 太短：跟失败（.failure）分开
-            flash(.tooShort, for: CCVoiceNoteRules.flashOK)
+        switch CCVoiceNoteRules.verdict(bytes: bytes) {      // 多短都发，交给服务端
         case let .bad(why):
             try? FileManager.default.removeItem(at: url)
             fail(why)
@@ -199,7 +212,18 @@ final class CCWatchModel {
     }
 
     private func deactivate() {
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        // 后台线程做，不卡松手后的发送（录好的文件先走）。
+        Task.detached(priority: .utility) {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+
+    /// App 进前台时调一次：先把类别设好（不激活，不影响别的 App），按下时只剩 setActive。
+    func prewarmSession() {
+        Task.detached(priority: .utility) {
+            let session = AVAudioSession.sharedInstance()
+            if session.category != .record { try? session.setCategory(.record, mode: .default) }
+        }
     }
 
     // MARK: - 交给手机

@@ -27,13 +27,9 @@ public nonisolated enum CCVoiceNoteRules {
     public static let mimeType = "audio/mp4"
     public static let fileName = "ptt.m4a"
 
-    /// 短于这个当误触，不发。手指擦过去也会触发 `DragGesture(minimumDistance: 0)`。
-    public static let minDuration: TimeInterval = 0.5
     /// 最长录这么久，到点自动当松手发出去 —— 防「松手事件丢了，一直在录」。
     /// 服务端上限是 5 MB，16 kHz 单声道 AAC 120 秒才 0.5 MB 左右，离得很远。
     public static let maxDuration: TimeInterval = 120
-    /// 文件小于这个当空录音（m4a 光文件头就几百字节）。**跟服务端 `_VOICE_MIN_BYTES` 对齐。**
-    public static let minBytes = 512
     /// 跟服务端 `_VOICE_MAX_BYTES` 对齐：超了服务端整段丢，这边就别白传了。
     public static let maxBytes = 5 * 1024 * 1024
 
@@ -87,17 +83,14 @@ public nonisolated enum CCVoiceNoteRules {
 
     public enum Verdict: Equatable, Sendable {
         case send
-        /// 按得太短（误触）
-        case tooShort
         /// 录下来是空的 / 太大 —— 录音本身出了问题
         case bad(String)
     }
 
-    /// **客户端不判静音**（Chris 12-07 16:29）：录到什么都发，静音交给服务端 chirp_3（静音返回空，
-    /// bot 不回话）。手机麦克风开着自动增益，客户端拿电平判静音判不准，误拦一句话比多发一段静音糟。
-    public static func verdict(duration: TimeInterval, bytes: Int) -> Verdict {
-        if duration < minDuration { return .tooShort }
-        if bytes < minBytes { return .bad("没录到声音") }
+    /// **客户端不判静音、也不判太短**（Chris 12-07 16:29 / 17:03）：录到多短都发，
+    /// 交给服务端 chirp_3（空的不回话，静默记一行）。只拦录音本身坏了的情况。
+    public static func verdict(bytes: Int) -> Verdict {
+        if bytes <= 0 { return .bad("没录到声音") }
         if bytes > maxBytes { return .bad("太长了，分段说") }
         return .send
     }
@@ -150,7 +143,7 @@ public nonisolated enum CCVoiceNoteRules {
             let who = botName.isEmpty ? "bot" : botName
             return Look(label: "已发给 \(who)", icon: "checkmark.circle", tone: .ok)
         case .tooShort:
-            return Look(label: "太短了，按住再说", icon: "hand.raised", tone: .warn)
+            return Look(label: "松得太快，没录上", icon: "hand.raised", tone: .warn)
         case .cancelled:
             return Look(label: "已取消", icon: "xmark", tone: .warn)
         case let .failed(why):
@@ -175,6 +168,7 @@ public nonisolated enum CCVoiceNotePhase: Equatable, Sendable {
     case sending
     /// 下面几个是结果提示，停一会儿自己回 idle
     case sent
+    /// 会话 / 录音机还没起来手指就松了，这一次作废（没录、没发）
     case tooShort
     /// 上滑取消了，没发
     case cancelled

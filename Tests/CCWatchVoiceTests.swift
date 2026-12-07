@@ -81,7 +81,7 @@ check("录音中手机断了 ⇒ 显示断了（按钮不能假装在工作）",
 check("⭐ 发送中手机断了 ⇒ 仍显示发送中", look(false, .idle, .sending).tone == .busy)
 check("⭐ 结果压过没连上：已发", look(false, .idle, .sent).title == "已发给 jarvis")
 check("结果压过没房间：失败", look(true, .noRoom, .failed("x")).title == "没发出去")
-check("太短压过没连上", look(false, nil, .tooShort).title.contains("太短"))
+check("松得太快压过没连上", look(false, nil, .tooShort).title.contains("松得太快"))
 check("准备中：先别说、黄档", look(true, .idle, .starting).title == "先别说" && look(true, .idle, .starting).tone == .warming)
 check("⭐ 在录：松开发送、绿档", look(true, .idle, .recording).title == "松开发送" && look(true, .idle, .recording).tone == .live)
 check("失败：按钮只写没发出去，原因在下一行", look(true, .idle, .failed("手机没回应")) == ("没发出去", "手机没回应", "exclamationmark.triangle", .warn))

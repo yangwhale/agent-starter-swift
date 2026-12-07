@@ -78,18 +78,30 @@ struct CCTalkBar: View {
         #endif
         .overlay(alignment: .leading) { holdingPulse }
         .contentShape(.cc(CC.Radius.bar))
-        .ccAnimation(CC.Motion.fade, value: look)
+        // 变黄 / 变绿**不做渐变**：这是「可以开口了」的信号，0.18 s 的淡入就是 0.18 s 的迟疑。
+        // 其余状态（发送中、已发、取消…）照旧淡入淡出。
+        .ccAnimation(look.tone == .live || look.tone == .warming ? nil : CC.Motion.fade, value: look)
+        #if os(iOS)
+        // 手指一接触就开录（UIKit touchesBegan，不等 SwiftUI 手势识别，理由见 CCTouchPad）。
+        // 「可以开口了」那一记震动在 `CCVoiceNote` 里：录音机真的起来了才震。
+        .overlay {
+            CCTouchPad(
+                began: { lag in note.press(micAlwaysOn: localMedia.isMicrophoneEnabled, touchLagMs: lag) },
+                // 上滑取消（像微信 / 飞书）：往上拖过 60 pt 变红「松开取消」，拖回来恢复。
+                moved: { dy in note.drag(dy: dy) },
+                ended: { note.release() }
+            )
+        }
+        #else
         .gesture(
-            // 「可以开口了」那一记震动在 `CCVoiceNote` 里：录音机真的起来了才震，
-            // 不是手指落下就震 —— 提前震等于骗人，第一个字会丢。
             DragGesture(minimumDistance: 0)
                 .onChanged { v in
                     note.press(micAlwaysOn: localMedia.isMicrophoneEnabled)
-                    // 上滑取消（像微信 / 飞书）：往上拖过 60 pt 变红「松开取消」，拖回来恢复。
                     note.drag(dy: Double(v.translation.height))
                 }
                 .onEnded { _ in note.release() }
         )
+        #endif
         .accessibilityLabel(Text(verbatim: look.label))
         .accessibilityAddTraits(.isButton)
         // 下一台录音机先建好，按下只剩 record()。会话常驻与否跟控制栏上的「耳机控制」开关绑定

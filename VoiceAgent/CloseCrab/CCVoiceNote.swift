@@ -53,10 +53,11 @@ final class CCVoiceNote {
     // MARK: - 手指
 
     /// 手指落下。`DragGesture.onChanged` 会连着来很多次，只有第一次算数（`acceptsPress`）。
-    func press(micAlwaysOn: Bool) {
+    /// - Parameter touchLagMs: 触摸发生到回调的毫秒数（UIKit 触摸层才有），记进日志。
+    func press(micAlwaysOn: Bool, touchLagMs: Int? = nil) {
         guard CCVoiceNoteRules.canBegin(phase: phase, isConnected: session.isConnected,
                                         micAlwaysOn: micAlwaysOn) else { return }
-        CCPTTTrace.begin("按下（\(roomName)）")
+        CCPTTTrace.begin("按下（\(roomName)）" + (touchLagMs.map { "，触摸发生到回调 \($0) ms" } ?? ""))
         CCHaptics.pttPrepare()          // 变绿那一记先预热，录音机一起来就震
         flashTask?.cancel()
         releasedEarly = false
@@ -92,7 +93,7 @@ final class CCVoiceNote {
         }
         cancelArmed = false
         switch phase {
-        case .starting: releasedEarly = true      // 录音机还没起来，起来后立刻收尾（会判成太短）
+        case .starting: releasedEarly = true      // 会话还在切 / 录音机还没起来：切完就作废这一次
         case .recording: finish()
         default: break
         }
@@ -127,7 +128,18 @@ final class CCVoiceNote {
 
         #if os(iOS) || os(visionOS)
             holdsSession = true
-            guard CCAudioSessionPolicy.shared.beginVoiceNote() else {
+            // 切会话在后台队列上做，主线程这期间照常收手势（关模式下可能要好几秒）。
+            let sessionOK = await CCAudioSessionPolicy.shared.beginVoiceNote()
+            guard gen == generation, phase == .starting else { return }   // 期间被取消 / 又按了一次
+            if releasedEarly {
+                // 会话还没切好手指就松了：作废这一次，不录 0 秒（tommy 12-07 16:57:26 那次）。
+                CCPTTTrace.mark("会话没切好就松手了，作废")
+                releaseSession()
+                CCHaptics.pttTooShort()
+                flash(.tooShort, for: CCVoiceNoteRules.flashFail)
+                return
+            }
+            guard sessionOK else {
                 releaseSession()
                 fail("音频会话切不到录音")
                 return
@@ -207,11 +219,8 @@ final class CCVoiceNote {
         let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
         CCPTTTrace.mark("文件写完 \(bytes) 字节 \(String(format: "%.1f", duration)) 秒")
 
-        switch CCVoiceNoteRules.verdict(duration: duration, bytes: bytes) {
-        case .tooShort:
-            discardFile()
-            CCHaptics.pttTooShort()
-            flash(.tooShort, for: CCVoiceNoteRules.flashOK)
+        // 多短都发（Chris 17:03），交给服务端 chirp_3。文件立刻发，会话切回在后台队列上做、不等。
+        switch CCVoiceNoteRules.verdict(bytes: bytes) {
         case let .bad(why):
             discardFile()
             fail(why)

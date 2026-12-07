@@ -4,7 +4,7 @@
 //   ① 跟服务端逐字对齐的常量：topic `cc.voice`、bot identity `<房间>-speaker`、
 //      最小 / 最大字节数（livekit_out._VOICE_MIN_BYTES / _VOICE_MAX_BYTES）；
 //   ② 能不能开始：没连上 / 麦常开 / 正在准备、录、发 ⇒ 不录；结果提示期间能接下一次；
-//   ③ 松手判：< 0.5 秒是误触（左闭右开）、空文件、超大，各自分开；客户端不判静音；
+//   ③ 松手判：多短都发（不判太短、不判静音），只拦空文件和超大；
 //   ④ 界面每一档的文案 / 图标 / 色调，含「松开发送」只出现在真在录时、
 //      Mac 热键 / 手表按着开麦时显示「松开结束」不显示「按住说话」；
 //   ⑤ 脸「在听」认准备中＋在录（跟原来按下即算一样），结果提示不算。
@@ -39,7 +39,6 @@ typealias P = CCVoiceNotePhase
 check("⭐ topic 跟服务端 _VOICE_TOPIC 逐字一致", R.topic == "cc.voice")
 check("不用 LiveKit 自家的 lk. 前缀", !R.topic.hasPrefix("lk."))
 check("⭐ 发给 bot 本体 <房间>-speaker", R.speakerIdentity(room: "jarvis") == "jarvis-speaker")
-check("最小字节 = 服务端 512", R.minBytes == 512)
 check("最大字节 = 服务端 5 MB", R.maxBytes == 5 * 1024 * 1024)
 check("mime 是 audio/mp4（服务端落 .m4a）", R.mimeType == "audio/mp4" && R.fileName.hasSuffix(".m4a"))
 check("16 kHz 单声道", R.sampleRate == 16000 && R.channels == 1)
@@ -59,18 +58,7 @@ for p in all {
           !R.canBegin(phase: p, isConnected: true, micAlwaysOn: true))
 }
 
-// MARK: - ③ 松手判
-
-check("0 秒 ⇒ 太短", R.verdict(duration: 0, bytes: 10000) == .tooShort)
-check("0.499 ⇒ 太短", R.verdict(duration: 0.499, bytes: 10000) == .tooShort)
-check("⭐ 恰好 0.5 ⇒ 发（左闭）", R.verdict(duration: 0.5, bytes: 10000) == .send)
-check("太短优先于空文件（误触不报错）", R.verdict(duration: 0.1, bytes: 0) == .tooShort)
-check("够长但空 ⇒ bad", { if case .bad = R.verdict(duration: 3, bytes: 511) { true } else { false } }())
-check("恰好 512 ⇒ 发", R.verdict(duration: 3, bytes: 512) == .send)
-check("恰好上限 ⇒ 发", R.verdict(duration: 3, bytes: R.maxBytes) == .send)
-check("超上限 ⇒ bad", { if case .bad = R.verdict(duration: 3, bytes: R.maxBytes + 1) { true } else { false } }())
-check("空和超大的原因不一样",
-      R.verdict(duration: 3, bytes: 0) != R.verdict(duration: 3, bytes: R.maxBytes + 1))
+// MARK: - ③ 松手判（见 ⑥）
 
 // MARK: - ④ 界面
 
@@ -85,7 +73,6 @@ check("⭐ 在录：松开发送、绿", look(.recording).label == "松开发送
 check("发送中", look(.sending).tone == .busy && look(.sending).label.hasPrefix("发送中"))
 check("⭐ 已发：说出发给谁", look(.sent).label == "已发给 jarvis" && look(.sent).tone == .ok)
 check("botName 空时不显示空名字", R.look(phase: .sent, micAlwaysOn: false, botName: "").label == "已发给 bot")
-check("太短：提示再按", look(.tooShort).tone == .warn && look(.tooShort).label.contains("太短"))
 check("失败：带原因", look(.failed("jarvis 不在房间里")).label == "没发出去：jarvis 不在房间里")
 check("失败原因太长截断带省略号",
       look(.failed(String(repeating: "长", count: 40))).label == "没发出去：" + String(repeating: "长", count: 17) + "…")
@@ -108,10 +95,16 @@ check("⭐ 准备中＋在录算按着", P.starting.isHeld && P.recording.isHeld
 check("发送中、结果提示、待机不算按着",
       [P.idle, .sending, .sent, .tooShort, .cancelled, .failed("x")].allSatisfy { !$0.isHeld })
 
-// MARK: - ⑥ 客户端不判静音（Chris 12-07 16:29：录到什么都发，静音交给服务端 chirp_3）
+// MARK: - ⑥ 客户端不判静音、不判太短（Chris 16:29 / 17:03：录到多短都发，交给服务端 chirp_3）
 
-check("⭐ 只要够长、文件正常就发（不看电平）", R.verdict(duration: 3, bytes: 10000) == .send)
-check("太短仍然丢", R.verdict(duration: 0.2, bytes: 10000) == .tooShort)
+check("⭐ 多短都发：1 字节也发", R.verdict(bytes: 1) == .send)
+check("⭐ 正常文件发", R.verdict(bytes: 10000) == .send)
+check("空文件 ⇒ bad", { if case .bad = R.verdict(bytes: 0) { true } else { false } }())
+check("恰好上限 ⇒ 发", R.verdict(bytes: R.maxBytes) == .send)
+check("超上限 ⇒ bad", { if case .bad = R.verdict(bytes: R.maxBytes + 1) { true } else { false } }())
+check("空和超大的原因不一样", R.verdict(bytes: 0) != R.verdict(bytes: R.maxBytes + 1))
+check("会话没起来就松手：提示松得太快", look(.tooShort).label == "松得太快，没录上" && look(.tooShort).tone == .warn)
+
 
 // MARK: - ⑦ 上滑取消
 
