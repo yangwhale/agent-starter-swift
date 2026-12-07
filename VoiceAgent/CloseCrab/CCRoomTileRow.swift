@@ -223,19 +223,13 @@ private struct CCRoomTile: View {
                         #endif
                 }
 
-                // 右下角：在线状态点。左上是静音、右上是话筒，右下一直空着 ——
+                // 右下角：在线状态点。左上是静音，右下一直空着 ——
                 // 正好是 Google Chat 放这颗点的位置，用户不用学。
                 CCPresenceDotView(dot: presence, size: badgeSize + 5)
                     .offset(x: badgeInset, y: badgeInset)
 
-                if isActive {
-                    Image(systemName: "mic.fill")
-                        .font(.system(size: badgeSize, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(5)
-                        .background(Circle().fill(.fgAccent))
-                        .offset(x: badgeInset, y: -badgeInset)
-                }
+                // 右上角原来有一颗蓝色话筒角标标「当前房间」，Chris 2026-12-07 删了：
+                // 它跟名字下面那条选中小条说的是同一件事。
             }
             .frame(width: side + 4, height: side + 4)
 
