@@ -287,14 +287,31 @@ struct ChatView: View {
 
 }
 
-/// 聊天页 / 会话列表的配色，照微信深色模式（Chris 2026-12-07 23:29 发的参考图）：
-/// 中性深灰底（不带蓝），对方灰气泡，自己绿气泡配深色字。
+/// 聊天页 / 会话列表的配色，照微信（Chris 2026-12-07 23:29 发的参考图），**跟系统深浅色走**：
+/// 深色＝中性深灰底、灰气泡、暗绿气泡；浅色＝浅灰底、白气泡、微信那种亮绿。自己气泡一律深色字。
+///
+/// ⚠️ 12-08 06:53 截图：第一版只写了深色值，手机在浅色模式下名字用的是自适应前景色（变成深色），
+/// 叠在写死的深灰底上几乎看不见。底色和前景必须同一套深浅判断。
 enum CCChatLook {
-    static let background = Color(white: 0.07)
-    static let theirs = Color(white: 0.17)
-    static let mine = Color(red: 0.24, green: 0.71, blue: 0.41)
+    static let background = Color.ccAdaptive(light: Color(white: 0.93), dark: Color(white: 0.07))
+    static let theirs = Color.ccAdaptive(light: .white, dark: Color(white: 0.17))
+    static let mine = Color.ccAdaptive(light: Color(red: 0.58, green: 0.92, blue: 0.41),
+                                       dark: Color(red: 0.24, green: 0.71, blue: 0.41))
     static let onMine = Color.black.opacity(0.88)
-    static let timestamp = Color(white: 0.45)
+    static let timestamp = Color.ccAdaptive(light: Color(white: 0.55), dark: Color(white: 0.45))
+}
+
+extension Color {
+    /// 一个跟系统深浅色走的颜色。
+    static func ccAdaptive(light: Color, dark: Color) -> Color {
+        #if os(macOS)
+            Color(NSColor(name: nil) { appearance in
+                appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(dark) : NSColor(light)
+            })
+        #else
+            Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(dark) : UIColor(light) })
+        #endif
+    }
 }
 
 /// 气泡侧边那个小尖角（微信那种），尖朝 `pointsLeft` 那边。

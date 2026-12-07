@@ -76,14 +76,7 @@ struct CCChatListView: View {
         .background(CCChatLook.background)
         .navigationTitle(Text(verbatim: "CloseCrab"))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(action: onSettings) {
-                    Image(systemName: "gearshape")
-                }
-                .accessibilityLabel(Text(verbatim: "管理房间和设置"))
-            }
-        }
+        // 右上角齿轮去掉了：底部标签栏里已经有「房间」「设置」，再放一个是同一件事说两遍。
     }
 }
 
