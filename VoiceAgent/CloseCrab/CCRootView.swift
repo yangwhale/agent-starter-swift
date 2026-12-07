@@ -309,7 +309,7 @@ private struct CCShell: View {
         .onChange(of: scenePhase, initial: true) { _, phase in
             rooms.enforceGlobalMic(foreground: phase == .active)
             #if os(iOS) || os(visionOS)
-            // 耳机控制关着时，前台放音也用可录的混音配置（按住说话按下不用再切，见 CCAudioSessionPolicy）。
+            // 只记日志：前后台切换时会话 / 路由的样子（会话不跟前后台变，只跟「耳机控制」开关绑定）。
             CCAudioSessionPolicy.shared.setForeground(phase == .active)
             #endif
             // ⭐ 回前台立刻把断着的房间连回去。Chris 2026-10-05：

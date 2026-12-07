@@ -346,7 +346,7 @@ final class CCAudioSessionPolicy {
         }
     }
 
-    /// App 在不在前台。关模式下前台预热要用（见 Observer.apply 里那段）。
+    /// App 进前台 / 后台。**只记日志**（会话 / 路由在那一刻是什么样），会话本身只跟「耳机控制」开关绑定。
     func setForeground(_ on: Bool) {
         guard installed else { return }
         let observer = self.observer
@@ -687,7 +687,7 @@ final class CCAudioSessionPolicy {
         private var headsetControl = true
         /// 正在录一段按住说话（`CCVoiceNote`）。为真时就算引擎没在录，也要能录的类别。
         private var voiceNote = false
-        /// App 在前台。耳机控制关着时，前台放音也用可录的混音配置（预热，见 apply）。
+        /// App 在前台（只用于日志；会话不跟前后台变）。
         private var foreground = false
         /// 最近一次 setActive(true) 用的配置。同一套已经激活着就不再碰会话。释放时清空。
         private var activeKey: String?
@@ -707,13 +707,15 @@ final class CCAudioSessionPolicy {
             apply(isPlayoutEnabled: state.playout, isRecordingEnabled: state.recording)
         }
 
+        /// 只记日志：前后台切换时会话 / 路由是什么样（会话本身不跟前后台变）。
         func setForeground(_ on: Bool) {
             lock.lock()
             foreground = on
-            lastKey = nil
-            let state = last ?? (playout: false, recording: false)
             lock.unlock()
-            apply(isPlayoutEnabled: state.playout, isRecordingEnabled: state.recording)
+            let s = AVAudioSession.sharedInstance()
+            let outs = s.currentRoute.outputs.map(\.portType.rawValue).joined(separator: ",")
+            let ins = s.currentRoute.inputs.map(\.portType.rawValue).joined(separator: ",")
+            CCPTTTrace.mark("\(on ? "回前台" : "进后台")：会话 \(s.category.rawValue)/\(s.mode.rawValue) 出=\(outs) 入=\(ins) 采样率=\(Int(s.sampleRate))")
         }
 
         /// 会话被系统停掉（打断）之后调：忘掉「已经按某套配置激活着」，下次 apply 重新激活。
@@ -740,7 +742,8 @@ final class CCAudioSessionPolicy {
             defer { lock.unlock() }
             last = (isPlayoutEnabled, isRecordingEnabled)
             // 去重键带上模式：同一个放音状态、模式变了，也要重设。
-            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)-\(foreground)"
+            // 前后台**不进**去重键：会话只跟「耳机控制」开关绑定，不跟前后台绑定（Chris 12-07 18:40）。
+            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)"
             guard key != lastKey else { return }   // 同一个状态别反复 setCategory
             lastKey = key
 
@@ -756,14 +759,7 @@ final class CCAudioSessionPolicy {
                 activeKey = nil
                 do {
                     try session.setActive(false, options: .notifyOthersOnDeactivation)
-                    if foreground {
-                        // 关模式的前台预热（闲着时）：会话照样释放、不占任何东西，只把类别先设成
-                        // 可录的混音配置 —— 不激活的会话设类别不影响别的 App。按下时只剩 setActive。
-                        let c = CCAudioSessionPolicy.voiceNoteTransient
-                        try session.setCategory(c.category, mode: c.mode, options: c.categoryOptions)
-                    }
-                    report(foreground ? "已释放（类别预设为可录）" : "已释放（麦克风让出去了）",
-                           capturing: false, released: true)
+                    report("已释放（麦克风让出去了）", capturing: false, released: true)
                 } catch {
                     report("释放失败: \(error)", capturing: false)
                 }
@@ -777,9 +773,10 @@ final class CCAudioSessionPolicy {
                 ? (AudioManager.shared.audioSession.isSpeakerOutputPreferred
                     ? .playAndRecordSpeaker : .playAndRecordReceiver)
                 : headsetControl ? CCAudioSessionPolicy.voiceNoteResident
-                // 关模式：录的时候、以及**前台放音时**用可录的混音配置（预热）—— 按下不用再切。
-                // 带混音，不抢别的 App 的音频；不录就不采集麦克风。后台照旧混音的 .playback。
-                : (voiceNote || foreground) ? CCAudioSessionPolicy.voiceNoteTransient
+                // 关模式：放掉系统音频，只在录的时候才切到可录的混音配置（按下会慢，Chris 认了）。
+                // 12-07 17:0x 做过「关模式前台预热」，18:40 撤掉：前后台来回切路由（前台 HFP、
+                // 后台 A2DP），而规则是会话只跟开关绑定、不跟前后台绑定。
+                : voiceNote ? CCAudioSessionPolicy.voiceNoteTransient
                 : .playback
 
             do {
