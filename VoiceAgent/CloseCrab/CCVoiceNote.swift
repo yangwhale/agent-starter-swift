@@ -175,7 +175,7 @@ final class CCVoiceNote {
 
         #if os(iOS) || os(visionOS)
             holdsSession = true
-            // 切会话在后台队列上做，主线程这期间照常收手势（关模式下可能要好几秒）。
+            // 两种模式都常驻，这里一般只是确认一下会话已就绪（主线程同步，真要重设就等它设好）。
             let sessionOK = await CCAudioSessionPolicy.shared.beginVoiceNote()
             guard gen == generation, phase == .starting else { return }   // 期间被取消 / 又按了一次
             if releasedEarly {

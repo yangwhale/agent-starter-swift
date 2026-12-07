@@ -225,8 +225,7 @@ final class CCAudioSessionPolicy {
     func setHeadsetControl(_ on: Bool) {
         headsetControl = on
         CCStore.headsetControl = on
-        let observer = self.observer
-        Self.sessionQueue.async { observer.setHeadsetControl(on) }   // 切类别可能要几秒，别卡主线程
+        observer.setHeadsetControl(on)   // 主线程同步：真变了要重设就等它设好
         #if os(iOS)
             // 关：撤卡片 ＋ 禁掉远程命令（只清信息的话系统会留一张空白卡，见 setSystemControls）。
             // 开：重新启用，在播时的进度轮询会把卡片画回来。
@@ -298,69 +297,51 @@ final class CCAudioSessionPolicy {
     /// **接管了会话时不自己 setCategory**，而是告诉观察者「现在要录」—— 否则引擎下一次
     /// 报状态（比如 bot 开始说话）时观察者会按「只放音」把类别切回 `.playback`，
     /// 录音当场哑掉。让唯一管类别的那个人知道这件事，比两个人抢着设可靠。
-    /// 切会话的活都放在这条串行队列上，**不在主线程做**。
+    /// **主线程同步做**（Chris 12-07 20:11：真变了需要重设时，没设好就该等；挪到后台反而状态不确定）。
+    /// fbd043d 曾把这些挪到后台串行队列，那是为了绕开「独占音频」关时按下要 setCategory 4 秒；
+    /// 现在两种模式都常驻，按下本来就不切会话（观察者判断「已按这套激活着」直接返回），
+    /// 只有切开关那一下会重设。
     ///
-    /// tommy 12-07 实测（耳机控制关）：setCategory(Playback → PlayAndRecord) 卡 3.9 s，
-    /// 切回又卡 2.2–2.5 s。原来这是在主线程同步做的 —— 卡住期间界面不动、松手事件排着队，
-    /// 等切完才处理，结果录出 0 秒（16:57:26 那次）。挪到这里之后主线程照常收手势：
-    /// 切的过程中松手，`CCVoiceNote` 当场知道，切完就作废这一次，不会录出 0 秒。
-    nonisolated static let sessionQueue = DispatchQueue(label: "cc.audio.session", qos: .userInitiated)
-
-    /// 开始录一段之前调：把会话切到能录的配置（在 `sessionQueue` 上，主线程不等）。
-    /// 返回会话此刻是不是 `.playAndRecord`。
+    /// 开始录一段之前调。返回会话此刻是不是 `.playAndRecord`。（签名还是 async，调用方不用改。）
     ///
-    /// **接管了会话时不自己 setCategory**，而是告诉观察者「现在要录」—— 否则引擎下一次
-    /// 报状态（比如 bot 开始说话）时观察者会按「只放音」把类别切回 `.playback`，
-    /// 录音当场哑掉。让唯一管类别的那个人知道这件事，比两个人抢着设可靠。
+    /// **接管了会话时不自己 setCategory**，而是告诉观察者「现在要录」—— 让唯一管类别的那个人
+    /// 知道这件事，比两个人抢着设可靠。
     func beginVoiceNote() async -> Bool {
-        let installed = self.installed
-        let observer = self.observer
-        let ok: Bool = await withCheckedContinuation { cont in
-            Self.sessionQueue.async {
-                let session = AVAudioSession.sharedInstance()
-                CCPTTTrace.mark("会话：开始切到可录（当前 \(session.category.rawValue)/\(session.mode.rawValue)）")
-                if installed {
-                    observer.setVoiceNote(true)
-                } else {
-                    let c = CCAudioSessionPolicy.voiceNoteTransient
-                    do {
-                        try session.setCategory(c.category, mode: c.mode, options: c.categoryOptions)
-                        try session.setActive(true)
-                        try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
-                    } catch {
-                        CCPTTTrace.mark("⚠️ 按住说话：配会话失败 \(error.localizedDescription)")
-                    }
-                }
-                let ok = session.category == .playAndRecord
-                CCPTTTrace.mark("会话：切完（\(ok ? "可录" : "⚠️ 不可录 \(session.category.rawValue)")）")
-                cont.resume(returning: ok)
+        let session = AVAudioSession.sharedInstance()
+        CCPTTTrace.mark("会话：开始确认可录（当前 \(session.category.rawValue)/\(session.mode.rawValue)）")
+        if installed {
+            observer.setVoiceNote(true)
+        } else {
+            let c = CCAudioSessionPolicy.voiceNoteTransient
+            do {
+                try session.setCategory(c.category, mode: c.mode, options: c.categoryOptions)
+                try session.setActive(true)
+                try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+            } catch {
+                CCPTTTrace.mark("⚠️ 按住说话：配会话失败 \(error.localizedDescription)")
             }
         }
+        let ok = session.category == .playAndRecord
+        CCPTTTrace.mark("会话：确认完（\(ok ? "可录" : "⚠️ 不可录 \(session.category.rawValue)")）")
         return ok
     }
 
-    /// 录完（或放弃）之后调：把会话还回去。**不等**（在 `sessionQueue` 上做）——
-    /// 关模式下切回 Playback 要两秒多，录好的文件不能等它（tommy 12-07 实测）。
-    /// 接管时由观察者按引擎当下的状态重算一遍；没接管时退回 SDK 那份只放音配置。
+    /// 录完（或放弃）之后调。接管时由观察者按引擎当下的状态重算一遍（两种模式都常驻，
+    /// 一般什么都不用做）；没接管时退回 SDK 那份只放音配置。
     func endVoiceNote() {
-        let installed = self.installed
-        let observer = self.observer
-        Self.sessionQueue.async {
-            if installed {
-                observer.setVoiceNote(false)
-            } else {
-                let c = AudioSessionConfiguration.playback
-                try? AVAudioSession.sharedInstance().setCategory(c.category, mode: c.mode, options: c.categoryOptions)
-            }
-            CCPTTTrace.mark("会话：交还")
+        if installed {
+            observer.setVoiceNote(false)
+        } else {
+            let c = AudioSessionConfiguration.playback
+            try? AVAudioSession.sharedInstance().setCategory(c.category, mode: c.mode, options: c.categoryOptions)
         }
+        CCPTTTrace.mark("会话：交还")
     }
 
-    /// App 进前台 / 后台。**只记日志**（会话 / 路由在那一刻是什么样），会话本身只跟「耳机控制」开关绑定。
+    /// App 进前台 / 后台。**只记日志**（会话 / 路由在那一刻是什么样），会话本身只跟「独占音频」开关绑定。
     func setForeground(_ on: Bool) {
         guard installed else { return }
-        let observer = self.observer
-        Self.sessionQueue.async { observer.setForeground(on) }
+        observer.setForeground(on)
     }
 
     private init() {}
