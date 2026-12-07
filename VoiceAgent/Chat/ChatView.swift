@@ -298,7 +298,8 @@ enum CCChatLook {
 }
 
 /// 气泡侧边那个小尖角（微信那种），尖朝 `pointsLeft` 那边。
-struct CCBubbleTail: Shape {
+/// `nonisolated`：工程默认 MainActor 隔离，`Shape.path(in:)` 是非隔离要求（同 `CCTileNeckShape`）。
+nonisolated struct CCBubbleTail: Shape {
     var pointsLeft: Bool
     func path(in r: CGRect) -> Path {
         var p = Path()
