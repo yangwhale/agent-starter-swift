@@ -206,11 +206,13 @@ final class CCAudioSessionPolicy {
 
     /// 两种模式给用户看的说明。控制栏按钮的长按菜单、无障碍提示、诊断页共用这一份。
     static let exclusiveExplanation = """
-    开（独占）：占住系统音频和耳机按键，录音通道常驻（不在采集，麦克风橙点不亮），\
-    按住说话零等待，锁屏时捏一下 AirPods 就能开录。别的 App（比如飞书语音输入法）用麦克风会变慢。
-    关（共享）：不占系统音频和麦克风，按住说话时才启动，慢一点（约 4 秒），不影响别的 App。
+    开（独占）：占住系统音频和耳机按键（锁屏卡片、捏 AirPods），录音通道常驻（不在采集，麦克风橙点不亮），\
+    按住说话零等待，锁屏时捏一下 AirPods 就能开录。别的 App（比如飞书语音输入法）用麦克风可能变慢。
+    关（共享）：录音通道同样常驻、按住说话同样零等待，但跟别的 App 混音：不占锁屏卡片和耳机按键，\
+    不打断别的 App 的声音。两种模式下麦克风都只在按住说话时才采集。
     """
     ///
+    /// ⚠️ 19:06 起「关」也常驻（`voiceNoteTransient`，混音），见 Observer.apply；下面「关」那条是旧行为。
     /// - 开（独占）：会话**常驻** `voiceNoteResident`（playAndRecord，不混音，A2DP 输出 ＋ 机身麦克风）——
     ///   放音、闲着都不释放。不混音才有资格当锁屏卡片、收耳机按键；同时它本来就占着音频槽，
     ///   按住说话按下时零切换，只剩 `record()`（Chris 12-07 16:32 定的绑定）。
@@ -757,35 +759,18 @@ final class CCAudioSessionPolicy {
 
             let session = AVAudioSession.sharedInstance()
 
-            // 耳机控制开着时，引擎闲着也**不释放**：会话常驻可录的 playAndRecord（占着音频槽，
-            // 这正是这个开关的含义），按住说话按下只剩 record()。没有在录时麦克风不采集
-            // （系统橙点不亮）—— 类别是 playAndRecord 不等于输入在跑，输入只在 record() 时才开。
-            guard isPlayoutEnabled || isRecordingEnabled || voiceNote || headsetControl else {
-                // 两边都不要了：**必须显式释放**，而且要带
-                // `.notifyOthersOnDeactivation` —— 不带的话被我们打断的那个
-                // App（音乐、导航）不会自己恢复。
-                activeKey = nil
-                do {
-                    try session.setActive(false, options: .notifyOthersOnDeactivation)
-                    report("已释放（麦克风让出去了）", capturing: false, released: true)
-                } catch {
-                    report("释放失败: \(error)", capturing: false)
-                }
-                return
-            }
-
-            // ⭐ 这四行就是整个修复。没有粘性标记：这一刻不录音，就不占麦。
-            //    耳机控制开着：常驻 `voiceNoteResident`（放音、闲着、按住说话都是它，零切换）；
-            //    关着：放音用混音的 `.playback`，按住说话录一段时才切 `voiceNoteTransient`。
+            // 2026-12-07 19:06 Chris 拍板：两种模式**都常驻**一个可录的 playAndRecord 会话，引擎闲着也不释放；
+            // 进后台 / 锁屏 / 回前台都不碰会话，只在「独占音频」开关切换那一刻换一次配置。
+            // 麦克风平时不采集（类别是 playAndRecord 不等于输入在跑，橙点只在 record() 后亮）。
+            //   开（独占）：voiceNoteResident —— 不混音，占 Now Playing / 耳机按键
+            //   关（共享）：voiceNoteTransient —— 带 mixWithOthers，不抢别的 App 的音频、不占 Now Playing
+            // 按住说话按下两种模式都只剩 record()。（原来「关」时放掉会话、按下才切，setCategory 要 4 秒。）
+            // 麦克风常开（连语音助手）时用 SDK 的通话配置；其余情况按「独占音频」开关二选一。
             let config: AudioSessionConfiguration = isRecordingEnabled
                 ? (AudioManager.shared.audioSession.isSpeakerOutputPreferred
                     ? .playAndRecordSpeaker : .playAndRecordReceiver)
                 : headsetControl ? CCAudioSessionPolicy.voiceNoteResident
-                // 关模式：放掉系统音频，只在录的时候才切到可录的混音配置（按下会慢，Chris 认了）。
-                // 12-07 17:0x 做过「关模式前台预热」，18:40 撤掉：前后台来回切路由（前台 HFP、
-                // 后台 A2DP），而规则是会话只跟开关绑定、不跟前后台绑定。
-                : voiceNote ? CCAudioSessionPolicy.voiceNoteTransient
-                : .playback
+                : CCAudioSessionPolicy.voiceNoteTransient
 
             do {
                 // 类别 / 模式 / 选项都没变就不再 setCategory —— 运行中的引擎被重设一次类别
