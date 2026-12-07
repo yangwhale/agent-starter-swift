@@ -137,6 +137,8 @@ private struct CCShell: View {
     @State private var openRoom: String?
     /// 手机聊天页右上角 ⋯ 弹出的控制面板。
     @State private var controlsPresented = false
+    /// 手机底部标签当前选中哪个。「挂断」那一格不会被选中，点它只是挂断。
+    @State private var phoneTab = "chat"
     @FocusState private var keyboardFocus: Bool
 
     /// 屏幕亮着吗。**两端都要** —— 省电闸门（`CCRenderGate`）读它决定要不要画。
@@ -453,8 +455,19 @@ private struct CCShell: View {
         private func phoneLayout() -> some View {
             // 底部一排标签（微信那样）：聊天 / 房间 / 设置。Chris 2026-12-07 指着微信首页：
             // 「你不觉得缺点啥？」—— 原来设置和房间管理藏在右上角齿轮里。
-            TabView {
-                Tab {
+            // 第四格「挂断」：Chris 2026-12-08「放到下边那三个按钮的右边，凑成四个」。
+            // 它不是一页 —— 选中它的那一下拦下来，挂断全部，标签停在原来那格。
+            TabView(selection: Binding(
+                get: { phoneTab },
+                set: { new in
+                    if new == "hangup" {
+                        Task { await rooms.endAll() }
+                    } else {
+                        phoneTab = new
+                    }
+                }
+            )) {
+                Tab(value: "chat") {
                     NavigationStack {
                         CCChatListView(
                             rooms: rooms,
@@ -475,15 +488,20 @@ private struct CCShell: View {
                 } label: {
                     Label("聊天", systemImage: "bubble.left.and.bubble.right.fill")
                 }
-                Tab {
+                Tab(value: "rooms") {
                     CCRoomListView()
                 } label: {
                     Label("房间", systemImage: "person.2.fill")
                 }
-                Tab {
+                Tab(value: "settings") {
                     CloseCrabSettingsView()
                 } label: {
                     Label("设置", systemImage: "gearshape.fill")
+                }
+                Tab(value: "hangup") {
+                    Color.clear
+                } label: {
+                    Label("挂断", systemImage: "phone.down.fill")
                 }
             }
             .tint(CCChatLook.mine)
