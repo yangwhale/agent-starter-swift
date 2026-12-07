@@ -120,7 +120,13 @@ final class CCWatchModel {
         cancelArmed = false
         switch note {
         case .starting: releasedEarly = true
-        case .recording: finish()
+        case .recording:
+            // 松手后再多录 400 ms 再停（尾音，CCVoiceNoteRules.releaseTail），先显示「发送中」。
+            note = .sending
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(CCVoiceNoteRules.releaseTail))
+                self?.finish()
+            }
         default: break
         }
     }
@@ -192,7 +198,7 @@ final class CCWatchModel {
     }
 
     private func finish() {
-        guard note == .recording, let rec = recorder, let url = fileURL else { return }
+        guard note == .recording || note == .sending, let rec = recorder, let url = fileURL else { return }
         let duration = rec.currentTime
         maxTimer?.cancel()
         maxTimer = nil

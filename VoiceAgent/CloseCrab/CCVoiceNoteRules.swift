@@ -60,6 +60,11 @@ public nonisolated enum CCVoiceNoteRules {
         return armed ? up >= threshold * cancelReleaseRatio : up >= threshold
     }
 
+    /// 松手后再多录这么久才 stop()（Chris 12-07 17:18 定 400 ms）。
+    /// 说完最后一个字就松手很常见，尾音其实还没出完 —— 实测转写常被截掉最后一两个字
+    /// （「就是能不能听得」）。微信 / 飞书的按住说话也都在松手后多收一小段。这段时间按钮显示「发送中」。
+    public static let releaseTail: TimeInterval = 0.4
+
     /// 录音参数：16 kHz 单声道 AAC。STT 用不着更高，文件小、传得快。
     public static let sampleRate: Double = 16000
     public static let channels = 1

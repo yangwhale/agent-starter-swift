@@ -41,6 +41,7 @@ check("不用 LiveKit 自家的 lk. 前缀", !R.topic.hasPrefix("lk."))
 check("⭐ 发给 bot 本体 <房间>-speaker", R.speakerIdentity(room: "jarvis") == "jarvis-speaker")
 check("最大字节 = 服务端 5 MB", R.maxBytes == 5 * 1024 * 1024)
 check("mime 是 audio/mp4（服务端落 .m4a）", R.mimeType == "audio/mp4" && R.fileName.hasSuffix(".m4a"))
+check("松手后多录 400 ms", R.releaseTail == 0.4)
 check("16 kHz 单声道", R.sampleRate == 16000 && R.channels == 1)
 // 最长录满也远在服务端上限内：AAC 16 kHz 单声道就算按 64 kbps 算，120 秒 ≈ 0.96 MB
 check("最长录音按 64 kbps 算也在上限内", R.maxDuration * 64000 / 8 < Double(R.maxBytes))

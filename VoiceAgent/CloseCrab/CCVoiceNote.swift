@@ -94,7 +94,13 @@ final class CCVoiceNote {
         cancelArmed = false
         switch phase {
         case .starting: releasedEarly = true      // 会话还在切 / 录音机还没起来：切完就作废这一次
-        case .recording: finish()
+        case .recording:
+            // 松手后再多录 400 ms 再停（尾音），界面先显示「发送中」。
+            phase = .sending
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(CCVoiceNoteRules.releaseTail))
+                self?.finish()
+            }
         default: break
         }
     }
@@ -213,7 +219,7 @@ final class CCVoiceNote {
 
     /// 停录、判、发。
     private func finish() {
-        guard phase == .recording, let rec = recorder, let url = fileURL else { return }
+        guard phase == .recording || phase == .sending, let rec = recorder, let url = fileURL else { return }
         let duration = rec.currentTime
         stopRecorder()
         let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
