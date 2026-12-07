@@ -586,8 +586,7 @@ final class CCAudioSessionPolicy {
                 self?.log("路由变化 reason=\(raw) 类别=\(cat) 出=\(outs) 入=\(ins)")
                 if unplugged { self?.recover(reason: "设备拔掉了") }
                 // 戴上 / 摘下耳机、别的 App（比如输入法）用完把路由还回来时：输入跟着输出重新对齐。
-                // 在会话队列上做（setPreferredInput 也可能慢），别占主线程。
-                CCAudioSessionPolicy.sessionQueue.async { CCAudioSessionPolicy.followOutputForInput() }
+                CCAudioSessionPolicy.followOutputForInput()
             }
         }
 
@@ -595,7 +594,7 @@ final class CCAudioSessionPolicy {
         nc.addObserver(forName: UIApplication.didBecomeActiveNotification,
                        object: nil, queue: .main) { [weak self] _ in
             // **兜底。** 上面三条哪条漏了，回前台这一下也能救回来 ——
-            // 而「我去点开」正是 Chris 发现哑掉的那个时刻。（实际的会话操作在会话队列上做。）
+            // 而「我去点开」正是 Chris 发现哑掉的那个时刻。
             CCPTTTrace.mark("didBecomeActive")
             Task { @MainActor in self?.recover(reason: "回前台自检") }
         }
@@ -631,36 +630,26 @@ final class CCAudioSessionPolicy {
             return
         }
 
-        // ⚠️ 2026-12-07 20:04：这里原来在**主线程**上同步 setCategory ＋ setActive，回前台那一下
-        // 能卡 2–4 秒，把触摸事件整个堵住（tommy 日志：「触摸发生到回调 4084 ms」，按下和松手
-        // 积压后一起放出 —— 负责人的「切回来按钮半天按不动」）。现在挪到 sessionQueue，
-        // 而且类别 / 模式没变就不再 setCategory，只 setActive。
-        let config = lastConfig
-        let observer = self.observer
-        CCPTTTrace.mark("自愈（\(reason)）：排进会话队列")
-        Self.sessionQueue.async { [weak self] in
-            let session = AVAudioSession.sharedInstance()
-            var result: String
-            do {
-                if let config, session.category != config.category || session.mode != config.mode {
-                    CCPTTTrace.mark("自愈：setCategory 开始（当前 \(session.category.rawValue)/\(session.mode.rawValue)）")
-                    try session.setCategory(config.category, mode: config.mode, options: config.categoryOptions)
-                    CCPTTTrace.mark("自愈：setCategory 返回")
-                }
-                CCPTTTrace.mark("自愈：setActive(true) 开始")
-                try session.setActive(true)
-                CCPTTTrace.mark("自愈：setActive(true) 返回")
-                observer.markActive(config)
-                result = "\(reason) → 已重新激活"
-            } catch {
-                result = "\(reason) → 重新激活失败: \(error)"
+        // 主线程同步做（Chris 12-07 20:11：真要重设时没设好就该等，挪到后台反而状态不确定）。
+        // 20:04 的卡顿修法只保留一条：类别 / 模式真变了才 setCategory，没变只 setActive ——
+        // 原来回前台每次都无条件重设类别，主线程卡 2–4 秒、触摸事件被堵住。
+        let session = AVAudioSession.sharedInstance()
+        do {
+            if let config = lastConfig, session.category != config.category || session.mode != config.mode {
+                CCPTTTrace.mark("自愈（\(reason)）：setCategory 开始（当前 \(session.category.rawValue)/\(session.mode.rawValue)）")
+                try session.setCategory(config.category, mode: config.mode, options: config.categoryOptions)
+                CCPTTTrace.mark("自愈：setCategory 返回")
             }
-            Task { @MainActor in
-                self?.lastRecovery = result
-                print("[CCAudioSessionPolicy] \(result)")
-                self?.log("自愈：\(result)")
-            }
+            CCPTTTrace.mark("自愈（\(reason)）：setActive(true) 开始")
+            try session.setActive(true)
+            CCPTTTrace.mark("自愈：setActive(true) 返回")
+            observer.markActive(lastConfig)
+            lastRecovery = "\(reason) → 已重新激活（引擎在跑：\(AudioManager.shared.isEngineRunning)）"
+        } catch {
+            lastRecovery = "\(reason) → 重新激活失败: \(error)"
         }
+        print("[CCAudioSessionPolicy] \(lastRecovery)")
+        log("自愈：\(lastRecovery)")
     }
 
     // MARK: - 观察者
