@@ -12,6 +12,7 @@ struct ChatInputView: View {
     /// 这一行现在是「按住说话」还是打字框。默认语音（这个 app 主要靠说），记住上次的选择。
     @AppStorage("cc.chatInputVoice") private var voiceMode = true
     @State private var plusPresented = false
+    @State private var phrasesPresented = false
 
     /// 输入框最宽多少。**一行文字超过约 512pt 就开始难读**，
     /// 眼睛回扫找下一行起点的距离太长 —— 这是个排版上限，不是设备上限。
@@ -50,6 +51,7 @@ struct ChatInputView: View {
                         .frame(minHeight: 40)
                         .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(CCChatLook.field))
                 }
+                phrasesButton()
                 plusButton()
             }
             .padding(.horizontal, 10)
@@ -62,6 +64,10 @@ struct ChatInputView: View {
             .sheet(isPresented: $plusPresented) {
                 CCPlusPanel()
                     .presentationDetents([.height(260)])
+            }
+            .sheet(isPresented: $phrasesPresented) {
+                CCPhrasesSheet()
+                    .presentationDetents([.medium, .large])
             }
         #else
             // 一行合并：左边切换键 ＋ 「按住说话」或打字框（Chris 2026-12-07，像微信）。
@@ -103,6 +109,25 @@ struct ChatInputView: View {
         #endif
             .clipShape(RoundedRectangle(cornerRadius: 6 * .grid))
     }
+
+    #if os(iOS)
+        /// 常用短句（微信表情按钮那个位置）。Chris 2026-12-08 07:38。
+        private func phrasesButton() -> some View {
+            Button {
+                keyboardFocus = false
+                phrasesPresented = true
+            } label: {
+                Image(systemName: "text.bubble")
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(.fg0)
+                    .frame(width: 30, height: 30)
+                    .overlay(Circle().strokeBorder(Color.fg0, lineWidth: 1.4))
+                    .contentShape(Rectangle().inset(by: -7))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: "常用短句"))
+        }
+    #endif
 
     /// 「＋」：微信那样的功能面板（`CCPlusPanel`）。
     private func plusButton() -> some View {

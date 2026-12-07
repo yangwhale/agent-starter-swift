@@ -79,3 +79,72 @@ struct CCPlusPanel: View {
 }
 
 #endif
+
+#if os(iOS)
+
+/// 常用短句（输入行加号左边那颗）。点一句就直接发给 bot，跟打字发出去走同一条路。
+///
+/// Chris 2026-12-08 07:38：微信表情那个位置放「常用短句」。默认几句，左滑删，底下能加，存在本机。
+struct CCPhrasesSheet: View {
+    @Environment(CCRoomSlot.self) private var slot
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("cc.phrases") private var stored = ""
+    @State private var draft = ""
+
+    static let defaults = ["继续", "好，就这么办", "先停一下", "现在进展怎么样？",
+                           "简短总结一下", "讲大白话", "展开讲讲", "没听懂，换个说法"]
+
+    private var phrases: [String] {
+        stored.isEmpty ? Self.defaults : stored.components(separatedBy: "\n").filter { !$0.isEmpty }
+    }
+
+    private func save(_ list: [String]) { stored = list.joined(separator: "\n") }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(phrases, id: \.self) { p in
+                        Button {
+                            Task { await slot.session.send(text: p) }
+                            dismiss()
+                        } label: {
+                            Text(verbatim: p).foregroundStyle(.fg0)
+                        }
+                    }
+                    .onDelete { idx in
+                        var l = phrases
+                        l.remove(atOffsets: idx)
+                        save(l)
+                    }
+                    .onMove { from, to in
+                        var l = phrases
+                        l.move(fromOffsets: from, toOffset: to)
+                        save(l)
+                    }
+                }
+                Section {
+                    HStack {
+                        TextField("加一句常用的话", text: $draft)
+                            .submitLabel(.done)
+                            .onSubmit(add)
+                        Button("添加", action: add)
+                            .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+            .navigationTitle(Text(verbatim: "常用短句"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { EditButton() }
+        }
+    }
+
+    private func add() {
+        let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, !phrases.contains(t) else { return }
+        save(phrases + [t])
+        draft = ""
+    }
+}
+
+#endif
