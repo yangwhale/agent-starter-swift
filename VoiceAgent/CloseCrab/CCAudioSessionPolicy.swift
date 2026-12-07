@@ -229,12 +229,13 @@ final class CCAudioSessionPolicy {
     ///   模式，录音退化成 8/16 kHz 窄带，正在放的声音也跟着变差。按住说话时手机在手上，
     ///   用机身麦克风；输出照旧走 A2DP 耳机（`.allowBluetoothA2DP`）。
     /// - `.defaultToSpeaker`：没戴耳机时 bot 的声音别跑到听筒去。
-    /// - `mode: .default`：不要语音通话的处理链（AGC / 回声消除是给双向通话的，
-    ///   录一段给 STT 用不着）。
+    /// - `mode: .measurement`：关掉系统的自动增益和其他输入处理。2026-12-07 真机上
+    ///   `.default` 模式下自动增益把安静房间的底噪放大到「像有人说话」，静音判定拦不住，
+    ///   服务端大模型 STT 就把它编成了一段话。录一段给 STT 用，原样的电平最好判。
     nonisolated static let voiceNoteConfig = AudioSessionConfiguration(
         category: .playAndRecord,
         categoryOptions: [.defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay],
-        mode: .default
+        mode: .measurement
     )
 
     /// 未接管会话（「不说话时让出麦克风」关着）时，录之前的那份配置。录完原样还回去。

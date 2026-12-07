@@ -47,6 +47,14 @@ public nonisolated enum CCVoiceNoteRules {
     /// 而放过的静音服务端还有两道闸（能量判定、STT 提示词）。
     /// 用**峰值**不用平均：长时间沉默里夹一句短话，平均会被沉默拉低，峰值不会。
     public static let silencePeakDBFS: Float = -40
+    /// 峰值比整段最安静的那一截（100 ms 平均电平的最小值）至少高这么多 dB 才算有人说话。
+    ///
+    /// 2026-12-07 真机上光靠绝对电平拦不住：手机麦克风有自动增益，安静房间的底噪被放大，
+    /// 峰值也能过 -40。所以录音会话改用 `.measurement` 模式（关掉自动增益，见
+    /// `CCAudioSessionPolicy.voiceNoteConfig`），**再加这条相对判据兜底**：底噪再怎么被放大，
+    /// 它是稳态的，峰值跟底子差不了几 dB；人说话有音节、有停顿，100 ms 平均电平起伏
+    /// 通常 20 dB 以上。10 dB 偏向放过。
+    public static let silenceMinDynamicDB: Float = 10
     /// 录音时多久读一次电平。`AVAudioRecorder.peakPower` 只报「上次 updateMeters 以来」的峰值，
     /// 读得太稀会漏掉短促的字；100 ms 一个音节都漏不掉。
     public static let meterInterval: TimeInterval = 0.1
@@ -111,9 +119,12 @@ public nonisolated enum CCVoiceNoteRules {
 
     /// - Parameter peakDBFS: 整段录音的峰值电平。`nil` ＝ 没测到（电平计没开起来）——
     ///   判不了就不拦，交给服务端那两道闸。
-    public static func verdict(duration: TimeInterval, bytes: Int, peakDBFS: Float? = nil) -> Verdict {
+    ///   - floorDBFS: 整段 100 ms 平均电平里最小的那个。`nil` ＝ 没测到，不用相对判据。
+    public static func verdict(duration: TimeInterval, bytes: Int, peakDBFS: Float? = nil,
+                               floorDBFS: Float? = nil) -> Verdict {
         if duration < minDuration { return .tooShort }
         if let p = peakDBFS, p < silencePeakDBFS { return .silent }
+        if let p = peakDBFS, let f = floorDBFS, p - f < silenceMinDynamicDB { return .silent }
         if bytes < minBytes { return .bad("没录到声音") }
         if bytes > maxBytes { return .bad("太长了，分段说") }
         return .send

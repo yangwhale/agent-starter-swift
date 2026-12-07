@@ -119,6 +119,14 @@ check("正常说话 -12 ⇒ 发", R.verdict(duration: 3, bytes: 10000, peakDBFS:
 check("⭐ 没测到电平（nil）⇒ 不拦", R.verdict(duration: 3, bytes: 10000, peakDBFS: nil) == .send)
 check("太短优先于静音（误触不说没听到）", R.verdict(duration: 0.2, bytes: 10000, peakDBFS: -90) == .tooShort)
 check("静音优先于空文件", R.verdict(duration: 3, bytes: 0, peakDBFS: -90) == .silent)
+check("相对判据阈值 10 dB", R.silenceMinDynamicDB == 10)
+check("⭐ AGC 放大的底噪：峰值 -30、底 -36（只差 6）⇒ 不发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -30, floorDBFS: -36) == .silent)
+check("差 9.9 ⇒ 不发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -30, floorDBFS: -39.9) == .silent)
+check("⭐ 恰好差 10 ⇒ 发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -30, floorDBFS: -40) == .send)
+check("正常说话：峰值 -10、底 -50 ⇒ 发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -10, floorDBFS: -50) == .send)
+check("没测到底子 ⇒ 只看绝对电平", R.verdict(duration: 3, bytes: 10000, peakDBFS: -30, floorDBFS: nil) == .send)
+check("没测到峰值 ⇒ 底子单独不拦", R.verdict(duration: 3, bytes: 10000, peakDBFS: nil, floorDBFS: -30) == .send)
+check("绝对电平太低时不管起伏都不发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -50, floorDBFS: -90) == .silent)
 check("没听到声音的样子", look(.silent).label == "没听到声音" && look(.silent).tone == .warn)
 
 // MARK: - ⑦ 上滑取消
