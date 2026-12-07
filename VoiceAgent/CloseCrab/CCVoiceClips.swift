@@ -19,6 +19,8 @@ final class CCVoiceClips {
         let url: URL
         /// 发出去了没有（失败的也留着，方便回放查原因）
         var sent: Bool
+        /// 服务端转写回来的结果（`cc.voice.transcript`）。还没回来是 nil。只在内存里，不跨重启。
+        var transcript: CCVoiceNoteRules.Transcript?
     }
 
     private(set) var clips: [Clip] = []
@@ -39,9 +41,8 @@ final class CCVoiceClips {
 
     /// 收下一段刚录好的（把文件挪进来），返回 clip id。`duration` 传 nil 就从文件里读（手表那段）。
     @discardableResult
-    func add(from file: URL, duration: TimeInterval?, sent: Bool) -> String? {
+    func add(from file: URL, duration: TimeInterval?, sent: Bool, id: String = UUID().uuidString) -> String? {
         let duration = duration ?? ((try? AVAudioPlayer(contentsOf: file))?.duration ?? 0)
-        let id = UUID().uuidString
         let date = Date()
         // 文件名带时间戳和时长，跨重启能读回来
         let name = "\(Int(date.timeIntervalSince1970 * 1000))_\(Int(duration * 1000))_\(sent ? 1 : 0)_\(id).m4a"
@@ -52,10 +53,22 @@ final class CCVoiceClips {
             print("[CCVoiceClips] 存不下：\(error.localizedDescription)")
             return nil
         }
-        clips.append(Clip(id: id, date: date, duration: duration, url: dest, sent: sent))
+        clips.append(Clip(id: id, date: date, duration: duration, url: dest, sent: sent,
+                          transcript: early.removeValue(forKey: id)))
         prune()
         return id
     }
+
+    /// 转写结果到了：按 id 挂到对应气泡上。结果可能先于气泡到（气泡在发完才落盘），先存着。
+    func attach(_ t: CCVoiceNoteRules.Transcript) {
+        if let i = clips.firstIndex(where: { $0.id == t.id }) {
+            clips[i].transcript = t
+        } else {
+            early[t.id] = t
+        }
+    }
+
+    @ObservationIgnored private var early: [String: CCVoiceNoteRules.Transcript] = [:]
 
     func toggle(_ clip: Clip) {
         if playingID == clip.id { stop(); return }
@@ -101,7 +114,7 @@ final class CCVoiceClips {
             let parts = f.deletingPathExtension().lastPathComponent.split(separator: "_", maxSplits: 3)
             guard parts.count == 4, let ms = Double(parts[0]), let dms = Double(parts[1]) else { continue }
             out.append(Clip(id: String(parts[3]), date: Date(timeIntervalSince1970: ms / 1000),
-                            duration: dms / 1000, url: f, sent: parts[2] == "1"))
+                            duration: dms / 1000, url: f, sent: parts[2] == "1", transcript: nil))
         }
         clips = out.sorted { $0.date < $1.date }
         prune()

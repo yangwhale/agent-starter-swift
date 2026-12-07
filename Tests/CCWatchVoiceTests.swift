@@ -94,5 +94,14 @@ check("⭐ 手表上滑取消：松开取消、红", W.watchLook(reachable: true
 check("手表已取消压过没连上", look(false, .idle, .cancelled).title == "已取消")
 check("没按着时取消标记不起作用", W.watchLook(reachable: true, phonePhase: .idle, note: .idle, cancelArmed: true, room: "j").tone == .idle)
 
+// MARK: - 手表当遥控：录音阶段编解码
+
+let phases: [CCVoiceNotePhase] = [.idle, .starting, .recording, .sending, .sent, .tooShort, .cancelled, .failed("jarvis 不在房间里"), .failed("")]
+check("⭐ 阶段往返无损", phases.allSatisfy { W.decodeNote(W.encodeNote($0)) == $0 })
+check("认不出 / nil ⇒ nil", W.decodeNote("weird") == nil && W.decodeNote(nil) == nil)
+check("原因里带冒号也无损", W.decodeNote(W.encodeNote(.failed("a:b"))) == .failed("a:b"))
+check("遥控命令名不撞", Set([W.pttDown, W.pttUp, W.pttCancel, W.begin, W.end, W.ping, W.hello, W.state, W.voice, W.voiceResult]).count == 10)
+check("阶段键不跟别的键撞", ![W.kind, W.phase, W.room, W.seq, W.clipID, W.ok, W.why].contains(W.noteKey))
+
 print("通过 \(passed) 条，失败 \(failed) 条")
 exit(failed == 0 ? 0 : 1)

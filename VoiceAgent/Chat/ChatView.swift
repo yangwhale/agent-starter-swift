@@ -80,7 +80,22 @@ struct ChatView: View {
     /// 「我」的语音气泡：播放键 ＋ 时长。点一下回放这段原声，再点停。
     private func voiceBubble(_ clip: CCVoiceClips.Clip) -> some View {
         let playing = slot.voiceNote.clips.playingID == clip.id
-        return HStack {
+        return VStack(alignment: .trailing, spacing: .grid) {
+            bubbleButton(clip, playing: playing)
+            // 服务端转写回来的文字（cc.voice.transcript）挂在气泡下面；还没回来就不显示。
+            if let line = CCVoiceNoteRules.transcriptLine(clip.transcript) {
+                Text(verbatim: line)
+                    .font(.system(size: 15))
+                    .foregroundStyle(clip.transcript?.status == .ok ? Color.fg2 : Color.fg4)
+                    .multilineTextAlignment(.trailing)
+                    .padding(.leading, 8 * .grid)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private func bubbleButton(_ clip: CCVoiceClips.Clip, playing: Bool) -> some View {
+        HStack {
             Spacer(minLength: 4 * .grid)
             Button {
                 slot.voiceNote.clips.toggle(clip)

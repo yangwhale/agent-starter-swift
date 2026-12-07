@@ -1,5 +1,6 @@
 #if os(iOS)
 
+    import AudioToolbox
     import MediaPlayer
     import Observation
     import UIKit
@@ -208,11 +209,10 @@
             if on { wireIfNeeded() }
             let c = MPRemoteCommandCenter.shared()
             for cmd in [c.togglePlayPauseCommand, c.playCommand, c.pauseCommand,
-                        c.stopCommand, c.nextTrackCommand,
+                        c.stopCommand, c.nextTrackCommand, c.previousTrackCommand,
                         c.skipForwardCommand, c.skipBackwardCommand] {
                 cmd.isEnabled = on
             }
-            c.previousTrackCommand.isEnabled = false   // 一直关着，见 wireIfNeeded
             if !on { clear() }
         }
 
@@ -231,9 +231,15 @@
             //    车机的播放/暂停键，绝大多数都走 toggle 而不是分开的 play/pause。
             //    只注册 play 和 pause 的话，耳机按键会**完全没反应** ——
             //    而那正是 Chris 要的唯一一个交互。
+            // ⭐ 2026-12-07 17:56 起（耳机控制开着时）：**捏一下 = 按住说话的开关**——
+            //    第一次开始录（等同按下说话条：变绿、震、耳机里一声短提示音），再捏一下结束并发送；
+            //    捏两下（nextTrack）＝ 暂停 / 继续播放；捏三下（previousTrack）＝ 重播。
+            //    映射是纯函数 `CCVoiceNoteRules.headsetAction`。下面 toggle / play / pause 三条
+            //    都是「捏一下」（系统按它以为的播放状态挑一条发，见下面 play / pause 那段），
+            //    一律按捏一下解释，不照字面执行。
             center.togglePlayPauseCommand.isEnabled = true
             center.togglePlayPauseCommand.addTarget { [weak self] _ in
-                self?.toggle(via: "toggle") ?? .noActionableNowPlayingItem
+                self?.headset(.single, via: "toggle") ?? .noActionableNowPlayingItem
             }
 
             // 锁屏卡片和控制中心上那两颗，是分开的 play / pause。
@@ -258,11 +264,11 @@
             //    但按下去做的事一定是对的 —— **动作对比图标对重要**。
             center.playCommand.isEnabled = true
             center.playCommand.addTarget { [weak self] _ in
-                self?.smartPlay() ?? .noActionableNowPlayingItem
+                self?.headset(.single, via: "play") ?? .noActionableNowPlayingItem
             }
             center.pauseCommand.isEnabled = true
             center.pauseCommand.addTarget { [weak self] _ in
-                self?.toggle(via: "pause") ?? .noActionableNowPlayingItem
+                self?.headset(.single, via: "pause") ?? .noActionableNowPlayingItem
             }
             center.stopCommand.isEnabled = true
             center.stopCommand.addTarget { [weak self] _ in
@@ -310,15 +316,55 @@
             //    「耳机命令」里出现的是 `next` 还是 `skipForward`，一眼就知道。
             center.nextTrackCommand.isEnabled = true
             center.nextTrackCommand.addTarget { [weak self] _ in
-                self?.run("next→重播") { await $0.replay() } ?? .noActionableNowPlayingItem
+                self?.headset(.double, via: "next") ?? .noActionableNowPlayingItem
             }
 
-            // 三击（上一首）仍然关着 —— 没有要求，别自作主张给它安一个动作。
-            // 关着的理由不变：一颗按了没反应的按钮比没有这颗按钮坏。
-            center.previousTrackCommand.isEnabled = false
+            // 三击（上一首）＝ 重播（2026-12-07 17:56 起打开；双击原来的重播挪到这里）。
+            center.previousTrackCommand.isEnabled = true
+            center.previousTrackCommand.addTarget { [weak self] _ in
+                self?.headset(.triple, via: "previous") ?? .noActionableNowPlayingItem
+            }
         }
 
         // MARK: -
+
+        // MARK: - 耳机手势 → 按住说话 / 播放
+
+        /// 当前房间的按住说话（`CCRootView` 跟 `attach` 一起挂）。
+        private weak var voiceNote: CCVoiceNote?
+        private var micOn: () -> Bool = { false }
+
+        func attachVoice(_ note: CCVoiceNote?, micOn: @escaping () -> Bool) {
+            voiceNote = note
+            self.micOn = micOn
+        }
+
+        /// 每条遥控命令都打进毫秒日志（CCPTTTrace），再按我们自己的状态机解释。
+        ///
+        /// ⚠️ 录音期间耳机路由会变（走 HFP / 高质量录音），系统还给不给我们发遥控命令要真机验证；
+        /// 收不到的话，`CCVoiceNote` 最长 120 秒也会自己停（兜底）。
+        private func headset(_ press: CCVoiceNoteRules.HeadsetPress, via name: String) -> MPRemoteCommandHandlerStatus {
+            let talking = voiceNote?.phase.isHeld ?? false
+            let action = CCVoiceNoteRules.headsetAction(press, talking: talking)
+            CCPTTTrace.mark("遥控命令 \(name)（\(press)）→ \(action)")
+            log("\(name) → \(action)")
+            switch action {
+            case .startTalking:
+                guard let note = voiceNote else { return .noActionableNowPlayingItem }
+                AudioServicesPlaySystemSound(1113)      // 「开始录」短提示音：闭眼时听得见
+                note.press(micAlwaysOn: micOn())
+                return .success
+            case .stopTalking:
+                guard let note = voiceNote else { return .noActionableNowPlayingItem }
+                note.release()
+                AudioServicesPlaySystemSound(1114)      // 「结束录」提示音
+                return .success
+            case .togglePlayback:
+                return toggle(via: name)
+            case .replay:
+                return run("\(name)→重播") { await $0.replay() }
+            }
+        }
 
         /// 捏一下：在播就停，停着就继续，**播完了就重播**。
         ///

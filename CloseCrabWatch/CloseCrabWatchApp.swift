@@ -1,19 +1,20 @@
-import AVFoundation
 import SwiftUI
 import WatchConnectivity
 import WatchKit
 
-/// 手表上的 CloseCrab：只有一颗「按住说话」的大圆按钮。
+/// 手表上的 CloseCrab：只有一颗「按住说话」的大圆按钮 —— **手机说话条的遥控**。
 ///
-/// ## 2026-12-07 起：按住录音、松手发送
+/// ## 2026-12-07 17:53 起手表不录音
 ///
-/// Chris：手表这颗按钮跟手机说话条一样，按住录一段、松手发给 bot（jarvis）的 `cc.voice`，
-/// 不再开手机的麦给 Gemini Live。
+/// Chris：手表麦克风质量差。手表大按钮按下 = 手机说话条按下（手机用当前设备的麦录、变绿、震），
+/// 松手 = 手机松手（多录 200 ms 后发）。手表这边只做三件事：
 ///
-/// - 录在手表上（16 kHz 单声道 m4a，规则跟手机同一份 `CCVoiceNoteRules`：< 0.5 秒丢、最长 120 秒）
-/// - 松手 `transferFile` 交给手机，手机发给当前房间的 `<房间名>-speaker`，再回结果
-/// - 手机连不上 → 当场说「没发出去：手机没连上」；30 秒等不到手机回话 → 「手机没回应」
-/// - 房间、手机连没连上，仍由手机说了算（`state` 消息）
+/// - 手指一接触就 `sendMessage(pttDown)`，同时本地变绿 ＋ 震（不等手机回话，跟手机按钮一致）
+/// - 按住期间每秒 `ping`；手机超过 3.5 秒收不到就自己松手（`pttUp` 丢了的兜底），
+///   手机那边还有最长 120 秒自动停
+/// - 照手机推回来的录音阶段（`state` 里的 `n`）画按钮，发出去 / 失败各震一下
+///
+/// 手机连不上：按钮显示「手机没连上」，按了不发。
 @main
 struct CloseCrabWatchApp: App {
     @State private var model = CCWatchModel()
@@ -23,8 +24,8 @@ struct CloseCrabWatchApp: App {
         WindowGroup {
             CCWatchTalkView(model: model)
                 .onChange(of: scenePhase, initial: true) { _, phase in
-                    if phase == .active { model.hello(); model.prewarmSession() }
-                    // 抬腕放下 / 切走时手指可能还「按着」—— 当成松手（录了的照发）。
+                    if phase == .active { model.hello() }
+                    // 抬腕放下 / 切走时手指可能还「按着」—— 当成松手（手机照常发）。
                     if phase != .active, model.pressing { model.release() }
                 }
         }
@@ -38,26 +39,18 @@ final class CCWatchModel {
     private(set) var phase: CCWatchProtocol.Phase?
     private(set) var room = ""
     private(set) var reachable = false
-    /// 这一段录音走到哪了（跟手机说话条同一套阶段）。
+    /// 录音阶段。按下 / 松手时本地先改（零延迟），之后以手机推回来的为准。
     private(set) var note: CCVoiceNotePhase = .idle
     /// 手指上滑进了取消区（「松开取消」）。
     private(set) var cancelArmed = false
-    /// 发出去之后手机回的房间名（「已发给 jarvis」）。
-    private(set) var sentRoom = ""
+    /// 发出去之后显示的房间名（「已发给 jarvis」）。
+    var sentRoom: String { room }
 
-    /// 手指现在按着没有。
-    var pressing: Bool { note.isHeld }
+    /// 手指现在按着没有（本地）。
+    private(set) var pressing = false
 
     @ObservationIgnored private var forwarder: CCWatchSideForwarder?
-    @ObservationIgnored private var recorder: AVAudioRecorder?
-    @ObservationIgnored private var fileURL: URL?
-    @ObservationIgnored private var releasedEarly = false
-    @ObservationIgnored private var generation = 0
-    @ObservationIgnored private var maxTimer: Task<Void, Never>?
-    @ObservationIgnored private var flashTask: Task<Void, Never>?
-    /// 正在等手机回结果的那段。结果按 id 对号，晚到的 / 重复的（双发）不认。
-    @ObservationIgnored private var pendingID: String?
-    @ObservationIgnored private var resultTimer: Task<Void, Never>?
+    @ObservationIgnored private var heartbeat: Task<Void, Never>?
 
     init() {
         guard WCSession.isSupported() else { return }
@@ -69,7 +62,7 @@ final class CCWatchModel {
         WCSession.default.activate()
     }
 
-    /// 这颗按钮现在能不能用。不能用时按了也不录，免得假装在工作。
+    /// 这颗按钮现在能不能用。不能用时按了也不发，免得假装在工作。
     var canTalk: Bool { reachable && phase != .noRoom }
 
     func hello() { send(CCWatchProtocol.hello) }
@@ -77,16 +70,20 @@ final class CCWatchModel {
     // MARK: - 手指
 
     func press() {
-        guard canTalk, note.acceptsPress else { return }
-        flashTask?.cancel()
-        releasedEarly = false
+        guard !pressing, canTalk, note.acceptsPress else { return }
+        pressing = true
         cancelArmed = false
-        note = .starting
-        // 手指一接触：同一帧变绿 ＋ 震，跟手机一致（Chris 17:45），不等录音机起来。
+        note = .starting            // 本地先变绿（跟手机按钮同一帧变绿的规矩一样）
         WKInterfaceDevice.current().play(.start)
-        generation += 1
-        let gen = generation
-        Task { await start(gen) }
+        send(CCWatchProtocol.pttDown)
+        heartbeat?.cancel()
+        heartbeat = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(CCWatchProtocol.heartbeatInterval))
+                guard let self, self.pressing else { return }
+                self.send(CCWatchProtocol.ping)
+            }
+        }
     }
 
     /// 取消距离按屏幕高度算，理由见 `CCVoiceNoteRules.cancelFractionWatch`。
@@ -95,7 +92,7 @@ final class CCWatchModel {
     }
 
     func drag(dy: Double) {
-        guard note.isHeld else { return }
+        guard pressing else { return }
         let armed = CCVoiceNoteRules.cancelArmed(current: cancelArmed, dy: dy, threshold: cancelThreshold)
         if armed != cancelArmed {
             cancelArmed = armed
@@ -104,191 +101,18 @@ final class CCWatchModel {
     }
 
     func release() {
-        if cancelArmed, note.isHeld {
-            // 在取消区里松手：丢掉、不发。
+        guard pressing else { return }
+        pressing = false
+        heartbeat?.cancel()
+        heartbeat = nil
+        if cancelArmed {
             cancelArmed = false
-            maxTimer?.cancel()
-            maxTimer = nil
-            recorder?.stop()
-            recorder = nil
-            if let url = fileURL { try? FileManager.default.removeItem(at: url) }
-            fileURL = nil
-            deactivate()
-            generation += 1
+            send(CCWatchProtocol.pttCancel)
+            note = .cancelled
             WKInterfaceDevice.current().play(.retry)
-            flash(.cancelled, for: CCVoiceNoteRules.flashOK)
-            return
-        }
-        cancelArmed = false
-        switch note {
-        case .starting: releasedEarly = true
-        case .recording:
-            // 松手后再多录 400 ms 再停（尾音，CCVoiceNoteRules.releaseTail），先显示「发送中」。
-            note = .sending
-            Task { [weak self] in
-                try? await Task.sleep(for: .seconds(CCVoiceNoteRules.releaseTail))
-                self?.finish()
-            }
-        default: break
-        }
-    }
-
-    // MARK: - 录
-
-    private func start(_ gen: Int) async {
-        let granted: Bool
-        switch AVAudioApplication.shared.recordPermission {
-        case .granted: granted = true
-        case .denied: granted = false
-        default: granted = await AVAudioApplication.requestRecordPermission()
-        }
-        guard gen == generation, note == .starting else { return }
-        guard granted else { fail("手表没有麦克风权限"); return }
-
-        // 激活会话放到后台线程：可能要几百毫秒，主线程这期间照常收手势。类别在 App 进前台时
-        // 已经设好（prewarmSession），这里只剩 setActive。
-        let activated: Bool = await Task.detached(priority: .userInitiated) {
-            let session = AVAudioSession.sharedInstance()
-            do {
-                if session.category != .record { try session.setCategory(.record, mode: .default) }
-                try session.setActive(true)
-                return true
-            } catch {
-                return false
-            }
-        }.value
-        guard gen == generation, note == .starting else { return }
-        if releasedEarly {
-            // 会话还没起来手指就松了：作废，不录 0 秒。
-            deactivate()
-            WKInterfaceDevice.current().play(.directionDown)
-            flash(.tooShort, for: CCVoiceNoteRules.flashFail)
-            return
-        }
-        guard activated else { fail("音频会话起不来"); return }
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("cc-watch-\(UUID().uuidString).m4a")
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: CCVoiceNoteRules.sampleRate,
-            AVNumberOfChannelsKey: CCVoiceNoteRules.channels,
-            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
-            AVEncoderBitRateKey: CCVoiceNoteRules.bitRate,
-        ]
-        do {
-            let rec = try AVAudioRecorder(url: url, settings: settings)
-            guard rec.record() else {
-                deactivate()
-                fail("录音机起不来")
-                return
-            }
-            recorder = rec
-            fileURL = url
-        } catch {
-            deactivate()
-            fail("录音机起不来")
-            return
-        }
-        note = .recording
-        print("[CCWatch] 录音开始：采样率 \(Int(AVAudioSession.sharedInstance().sampleRate)) Hz，输入声道 \(AVAudioSession.sharedInstance().inputNumberOfChannels)")
-        maxTimer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(CCVoiceNoteRules.maxDuration))
-            guard !Task.isCancelled else { return }
-            self?.finish()
-        }
-        if releasedEarly { finish() }
-    }
-
-    private func finish() {
-        guard note == .recording || note == .sending, let rec = recorder, let url = fileURL else { return }
-        let duration = rec.currentTime
-        maxTimer?.cancel()
-        maxTimer = nil
-        rec.stop()
-        recorder = nil
-        fileURL = nil
-        deactivate()
-        let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
-
-        switch CCVoiceNoteRules.verdict(bytes: bytes) {      // 多短都发，交给服务端
-        case let .bad(why):
-            try? FileManager.default.removeItem(at: url)
-            fail(why)
-        case .send:
-            ship(url)
-        }
-    }
-
-    private func deactivate() {
-        // 后台线程做，不卡松手后的发送（录好的文件先走）。
-        Task.detached(priority: .utility) {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        }
-    }
-
-    /// App 进前台时调一次：先把类别设好（不激活，不影响别的 App），按下时只剩 setActive。
-    func prewarmSession() {
-        Task.detached(priority: .utility) {
-            let session = AVAudioSession.sharedInstance()
-            if session.category != .record { try? session.setCategory(.record, mode: .default) }
-        }
-    }
-
-    // MARK: - 交给手机
-
-    private func ship(_ url: URL) {
-        let s = WCSession.default
-        // 手机连不上就当场说，不排队 —— 排进 transferFile 的队列可能几分钟后才送到，
-        // 那时候这句话早过时了。
-        guard s.activationState == .activated, s.isReachable else {
-            try? FileManager.default.removeItem(at: url)
-            fail("手机没连上")
-            return
-        }
-        let id = UUID().uuidString
-        pendingID = id
-        note = .sending
-        let transfer = s.transferFile(url, metadata: CCWatchProtocol.voiceMetadata(id: id))
-        resultTimer?.cancel()
-        resultTimer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(CCWatchProtocol.voiceResultTimeout))
-            guard !Task.isCancelled, let self, self.pendingID == id else { return }
-            transfer.cancel()
-            try? FileManager.default.removeItem(at: url)
-            self.pendingID = nil
-            self.fail("手机没回应")
-        }
-    }
-
-    private func settle(id: String, error: String?, room: String) {
-        guard id == pendingID else { return }       // 双发的第二份 / 超时之后才到的
-        pendingID = nil
-        resultTimer?.cancel()
-        resultTimer = nil
-        if let error {
-            fail(error)
         } else {
-            sentRoom = room
-            WKInterfaceDevice.current().play(.success)
-            flash(.sent, for: CCVoiceNoteRules.flashOK)
-        }
-    }
-
-    // MARK: - 结果提示
-
-    private func fail(_ why: String) {
-        print("[CCWatch] 失败：\(why)")
-        WKInterfaceDevice.current().play(.failure)
-        flash(.failed(why), for: CCVoiceNoteRules.flashFail)
-    }
-
-    private func flash(_ p: CCVoiceNotePhase, for seconds: TimeInterval) {
-        note = p
-        flashTask?.cancel()
-        flashTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled, let self, self.note == p else { return }
-            self.note = .idle
+            send(CCWatchProtocol.pttUp)
+            note = .sending
         }
     }
 
@@ -298,23 +122,40 @@ final class CCWatchModel {
         switch event {
         case .reachable(let ok):
             reachable = ok
-            if ok { hello() }
-        case .state(let raw, let room):
-            guard let p = CCWatchProtocol.Phase(rawValue: raw) else { return }
-            phase = p
+            if ok { hello() } else if pressing { release() }
+        case let .state(raw, room, noteRaw):
+            if let p = CCWatchProtocol.Phase(rawValue: raw) { phase = p }
             self.room = room
-        case let .voiceResult(r):
-            settle(id: r.id, error: r.error, room: r.room)
-        case let .transferFailed(id, why):
-            settle(id: id, error: "没传到手机：\(why)", room: "")
-        case let .transferDone(url):
-            try? FileManager.default.removeItem(at: url)
+            guard let n = CCWatchProtocol.decodeNote(noteRaw), !pressing || n.isHeld else { return }
+            // 结果出来时震一下（发出去 / 失败），跟手机的触感对应。
+            if n != note {
+                switch n {
+                case .sent: WKInterfaceDevice.current().play(.success)
+                case .failed: WKInterfaceDevice.current().play(.failure)
+                case .tooShort: WKInterfaceDevice.current().play(.directionDown)
+                default: break
+                }
+            }
+            note = n
+            if phase == .noRoom, pressing { release() }
         }
     }
 
     private func send(_ kind: String) {
         let s = WCSession.default
-        guard s.activationState == .activated, s.isReachable else { return }
+        guard s.activationState == .activated, s.isReachable else {
+            if kind == CCWatchProtocol.pttDown {
+                pressing = false
+                heartbeat?.cancel()
+                note = .failed("手机没连上")
+                WKInterfaceDevice.current().play(.failure)
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(CCVoiceNoteRules.flashFail))
+                    if let self, self.note == .failed("手机没连上") { self.note = .idle }
+                }
+            }
+            return
+        }
         s.sendMessage([CCWatchProtocol.kind: kind], replyHandler: nil, errorHandler: Self.logSendError)
     }
 
@@ -328,12 +169,7 @@ final class CCWatchModel {
 nonisolated final class CCWatchSideForwarder: NSObject, WCSessionDelegate, @unchecked Sendable {
     enum Event: Sendable {
         case reachable(Bool)
-        case state(phase: String, room: String)
-        case voiceResult(CCWatchProtocol.VoiceResult)
-        /// 录音没传到手机（`transferFile` 自己报的错）
-        case transferFailed(id: String, why: String)
-        /// 传完了（不管成败），本地那份可以删了
-        case transferDone(URL)
+        case state(phase: String, room: String, note: String?)
     }
 
     private let onEvent: @Sendable (Event) async -> Void
@@ -349,13 +185,10 @@ nonisolated final class CCWatchSideForwarder: NSObject, WCSessionDelegate, @unch
     }
 
     private func take(_ msg: [String: Any]) {
-        if let r = CCWatchProtocol.parseVoiceResult(msg) {
-            forward(.voiceResult(r))
-            return
-        }
         guard msg[CCWatchProtocol.kind] as? String == CCWatchProtocol.state,
               let p = msg[CCWatchProtocol.phase] as? String else { return }
-        forward(.state(phase: p, room: msg[CCWatchProtocol.room] as? String ?? ""))
+        forward(.state(phase: p, room: msg[CCWatchProtocol.room] as? String ?? "",
+                       note: msg[CCWatchProtocol.noteKey] as? String))
     }
 
     func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: (any Error)?) {
@@ -374,18 +207,5 @@ nonisolated final class CCWatchSideForwarder: NSObject, WCSessionDelegate, @unch
 
     func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
         take(applicationContext)
-    }
-
-    /// 手机 `transferUserInfo` 补发的结果（手表 app 不在前台时 sendMessage 收不到）。
-    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
-        take(userInfo)
-    }
-
-    func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: (any Error)?) {
-        let url = fileTransfer.file.fileURL
-        if let error, let id = CCWatchProtocol.voiceClipID(fromMetadata: fileTransfer.file.metadata) {
-            forward(.transferFailed(id: id, why: error.localizedDescription))
-        }
-        forward(.transferDone(url))
     }
 }

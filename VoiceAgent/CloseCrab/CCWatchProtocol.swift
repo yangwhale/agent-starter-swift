@@ -114,6 +114,48 @@ nonisolated enum CCWatchProtocol {
         return (title, room, look.icon, look.tone)
     }
 
+    // MARK: 手表当联动按钮（Chris 2026-12-07 17:53：手表不录音）
+    //
+    // 手表大按钮按下 = 手机说话条按下（手机用当前设备的麦录），松手 = 手机松手（多录 200 ms 后发）。
+    // 按住期间照旧每秒 `ping`，手机收不到就自己松手；手机把录音阶段放在 `state` 里推回来
+    // （`noteKey`），手表照着画按钮、在发出去 / 失败时震。
+
+    static let pttDown = "pttDown"
+    static let pttUp = "pttUp"
+    /// 在取消区松手（上滑取消）
+    static let pttCancel = "pttCancel"
+    /// `state` 消息里手机按住说话的阶段。
+    static let noteKey = "n"
+
+    /// 阶段 ↔ 字符串（WatchConnectivity 只收 plist 值）。failed 带原因：`failed:<原因>`。
+    static func encodeNote(_ p: CCVoiceNotePhase) -> String {
+        switch p {
+        case .idle: "idle"
+        case .starting: "starting"
+        case .recording: "recording"
+        case .sending: "sending"
+        case .sent: "sent"
+        case .tooShort: "tooShort"
+        case .cancelled: "cancelled"
+        case let .failed(why): "failed:\(why)"
+        }
+    }
+
+    static func decodeNote(_ s: String?) -> CCVoiceNotePhase? {
+        guard let s else { return nil }
+        if s.hasPrefix("failed:") { return .failed(String(s.dropFirst(7))) }
+        switch s {
+        case "idle": return .idle
+        case "starting": return .starting
+        case "recording": return .recording
+        case "sending": return .sending
+        case "sent": return .sent
+        case "tooShort": return .tooShort
+        case "cancelled": return .cancelled
+        default: return nil
+        }
+    }
+
     /// 按住期间手表多久发一次心跳。
     static let heartbeatInterval: TimeInterval = 1.0
     /// 手机超过这么久收不到心跳就当手表丢了，自动松手。

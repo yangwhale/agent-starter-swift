@@ -12,7 +12,13 @@ import WatchConnectivity
 /// `CCVoiceNote.upload` 发出去，再把结果回给手表（`voiceResult`，`sendMessage` ＋
 /// `transferUserInfo` 双发，手表按 clip id 只认第一份）。
 ///
-/// 下面这套 begin / end / ping 开麦协议**保留**：只有旧版手表还会发，新版不再走。
+/// ## 2026-12-07 17:53 起：手表不录音，只当说话条的遥控
+///
+/// 手表按下（`pttDown`）= 手机说话条按下，松手（`pttUp`）= 松手，取消区松手（`pttCancel`）= 取消；
+/// 直接调当前房间同一个 `CCVoiceNote.press / release`，手机用当前设备的麦录。按住期间手表每秒 `ping`，
+/// 超过 3.5 秒收不到就自己松手（照常发）；`CCVoiceNote` 自己还有最长 120 秒自动停。
+/// 录音阶段放进 `state` 消息（`n`）推给手表。旧版手表发的 begin / end 按同样处理；
+/// 手表录好传文件那条（`relayVoice`）留着给更旧的版本，新版不再走。
 ///
 /// 手表只是又一个外部触发源，跟 Mac 的全局热键（`CCMacHotkey.apply`）同一个用法：
 /// 按下 → 当前房间 `micPolicy.beginHold`，松手 → `endHold`（**900ms 尾巴照留**，
@@ -44,6 +50,7 @@ final class CCWatchLink {
     private var lastPing = Date.distantPast
     private var watchdog: Task<Void, Never>?
     private var lastPushed: CCWatchProtocol.Phase?
+    private var lastNote = ""
     private var seq = 0
 
     func attach(rooms: CCRooms) {
@@ -61,8 +68,11 @@ final class CCWatchLink {
 
     private func handle(_ event: CCWatchForwarder.Event) {
         switch event {
-        case .command(CCWatchProtocol.begin): begin()
-        case .command(CCWatchProtocol.end): end(reason: "松手")
+        // 手表是说话条的遥控（2026-12-07 17:53 起手表不录音）：按下 / 松手直接调同一个 CCVoiceNote。
+        // 旧版手表发的 begin / end 也按这个处理。
+        case .command(CCWatchProtocol.pttDown), .command(CCWatchProtocol.begin): begin()
+        case .command(CCWatchProtocol.pttUp), .command(CCWatchProtocol.end): end(reason: "松手")
+        case .command(CCWatchProtocol.pttCancel): end(reason: "取消区松手", cancel: true)
         case .command(CCWatchProtocol.ping): lastPing = .now
         case .command(CCWatchProtocol.hello): push(force: true)
         case .command: break
@@ -84,21 +94,19 @@ final class CCWatchLink {
         if holding { return }
         holding = true
         heldSlot = slot
-        slot.micPolicy.beginHold(isMicrophoneEnabled: slot.localMedia.isMicrophoneEnabled)
-        print("[CCWatchLink] 按下 → \(slot.name) beginHold")
+        CCPTTTrace.mark("手表按下 → \(slot.name)")
+        slot.voiceNote.press(micAlwaysOn: slot.localMedia.isMicrophoneEnabled)
         push(force: true)
         startWatchdog()
     }
 
-    private func end(reason: String) {
+    private func end(reason: String, cancel: Bool = false) {
         guard holding else { return }
         holding = false
-        heldSlot?.micPolicy.endHold()
-        print("[CCWatchLink] \(reason) → \(heldSlot?.name ?? "?") endHold")
-        heldSlot = nil
-        watchdog?.cancel()
-        watchdog = nil
+        CCPTTTrace.mark("手表\(reason)")
+        if cancel { heldSlot?.voiceNote.releaseCancelled() } else { heldSlot?.voiceNote.release() }
         push(force: true)
+        // 松手之后继续跟一会儿：把「发送中 → 已发 / 失败 → 待机」推给手表（watchdog 里跟到待机为止）。
     }
 
     /// 按住期间：盯「通没通」推给手表，顺便查心跳。
@@ -107,12 +115,17 @@ final class CCWatchLink {
         watchdog = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
-                guard let self, self.holding else { return }
-                if Date.now.timeIntervalSince(self.lastPing) > CCWatchProtocol.heartbeatTimeout {
+                guard let self else { return }
+                if self.holding, Date.now.timeIntervalSince(self.lastPing) > CCWatchProtocol.heartbeatTimeout {
+                    // 手表的松手消息丢了 / 手表走远了：自己松手（照常发），别一直录。
                     self.end(reason: "心跳超时")
-                    return
                 }
                 self.push(force: false)
+                // 松手后跟到这段走完（回到待机）再停。
+                if !self.holding, (self.heldSlot?.voiceNote.phase ?? .idle) == .idle {
+                    self.heldSlot = nil
+                    return
+                }
             }
         }
     }
@@ -150,25 +163,19 @@ final class CCWatchLink {
 
     private func currentPhase() -> (CCWatchProtocol.Phase, String) {
         if holding, let slot = heldSlot {
-            return (Self.isLive(slot) ? .live : .warming, slot.name)
+            return (.live, slot.name)
         }
         guard let slot = rooms?.active, slot.isConnected else { return (.noRoom, "") }
         return (.idle, slot.name)
-    }
-
-    /// 开麦「真的通了」。原来跟 `CCTalkBar.isLive` 是同一条，那边 2026-12-07 改成录一段后已删。
-    private static func isLive(_ slot: CCRoomSlot) -> Bool {
-        if CCAudioSessionPolicy.isEnabled {
-            return slot.localMedia.isMicrophoneEnabled && CCAudioSessionPolicy.shared.isCapturing
-        }
-        return slot.localMedia.isMicrophoneEnabled
     }
 
     // MARK: - 发
 
     private func push(force: Bool) {
         let (phase, room) = currentPhase()
-        guard force || phase != lastPushed else { return }
+        let note = CCWatchProtocol.encodeNote((heldSlot ?? rooms?.active)?.voiceNote.phase ?? .idle)
+        guard force || phase != lastPushed || note != lastNote else { return }
+        lastNote = note
         if phase == .live, lastPushed != .live {
             print("[CCWatchLink] 通了 → 推 live")
         }
@@ -179,6 +186,7 @@ final class CCWatchLink {
             CCWatchProtocol.phase: phase.rawValue,
             CCWatchProtocol.room: room,
             CCWatchProtocol.seq: seq,
+            CCWatchProtocol.noteKey: note,
         ]
         let session = WCSession.default
         guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }

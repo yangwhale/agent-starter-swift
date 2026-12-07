@@ -51,6 +51,32 @@ final class CCVoiceNote {
         self.session = session
         self.roomName = roomName
         clips = CCVoiceClips(room: roomName)
+        // 服务端发回来的转写（`cc.voice.transcript`）挂到聊天框对应的气泡下面。
+        let fwd = TranscriptDelegate { [weak self] data in
+            guard let t = CCVoiceNoteRules.parseTranscript(data) else { return }
+            Task { @MainActor in
+                CCPTTTrace.mark("转写回来：\(t.status.rawValue) \(t.text.prefix(20))")
+                self?.clips.attach(t)
+            }
+        }
+        transcriptDelegate = fwd
+        session.room.add(delegate: fwd)
+    }
+
+    @ObservationIgnored private var transcriptDelegate: TranscriptDelegate?
+
+    private final class TranscriptDelegate: NSObject, RoomDelegate, @unchecked Sendable {
+        private let onData: @Sendable (Data) -> Void
+        init(onData: @escaping @Sendable (Data) -> Void) {
+            self.onData = onData
+            super.init()
+        }
+        nonisolated func room(_ room: Room, participant: RemoteParticipant?,
+                              didReceiveData data: Data, forTopic topic: String,
+                              encryptionType: EncryptionType) {
+            guard topic == CCVoiceNoteRules.transcriptTopic else { return }
+            onData(data)
+        }
     }
 
     // MARK: - 手指
@@ -107,6 +133,13 @@ final class CCVoiceNote {
             }
         default: break
         }
+    }
+
+    /// 遥控（手表在取消区松手）：当成在取消区松手 —— 丢掉、不发。
+    func releaseCancelled() {
+        guard phase.isHeld else { return }
+        cancelArmed = true
+        release()
     }
 
     /// 放弃这一段（不发）。切房间、断线这类场合用。
@@ -285,10 +318,12 @@ final class CCVoiceNote {
 
     private func send(_ url: URL, duration: TimeInterval) async {
         CCPTTTrace.mark("字节流：开始发")
-        let why = await upload(url)
+        // 这段的 id 同时是字节流 id：服务端转写完按它回传（cc.voice.transcript），气泡按它对上。
+        let clipID = UUID().uuidString
+        let why = await upload(url, id: clipID)
         CCPTTTrace.mark("字节流：\(why == nil ? "发完" : "失败 \(why!)")")
         // 原声留一份给聊天框回放（发没发出去都留）；挪走之后就不用删了。
-        if clips.add(from: url, duration: duration, sent: why == nil) != nil {
+        if clips.add(from: url, duration: duration, sent: why == nil, id: clipID) != nil {
             fileURL = nil
         } else {
             discardFile()
@@ -304,7 +339,7 @@ final class CCVoiceNote {
     /// 把一段录好的 m4a 发给这个房间的 bot。成功返回 nil，失败返回原因。**不碰 `phase`、不删文件。**
     ///
     /// 手机说话条（`send`）和手表录的那段（`CCWatchLink` 收到 `transferFile` 后）共用这一个出口。
-    func upload(_ url: URL) async -> String? {
+    func upload(_ url: URL, id: String? = nil) async -> String? {
         let target = Participant.Identity(from: CCVoiceNoteRules.speakerIdentity(room: roomName))
         // 先看 bot 在不在 —— 不在的话字节流发给一个不存在的人，SDK 不一定报错，
         // 界面会显示「已发出」而其实没人收。
@@ -318,6 +353,7 @@ final class CCVoiceNote {
                 options: StreamByteOptions(
                     topic: CCVoiceNoteRules.topic,
                     destinationIdentities: [target],
+                    id: id,
                     mimeType: CCVoiceNoteRules.mimeType,
                     name: CCVoiceNoteRules.fileName
                 )

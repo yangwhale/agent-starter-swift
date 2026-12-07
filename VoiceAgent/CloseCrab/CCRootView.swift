@@ -248,6 +248,10 @@ private struct CCShell: View {
         .onChange(of: "\(active.name)|\(active.isConnected)", initial: true) { _, _ in
             CCNowPlaying.shared.attach(active.isConnected ? active.playback : nil,
                                        room: active.name)
+            // 耳机捏一下 = 按住说话的开关（耳机控制开着时）
+            let slot = active
+            CCNowPlaying.shared.attachVoice(active.isConnected ? active.voiceNote : nil,
+                                            micOn: { slot.localMedia.isMicrophoneEnabled })
         }
         #endif
         #if os(macOS)

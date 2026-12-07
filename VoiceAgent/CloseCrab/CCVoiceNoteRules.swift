@@ -79,6 +79,62 @@ public nonisolated enum CCVoiceNoteRules {
     /// 本地保留最近多少条原声（聊天框里的语音气泡，`CCVoiceClips`）。20 条 × 最长 1 MB 上下，占不了多少地方。
     public static let keepClips = 20
 
+    // MARK: - 转写回传（服务端 `cc.voice.transcript`，2026-12-07）
+
+    /// **跟服务端 `livekit_out._TRANSCRIPT_TOPIC` 逐字对齐。**
+    public static let transcriptTopic = "cc.voice.transcript"
+
+    public enum TranscriptStatus: String, Equatable, Sendable {
+        case ok
+        case noVoice = "no_voice"
+        case failed
+    }
+
+    public struct Transcript: Equatable, Sendable {
+        public let id: String
+        public let status: TranscriptStatus
+        public let text: String
+    }
+
+    /// 解析服务端发回来的 `{"id", "status", "text"}`。认不出的返回 nil。
+    public static func parseTranscript(_ data: Data) -> Transcript? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let id = obj["id"] as? String, !id.isEmpty,
+              let raw = obj["status"] as? String, let st = TranscriptStatus(rawValue: raw) else { return nil }
+        let text = (obj["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return Transcript(id: id, status: st, text: st == .ok ? text : "")
+    }
+
+    /// 气泡下面那行字。还没回来时为 nil（不显示）。
+    public static func transcriptLine(_ t: Transcript?) -> String? {
+        guard let t else { return nil }
+        switch t.status {
+        case .ok: return t.text.isEmpty ? "没听到声音" : t.text
+        case .noVoice: return "没听到声音"
+        case .failed: return "没识别出来"
+        }
+    }
+
+    // MARK: - 耳机按键（耳机控制开着时，Chris 2026-12-07 17:56）
+
+    /// AirPods 捏一下 / 两下 / 三下，系统分别发 togglePlayPause（或 play / pause）/ nextTrack / previousTrack。
+    public enum HeadsetPress: Equatable, Sendable { case single, double, triple }
+    public enum HeadsetAction: Equatable, Sendable {
+        case startTalking       // 开始录（等同按下说话条）
+        case stopTalking        // 结束并发送（等同松手）
+        case togglePlayback     // 暂停 / 继续 bot 的播放
+        case replay             // 重播刚才那段
+    }
+
+    /// - Parameter talking: 现在是不是正在按住说话（准备中或在录）。
+    public static func headsetAction(_ press: HeadsetPress, talking: Bool) -> HeadsetAction {
+        switch press {
+        case .single: talking ? .stopTalking : .startTalking
+        case .double: .togglePlayback
+        case .triple: .replay
+        }
+    }
+
     /// bot 本体在房间里的 identity。跟 `CCPlaybackRemote` 同一条：`f"{bot_name}-speaker"`。
     public static func speakerIdentity(room: String) -> String { "\(room)-speaker" }
 

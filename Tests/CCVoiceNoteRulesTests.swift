@@ -141,5 +141,28 @@ check("没按着时取消标记不起作用", [P.idle, .sending, .sent, .failed(
 check("已取消的样子", look(.cancelled).label == "已取消" && look(.cancelled).tone == .warn)
 check("红色只给松开取消", all.allSatisfy { look($0).tone != .cancel })
 
+// MARK: - ⑧ 转写回传（cc.voice.transcript）
+
+func js(_ o: [String: Any]) -> Data { try! JSONSerialization.data(withJSONObject: o) }
+check("topic 跟服务端一致", R.transcriptTopic == "cc.voice.transcript")
+check("⭐ ok 带文字", R.parseTranscript(js(["id": "A", "status": "ok", "text": " 你好 "])) == .init(id: "A", status: .ok, text: "你好"))
+check("no_voice 文字清空", R.parseTranscript(js(["id": "A", "status": "no_voice", "text": "幻觉"]))?.text == "")
+check("failed", R.parseTranscript(js(["id": "A", "status": "failed"]))?.status == .failed)
+check("缺 id / 空 id / 认不出的状态 / 不是 JSON ⇒ nil",
+      R.parseTranscript(js(["status": "ok"])) == nil && R.parseTranscript(js(["id": "", "status": "ok"])) == nil
+      && R.parseTranscript(js(["id": "A", "status": "weird"])) == nil && R.parseTranscript(Data("x".utf8)) == nil)
+check("气泡下：还没回来不显示", R.transcriptLine(nil) == nil)
+check("⭐ 气泡下：ok 显示文字", R.transcriptLine(.init(id: "A", status: .ok, text: "你好")) == "你好")
+check("⭐ 气泡下：没人声", R.transcriptLine(.init(id: "A", status: .noVoice, text: "")) == "没听到声音")
+check("气泡下：ok 但空也算没听到", R.transcriptLine(.init(id: "A", status: .ok, text: "")) == "没听到声音")
+check("气泡下：失败", R.transcriptLine(.init(id: "A", status: .failed, text: "")) == "没识别出来")
+
+// MARK: - ⑨ 耳机手势（耳机控制开着时）
+
+check("⭐ 捏一下、没在说 ⇒ 开始录", R.headsetAction(.single, talking: false) == .startTalking)
+check("⭐ 捏一下、正在说 ⇒ 结束并发送", R.headsetAction(.single, talking: true) == .stopTalking)
+check("捏两下 ⇒ 暂停 / 继续（不管在不在说）", R.headsetAction(.double, talking: false) == .togglePlayback && R.headsetAction(.double, talking: true) == .togglePlayback)
+check("捏三下 ⇒ 重播", R.headsetAction(.triple, talking: false) == .replay && R.headsetAction(.triple, talking: true) == .replay)
+
 print("通过 \(passed) 条，失败 \(failed) 条")
 exit(failed == 0 ? 0 : 1)
