@@ -156,7 +156,7 @@ struct ControlBar: View {
     }
 
     #if os(iOS)
-        /// 耳机控制模式开关。Chris 2026-10-05：「下边那排按钮再加一个，
+        /// 「独占音频」开关（原名「耳机控制」，12-07 18:51 改名；代码名没改）。Chris 2026-10-05：「下边那排按钮再加一个，
         /// 一个是退回去的样子，一个是现在的样子，按一下切换。」
         ///
         /// 亮着 ＝ 耳机控制（AirPods 按键、锁屏卡片可用，音频独占）；
@@ -183,7 +183,18 @@ struct ControlBar: View {
                     borderColor: .separator1
                 )
             )
-            .accessibilityLabel(Text(verbatim: on ? "系统播放控件：开（锁屏卡片、耳机按键可用，音频独占）" : "系统播放控件：关（混音）"))
+            .accessibilityLabel(Text(verbatim: on ? "独占音频：开" : "独占音频：关（共享）"))
+            .accessibilityHint(Text(verbatim: CCAudioSessionPolicy.exclusiveExplanation))
+            // 长按看说明：两种模式各是什么、代价是什么。
+            .contextMenu {
+                Button {
+                    CCAudioSessionPolicy.shared.setHeadsetControl(!on)
+                } label: {
+                    Label(on ? "改成共享（关）" : "改成独占（开）", systemImage: on ? "play.circle" : "play.circle.fill")
+                }
+                Text(verbatim: "独占音频：\(on ? "开" : "关")")
+                Text(verbatim: CCAudioSessionPolicy.exclusiveExplanation)
+            }
         }
     #endif
 

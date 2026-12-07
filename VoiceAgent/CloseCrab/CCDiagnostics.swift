@@ -283,6 +283,11 @@ struct CCDiagnosticsView: View {
                     } label: {
                         Text(verbatim: "静音模式")
                     }
+                    LabeledContent {
+                        Text(verbatim: CCAudioSessionPolicy.shared.headsetControl ? "开（独占）" : "关（共享）")
+                    } label: {
+                        Text(verbatim: "独占音频")
+                    }
                     // 带毫秒的音频事件流。「按语音输入法要等几秒」那种问题看这一行：
                     // 打断开始到别人拿到设备之间夹着什么，一目了然。
                     LabeledContent {

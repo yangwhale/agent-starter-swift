@@ -198,10 +198,18 @@ final class CCAudioSessionPolicy {
     /// 但它的代价是**它也不区分「坏了」和「本来就该是这样」**。
     private var isReleased = false
 
-    /// 耳机控制模式开着没有（`CCStore.headsetControl` 的运行时镜像）。界面读这个。
+    /// 「独占音频」开着没有（`CCStore.headsetControl` 的运行时镜像）。界面读这个。
+    /// 用户看到的名字 12-07 18:51 起叫「独占音频」（原来叫「耳机控制」）；代码里的名字没改。
     private(set) var headsetControl = CCStore.headsetControl
 
-    /// 切耳机控制模式（控制栏上那颗播放三角，`ControlBar.headsetControlButton`）。**立刻生效**。
+    /// 切「独占音频」（原名「耳机控制」，控制栏上那颗播放三角，`ControlBar.headsetControlButton`）。**立刻生效**。
+
+    /// 两种模式给用户看的说明。控制栏按钮的长按菜单、无障碍提示、诊断页共用这一份。
+    static let exclusiveExplanation = """
+    开（独占）：占住系统音频和耳机按键，录音通道常驻（不在采集，麦克风橙点不亮），\
+    按住说话零等待，锁屏时捏一下 AirPods 就能开录。别的 App（比如飞书语音输入法）用麦克风会变慢。
+    关（共享）：不占系统音频和麦克风，按住说话时才启动，慢一点（约 4 秒），不影响别的 App。
+    """
     ///
     /// - 开（独占）：会话**常驻** `voiceNoteResident`（playAndRecord，不混音，A2DP 输出 ＋ 机身麦克风）——
     ///   放音、闲着都不释放。不混音才有资格当锁屏卡片、收耳机按键；同时它本来就占着音频槽，
@@ -222,7 +230,7 @@ final class CCAudioSessionPolicy {
             // 开：重新启用，在播时的进度轮询会把卡片画回来。
             CCNowPlaying.shared.setSystemControls(on)
         #endif
-        log("耳机控制 → \(on ? "开（独占）" : "关（混音）")")
+        log("独占音频 → \(on ? "开（独占）" : "关（共享）")")
     }
 
     // MARK: - 按住说话：录一段（`CCVoiceNote`）
