@@ -304,7 +304,7 @@ final class CCAudioSessionPolicy {
     /// 切回又卡 2.2–2.5 s。原来这是在主线程同步做的 —— 卡住期间界面不动、松手事件排着队，
     /// 等切完才处理，结果录出 0 秒（16:57:26 那次）。挪到这里之后主线程照常收手势：
     /// 切的过程中松手，`CCVoiceNote` 当场知道，切完就作废这一次，不会录出 0 秒。
-    private static let sessionQueue = DispatchQueue(label: "cc.audio.session", qos: .userInitiated)
+    nonisolated static let sessionQueue = DispatchQueue(label: "cc.audio.session", qos: .userInitiated)
 
     /// 开始录一段之前调：把会话切到能录的配置（在 `sessionQueue` 上，主线程不等）。
     /// 返回会话此刻是不是 `.playAndRecord`。
@@ -586,7 +586,8 @@ final class CCAudioSessionPolicy {
                 self?.log("路由变化 reason=\(raw) 类别=\(cat) 出=\(outs) 入=\(ins)")
                 if unplugged { self?.recover(reason: "设备拔掉了") }
                 // 戴上 / 摘下耳机、别的 App（比如输入法）用完把路由还回来时：输入跟着输出重新对齐。
-                CCAudioSessionPolicy.followOutputForInput()
+                // 在会话队列上做（setPreferredInput 也可能慢），别占主线程。
+                CCAudioSessionPolicy.sessionQueue.async { CCAudioSessionPolicy.followOutputForInput() }
             }
         }
 
@@ -594,8 +595,17 @@ final class CCAudioSessionPolicy {
         nc.addObserver(forName: UIApplication.didBecomeActiveNotification,
                        object: nil, queue: .main) { [weak self] _ in
             // **兜底。** 上面三条哪条漏了，回前台这一下也能救回来 ——
-            // 而「我去点开」正是 Chris 发现哑掉的那个时刻。
+            // 而「我去点开」正是 Chris 发现哑掉的那个时刻。（实际的会话操作在会话队列上做。）
+            CCPTTTrace.mark("didBecomeActive")
             Task { @MainActor in self?.recover(reason: "回前台自检") }
+        }
+        nc.addObserver(forName: UIApplication.willEnterForegroundNotification,
+                       object: nil, queue: .main) { _ in
+            CCPTTTrace.mark("willEnterForeground")
+        }
+        nc.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                       object: nil, queue: .main) { _ in
+            CCPTTTrace.mark("didEnterBackground")
         }
         #endif
     }
@@ -621,21 +631,36 @@ final class CCAudioSessionPolicy {
             return
         }
 
-        let session = AVAudioSession.sharedInstance()
-        do {
-            // 自己管类别的时候要把类别也重设一遍：中断期间 iOS 可能改过它。
-            if let config = lastConfig {
-                try session.setCategory(config.category,
-                                        mode: config.mode,
-                                        options: config.categoryOptions)
+        // ⚠️ 2026-12-07 20:04：这里原来在**主线程**上同步 setCategory ＋ setActive，回前台那一下
+        // 能卡 2–4 秒，把触摸事件整个堵住（tommy 日志：「触摸发生到回调 4084 ms」，按下和松手
+        // 积压后一起放出 —— 负责人的「切回来按钮半天按不动」）。现在挪到 sessionQueue，
+        // 而且类别 / 模式没变就不再 setCategory，只 setActive。
+        let config = lastConfig
+        let observer = self.observer
+        CCPTTTrace.mark("自愈（\(reason)）：排进会话队列")
+        Self.sessionQueue.async { [weak self] in
+            let session = AVAudioSession.sharedInstance()
+            var result: String
+            do {
+                if let config, session.category != config.category || session.mode != config.mode {
+                    CCPTTTrace.mark("自愈：setCategory 开始（当前 \(session.category.rawValue)/\(session.mode.rawValue)）")
+                    try session.setCategory(config.category, mode: config.mode, options: config.categoryOptions)
+                    CCPTTTrace.mark("自愈：setCategory 返回")
+                }
+                CCPTTTrace.mark("自愈：setActive(true) 开始")
+                try session.setActive(true)
+                CCPTTTrace.mark("自愈：setActive(true) 返回")
+                observer.markActive(config)
+                result = "\(reason) → 已重新激活"
+            } catch {
+                result = "\(reason) → 重新激活失败: \(error)"
             }
-            try session.setActive(true)
-            lastRecovery = "\(reason) → 已重新激活（引擎在跑：\(AudioManager.shared.isEngineRunning)）"
-        } catch {
-            lastRecovery = "\(reason) → 重新激活失败: \(error)"
+            Task { @MainActor in
+                self?.lastRecovery = result
+                print("[CCAudioSessionPolicy] \(result)")
+                self?.log("自愈：\(result)")
+            }
         }
-        print("[CCAudioSessionPolicy] \(lastRecovery)")
-        log("自愈：\(lastRecovery)")
     }
 
     // MARK: - 观察者
@@ -728,6 +753,14 @@ final class CCAudioSessionPolicy {
             CCPTTTrace.mark("\(on ? "回前台" : "进后台")：会话 \(s.category.rawValue)/\(s.mode.rawValue) 出=\(outs) 入=\(ins) 采样率=\(Int(s.sampleRate))")
         }
 
+        /// 自愈刚按这套配置激活过：记下来，引擎下一次报状态时不用再重设。
+        func markActive(_ config: AudioSessionConfiguration?) {
+            guard let config else { return }
+            lock.lock()
+            activeKey = "\(config.category.rawValue)|\(config.mode.rawValue)|\(config.categoryOptions.rawValue)"
+            lock.unlock()
+        }
+
         /// 会话被系统停掉（打断）之后调：忘掉「已经按某套配置激活着」，下次 apply 重新激活。
         func invalidateActive() {
             lock.lock()
@@ -775,8 +808,11 @@ final class CCAudioSessionPolicy {
             do {
                 // 类别 / 模式 / 选项都没变就不再 setCategory —— 运行中的引擎被重设一次类别
                 // 就要重配路由（按住说话「按下 3 秒才变绿」的嫌疑之一）。
+                // ⚠️ 只比类别和模式，**不比选项**：系统读回来的 categoryOptions 会被规整
+                // （比如当前路由不支持时去掉 bluetoothHighQualityRecording），跟我们设的对不上，
+                // 原来每次都判成「变了」而重设一遍类别 —— 回前台那次没人按也跑起来、
+                // 耗时 2.85 s 的 setCategory 很可能就是这个。我们设过什么记在 activeKey 里。
                 let same = session.category == config.category && session.mode == config.mode
-                    && session.categoryOptions == config.categoryOptions
                 // 已经按这套配置激活过了（预热常驻时按下 / 松手都走到这里）：什么都不碰。
                 // Chris 16:30：「按下时不要切换任何东西」。
                 let cfgKey = "\(config.category.rawValue)|\(config.mode.rawValue)|\(config.categoryOptions.rawValue)"
@@ -785,8 +821,10 @@ final class CCAudioSessionPolicy {
                            capturing: isRecordingEnabled, released: false, config: config)
                     return
                 }
-                if !same {
-                    CCPTTTrace.mark("setCategory 开始 → \(config.category.rawValue)/\(config.mode.rawValue)")
+                // 我们这次要的跟上次设的不一样（比如切「独占音频」只差一个混音选项），或者类别 / 模式被
+                // 别人改了，才 setCategory。
+                if !same || activeKey != cfgKey {
+                    CCPTTTrace.mark("setCategory 开始 → \(config.category.rawValue)/\(config.mode.rawValue)（当前 \(session.category.rawValue)/\(session.mode.rawValue)，\(Thread.isMainThread ? "⚠️ 主线程" : "后台线程")，放音=\(isPlayoutEnabled) 录音=\(isRecordingEnabled)）")
                     try session.setCategory(config.category,
                                             mode: config.mode,
                                             options: config.categoryOptions)
