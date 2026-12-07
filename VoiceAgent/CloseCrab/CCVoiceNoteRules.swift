@@ -37,6 +37,47 @@ public nonisolated enum CCVoiceNoteRules {
     /// 跟服务端 `_VOICE_MAX_BYTES` 对齐：超了服务端整段丢，这边就别白传了。
     public static let maxBytes = 5 * 1024 * 1024
 
+    /// 整段录音的**峰值电平**低于这个（dBFS）就当没说话，不发。
+    ///
+    /// 2026-12-07 Chris 实测：按住了但没说话，服务端 STT（大模型）把一段静音「转写」成一大段
+    /// 无关的解说词 —— 没人声时模型照样要编点什么。最便宜的一道闸在这里：连发都别发。
+    ///
+    /// 为什么 -40：对着手机 / 手表正常说话，峰值一般在 -20 ~ -5 dBFS；安静房间的底噪峰值在
+    /// -55 ~ -45。-40 在两者之间、偏向放过（小声说也能过）—— 错杀一句话比放过一段静音糟，
+    /// 而放过的静音服务端还有两道闸（能量判定、STT 提示词）。
+    /// 用**峰值**不用平均：长时间沉默里夹一句短话，平均会被沉默拉低，峰值不会。
+    public static let silencePeakDBFS: Float = -40
+    /// 录音时多久读一次电平。`AVAudioRecorder.peakPower` 只报「上次 updateMeters 以来」的峰值，
+    /// 读得太稀会漏掉短促的字；100 ms 一个音节都漏不掉。
+    public static let meterInterval: TimeInterval = 0.1
+
+    // MARK: - 上滑取消（2026-12-07 Chris：「像飞书 / 微信那样，按住时手指上滑取消」）
+
+    /// 手机上手指往上拖多远进入「松开取消」（pt）。
+    ///
+    /// 60 pt ≈ 一个指腹的高度再多一点：比说话条本身（`CC.Size.bar`，约 50 pt）略高，
+    /// 说话时手指自然的抖动、滑动（十几 pt）碰不到；而拇指有意往上一推轻松就过。
+    /// 微信 / 飞书的取消区也大致在按钮上方一指的距离。
+    public static let cancelDistancePhone: Double = 60
+    /// 手表上按屏幕高度的比例算（手表尺寸从 41 mm 到 Ultra 差得多，写死 pt 在小表上推不动、
+    /// 大表上又太灵）。1/4 屏高在 41–49 mm 上约 45–60 pt，正好跟手机那一指的距离相当；
+    /// 而那颗大圆按钮占了大半屏，手指一直按在按钮里来回挪不会误触发。
+    public static let cancelFractionWatch: Double = 0.25
+    /// 已经进了「松开取消」之后，拖回到阈值的这个比例以下才恢复「松开发送」。
+    /// 留一段回差：手指正好停在阈值附近时，状态不会来回闪。
+    public static let cancelReleaseRatio: Double = 0.8
+
+    /// 拖动中算「现在是不是要取消」。
+    /// - Parameters:
+    ///   - armed: 当前是不是已经在「松开取消」
+    ///   - dy: 手指相对按下点的竖直位移（SwiftUI `translation.height`，**往上是负数**）
+    ///   - threshold: 取消距离（pt，正数）
+    public static func cancelArmed(current armed: Bool, dy: Double, threshold: Double) -> Bool {
+        guard threshold > 0 else { return false }
+        let up = -dy
+        return armed ? up >= threshold * cancelReleaseRatio : up >= threshold
+    }
+
     /// 录音参数：16 kHz 单声道 AAC。STT 用不着更高，文件小、传得快。
     public static let sampleRate: Double = 16000
     public static let channels = 1
@@ -62,12 +103,17 @@ public nonisolated enum CCVoiceNoteRules {
         case send
         /// 按得太短（误触）
         case tooShort
+        /// 整段都没声音（峰值低于 `silencePeakDBFS`）
+        case silent
         /// 录下来是空的 / 太大 —— 录音本身出了问题
         case bad(String)
     }
 
-    public static func verdict(duration: TimeInterval, bytes: Int) -> Verdict {
+    /// - Parameter peakDBFS: 整段录音的峰值电平。`nil` ＝ 没测到（电平计没开起来）——
+    ///   判不了就不拦，交给服务端那两道闸。
+    public static func verdict(duration: TimeInterval, bytes: Int, peakDBFS: Float? = nil) -> Verdict {
         if duration < minDuration { return .tooShort }
+        if let p = peakDBFS, p < silencePeakDBFS { return .silent }
         if bytes < minBytes { return .bad("没录到声音") }
         if bytes > maxBytes { return .bad("太长了，分段说") }
         return .send
@@ -83,6 +129,7 @@ public nonisolated enum CCVoiceNoteRules {
         case busy       // 发送中
         case ok         // 发出去了
         case warn       // 太短 / 失败
+        case cancel     // 「松开取消」（红）
         case micOn      // 麦克风手动常开中（这条此刻不起作用）
     }
 
@@ -96,10 +143,14 @@ public nonisolated enum CCVoiceNoteRules {
     ///   - micAlwaysOn: 麦克风手动常开着（不是按住开的）。
     ///   - micHeld: Mac 热键（或旧版手表）正按着开麦（`CCMicPolicy.isHolding`）。那条路没改，
     ///     这时条上照旧显示它的状态，不显示「按住说话」骗人。
+    /// - Parameter cancelArmed: 手指上滑到了取消区（只在按着的时候有意义）。
     public static func look(phase: CCVoiceNotePhase, micAlwaysOn: Bool, micHeld: Bool = false,
-                            botName: String) -> Look {
+                            cancelArmed: Bool = false, botName: String) -> Look {
         if micHeld, phase == .idle {
             return Look(label: "松开结束", icon: "waveform", tone: .live)
+        }
+        if cancelArmed, phase.isHeld {
+            return Look(label: "松开取消", icon: "xmark.circle", tone: .cancel)
         }
         switch phase {
         case .idle:
@@ -117,6 +168,10 @@ public nonisolated enum CCVoiceNoteRules {
             return Look(label: "已发给 \(who)", icon: "checkmark.circle", tone: .ok)
         case .tooShort:
             return Look(label: "太短了，按住再说", icon: "hand.raised", tone: .warn)
+        case .silent:
+            return Look(label: "没听到声音", icon: "speaker.slash", tone: .warn)
+        case .cancelled:
+            return Look(label: "已取消", icon: "xmark", tone: .warn)
         case let .failed(why):
             return Look(label: "没发出去：\(clip(why, 18))", icon: "exclamationmark.triangle", tone: .warn)
         }
@@ -137,16 +192,20 @@ public nonisolated enum CCVoiceNotePhase: Equatable, Sendable {
     case starting
     case recording
     case sending
-    /// 下面三个是结果提示，停一会儿自己回 idle
+    /// 下面几个是结果提示，停一会儿自己回 idle
     case sent
     case tooShort
+    /// 录了但整段没声音，没发
+    case silent
+    /// 上滑取消了，没发
+    case cancelled
     case failed(String)
 
     /// 这一档还能不能接一次新的按下。发送中不接（上一段还没出门）；
     /// 结果提示期间接 —— 提示只是给眼睛看的，不该挡住下一句。
     public var acceptsPress: Bool {
         switch self {
-        case .idle, .sent, .tooShort, .failed: true
+        case .idle, .sent, .tooShort, .silent, .cancelled, .failed: true
         case .starting, .recording, .sending: false
         }
     }

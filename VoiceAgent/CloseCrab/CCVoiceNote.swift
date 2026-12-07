@@ -26,6 +26,8 @@ import Observation
 @Observable
 final class CCVoiceNote {
     private(set) var phase: CCVoiceNotePhase = .idle
+    /// 手指上滑进了取消区（「松开取消」）。只在按着的时候有意义。
+    private(set) var cancelArmed = false
 
     @ObservationIgnored private let session: Session
     @ObservationIgnored let roomName: String
@@ -34,6 +36,9 @@ final class CCVoiceNote {
     /// 还在 `.starting` 时手指就抬起来了 —— 起完录音机马上收尾。
     @ObservationIgnored private var releasedEarly = false
     @ObservationIgnored private var maxTimer: Task<Void, Never>?
+    /// 录音期间按 `meterInterval` 读电平，记下整段的峰值（dBFS）。没读到过就是 nil。
+    @ObservationIgnored private var meterTask: Task<Void, Never>?
+    @ObservationIgnored private var peakDBFS: Float?
     @ObservationIgnored private var flashTask: Task<Void, Never>?
     /// 第几次按下。`start()` 里等权限是异步的，等的时候可能已经 cancel 又按了一次 ——
     /// 旧的那次醒来时靠它认出自己过期了，不然会起两台录音机。
@@ -56,14 +61,36 @@ final class CCVoiceNote {
                                         micAlwaysOn: micAlwaysOn) else { return }
         flashTask?.cancel()
         releasedEarly = false
+        cancelArmed = false
         phase = .starting
         generation += 1
         let gen = generation
         Task { await start(gen) }
     }
 
-    /// 手指抬起。
+    /// 手指在拖（`translation.height`，往上为负）。超过 `cancelDistancePhone` 进「松开取消」，
+    /// 拖回来恢复（带回差，见 `CCVoiceNoteRules.cancelArmed`）。
+    func drag(dy: Double, threshold: Double = CCVoiceNoteRules.cancelDistancePhone) {
+        guard phase.isHeld else { return }
+        let armed = CCVoiceNoteRules.cancelArmed(current: cancelArmed, dy: dy, threshold: threshold)
+        if armed != cancelArmed {
+            cancelArmed = armed
+            CCHaptics.switchRoom()          // 最轻的一记：「进 / 出取消区了」
+        }
+    }
+
+    /// 手指抬起。在取消区里松手 ⇒ 丢掉这段、不发。
     func release() {
+        if cancelArmed, phase.isHeld {
+            cancelArmed = false
+            stopRecorder()
+            discardFile()
+            generation += 1                 // 还在 .starting 的话，让那次 start 醒来认出自己过期
+            CCHaptics.refuse()
+            flash(.cancelled, for: CCVoiceNoteRules.flashOK)
+            return
+        }
+        cancelArmed = false
         switch phase {
         case .starting: releasedEarly = true      // 录音机还没起来，起来后立刻收尾（会判成太短）
         case .recording: finish()
@@ -76,6 +103,7 @@ final class CCVoiceNote {
         guard phase == .starting || phase == .recording else { return }
         stopRecorder()
         discardFile()
+        cancelArmed = false
         phase = .idle
     }
 
@@ -109,6 +137,7 @@ final class CCVoiceNote {
         ]
         do {
             let rec = try AVAudioRecorder(url: url, settings: settings)
+            rec.isMeteringEnabled = true
             guard rec.record() else {
                 releaseSession()
                 fail("录音机起不来")
@@ -125,6 +154,14 @@ final class CCVoiceNote {
         phase = .recording
         // 「可以开口了」那一记 —— 跟原来「麦真的通了」同一个位置、同一个震感。
         CCHaptics.toggleMute()
+        peakDBFS = nil
+        meterTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(CCVoiceNoteRules.meterInterval))
+                guard let self, let rec = self.recorder else { return }
+                self.samplePeak(rec)
+            }
+        }
         maxTimer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(CCVoiceNoteRules.maxDuration))
             guard !Task.isCancelled else { return }
@@ -133,17 +170,30 @@ final class CCVoiceNote {
         if releasedEarly { finish() }
     }
 
+    private func samplePeak(_ rec: AVAudioRecorder) {
+        rec.updateMeters()
+        let p = rec.peakPower(forChannel: 0)
+        peakDBFS = max(peakDBFS ?? -160, p)
+    }
+
     /// 停录、判、发。
     private func finish() {
         guard phase == .recording, let rec = recorder, let url = fileURL else { return }
         let duration = rec.currentTime
+        samplePeak(rec)                 // 最后一小段（距上次采样不到 100 ms）也算进去
+        let peak = peakDBFS
         stopRecorder()
         let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
 
-        switch CCVoiceNoteRules.verdict(duration: duration, bytes: bytes) {
+        switch CCVoiceNoteRules.verdict(duration: duration, bytes: bytes, peakDBFS: peak) {
         case .tooShort:
             discardFile()
             flash(.tooShort, for: CCVoiceNoteRules.flashOK)
+        case .silent:
+            // 不发：服务端的大模型 STT 会把静音编成一段话（2026-12-07 实测）。
+            print("[CCVoiceNote] \(roomName) 整段没声音（峰值 \(peak ?? -160) dBFS），不发")
+            discardFile()
+            flash(.silent, for: CCVoiceNoteRules.flashFail)
         case let .bad(why):
             discardFile()
             fail(why)
@@ -156,6 +206,8 @@ final class CCVoiceNote {
     private func stopRecorder() {
         maxTimer?.cancel()
         maxTimer = nil
+        meterTask?.cancel()
+        meterTask = nil
         recorder?.stop()
         recorder = nil
         releaseSession()

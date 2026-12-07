@@ -89,5 +89,11 @@ check("失败原因截到 14 字", look(true, .idle, .failed(String(repeating: "
 check("已发显示的是传进来的房间名", look(true, .idle, .sent, "bunny").title == "已发给 bunny")
 check("没房间名时已发写 bot", look(true, .idle, .sent, "").title == "已发给 bot")
 
+check("⭐ 手表上滑取消：松开取消、红", W.watchLook(reachable: true, phonePhase: .idle, note: .recording, cancelArmed: true, room: "jarvis").title == "松开取消"
+      && W.watchLook(reachable: true, phonePhase: .idle, note: .recording, cancelArmed: true, room: "jarvis").tone == .cancel)
+check("手表已取消压过没连上", look(false, .idle, .cancelled).title == "已取消")
+check("手表没听到声音压过没连上", look(false, .idle, .silent).title == "没听到声音")
+check("没按着时取消标记不起作用", W.watchLook(reachable: true, phonePhase: .idle, note: .idle, cancelArmed: true, room: "j").tone == .idle)
+
 print("通过 \(passed) 条，失败 \(failed) 条")
 exit(failed == 0 ? 0 : 1)

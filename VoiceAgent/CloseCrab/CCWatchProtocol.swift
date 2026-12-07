@@ -94,16 +94,18 @@ nonisolated enum CCWatchProtocol {
     /// 手表大按钮长什么样。手机连不上 / 没房间时压过录音状态 —— 按钮不能假装能用；
     /// 但正在发、刚发完的结果要照样显示，不然松手后手机一断就看不到结果。
     static func watchLook(reachable: Bool, phonePhase: Phase?, note: CCVoiceNotePhase,
+                          cancelArmed: Bool = false,
                           room: String) -> (title: String, hint: String, icon: String, tone: CCVoiceNoteRules.Tone) {
         let busyOrResult: Bool = switch note {
         case .idle, .starting, .recording: false
-        case .sending, .sent, .tooShort, .failed: true
+        case .sending, .sent, .tooShort, .silent, .cancelled, .failed: true
         }
         if !busyOrResult {
             if !reachable { return ("手机没连上", "打开手机上的 CloseCrab", "iphone.slash", .idle) }
             if phonePhase == .noRoom { return ("没有房间", "先在手机上连一个房间", "mic.slash", .idle) }
         }
-        let look = CCVoiceNoteRules.look(phase: note, micAlwaysOn: false, botName: room)
+        let look = CCVoiceNoteRules.look(phase: note, micAlwaysOn: false, cancelArmed: cancelArmed, botName: room)
+        if look.tone == .cancel { return (look.label, "上滑取消中", look.icon, look.tone) }
         // 手表屏幕小：失败原因放下面那行，按钮上只写「没发出去」。
         if case let .failed(why) = note {
             return ("没发出去", CCVoiceNoteRules.clip(why, 14), look.icon, look.tone)

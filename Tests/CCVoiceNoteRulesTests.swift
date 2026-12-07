@@ -49,9 +49,9 @@ check("失败提示停得比成功久", R.flashFail > R.flashOK)
 
 // MARK: - ② 能不能开始
 
-let all: [P] = [.idle, .starting, .recording, .sending, .sent, .tooShort, .failed("x")]
+let all: [P] = [.idle, .starting, .recording, .sending, .sent, .tooShort, .silent, .cancelled, .failed("x")]
 for p in all {
-    let expect = [P.idle, .sent, .tooShort, .failed("x")].contains(p)
+    let expect = [P.idle, .sent, .tooShort, .silent, .cancelled, .failed("x")].contains(p)
     check("acceptsPress \(p)", p.acceptsPress == expect)
     check("连着、麦没常开 \(p)", R.canBegin(phase: p, isConnected: true, micAlwaysOn: false) == expect)
     check("没连上一律不录 \(p)", !R.canBegin(phase: p, isConnected: false, micAlwaysOn: false))
@@ -106,7 +106,52 @@ check("clip n=0 不崩", R.clip("abc", 0) == "abc")
 
 check("⭐ 准备中＋在录算按着", P.starting.isHeld && P.recording.isHeld)
 check("发送中、结果提示、待机不算按着",
-      [P.idle, .sending, .sent, .tooShort, .failed("x")].allSatisfy { !$0.isHeld })
+      [P.idle, .sending, .sent, .tooShort, .silent, .cancelled, .failed("x")].allSatisfy { !$0.isHeld })
+
+// MARK: - ⑥ 整段静音不发（2026-12-07：静音被服务端大模型 STT 编成一段话）
+
+check("阈值 -40 dBFS", R.silencePeakDBFS == -40)
+check("电平采样间隔 100 ms", R.meterInterval == 0.1)
+check("⭐ 峰值 -60 ⇒ 不发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -60) == .silent)
+check("峰值 -40.01 ⇒ 不发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -40.01) == .silent)
+check("⭐ 恰好 -40 ⇒ 发（偏向放过）", R.verdict(duration: 3, bytes: 10000, peakDBFS: -40) == .send)
+check("正常说话 -12 ⇒ 发", R.verdict(duration: 3, bytes: 10000, peakDBFS: -12) == .send)
+check("⭐ 没测到电平（nil）⇒ 不拦", R.verdict(duration: 3, bytes: 10000, peakDBFS: nil) == .send)
+check("太短优先于静音（误触不说没听到）", R.verdict(duration: 0.2, bytes: 10000, peakDBFS: -90) == .tooShort)
+check("静音优先于空文件", R.verdict(duration: 3, bytes: 0, peakDBFS: -90) == .silent)
+check("没听到声音的样子", look(.silent).label == "没听到声音" && look(.silent).tone == .warn)
+
+// MARK: - ⑦ 上滑取消
+
+let th = R.cancelDistancePhone
+check("手机取消距离 60 pt", th == 60)
+check("手表按 1/4 屏高", R.cancelFractionWatch == 0.25)
+check("回差比例 0.8", R.cancelReleaseRatio == 0.8)
+check("没动 ⇒ 不取消", !R.cancelArmed(current: false, dy: 0, threshold: th))
+check("往下拖再多也不取消", !R.cancelArmed(current: false, dy: 500, threshold: th))
+check("往上 59 ⇒ 还没到", !R.cancelArmed(current: false, dy: -59, threshold: th))
+check("⭐ 往上恰好 60 ⇒ 进取消", R.cancelArmed(current: false, dy: -60, threshold: th))
+check("⭐ 已取消、拖回到 50（> 48）⇒ 仍取消（回差）", R.cancelArmed(current: true, dy: -50, threshold: th))
+check("已取消、拖回到恰好 48 ⇒ 仍取消", R.cancelArmed(current: true, dy: -48, threshold: th))
+check("⭐ 已取消、拖回到 47 ⇒ 恢复松开发送", !R.cancelArmed(current: true, dy: -47, threshold: th))
+check("没取消时 50 ⇒ 不进（回差只对已取消生效）", !R.cancelArmed(current: false, dy: -50, threshold: th))
+check("阈值 0 / 负数 ⇒ 永不取消", !R.cancelArmed(current: false, dy: -1000, threshold: 0) && !R.cancelArmed(current: true, dy: -1000, threshold: -5))
+// 一串拖动轨迹：上去、在阈值附近抖、回来
+var armed = false
+var trace: [Bool] = []
+for dy in [-10.0, -40, -61, -58, -55, -49, -46, -30, -62, 0] {
+    armed = R.cancelArmed(current: armed, dy: dy, threshold: th)
+    trace.append(armed)
+}
+check("⭐ 轨迹：阈值附近抖动不来回闪", trace == [false, false, true, true, true, true, false, false, true, false], "\(trace)")
+
+func lookC(_ p: P, armed: Bool) -> R.Look { R.look(phase: p, micAlwaysOn: false, cancelArmed: armed, botName: "jarvis") }
+check("⭐ 在录 + 取消区 ⇒ 松开取消、红", lookC(.recording, armed: true).label == "松开取消" && lookC(.recording, armed: true).tone == .cancel)
+check("准备中 + 取消区 ⇒ 也是松开取消", lookC(.starting, armed: true).tone == .cancel)
+check("拖回来 ⇒ 松开发送", lookC(.recording, armed: false).label == "松开发送")
+check("没按着时取消标记不起作用", [P.idle, .sending, .sent, .failed("x")].allSatisfy { lookC($0, armed: true).tone != .cancel })
+check("已取消的样子", look(.cancelled).label == "已取消" && look(.cancelled).tone == .warn)
+check("红色只给松开取消", all.allSatisfy { look($0).tone != .cancel })
 
 print("通过 \(passed) 条，失败 \(failed) 条")
 exit(failed == 0 ? 0 : 1)

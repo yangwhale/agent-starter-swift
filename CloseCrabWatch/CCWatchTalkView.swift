@@ -13,7 +13,7 @@ struct CCWatchTalkView: View {
 
     private var look: (title: String, hint: String, icon: String, tone: CCVoiceNoteRules.Tone) {
         CCWatchProtocol.watchLook(reachable: model.reachable, phonePhase: model.phase,
-                                  note: model.note,
+                                  note: model.note, cancelArmed: model.cancelArmed,
                                   room: model.note == .sent ? model.sentRoom : model.room)
     }
 
@@ -24,6 +24,7 @@ struct CCWatchTalkView: View {
         case .live, .ok, .micOn: .green
         case .busy: .blue
         case .warn: .orange
+        case .cancel: .red
         }
     }
 
@@ -55,7 +56,11 @@ struct CCWatchTalkView: View {
             .contentShape(Circle())
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { _ in model.press() }
+                    .onChanged { v in
+                        model.press()
+                        // 上滑取消：往上拖过 1/4 屏高变红「松开取消」，拖回来恢复。
+                        model.drag(dy: Double(v.translation.height))
+                    }
                     .onEnded { _ in model.release() }
             )
             .sensoryFeedback(.impact, trigger: model.pressing) { _, now in !now }

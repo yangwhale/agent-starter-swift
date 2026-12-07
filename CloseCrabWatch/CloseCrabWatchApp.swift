@@ -40,6 +40,8 @@ final class CCWatchModel {
     private(set) var reachable = false
     /// 这一段录音走到哪了（跟手机说话条同一套阶段）。
     private(set) var note: CCVoiceNotePhase = .idle
+    /// 手指上滑进了取消区（「松开取消」）。
+    private(set) var cancelArmed = false
     /// 发出去之后手机回的房间名（「已发给 jarvis」）。
     private(set) var sentRoom = ""
 
@@ -52,6 +54,9 @@ final class CCWatchModel {
     @ObservationIgnored private var releasedEarly = false
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var maxTimer: Task<Void, Never>?
+    /// 录音期间读电平，记整段峰值（dBFS）。整段没声音就不发（规则见 `CCVoiceNoteRules.silencePeakDBFS`）。
+    @ObservationIgnored private var meterTask: Task<Void, Never>?
+    @ObservationIgnored private var peakDBFS: Float?
     @ObservationIgnored private var flashTask: Task<Void, Never>?
     /// 正在等手机回结果的那段。结果按 id 对号，晚到的 / 重复的（双发）不认。
     @ObservationIgnored private var pendingID: String?
@@ -78,13 +83,46 @@ final class CCWatchModel {
         guard canTalk, note.acceptsPress else { return }
         flashTask?.cancel()
         releasedEarly = false
+        cancelArmed = false
         note = .starting
         generation += 1
         let gen = generation
         Task { await start(gen) }
     }
 
+    /// 取消距离按屏幕高度算，理由见 `CCVoiceNoteRules.cancelFractionWatch`。
+    private var cancelThreshold: Double {
+        Double(WKInterfaceDevice.current().screenBounds.height) * CCVoiceNoteRules.cancelFractionWatch
+    }
+
+    func drag(dy: Double) {
+        guard note.isHeld else { return }
+        let armed = CCVoiceNoteRules.cancelArmed(current: cancelArmed, dy: dy, threshold: cancelThreshold)
+        if armed != cancelArmed {
+            cancelArmed = armed
+            WKInterfaceDevice.current().play(.click)
+        }
+    }
+
     func release() {
+        if cancelArmed, note.isHeld {
+            // 在取消区里松手：丢掉、不发。
+            cancelArmed = false
+            maxTimer?.cancel()
+            maxTimer = nil
+            meterTask?.cancel()
+            meterTask = nil
+            recorder?.stop()
+            recorder = nil
+            if let url = fileURL { try? FileManager.default.removeItem(at: url) }
+            fileURL = nil
+            deactivate()
+            generation += 1
+            WKInterfaceDevice.current().play(.retry)
+            flash(.cancelled, for: CCVoiceNoteRules.flashOK)
+            return
+        }
+        cancelArmed = false
         switch note {
         case .starting: releasedEarly = true
         case .recording: finish()
@@ -117,6 +155,7 @@ final class CCWatchModel {
         ]
         do {
             let rec = try AVAudioRecorder(url: url, settings: settings)
+            rec.isMeteringEnabled = true
             guard rec.record() else {
                 deactivate()
                 fail("录音机起不来")
@@ -132,6 +171,14 @@ final class CCWatchModel {
         note = .recording
         // 录音机真的起来了才震 —— 「可以开口了」。
         WKInterfaceDevice.current().play(.start)
+        peakDBFS = nil
+        meterTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(CCVoiceNoteRules.meterInterval))
+                guard let self, let rec = self.recorder else { return }
+                self.samplePeak(rec)
+            }
+        }
         maxTimer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(CCVoiceNoteRules.maxDuration))
             guard !Task.isCancelled else { return }
@@ -140,21 +187,36 @@ final class CCWatchModel {
         if releasedEarly { finish() }
     }
 
+    private func samplePeak(_ rec: AVAudioRecorder) {
+        rec.updateMeters()
+        peakDBFS = max(peakDBFS ?? -160, rec.peakPower(forChannel: 0))
+    }
+
     private func finish() {
         guard note == .recording, let rec = recorder, let url = fileURL else { return }
         let duration = rec.currentTime
+        samplePeak(rec)
+        let peak = peakDBFS
         maxTimer?.cancel()
         maxTimer = nil
+        meterTask?.cancel()
+        meterTask = nil
         rec.stop()
         recorder = nil
         fileURL = nil
         deactivate()
         let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
 
-        switch CCVoiceNoteRules.verdict(duration: duration, bytes: bytes) {
+        switch CCVoiceNoteRules.verdict(duration: duration, bytes: bytes, peakDBFS: peak) {
         case .tooShort:
             try? FileManager.default.removeItem(at: url)
             flash(.tooShort, for: CCVoiceNoteRules.flashOK)
+        case .silent:
+            // 不发：服务端大模型 STT 会把静音编成一段话（2026-12-07 实测）。
+            print("[CCWatch] 整段没声音（峰值 \(peak ?? -160) dBFS），不发")
+            try? FileManager.default.removeItem(at: url)
+            WKInterfaceDevice.current().play(.failure)
+            flash(.silent, for: CCVoiceNoteRules.flashFail)
         case let .bad(why):
             try? FileManager.default.removeItem(at: url)
             fail(why)

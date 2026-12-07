@@ -48,7 +48,7 @@ struct CCTalkBar: View {
 
     private var look: CCVoiceNoteRules.Look {
         CCVoiceNoteRules.look(phase: note.phase, micAlwaysOn: isAlwaysOn,
-                              micHeld: mic.isHolding, botName: slot.name)
+                              micHeld: mic.isHolding, cancelArmed: note.cancelArmed, botName: slot.name)
     }
 
     var body: some View {
@@ -83,7 +83,11 @@ struct CCTalkBar: View {
             // 「可以开口了」那一记震动在 `CCVoiceNote` 里：录音机真的起来了才震，
             // 不是手指落下就震 —— 提前震等于骗人，第一个字会丢。
             DragGesture(minimumDistance: 0)
-                .onChanged { _ in note.press(micAlwaysOn: localMedia.isMicrophoneEnabled) }
+                .onChanged { v in
+                    note.press(micAlwaysOn: localMedia.isMicrophoneEnabled)
+                    // 上滑取消（像微信 / 飞书）：往上拖过 60 pt 变红「松开取消」，拖回来恢复。
+                    note.drag(dy: Double(v.translation.height))
+                }
                 .onEnded { _ in note.release() }
         )
         .accessibilityLabel(Text(verbatim: look.label))
@@ -117,6 +121,8 @@ struct CCTalkBar: View {
             .regular.tint(.blue).interactive()
         case .warn:
             .regular.tint(.orange).interactive()
+        case .cancel:
+            .regular.tint(.red).interactive()
         case .idle:
             .clear.interactive()
         }
@@ -153,6 +159,7 @@ struct CCTalkBar: View {
             case .live, .micOn, .ok: .ccSpeaking
             case .busy: .blue
             case .warn: .orange
+            case .cancel: .red
             case .idle: nil          // 待机＝系统控件底色
             }
         }
