@@ -96,7 +96,10 @@ struct CCTalkBar: View {
         #if os(iOS) || os(visionOS)
         // 预热音频会话：条在屏幕上、App 在前台、房间连着时，让会话提前待在能录的类别上，
         // 按下时不用再切（「按下 3 秒才变绿」的修法，理由见 CCAudioSessionPolicy.setVoiceNoteReady）。
-        .onChange(of: prewarm, initial: true) { _, on in CCAudioSessionPolicy.shared.setVoiceNoteReady(on) }
+        .onChange(of: prewarm, initial: true) { _, on in
+            CCAudioSessionPolicy.shared.setVoiceNoteReady(on)
+            if on { note.prepareNext() }
+        }
         .onDisappear { CCAudioSessionPolicy.shared.setVoiceNoteReady(false) }
         #endif
     }

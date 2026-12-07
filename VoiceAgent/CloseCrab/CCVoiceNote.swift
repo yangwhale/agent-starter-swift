@@ -133,23 +133,15 @@ final class CCVoiceNote {
             }
         #endif
 
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("cc-ptt-\(UUID().uuidString).m4a")
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: CCVoiceNoteRules.sampleRate,
-            AVNumberOfChannelsKey: CCVoiceNoteRules.channels,
-            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
-        ]
         do {
-            CCPTTTrace.mark("录音机：创建")
-            let rec = try AVAudioRecorder(url: url, settings: settings)
-            CCPTTTrace.mark("录音机：prepareToRecord 开始")
-            _ = rec.prepareToRecord()
-            CCPTTTrace.mark("录音机：prepareToRecord 返回，record() 开始")
+            // 录音机提前建好（`prepareNext`），按下这里只剩 record()。
+            // 不提前 prepareToRecord：那一步会把输入链路备好，可能让麦克风橙点常亮。
+            let (rec, url) = try takeRecorder()
+            CCPTTTrace.mark("录音机：record() 开始")
             let started = rec.record()
             CCPTTTrace.mark("录音机：record() 返回 \(started)")
             guard started else {
+                try? FileManager.default.removeItem(at: url)
                 releaseSession()
                 fail("录音机起不来")
                 return
@@ -174,6 +166,38 @@ final class CCVoiceNote {
         if releasedEarly { finish() }
     }
 
+    /// 提前建好的下一台录音机（只建对象，不 prepare）。用掉一台就再建一台。
+    @ObservationIgnored private var spare: (AVAudioRecorder, URL)?
+
+    private static let recorderSettings: [String: Any] = [
+        AVFormatIDKey: kAudioFormatMPEG4AAC,
+        AVSampleRateKey: CCVoiceNoteRules.sampleRate,
+        AVNumberOfChannelsKey: CCVoiceNoteRules.channels,
+        AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+    ]
+
+    private static func makeRecorder() throws -> (AVAudioRecorder, URL) {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cc-ptt-\(UUID().uuidString).m4a")
+        return (try AVAudioRecorder(url: url, settings: recorderSettings), url)
+    }
+
+    /// 预热时调：把下一台录音机先建好。已经有了就不动。
+    func prepareNext() {
+        guard spare == nil else { return }
+        spare = try? Self.makeRecorder()
+    }
+
+    private func takeRecorder() throws -> (AVAudioRecorder, URL) {
+        if let s = spare {
+            spare = nil
+            CCPTTTrace.mark("录音机：用预建的")
+            return s
+        }
+        CCPTTTrace.mark("录音机：现建")
+        return try Self.makeRecorder()
+    }
+
     /// 停录、判、发。
     private func finish() {
         guard phase == .recording, let rec = recorder, let url = fileURL else { return }
@@ -196,6 +220,7 @@ final class CCVoiceNote {
     }
 
     private func stopRecorder() {
+        defer { prepareNext() }          // 下一次按下也只剩 record()
         maxTimer?.cancel()
         maxTimer = nil
         recorder?.stop()
