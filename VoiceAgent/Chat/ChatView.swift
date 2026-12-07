@@ -77,43 +77,41 @@ struct ChatView: View {
         }
     }
 
-    /// 「我」的语音气泡：播放键 ＋ 时长。点一下回放这段原声，再点停。
+    /// 「我」的语音气泡：播放键 ＋ 时长，转写回来以后**写在同一个气泡里**。点一下回放原声，再点停。
+    ///
+    /// Chris 12-07 22:51：一句话原来出现三遍（语音条、条下灰字、左边服务端回显）。
+    /// 现在只留这一份 —— 服务端对带 clip id 的新版 App 不再回显那行（`livekit_out._publish_transcript`）。
     private func voiceBubble(_ clip: CCVoiceClips.Clip) -> some View {
         let playing = slot.voiceNote.clips.playingID == clip.id
-        return VStack(alignment: .trailing, spacing: .grid) {
-            bubbleButton(clip, playing: playing)
-            // 服务端转写回来的文字（cc.voice.transcript）挂在气泡下面；还没回来就不显示。
-            if let line = CCVoiceNoteRules.transcriptLine(clip.transcript) {
-                Text(verbatim: line)
-                    .font(.system(size: 15))
-                    .foregroundStyle(clip.transcript?.status == .ok ? Color.fg2 : Color.fg4)
-                    .multilineTextAlignment(.trailing)
-                    .padding(.leading, 8 * .grid)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-    }
-
-    private func bubbleButton(_ clip: CCVoiceClips.Clip, playing: Bool) -> some View {
-        HStack {
+        // 服务端转写（cc.voice.transcript）还没回来就只显示播放那一行。
+        let line = CCVoiceNoteRules.transcriptLine(clip.transcript)
+        return HStack {
             Spacer(minLength: 4 * .grid)
             Button {
                 slot.voiceNote.clips.toggle(clip)
             } label: {
-                HStack(spacing: 2 * .grid) {
-                    Image(systemName: playing ? "stop.fill" : "play.fill")
-                    Image(systemName: "waveform")
-                    Text(verbatim: String(format: "%.1f″", clip.duration))
-                        .monospacedDigit()
-                    if !clip.sent {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: .grid) {
+                    HStack(spacing: 2 * .grid) {
+                        Image(systemName: playing ? "stop.fill" : "play.fill")
+                        Image(systemName: "waveform")
+                        Text(verbatim: String(format: "%.1f″", clip.duration))
+                            .monospacedDigit()
+                        if !clip.sent {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    .font(.system(size: 15))
+                    .foregroundStyle(.fg2)
+                    if let line {
+                        Text(verbatim: line)
+                            .font(.system(size: 17))
+                            .foregroundStyle(clip.transcript?.status == .ok ? Color.fg1 : Color.fg4)
+                            .multilineTextAlignment(.leading)
                     }
                 }
-                .font(.system(size: 17))
                 .padding(.horizontal, 4 * .grid)
                 .padding(.vertical, 2 * .grid)
-                .foregroundStyle(.fg1)
                 .background(
                     RoundedRectangle(cornerRadius: .cornerRadiusLarge)
                         .fill(.bg2)

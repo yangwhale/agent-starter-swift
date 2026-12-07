@@ -32,11 +32,10 @@ struct AppView: View {
                     // bot 名），Chris 2026-12-07 删了：「没啥用了」—— 它浮在聊天上面，
                     // 压住了下面的字，而谁在线顶部大头像已经看得见。
                     //
-                    // ⚠️ 这是 overlay，**不占位置**（浮在主画面上）。以前状态屏
-                    //    做在中间那块大屏上，于是「有数字人就放数字人、没有才放状态」
-                    //    得二选一 —— 而这两样根本不冲突。挪上来之后中间还给
-                    //    数字人/柱子，两边都在，顺带也不会再压到牌子上。
-                    .overlay(alignment: .top) {
+                    // 状态带**自己占一行**（safeAreaInset），聊天从它下面开始。
+                    // 原来是 overlay、不占位置，开着文字框时它正好盖住最上面那条消息
+                    // （Chris 2026-12-07 截图）。
+                    .safeAreaInset(edge: .top, spacing: 0) {
                         CCBotStatusStrip(status: slot.botStatus)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -95,7 +94,12 @@ struct AppView: View {
         }
     }
 
-    /// 开着文字框时的整块：**聊天在底层占满，波形 / 活脸浮在上面原来的位置**。
+    /// 开着文字框时的整块：**只有聊天**。
+    ///
+    /// ⛔ 2026-10-06 起波形 / 活脸曾浮在聊天上层（见下面那段旧理由）。Chris 2026-12-07 改主意：
+    /// 浮层那排白点正好压在聊天文字上，开着文字框时直接收起来。下面保留当时的理由备查。
+    ///
+    /// 旧版：**聊天在底层占满，波形 / 活脸浮在上面原来的位置**。
     ///
     /// 手机原来是 `if chat { TextInteractionView } else { VoiceInteractionView }` 二选一 ——
     /// 一点开文字框，活脸就缩成顶上一个小头像、跟成员条挤在一起。
@@ -105,25 +109,17 @@ struct AppView: View {
     /// - 浮层 `.ignoresSafeArea(.keyboard)`：键盘弹起时只有聊天那一列往上让，脸留在原位。
     /// - 播放条排在输入框正上方（不再浮在底部盖住输入框）。
     private func chatStack() -> some View {
-        ZStack {
-            VStack(spacing: 0) {
-                ChatView()
-                    .blurredTop()
-                    // **显式声明「剩下的空间归我」**（理由见 `wideInteractions`）。
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    #if os(iOS)
-                    .contentShape(Rectangle())
-                    .onTapGesture { keyboardFocus = false }
-                    #endif
-                playbackBar
-                ChatInputView(keyboardFocus: _keyboardFocus)
-            }
-
-            // 浮在最上层，不占布局、不吃点击（理由见 `wideInteractions`）。
-            VoiceInteractionView()
-                .environment(\.ccFaceBarsBottomInset, Self.barsInsetChat)
-                .allowsHitTesting(false)
-                .ignoresSafeArea(.keyboard)
+        VStack(spacing: 0) {
+            ChatView()
+                .blurredTop()
+                // **显式声明「剩下的空间归我」**（理由见 `wideInteractions`）。
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                #if os(iOS)
+                .contentShape(Rectangle())
+                .onTapGesture { keyboardFocus = false }
+                #endif
+            playbackBar
+            ChatInputView(keyboardFocus: _keyboardFocus)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
