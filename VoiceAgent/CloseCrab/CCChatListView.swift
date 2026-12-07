@@ -1,4 +1,5 @@
 import LiveKit
+import LiveKitComponents
 import SwiftUI
 
 #if os(iOS)
@@ -68,6 +69,25 @@ struct CCChatListView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+        }
+        // 右下角挂断（Chris 2026-12-08：主屏幕右下角得有个挂断按钮）。挂全部，跟原来控制栏那颗一样 ——
+        // 只挂一个的话别的房间还连着、还在烧语音助手，用户以为断干净了。
+        .overlay(alignment: .bottomTrailing) {
+            AsyncButton {
+                await rooms.endAll()
+            } label: {
+                Image(systemName: "phone.down.fill")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 56, height: 56)
+                    .background(Circle().fill(Color.red))
+                    .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+            }
+            .buttonStyle(.plain)
+            .disabled(!rooms.isAnyConnected)
+            .padding(.trailing, 20)
+            .padding(.bottom, 16)
+            .accessibilityLabel(Text(verbatim: "挂断全部"))
         }
         .sheet(item: $iconEditing) { ref in
             CCIconPickerSheet(room: ref.id)
@@ -204,7 +224,7 @@ struct CCChatHeader: View {
         let s = active.botStatus.snap
         let busy = s.map { $0.on || !$0.wait.isEmpty } ?? false
         VStack(spacing: 2) {
-            HStack(spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
                 ForEach(rooms.slots) { slot in
                     CCMiniTile(slot: slot, isActive: slot.name == active.name,
                                presence: rooms.presence(for: slot))
@@ -240,7 +260,8 @@ private struct CCMiniTile: View {
     let presence: CCPresenceDot
 
     private var icons: CCRoomIcons { .shared }
-    private static let side: CGFloat = 30
+    /// 当前这个大、其余小一号且变淡 —— 一眼看出谁是主（Chris 2026-12-08：两个图标分不清主次）。
+    private var side: CGFloat { isActive ? 34 : 26 }
 
     var body: some View {
         ZStack {
@@ -253,15 +274,15 @@ private struct CCMiniTile: View {
                         .foregroundStyle(.fg0)
                 }
             }
-            .frame(width: Self.side, height: Self.side)
+            .frame(width: side, height: side)
             .background(RoundedRectangle(cornerRadius: 7).fill(Color.bg2))
             .clipShape(RoundedRectangle(cornerRadius: 7))
-            .opacity(slot.isMuted ? 0.45 : 1)
+            .opacity(slot.isMuted ? 0.45 : (isActive ? 1 : 0.6))
             .overlay(
                 RoundedRectangle(cornerRadius: 7)
                     .strokeBorder(slot.isSpeaking ? Color.ccSpeaking
-                                  : (isActive ? Color.white.opacity(0.85) : .clear),
-                                  lineWidth: slot.isSpeaking ? 2 : 1.5)
+                                  : (isActive ? CCChatLook.mine : .clear),
+                                  lineWidth: 2)
             )
             .shadow(color: slot.isSpeaking ? .ccSpeaking.opacity(0.7) : .clear, radius: 6)
 
@@ -271,12 +292,12 @@ private struct CCMiniTile: View {
                     .foregroundStyle(.white)
                     .padding(2.5)
                     .background(Circle().fill(.fgSerious))
-                    .offset(x: -Self.side / 2 + 3, y: -Self.side / 2 + 3)
+                    .offset(x: -side / 2 + 3, y: -side / 2 + 3)
             }
             CCPresenceDotView(dot: presence, size: 8)
-                .offset(x: Self.side / 2 - 2, y: Self.side / 2 - 2)
+                .offset(x: side / 2 - 2, y: side / 2 - 2)
         }
-        .frame(width: Self.side + 4, height: Self.side + 4)
+        .frame(width: side + 4, height: side + 4)
         .contentShape(Rectangle())
         .scaleEffect(slot.isSpeaking ? 1.06 : 1)
         .ccAnimation(CC.Motion.snap, value: slot.isSpeaking)
