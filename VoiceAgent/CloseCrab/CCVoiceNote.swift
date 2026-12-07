@@ -1,0 +1,221 @@
+import AVFoundation
+import Foundation
+import LiveKit
+import Observation
+
+/// 「按住说话」干活的那一半：按住录一段，松手经 LiveKit 字节流发给 bot 本体。
+///
+/// 规则（多短算误触、能不能开始、界面每一档写什么）在纯 Foundation 的
+/// `CCVoiceNoteRules`；这里只做四件事：配会话、录、发、把状态摆出来。
+///
+/// ## 走哪条路
+///
+/// `localParticipant.sendFile(_, options:)`，topic `cc.voice`，
+/// **只发给 `<房间名>-speaker`**（`destinationIdentities`）—— 语音助手收不到，
+/// 也就不会两边各答一次。服务端（CloseCrab `livekit_out._deliver_voice`）收下后
+/// 用飞书语音消息同一个 STT 转写、以 `[channel: voice]` 注入 bot 的对话。
+///
+/// ⚠️ 字节流是单向的：这里的「已发出」只说明**出门了**，不说明 bot 识别成功。
+/// 识别失败由服务端主动说出来（飞书一行字 ＋ 从 bot 那张嘴念一句，App 里听得见）。
+///
+/// ## 一个房间一份
+///
+/// 跟 `CCQuickReplySender` 一样挂在 `CCRoomSlot` 上：发给谁由房间名决定，
+/// 共用一个就会发错人。
+@MainActor
+@Observable
+final class CCVoiceNote {
+    private(set) var phase: CCVoiceNotePhase = .idle
+
+    @ObservationIgnored private let session: Session
+    @ObservationIgnored let roomName: String
+    @ObservationIgnored private var recorder: AVAudioRecorder?
+    @ObservationIgnored private var fileURL: URL?
+    /// 还在 `.starting` 时手指就抬起来了 —— 起完录音机马上收尾。
+    @ObservationIgnored private var releasedEarly = false
+    @ObservationIgnored private var maxTimer: Task<Void, Never>?
+    @ObservationIgnored private var flashTask: Task<Void, Never>?
+    /// 第几次按下。`start()` 里等权限是异步的，等的时候可能已经 cancel 又按了一次 ——
+    /// 旧的那次醒来时靠它认出自己过期了，不然会起两台录音机。
+    @ObservationIgnored private var generation = 0
+    #if os(iOS) || os(visionOS)
+    /// 这一段有没有动过音频会话。动过才还，没动过别乱还。
+    @ObservationIgnored private var holdsSession = false
+    #endif
+
+    init(session: Session, roomName: String) {
+        self.session = session
+        self.roomName = roomName
+    }
+
+    // MARK: - 手指
+
+    /// 手指落下。`DragGesture.onChanged` 会连着来很多次，只有第一次算数（`acceptsPress`）。
+    func press(micAlwaysOn: Bool) {
+        guard CCVoiceNoteRules.canBegin(phase: phase, isConnected: session.isConnected,
+                                        micAlwaysOn: micAlwaysOn) else { return }
+        flashTask?.cancel()
+        releasedEarly = false
+        phase = .starting
+        generation += 1
+        let gen = generation
+        Task { await start(gen) }
+    }
+
+    /// 手指抬起。
+    func release() {
+        switch phase {
+        case .starting: releasedEarly = true      // 录音机还没起来，起来后立刻收尾（会判成太短）
+        case .recording: finish()
+        default: break
+        }
+    }
+
+    /// 放弃这一段（不发）。切房间、断线这类场合用。
+    func cancel() {
+        guard phase == .starting || phase == .recording else { return }
+        stopRecorder()
+        discardFile()
+        phase = .idle
+    }
+
+    // MARK: - 录
+
+    private func start(_ gen: Int) async {
+        let granted = await AVAudioApplication.requestRecordPermission()
+        // 等权限期间被 cancel 了（或者 cancel 之后又按了一次 —— 那次有自己的 start）
+        guard gen == generation, phase == .starting else { return }
+        guard granted else {
+            fail("没有麦克风权限（设置里打开）")
+            return
+        }
+
+        #if os(iOS) || os(visionOS)
+            holdsSession = true
+            guard CCAudioSessionPolicy.shared.beginVoiceNote() else {
+                releaseSession()
+                fail("音频会话切不到录音")
+                return
+            }
+        #endif
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cc-ptt-\(UUID().uuidString).m4a")
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: CCVoiceNoteRules.sampleRate,
+            AVNumberOfChannelsKey: CCVoiceNoteRules.channels,
+            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+        ]
+        do {
+            let rec = try AVAudioRecorder(url: url, settings: settings)
+            guard rec.record() else {
+                releaseSession()
+                fail("录音机起不来")
+                return
+            }
+            recorder = rec
+            fileURL = url
+        } catch {
+            releaseSession()
+            fail("录音机起不来：\(error.localizedDescription)")
+            return
+        }
+
+        phase = .recording
+        // 「可以开口了」那一记 —— 跟原来「麦真的通了」同一个位置、同一个震感。
+        CCHaptics.toggleMute()
+        maxTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(CCVoiceNoteRules.maxDuration))
+            guard !Task.isCancelled else { return }
+            self?.finish()
+        }
+        if releasedEarly { finish() }
+    }
+
+    /// 停录、判、发。
+    private func finish() {
+        guard phase == .recording, let rec = recorder, let url = fileURL else { return }
+        let duration = rec.currentTime
+        stopRecorder()
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+
+        switch CCVoiceNoteRules.verdict(duration: duration, bytes: bytes) {
+        case .tooShort:
+            discardFile()
+            flash(.tooShort, for: CCVoiceNoteRules.flashOK)
+        case let .bad(why):
+            discardFile()
+            fail(why)
+        case .send:
+            phase = .sending
+            Task { await send(url) }
+        }
+    }
+
+    private func stopRecorder() {
+        maxTimer?.cancel()
+        maxTimer = nil
+        recorder?.stop()
+        recorder = nil
+        releaseSession()
+    }
+
+    private func releaseSession() {
+        #if os(iOS) || os(visionOS)
+            if holdsSession {
+                holdsSession = false
+                CCAudioSessionPolicy.shared.endVoiceNote()
+            }
+        #endif
+    }
+
+    private func discardFile() {
+        if let url = fileURL { try? FileManager.default.removeItem(at: url) }
+        fileURL = nil
+    }
+
+    // MARK: - 发
+
+    private func send(_ url: URL) async {
+        defer { discardFile() }
+        let target = Participant.Identity(from: CCVoiceNoteRules.speakerIdentity(room: roomName))
+        // 先看 bot 在不在 —— 不在的话字节流发给一个不存在的人，SDK 不一定报错，
+        // 界面会显示「已发出」而其实没人收。
+        guard session.room.remoteParticipants[target] != nil else {
+            fail("\(roomName) 不在房间里")
+            return
+        }
+        do {
+            _ = try await session.room.localParticipant.sendFile(
+                url,
+                options: StreamByteOptions(
+                    topic: CCVoiceNoteRules.topic,
+                    destinationIdentities: [target],
+                    mimeType: CCVoiceNoteRules.mimeType,
+                    name: CCVoiceNoteRules.fileName
+                )
+            )
+            flash(.sent, for: CCVoiceNoteRules.flashOK)
+        } catch {
+            fail(error.localizedDescription)
+        }
+    }
+
+    // MARK: - 结果提示
+
+    private func fail(_ why: String) {
+        print("[CCVoiceNote] \(roomName) 失败：\(why)")
+        flash(.failed(why), for: CCVoiceNoteRules.flashFail)
+    }
+
+    private func flash(_ p: CCVoiceNotePhase, for seconds: TimeInterval) {
+        phase = p
+        flashTask?.cancel()
+        flashTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self, self.phase == p else { return }
+            self.phase = .idle
+        }
+    }
+}

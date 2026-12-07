@@ -104,7 +104,7 @@
                     botPresent: slot.botPresent,
                     wait: snap?.wait ?? "",
                     on: false,
-                    holding: slot.micPolicy.isHolding,
+                    holding: slot.isHoldingToTalk,
                     speaking: false,
                     muted: false,
                     finishedAt: nil,

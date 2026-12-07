@@ -35,7 +35,7 @@ struct CCQuickReplyBar: View {
             botPresent: slot.botPresent,
             wait: snap?.wait ?? "",
             on: snap?.on ?? false,
-            holding: slot.micPolicy.isHolding,
+            holding: slot.isHoldingToTalk,
             speaking: slot.isSpeaking,
             muted: slot.isMuted,
             finishedAt: slot.botStatus.finishedAt,

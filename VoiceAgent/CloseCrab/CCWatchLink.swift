@@ -8,7 +8,8 @@ import WatchConnectivity
 /// 按下 → 当前房间 `micPolicy.beginHold`，松手 → `endHold`（**900ms 尾巴照留**，
 /// 那是给模型判断「说完了」的静音，见 `CCMicPolicy.releaseTailMs`）。不另起一套开麦逻辑。
 ///
-/// 「真的通了」用的是 `CCTalkBar.isLive` 同一条判据：接管了音频会话时要等引擎真的在采集，
+/// 「真的通了」的判据原来跟手机说话条（`CCTalkBar.isLive`）共用一份；2026-12-07 说话条改成
+/// 录一段发 bot（`CCVoiceNote`）后那份删了，这里是唯一一份：接管了音频会话时要等引擎真的在采集，
 /// 没接管时看轨道开没开。状态一变就推给手表，手表据此变绿 + 震一下。
 ///
 /// ## 不改「不说话时让出麦克风」
@@ -114,7 +115,7 @@ final class CCWatchLink {
         return (.idle, slot.name)
     }
 
-    /// 跟 `CCTalkBar.isLive` 同一条判据 —— 改那边记得改这边。
+    /// 开麦「真的通了」。原来跟 `CCTalkBar.isLive` 是同一条，那边 2026-12-07 改成录一段后已删。
     private static func isLive(_ slot: CCRoomSlot) -> Bool {
         if CCAudioSessionPolicy.isEnabled {
             return slot.localMedia.isMicrophoneEnabled && CCAudioSessionPolicy.shared.isCapturing

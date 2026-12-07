@@ -25,6 +25,14 @@ final class CCRoomSlot: Identifiable {
     /// 「等你回话」时的快捷回复出口（主界面那两颗按钮、锁屏实时活动共用）。
     /// **一个槽位一份**：「已回复」记在这里，两处看到的是同一个时刻。
     let quickReply: CCQuickReplySender
+    /// 「按住说话」：按住录一段、松手发给这个房间的 bot（2026-12-07 起，见 `CCVoiceNoteRules`）。
+    /// **一个槽位一份**：发给谁由房间名决定。
+    let voiceNote: CCVoiceNote
+
+    /// 手指正按着说话 —— 不管走的是哪条路：说话条录一段（`voiceNote`），
+    /// 还是 Mac 热键 / 手表那条开麦（`micPolicy`）。脸摆「在听」、快捷回复收起、
+    /// 「在等你」不算，都认这一个。
+    var isHoldingToTalk: Bool { micPolicy.isHolding || voiceNote.phase.isHeld }
 
     nonisolated var id: String { name }
 
@@ -101,6 +109,7 @@ final class CCRoomSlot: Identifiable {
         // 不用等连上 —— `CCPlaybackRemote` 每次调用前自己查它在不在。
         playback = CCPlaybackRemote(room: session.room, roomName: name)
         quickReply = CCQuickReplySender(session: session)
+        voiceNote = CCVoiceNote(session: session, roomName: name)
 
         // 把连接的变化转发出去，方块才会自己刷新。
         // 包 `Task { @MainActor }`：sink 的闭包是 nonisolated 的，
