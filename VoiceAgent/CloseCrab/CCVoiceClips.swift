@@ -19,7 +19,8 @@ final class CCVoiceClips {
         var url: URL
         /// 发出去了没有（失败的也留着，方便回放查原因）
         var sent: Bool
-        /// 服务端转写回来的结果（`cc.voice.transcript`）。还没回来是 nil。只在内存里，不跨重启。
+        /// 服务端转写回来的结果（`cc.voice.transcript`）。还没回来是 nil。
+        /// 存成录音旁边一个同 id 的 `.json`，跨重启读回来（Chris 12-07：重装后气泡里全空了）。
         var transcript: CCVoiceNoteRules.Transcript?
     }
 
@@ -53,8 +54,9 @@ final class CCVoiceClips {
             print("[CCVoiceClips] 存不下：\(error.localizedDescription)")
             return nil
         }
-        clips.append(Clip(id: id, date: date, duration: duration, url: dest, sent: sent,
-                          transcript: early.removeValue(forKey: id)))
+        let t = early.removeValue(forKey: id)
+        if let t { saveTranscript(t) }
+        clips.append(Clip(id: id, date: date, duration: duration, url: dest, sent: sent, transcript: t))
         prune()
         return id
     }
@@ -63,6 +65,7 @@ final class CCVoiceClips {
     func attach(_ t: CCVoiceNoteRules.Transcript) {
         if let i = clips.firstIndex(where: { $0.id == t.id }) {
             clips[i].transcript = t
+            saveTranscript(t)
         } else {
             early[t.id] = t
         }
@@ -108,11 +111,25 @@ final class CCVoiceClips {
         playingID = nil
     }
 
+    private func transcriptURL(_ id: String) -> URL { dir.appendingPathComponent("\(id).json") }
+
+    private func saveTranscript(_ t: CCVoiceNoteRules.Transcript) {
+        let obj: [String: String] = ["id": t.id, "status": t.status.rawValue, "text": t.text]
+        guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
+        try? data.write(to: transcriptURL(t.id), options: .atomic)
+    }
+
+    private func loadTranscript(_ id: String) -> CCVoiceNoteRules.Transcript? {
+        guard let data = try? Data(contentsOf: transcriptURL(id)) else { return nil }
+        return CCVoiceNoteRules.parseTranscript(data)   // 跟服务端发来的同一个格式，同一个解析
+    }
+
     private func prune() {
         let keep = CCVoiceNoteRules.keepClips
         guard clips.count > keep else { return }
         for c in clips.prefix(clips.count - keep) {
             try? FileManager.default.removeItem(at: c.url)
+            try? FileManager.default.removeItem(at: transcriptURL(c.id))
         }
         clips.removeFirst(clips.count - keep)
     }
@@ -124,7 +141,8 @@ final class CCVoiceClips {
             let parts = f.deletingPathExtension().lastPathComponent.split(separator: "_", maxSplits: 3)
             guard parts.count == 4, let ms = Double(parts[0]), let dms = Double(parts[1]) else { continue }
             out.append(Clip(id: String(parts[3]), date: Date(timeIntervalSince1970: ms / 1000),
-                            duration: dms / 1000, url: f, sent: parts[2] == "1", transcript: nil))
+                            duration: dms / 1000, url: f, sent: parts[2] == "1",
+                            transcript: loadTranscript(String(parts[3]))))
         }
         clips = out.sorted { $0.date < $1.date }
         prune()

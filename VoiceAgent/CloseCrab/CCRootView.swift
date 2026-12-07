@@ -651,7 +651,13 @@ private struct CCShell: View {
                     // bot「等你回话」时浮出两颗快捷回复（iOS 竖屏和 Mac / iPad 宽屏共用这条底栏）。
                     // 放进同一个玻璃容器：出现 / 消失时跟说话条融进融出。
                     CCQuickReplyBar(slot: active, presence: rooms.presence(for: active))
-                    CCTalkBar()
+                    // 开着文字框时说话条并进输入框那一行（左边一个键切打字 / 语音，像微信），
+                    // 这里不再单独占一层。Chris 2026-12-07：底部输入框、说话条、控制栏三层太厚。
+                    #if os(visionOS)
+                        CCTalkBar()
+                    #else
+                        if !chat { CCTalkBar() }
+                    #endif
                     ControlBar(chat: $chat)
                 }
             }

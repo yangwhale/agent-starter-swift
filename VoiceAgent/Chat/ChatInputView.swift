@@ -9,6 +9,8 @@ struct ChatInputView: View {
 
     @FocusState.Binding var keyboardFocus: Bool
     @State private var messageText = ""
+    /// 这一行现在是「按住说话」还是打字框。默认语音（这个 app 主要靠说），记住上次的选择。
+    @AppStorage("cc.chatInputVoice") private var voiceMode = true
 
     /// 输入框最宽多少。**一行文字超过约 512pt 就开始难读**，
     /// 眼睛回扫找下一行起点的距离太长 —— 这是个排版上限，不是设备上限。
@@ -29,18 +31,54 @@ struct ChatInputView: View {
     private let maxLineWidth: CGFloat = 128 * .grid
 
     var body: some View {
+        #if os(visionOS)
+            textRow()
+                .frame(maxWidth: maxLineWidth)
+                .safeAreaPadding(.horizontal, 4 * .grid)
+                .safeAreaPadding(.bottom, 4 * .grid)
+        #else
+            // 一行合并：左边切换键 ＋ 「按住说话」或打字框（Chris 2026-12-07，像微信）。
+            // 底部那条独立的说话条在开着文字框时就不画了（见 `CCRootView.bottomBar`）。
+            HStack(alignment: .bottom, spacing: 2 * .grid) {
+                modeButton()
+                if voiceMode {
+                    CCTalkBar()
+                } else {
+                    textRow()
+                }
+            }
+            .frame(maxWidth: maxLineWidth)
+            .safeAreaPadding(.horizontal, 4 * .grid)
+            .safeAreaPadding(.bottom, 4 * .grid)
+        #endif
+    }
+
+    private func textRow() -> some View {
         HStack(alignment: .bottom, spacing: 12) {
             textField()
             sendButton()
         }
         .frame(minHeight: 12 * .grid)
-        .frame(maxWidth: maxLineWidth)
         #if !os(visionOS)
             .background(.bg2)
         #endif
             .clipShape(RoundedRectangle(cornerRadius: 6 * .grid))
-            .safeAreaPadding(.horizontal, 4 * .grid)
-            .safeAreaPadding(.bottom, 4 * .grid)
+    }
+
+    /// 打字 ⇄ 语音。切到打字直接弹键盘，切回语音收键盘。
+    private func modeButton() -> some View {
+        Button {
+            voiceMode.toggle()
+            keyboardFocus = !voiceMode
+        } label: {
+            Image(systemName: voiceMode ? "keyboard" : "mic")
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(.fg1)
+                .frame(width: 12 * .grid, height: 12 * .grid)
+                .background(Circle().fill(.bg2))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: voiceMode ? "切到打字" : "切到语音"))
     }
 
     @ViewBuilder
