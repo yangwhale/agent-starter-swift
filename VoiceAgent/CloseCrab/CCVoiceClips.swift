@@ -16,7 +16,7 @@ final class CCVoiceClips {
         let id: String
         let date: Date
         let duration: TimeInterval
-        let url: URL
+        var url: URL
         /// 发出去了没有（失败的也留着，方便回放查原因）
         var sent: Bool
         /// 服务端转写回来的结果（`cc.voice.transcript`）。还没回来是 nil。只在内存里，不跨重启。
@@ -69,6 +69,16 @@ final class CCVoiceClips {
     }
 
     @ObservationIgnored private var early: [String: CCVoiceNoteRules.Transcript] = [:]
+
+    /// 补发成功：改成已发出。文件名里那个 0/1 标记一起改，跨重启读回来也对。
+    func markSent(_ id: String) {
+        guard let i = clips.firstIndex(where: { $0.id == id }), !clips[i].sent else { return }
+        let old = clips[i].url
+        let name = old.lastPathComponent.replacingOccurrences(of: "_0_\(id).m4a", with: "_1_\(id).m4a")
+        let new = old.deletingLastPathComponent().appendingPathComponent(name)
+        if (try? FileManager.default.moveItem(at: old, to: new)) != nil { clips[i].url = new }
+        clips[i].sent = true
+    }
 
     func toggle(_ clip: Clip) {
         if playingID == clip.id { stop(); return }

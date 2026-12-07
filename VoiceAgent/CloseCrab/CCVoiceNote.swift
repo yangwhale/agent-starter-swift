@@ -28,6 +28,8 @@ final class CCVoiceNote {
     private(set) var phase: CCVoiceNotePhase = .idle
     /// 手指上滑进了取消区（「松开取消」）。只在按着的时候有意义。
     private(set) var cancelArmed = false
+    /// 正在补发的那几段（气泡旁边转圈）。
+    private(set) var resending: Set<String> = []
 
     @ObservationIgnored private let session: Session
     @ObservationIgnored let roomName: String
@@ -339,6 +341,27 @@ final class CCVoiceNote {
         } else {
             CCHaptics.pttSent()
             if stillShowing { flash(.sent, for: CCVoiceNoteRules.flashOK) }
+        }
+    }
+
+    /// 点气泡旁边的小三角：把没发出去的那段原声**按原来的 id** 再发一次 ——
+    /// 转写回来照样挂回这个气泡（Chris 12-07 23:01：网不好时发失败，要能点一下重发）。
+    ///
+    /// ⚠️ 「失败」里有一种是**发送超时**：那时字节流可能其实到了，只是没等到确认。
+    /// 这种再补发，bot 会收到两遍同一段。可接受 —— 点重发的人本来就认为它没到。
+    func resend(_ clip: CCVoiceClips.Clip) {
+        guard !clip.sent, !resending.contains(clip.id) else { return }
+        resending.insert(clip.id)
+        Task {
+            let why = await upload(clip.url, id: clip.id)
+            resending.remove(clip.id)
+            if let why {
+                print("[CCVoiceNote] \(roomName) 补发失败：\(why)")
+                CCHaptics.pttFailed()
+            } else {
+                clips.markSent(clip.id)
+                CCHaptics.pttSent()
+            }
         }
     }
 

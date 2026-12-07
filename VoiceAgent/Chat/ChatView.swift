@@ -85,8 +85,10 @@ struct ChatView: View {
         let playing = slot.voiceNote.clips.playingID == clip.id
         // 服务端转写（cc.voice.transcript）还没回来就只显示播放那一行。
         let line = CCVoiceNoteRules.transcriptLine(clip.transcript)
-        return HStack {
+        return HStack(spacing: 2 * .grid) {
             Spacer(minLength: 4 * .grid)
+            // 没发出去：气泡左边一个小三角，点一下按原 id 重发（跟微信那个红叹号一个位置）。
+            if !clip.sent { retryButton(clip) }
             Button {
                 slot.voiceNote.clips.toggle(clip)
             } label: {
@@ -96,10 +98,6 @@ struct ChatView: View {
                         Image(systemName: "waveform")
                         Text(verbatim: String(format: "%.1f″", clip.duration))
                             .monospacedDigit()
-                        if !clip.sent {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                        }
                     }
                     .font(.system(size: 15))
                     .foregroundStyle(.fg2)
@@ -119,6 +117,28 @@ struct ChatView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: playing ? "停止回放" : "回放这段语音"))
+        }
+    }
+
+    /// 重发键。补发途中换成转圈，防止连点发好几遍。
+    @ViewBuilder
+    private func retryButton(_ clip: CCVoiceClips.Clip) -> some View {
+        if slot.voiceNote.resending.contains(clip.id) {
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: 36, height: 36)
+        } else {
+            Button {
+                slot.voiceNote.resend(clip)
+            } label: {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 20))
+                    .foregroundStyle(.orange)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: "没发出去，点一下重发"))
         }
     }
 
