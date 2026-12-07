@@ -146,9 +146,18 @@ public nonisolated enum CCVoiceNoteRules {
 
     /// - Parameter micAlwaysOn: 用户手动把麦常开着。那时声音本来就实时流给语音助手，
     ///   再录一段发 bot 等于一句话两边各答一次 —— 这一条不干，跟原来一样。
-    public static func canBegin(phase: CCVoiceNotePhase, isConnected: Bool, micAlwaysOn: Bool) -> Bool {
-        phase.acceptsPress && isConnected && !micAlwaysOn
+    ///
+    /// **不看房间连没连上**（Chris 12-07 19:44：切后台再回来按住说话没反应，要等很久）。
+    /// 回前台时房间常在重连，原来这里要求「连着」，按了就被静默挡掉。现在先录，松手后
+    /// 等房间连上再发（`CCVoiceNote.upload` 最多等 `connectWait`），等不到就明说失败。
+    public static func canBegin(phase: CCVoiceNotePhase, micAlwaysOn: Bool) -> Bool {
+        phase.acceptsPress && !micAlwaysOn
     }
+
+    /// 松手后房间还没连上时，最多等这么久再发；单次发送本身最多等 `sendTimeout`。
+    /// 发送卡住不能把按钮一直挂在「发送中」—— 那正是「按了没反应、要等很久」的另一个来源。
+    public static let connectWait: TimeInterval = 15
+    public static let sendTimeout: TimeInterval = 15
 
     // MARK: - 松手之后发不发
 
@@ -247,12 +256,12 @@ public nonisolated enum CCVoiceNotePhase: Equatable, Sendable {
     case cancelled
     case failed(String)
 
-    /// 这一档还能不能接一次新的按下。发送中不接（上一段还没出门）；
-    /// 结果提示期间接 —— 提示只是给眼睛看的，不该挡住下一句。
+    /// 这一档还能不能接一次新的按下。结果提示期间接 —— 提示只是给眼睛看的；
+    /// **发送中也接**（19:44 起）：上一段在后台发，不该挡住下一句（原来挡住，网络一慢按钮就「没反应」）。
     public var acceptsPress: Bool {
         switch self {
-        case .idle, .sent, .tooShort, .cancelled, .failed: true
-        case .starting, .recording, .sending: false
+        case .idle, .sending, .sent, .tooShort, .cancelled, .failed: true
+        case .starting, .recording: false
         }
     }
 

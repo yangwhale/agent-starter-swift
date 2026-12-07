@@ -53,12 +53,11 @@ check("失败提示停得比成功久", R.flashFail > R.flashOK)
 
 let all: [P] = [.idle, .starting, .recording, .sending, .sent, .tooShort, .cancelled, .failed("x")]
 for p in all {
-    let expect = [P.idle, .sent, .tooShort, .cancelled, .failed("x")].contains(p)
+    let expect = [P.idle, .sending, .sent, .tooShort, .cancelled, .failed("x")].contains(p)
     check("acceptsPress \(p)", p.acceptsPress == expect)
-    check("连着、麦没常开 \(p)", R.canBegin(phase: p, isConnected: true, micAlwaysOn: false) == expect)
-    check("没连上一律不录 \(p)", !R.canBegin(phase: p, isConnected: false, micAlwaysOn: false))
+    check("麦没常开 \(p)", R.canBegin(phase: p, micAlwaysOn: false) == expect)
     check("⭐ 麦常开一律不录（否则一句话两边各答一次）\(p)",
-          !R.canBegin(phase: p, isConnected: true, micAlwaysOn: true))
+          !R.canBegin(phase: p, micAlwaysOn: true))
 }
 
 // MARK: - ③ 松手判（见 ⑥）
@@ -163,6 +162,12 @@ check("⭐ 捏一下、没在说 ⇒ 开始录", R.headsetAction(.single, talkin
 check("⭐ 捏一下、正在说 ⇒ 结束并发送", R.headsetAction(.single, talking: true) == .stopTalking)
 check("捏两下 ⇒ 暂停 / 继续（不管在不在说）", R.headsetAction(.double, talking: false) == .togglePlayback && R.headsetAction(.double, talking: true) == .togglePlayback)
 check("捏三下 ⇒ 重播", R.headsetAction(.triple, talking: false) == .replay && R.headsetAction(.triple, talking: true) == .replay)
+
+// MARK: - ⑩ 回前台不挡按下（Chris 19:44）
+
+check("⭐ 发送中也能按下一句（上一段在后台发）", P.sending.acceptsPress)
+check("准备中 / 在录不能再按", !P.starting.acceptsPress && !P.recording.acceptsPress)
+check("等连上最多 15 秒、单次发送最多 15 秒", R.connectWait == 15 && R.sendTimeout == 15)
 
 print("通过 \(passed) 条，失败 \(failed) 条")
 exit(failed == 0 ? 0 : 1)

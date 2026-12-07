@@ -84,8 +84,12 @@ final class CCVoiceNote {
     /// 手指落下。`DragGesture.onChanged` 会连着来很多次，只有第一次算数（`acceptsPress`）。
     /// - Parameter touchLagMs: 触摸发生到回调的毫秒数（UIKit 触摸层才有），记进日志。
     func press(micAlwaysOn: Bool, touchLagMs: Int? = nil) {
-        guard CCVoiceNoteRules.canBegin(phase: phase, isConnected: session.isConnected,
-                                        micAlwaysOn: micAlwaysOn) else { return }
+        guard CCVoiceNoteRules.canBegin(phase: phase, micAlwaysOn: micAlwaysOn) else {
+            CCPTTTrace.mark("按下被挡：阶段 \(phase)\(micAlwaysOn ? "，麦克风常开中" : "")")
+            return
+        }
+        // 上一段还在松手后的 200 ms 尾巴里：立刻收尾发出去，再开始这一段。
+        if recorder != nil, phase == .sending { finish() }
         CCPTTTrace.begin("按下（\(roomName)）" + (touchLagMs.map { "，触摸发生到回调 \($0) ms" } ?? ""))
         // 手指一接触：同一帧变绿 ＋ 震（Chris 17:17 / 17:45），不等录音机起来。
         CCHaptics.pttLive()
@@ -322,6 +326,8 @@ final class CCVoiceNote {
         let clipID = UUID().uuidString
         let why = await upload(url, id: clipID)
         CCPTTTrace.mark("字节流：\(why == nil ? "发完" : "失败 \(why!)")")
+        // 这期间用户可能已经又按下开始了下一段：结果只震一下 / 记日志，不去改按钮。
+        let stillShowing = phase == .sending
         // 原声留一份给聊天框回放（发没发出去都留）；挪走之后就不用删了。
         if clips.add(from: url, duration: duration, sent: why == nil, id: clipID) != nil {
             fileURL = nil
@@ -329,10 +335,10 @@ final class CCVoiceNote {
             discardFile()
         }
         if let why {
-            fail(why)
+            if stillShowing { fail(why) } else { CCHaptics.pttFailed() }
         } else {
             CCHaptics.pttSent()
-            flash(.sent, for: CCVoiceNoteRules.flashOK)
+            if stillShowing { flash(.sent, for: CCVoiceNoteRules.flashOK) }
         }
     }
 
@@ -341,14 +347,19 @@ final class CCVoiceNote {
     /// 手机说话条（`send`）和手表录的那段（`CCWatchLink` 收到 `transferFile` 后）共用这一个出口。
     func upload(_ url: URL, id: String? = nil) async -> String? {
         let target = Participant.Identity(from: CCVoiceNoteRules.speakerIdentity(room: roomName))
-        // 先看 bot 在不在 —— 不在的话字节流发给一个不存在的人，SDK 不一定报错，
-        // 界面会显示「已发出」而其实没人收。
-        guard session.isConnected else { return "\(roomName) 没连上" }
-        guard session.room.remoteParticipants[target] != nil else {
-            return "\(roomName) 不在房间里"
+        // 房间可能还在重连（刚回前台）、bot 可能还没进来：先等一会儿，等不到再明说失败 ——
+        // 不在的话字节流发给一个不存在的人，SDK 不一定报错，界面会显示「已发出」而其实没人收。
+        let deadline = Date().addingTimeInterval(CCVoiceNoteRules.connectWait)
+        while !(session.room.connectionState == .connected && session.room.remoteParticipants[target] != nil) {
+            if Date() > deadline {
+                return session.room.connectionState == .connected ? "\(roomName) 不在房间里" : "\(roomName) 没连上"
+            }
+            CCPTTTrace.mark("等房间连上再发（\(session.room.connectionState)）")
+            try? await Task.sleep(for: .milliseconds(300))
         }
         do {
-            _ = try await session.room.localParticipant.sendFile(
+            try await withSendTimeout(CCVoiceNoteRules.sendTimeout) { [session] in
+                _ = try await session.room.localParticipant.sendFile(
                 url,
                 options: StreamByteOptions(
                     topic: CCVoiceNoteRules.topic,
@@ -358,9 +369,40 @@ final class CCVoiceNote {
                     name: CCVoiceNoteRules.fileName
                 )
             )
+            }
             return nil
         } catch {
             return error.localizedDescription
+        }
+    }
+
+    private struct SendTimeout: LocalizedError {
+        var errorDescription: String? { "发送超时" }
+    }
+
+    @MainActor private final class Once {
+        private var done = false
+        func take() -> Bool { if done { return false }; done = true; return true }
+    }
+
+    /// 给发送套一个上限：SDK 的 sendFile 在网络断着时可能一直挂着，按钮就一直「发送中」。
+    /// 谁先到算谁（发完 / 超时），另一个的结果丢掉。
+    private func withSendTimeout(_ seconds: TimeInterval,
+                                 _ op: @escaping @MainActor () async throws -> Void) async throws {
+        let once = Once()
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            Task { @MainActor in
+                do {
+                    try await op()
+                    if once.take() { cont.resume() }
+                } catch {
+                    if once.take() { cont.resume(throwing: error) }
+                }
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(seconds))
+                if once.take() { cont.resume(throwing: SendTimeout()) }
+            }
         }
     }
 

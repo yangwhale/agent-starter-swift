@@ -85,7 +85,8 @@ final class CCWatchLink {
     }
 
     private func begin() {
-        guard let slot = rooms?.active, slot.isConnected else {
+        // 不要求房间此刻连着（刚回前台常在重连）：先录，松手后 CCVoiceNote 等连上再发。
+        guard let slot = rooms?.active else {
             print("[CCWatchLink] 按下：没有连着的房间")
             push(force: true)
             return
