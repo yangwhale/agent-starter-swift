@@ -171,6 +171,7 @@ final class CCWatchModel {
             AVSampleRateKey: CCVoiceNoteRules.sampleRate,
             AVNumberOfChannelsKey: CCVoiceNoteRules.channels,
             AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+            AVEncoderBitRateKey: CCVoiceNoteRules.bitRate,
         ]
         do {
             let rec = try AVAudioRecorder(url: url, settings: settings)

@@ -10,11 +10,60 @@ struct ChatView: View {
     ///
     /// 其余 8 处订阅都已经拆掉了，理由见 `CCRoomSlot` 里那段 ⛔。
     @EnvironmentObject private var session: Session
+    @Environment(CCRoomSlot.self) private var slot
+
+    /// 聊天框里的一行：LiveKit 的消息，或者按住说话发出去的一段原声（「我」的语音气泡）。
+    ///
+    /// 原来直接用 LiveKitComponents 的 `ChatScrollView`，它只认 `session.messages`，塞不进本地的
+    /// 语音气泡（Chris 12-07 17:30 要在聊天框里回放自己录的原声）。所以这里照它的写法（倒置的
+    /// ScrollView ＋ LazyVStack，新消息在底部、自动贴底）自己排一份，两种按时间混排。
+    private enum Row: Identifiable {
+        case message(ReceivedMessage)
+        case clip(CCVoiceClips.Clip)
+        var id: String {
+            switch self {
+            case let .message(m): "m-\(m.id)"
+            case let .clip(c): "c-\(c.id)"
+            }
+        }
+        var date: Date {
+            switch self {
+            case let .message(m): m.timestamp
+            case let .clip(c): c.date
+            }
+        }
+    }
+
+    private var rows: [Row] {
+        (session.messages.map(Row.message) + slot.voiceNote.clips.clips.map(Row.clip))
+            .sorted { $0.date < $1.date }
+    }
 
     var body: some View {
-        ChatScrollView(messageBuilder: message)
-            .padding(.horizontal)
-            .ccAnimation(.default, value: session.messages)
+        let rows = rows
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack {
+                    ForEach(rows.reversed()) { row in
+                        view(for: row)
+                            .upsideDown()
+                            .id(row.id)
+                    }
+                }
+            }
+            .onChange(of: rows.count) { _, _ in proxy.scrollTo(rows.last?.id) }
+            .upsideDown()
+        }
+        .padding(.horizontal)
+        .ccAnimation(.default, value: rows.count)
+    }
+
+    @ViewBuilder
+    private func view(for row: Row) -> some View {
+        switch row {
+        case let .message(m): message(m)
+        case let .clip(c): voiceBubble(c)
+        }
     }
 
     private func message(_ message: ReceivedMessage) -> some View {
@@ -25,6 +74,38 @@ struct ChatView: View {
             case let .agentTranscript(text):
                 agentTranscript(text)
             }
+        }
+    }
+
+    /// 「我」的语音气泡：播放键 ＋ 时长。点一下回放这段原声，再点停。
+    private func voiceBubble(_ clip: CCVoiceClips.Clip) -> some View {
+        let playing = slot.voiceNote.clips.playingID == clip.id
+        return HStack {
+            Spacer(minLength: 4 * .grid)
+            Button {
+                slot.voiceNote.clips.toggle(clip)
+            } label: {
+                HStack(spacing: 2 * .grid) {
+                    Image(systemName: playing ? "stop.fill" : "play.fill")
+                    Image(systemName: "waveform")
+                    Text(verbatim: String(format: "%.1f″", clip.duration))
+                        .monospacedDigit()
+                    if !clip.sent {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .font(.system(size: 17))
+                .padding(.horizontal, 4 * .grid)
+                .padding(.vertical, 2 * .grid)
+                .foregroundStyle(.fg1)
+                .background(
+                    RoundedRectangle(cornerRadius: .cornerRadiusLarge)
+                        .fill(.bg2)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: playing ? "停止回放" : "回放这段语音"))
         }
     }
 
@@ -50,5 +131,19 @@ struct ChatView: View {
                 .padding(.vertical, 2 * .grid)
             Spacer(minLength: 4 * .grid)
         }
+    }
+}
+
+private struct UpsideDown: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .rotationEffect(.radians(Double.pi))
+            .scaleEffect(x: -1, y: 1, anchor: .center)
+    }
+}
+
+private extension View {
+    func upsideDown() -> some View {
+        modifier(UpsideDown())
     }
 }

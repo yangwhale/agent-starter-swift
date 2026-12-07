@@ -31,6 +31,8 @@ final class CCVoiceNote {
 
     @ObservationIgnored private let session: Session
     @ObservationIgnored let roomName: String
+    /// 发出去的原声，聊天框里回放（Chris 12-07 17:30）。
+    let clips: CCVoiceClips
     @ObservationIgnored private var recorder: AVAudioRecorder?
     @ObservationIgnored private var fileURL: URL?
     /// 还在 `.starting` 时手指就抬起来了 —— 起完录音机马上收尾。
@@ -48,6 +50,7 @@ final class CCVoiceNote {
     init(session: Session, roomName: String) {
         self.session = session
         self.roomName = roomName
+        clips = CCVoiceClips(room: roomName)
     }
 
     // MARK: - 手指
@@ -175,6 +178,7 @@ final class CCVoiceNote {
 
         phase = .recording
         CCPTTTrace.mark("变绿（松开发送）")
+        logRoute()
         // 「可以开口了」那一记 —— 跟原来「麦真的通了」同一个位置、同一个震感。
         CCHaptics.pttLive()
         maxTimer = Task { [weak self] in
@@ -185,6 +189,24 @@ final class CCVoiceNote {
         if releasedEarly { finish() }
     }
 
+    /// 录音开始后把实际路由打进日志：输入端口、采样率、声道、蓝牙高质量录音支持 / 生效没有。
+    /// 用来实测戴 AirPods 时到底走了 HFP 窄带还是高质量链路（Chris 12-07 17:32）。
+    private func logRoute() {
+        #if os(iOS)
+            let s = AVAudioSession.sharedInstance()
+            guard let input = s.currentRoute.inputs.first else {
+                CCPTTTrace.mark("路由：没有输入端口")
+                return
+            }
+            var hq = "非蓝牙"
+            if let ext = input.bluetoothMicrophoneExtension {
+                hq = "高质量录音 支持=\(ext.highQualityRecording.isSupported) 生效=\(ext.highQualityRecording.isEnabled)"
+            }
+            let out = s.currentRoute.outputs.first.map { "\($0.portType.rawValue)" } ?? "?"
+            CCPTTTrace.mark("路由：入=\(input.portType.rawValue)「\(input.portName)」 出=\(out) 采样率=\(Int(s.sampleRate)) Hz 输入声道=\(s.inputNumberOfChannels) \(hq)")
+        #endif
+    }
+
     /// 提前建好的下一台录音机（只建对象，不 prepare）。用掉一台就再建一台。
     @ObservationIgnored private var spare: (AVAudioRecorder, URL)?
 
@@ -193,6 +215,7 @@ final class CCVoiceNote {
         AVSampleRateKey: CCVoiceNoteRules.sampleRate,
         AVNumberOfChannelsKey: CCVoiceNoteRules.channels,
         AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+        AVEncoderBitRateKey: CCVoiceNoteRules.bitRate,
     ]
 
     private static func makeRecorder() throws -> (AVAudioRecorder, URL) {
@@ -232,7 +255,7 @@ final class CCVoiceNote {
             fail(why)
         case .send:
             phase = .sending
-            Task { await send(url) }
+            Task { await send(url, duration: duration) }
         }
     }
 
@@ -261,11 +284,16 @@ final class CCVoiceNote {
 
     // MARK: - 发
 
-    private func send(_ url: URL) async {
-        defer { discardFile() }
+    private func send(_ url: URL, duration: TimeInterval) async {
         CCPTTTrace.mark("字节流：开始发")
         let why = await upload(url)
         CCPTTTrace.mark("字节流：\(why == nil ? "发完" : "失败 \(why!)")")
+        // 原声留一份给聊天框回放（发没发出去都留）；挪走之后就不用删了。
+        if clips.add(from: url, duration: duration, sent: why == nil) != nil {
+            fileURL = nil
+        } else {
+            discardFile()
+        }
         if let why {
             fail(why)
         } else {

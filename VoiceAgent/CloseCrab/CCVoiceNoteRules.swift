@@ -60,14 +60,24 @@ public nonisolated enum CCVoiceNoteRules {
         return armed ? up >= threshold * cancelReleaseRatio : up >= threshold
     }
 
-    /// 松手后再多录这么久才 stop()（Chris 12-07 17:18 定 400 ms）。
+    /// 松手后再多录这么久才 stop()（Chris 12-07 17:32 最终定 200 ms；17:18 试过 400，嫌多）。
     /// 说完最后一个字就松手很常见，尾音其实还没出完 —— 实测转写常被截掉最后一两个字
     /// （「就是能不能听得」）。微信 / 飞书的按住说话也都在松手后多收一小段。这段时间按钮显示「发送中」。
-    public static let releaseTail: TimeInterval = 0.4
+    public static let releaseTail: TimeInterval = 0.2
 
-    /// 录音参数：16 kHz 单声道 AAC。STT 用不着更高，文件小、传得快。
-    public static let sampleRate: Double = 16000
+    /// 录音参数：AAC 48 kHz 单声道、64 kbps。
+    ///
+    /// 原来是 16 kHz、码率不设（实测约 24 kbps）—— Chris 12-07 17:30 回放觉得音质偏低。
+    /// 64 kbps 下 120 秒约 0.96 MB，离 5 MB 上限很远；chirp_3 吃 48 kHz 没问题（服务端解码会重采样）。
+    /// ⚠️ 编码参数只决定「存下来」的质量：戴 AirPods 走 HFP 窄带时，麦克风本身就只给 8–16 kHz，
+    /// 编码开到 48 kHz 也救不回来 —— 那要靠 `.bluetoothHighQualityRecording` 真的生效（录音开始后
+    /// `CCVoiceNote.logRoute` 会把实际采样率和这个选项是否生效打进日志）。
+    public static let sampleRate: Double = 48000
+    public static let bitRate = 64000
     public static let channels = 1
+
+    /// 本地保留最近多少条原声（聊天框里的语音气泡，`CCVoiceClips`）。20 条 × 最长 1 MB 上下，占不了多少地方。
+    public static let keepClips = 20
 
     /// bot 本体在房间里的 identity。跟 `CCPlaybackRemote` 同一条：`f"{bot_name}-speaker"`。
     public static func speakerIdentity(room: String) -> String { "\(room)-speaker" }
