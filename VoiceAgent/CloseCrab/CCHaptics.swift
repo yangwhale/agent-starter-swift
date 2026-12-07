@@ -83,6 +83,81 @@ enum CCHaptics {
         #endif
     }
 
+    // MARK: - 按住说话（2026-12-07 Chris：「变绿时要震一下，现在只能用眼睛看」）
+    //
+    // 五种状态手上要分得开（跟手表 CCWatchModel 的震动一一对应）：
+    //   变绿可以说话  medium impact          （手表 .start）
+    //   松手发出去了  success notification   （手表 .success）
+    //   进 / 出取消区 selection 轻点          （手表 .click）
+    //   取消了        heavy impact           （手表 .retry）
+    //   太短 / 失败   warning / error 通知    （手表 .failure）
+    //
+    // ⚠️ 录音期间 iOS 默认**压掉**触感和系统声音；会话那边设了
+    // `setAllowHapticsAndSystemSoundsDuringRecording(true)`（CCAudioSessionPolicy），
+    // 不设的话下面这些在 record() 之后全都不震 —— 原来「变绿不震」很可能就是这个。
+
+    /// 按下那一刻调：把「变绿」那一记预热好，录音机起来时立刻震，不迟半拍。
+    static func pttPrepare() {
+        #if os(iOS)
+            guard enabled else { return }
+            medium.prepare()
+            notice.prepare()
+        #endif
+    }
+
+    /// 变绿：录音机起来了，可以开口。
+    static func pttLive() {
+        #if os(iOS)
+            guard enabled else { return }
+            medium.impactOccurred()
+            notice.prepare()
+        #endif
+    }
+
+    /// 松手、发出去了。
+    static func pttSent() {
+        #if os(iOS)
+            guard enabled else { return }
+            notice.notificationOccurred(.success)
+        #endif
+    }
+
+    /// 上滑进入 / 离开取消区。最轻的一下。
+    static func pttCancelZone() {
+        #if os(iOS)
+            guard enabled else { return }
+            selection.selectionChanged()
+            selection.prepare()
+        #endif
+    }
+
+    /// 在取消区松手，丢掉了。重的一下，跟「发出去了」那下的手感完全不同。
+    static func pttCancelled() {
+        #if os(iOS)
+            guard enabled else { return }
+            heavy.impactOccurred()
+            heavy.prepare()
+        #endif
+    }
+
+    /// 太短（误触）。
+    static func pttTooShort() {
+        #if os(iOS)
+            guard enabled else { return }
+            notice.notificationOccurred(.warning)
+            notice.prepare()
+        #endif
+    }
+
+    /// 没发出去。
+    static func pttFailed() {
+        #if os(iOS)
+            guard enabled else { return }
+            notice.notificationOccurred(.error)
+            notice.prepare()
+        #endif
+    }
+
     /// 预热。进主界面时叫一次，第一下手势就不会迟。
     static func warmUp() {
         #if os(iOS)
@@ -105,6 +180,7 @@ enum CCHaptics {
         private static let selection = UISelectionFeedbackGenerator()
         private static let medium = UIImpactFeedbackGenerator(style: .medium)
         private static let soft = UIImpactFeedbackGenerator(style: .soft)
+        private static let heavy = UIImpactFeedbackGenerator(style: .heavy)
         private static let notice = UINotificationFeedbackGenerator()
     #endif
 }

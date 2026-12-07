@@ -57,6 +57,7 @@ final class CCVoiceNote {
         guard CCVoiceNoteRules.canBegin(phase: phase, isConnected: session.isConnected,
                                         micAlwaysOn: micAlwaysOn) else { return }
         CCPTTTrace.begin("按下（\(roomName)）")
+        CCHaptics.pttPrepare()          // 变绿那一记先预热，录音机一起来就震
         flashTask?.cancel()
         releasedEarly = false
         cancelArmed = false
@@ -73,7 +74,7 @@ final class CCVoiceNote {
         let armed = CCVoiceNoteRules.cancelArmed(current: cancelArmed, dy: dy, threshold: threshold)
         if armed != cancelArmed {
             cancelArmed = armed
-            CCHaptics.switchRoom()          // 最轻的一记：「进 / 出取消区了」
+            CCHaptics.pttCancelZone()       // 最轻的一记：「进 / 出取消区了」
         }
     }
 
@@ -85,7 +86,7 @@ final class CCVoiceNote {
             stopRecorder()
             discardFile()
             generation += 1                 // 还在 .starting 的话，让那次 start 醒来认出自己过期
-            CCHaptics.refuse()
+            CCHaptics.pttCancelled()
             flash(.cancelled, for: CCVoiceNoteRules.flashOK)
             return
         }
@@ -157,7 +158,7 @@ final class CCVoiceNote {
         phase = .recording
         CCPTTTrace.mark("变绿（松开发送）")
         // 「可以开口了」那一记 —— 跟原来「麦真的通了」同一个位置、同一个震感。
-        CCHaptics.toggleMute()
+        CCHaptics.pttLive()
         maxTimer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(CCVoiceNoteRules.maxDuration))
             guard !Task.isCancelled else { return }
@@ -209,6 +210,7 @@ final class CCVoiceNote {
         switch CCVoiceNoteRules.verdict(duration: duration, bytes: bytes) {
         case .tooShort:
             discardFile()
+            CCHaptics.pttTooShort()
             flash(.tooShort, for: CCVoiceNoteRules.flashOK)
         case let .bad(why):
             discardFile()
@@ -252,6 +254,7 @@ final class CCVoiceNote {
         if let why {
             fail(why)
         } else {
+            CCHaptics.pttSent()
             flash(.sent, for: CCVoiceNoteRules.flashOK)
         }
     }
@@ -287,6 +290,7 @@ final class CCVoiceNote {
 
     private func fail(_ why: String) {
         print("[CCVoiceNote] \(roomName) 失败：\(why)")
+        CCHaptics.pttFailed()
         flash(.failed(why), for: CCVoiceNoteRules.flashFail)
     }
 

@@ -301,6 +301,7 @@ final class CCAudioSessionPolicy {
             do {
                 try session.setCategory(c.category, mode: c.mode, options: c.categoryOptions)
                 try session.setActive(true)
+                try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
             } catch {
                 log("⚠️ 按住说话：配会话失败 \(error.localizedDescription)")
             }
@@ -762,6 +763,10 @@ final class CCAudioSessionPolicy {
                 try session.setActive(true)
                 CCPTTTrace.mark("setActive(true) 返回")
                 activeKey = cfgKey
+                if config.category == .playAndRecord {
+                    // 录音期间 iOS 默认压掉触感和系统声音 —— 按住说话变绿那一下就会不震。
+                    try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+                }
                 if config === CCAudioSessionPolicy.voiceNoteResident || config === CCAudioSessionPolicy.voiceNoteTransient {
                     CCAudioSessionPolicy.followOutputForInput(session)
                 }

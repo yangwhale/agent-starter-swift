@@ -188,6 +188,7 @@ final class CCWatchModel {
         switch CCVoiceNoteRules.verdict(duration: duration, bytes: bytes) {
         case .tooShort:
             try? FileManager.default.removeItem(at: url)
+            WKInterfaceDevice.current().play(.directionDown)   // 太短：跟失败（.failure）分开
             flash(.tooShort, for: CCVoiceNoteRules.flashOK)
         case let .bad(why):
             try? FileManager.default.removeItem(at: url)
