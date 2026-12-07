@@ -11,6 +11,7 @@ struct ChatInputView: View {
     @State private var messageText = ""
     /// 这一行现在是「按住说话」还是打字框。默认语音（这个 app 主要靠说），记住上次的选择。
     @AppStorage("cc.chatInputVoice") private var voiceMode = true
+    @State private var plusPresented = false
 
     /// 输入框最宽多少。**一行文字超过约 512pt 就开始难读**，
     /// 眼睛回扫找下一行起点的距离太长 —— 这是个排版上限，不是设备上限。
@@ -46,8 +47,17 @@ struct ChatInputView: View {
                 } else {
                     textRow()
                 }
+                #if os(iOS)
+                    plusButton()
+                #endif
             }
             .frame(maxWidth: maxLineWidth)
+            #if os(iOS)
+            .sheet(isPresented: $plusPresented) {
+                CCPlusPanel()
+                    .presentationDetents([.height(260)])
+            }
+            #endif
             .safeAreaPadding(.horizontal, 4 * .grid)
             .safeAreaPadding(.bottom, 4 * .grid)
         #endif
@@ -56,13 +66,32 @@ struct ChatInputView: View {
     private func textRow() -> some View {
         HStack(alignment: .bottom, spacing: 12) {
             textField()
-            sendButton()
+            // 发送靠键盘上的「发送」键（微信也没有单独的发送箭头）。Chris 2026-12-08：「向上的小箭头用不着」。
+            #if os(visionOS) || os(macOS)
+                sendButton()
+            #endif
         }
         .frame(minHeight: 12 * .grid)
         #if !os(visionOS)
             .background(.bg2)
         #endif
             .clipShape(RoundedRectangle(cornerRadius: 6 * .grid))
+    }
+
+    /// 「＋」：微信那样的功能面板（`CCPlusPanel`）。
+    private func plusButton() -> some View {
+        Button {
+            keyboardFocus = false
+            plusPresented = true
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(.fg1)
+                .frame(width: 12 * .grid, height: 12 * .grid)
+                .background(Circle().fill(.bg2))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: "更多功能"))
     }
 
     /// 打字 ⇄ 语音。切到打字直接弹键盘，切回语音收键盘。

@@ -496,7 +496,10 @@ private struct CCShell: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .principal) {
-                        CCChatTitle(slot: slot)
+                        CCChatHeader(rooms: rooms, active: slot) { name in
+                            rooms.activate(name)
+                            openRoom = name
+                        }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {

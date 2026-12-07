@@ -197,26 +197,96 @@ private struct CCChatListRow: View {
     }
 }
 
-/// 聊天页导航栏中间那两行：名字 ＋ 此刻状态（原来那条状态带收进这里）。
-struct CCChatTitle: View {
-    let slot: CCRoomSlot
+/// 聊天页导航栏中间：**一排小头像 ＋ 一行小字状态**。
+///
+/// Chris 2026-12-08 01:04：「头顶那个地方还是可以放原来那几个头像 …… 做小一点，至少能放 3 到 4 个；
+/// 谁说话谁就有绿光；单击头像切换，双击静音或解除静音，这个挺有用的，弄回来。」
+/// 状态小字留在下面（原来那条状态带收进这里）。
+struct CCChatHeader: View {
+    let rooms: CCRooms
+    let active: CCRoomSlot
+    let onSwitch: (String) -> Void
 
     var body: some View {
-        let s = slot.botStatus.snap
+        let s = active.botStatus.snap
         let busy = s.map { $0.on || !$0.wait.isEmpty } ?? false
-        VStack(spacing: 1) {
-            Text(verbatim: slot.name)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.fg0)
-            // 在等你回话时只写「等你回话」—— 问的是什么，下面快捷回复和最后一条回复里都有，
-            // 这里再写一遍是同一句话说两遍（Chris 2026-12-07）。
-            Text(verbatim: s.map { $0.wait.isEmpty ? $0.headline : "等你回话" }
-                 ?? (slot.isConnected ? "空闲" : "没连上"))
-                .font(.system(size: 11.5))
+        VStack(spacing: 2) {
+            HStack(spacing: 8) {
+                ForEach(rooms.slots) { slot in
+                    CCMiniTile(slot: slot, isActive: slot.name == active.name,
+                               presence: rooms.presence(for: slot))
+                        // 双击写在单击前面：SwiftUI 会等双击判定失败再认单击。
+                        .onTapGesture(count: 2) {
+                            CCHaptics.toggleMute()
+                            rooms.toggleMute(slot.name)
+                        }
+                        .onTapGesture {
+                            if slot.name != active.name { onSwitch(slot.name) }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: "\(slot.name)\(slot.isMuted ? "，已静音" : "")"))
+                        .accessibilityAction(named: Text(verbatim: slot.isMuted ? "取消静音" : "静音")) {
+                            rooms.toggleMute(slot.name)
+                        }
+                }
+            }
+            // 在等你回话时只写「等你回话」—— 问的是什么，下面快捷回复和最后一条回复里都有。
+            Text(verbatim: "\(active.name) · " + (s.map { $0.wait.isEmpty ? $0.headline : "等你回话" }
+                 ?? (active.isConnected ? "空闲" : "没连上")))
+                .font(.system(size: 10.5))
                 .foregroundStyle(busy ? Color.orange : Color.fg3)
                 .lineLimit(1)
         }
-        .frame(maxWidth: 240)
+    }
+}
+
+/// 导航栏里的小头像：在说话外圈绿光，当前这个白圈，静音的变淡 ＋ 喇叭斜杠，右下角在线点。
+private struct CCMiniTile: View {
+    let slot: CCRoomSlot
+    let isActive: Bool
+    let presence: CCPresenceDot
+
+    private var icons: CCRoomIcons { .shared }
+    private static let side: CGFloat = 30
+
+    var body: some View {
+        ZStack {
+            Group {
+                if let img = icons.image(for: slot.name) {
+                    img.resizable().scaledToFill()
+                } else {
+                    Text(verbatim: icons.icon(for: slot.name))
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.fg0)
+                }
+            }
+            .frame(width: Self.side, height: Self.side)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color.bg2))
+            .clipShape(RoundedRectangle(cornerRadius: 7))
+            .opacity(slot.isMuted ? 0.45 : 1)
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .strokeBorder(slot.isSpeaking ? Color.ccSpeaking
+                                  : (isActive ? Color.white.opacity(0.85) : .clear),
+                                  lineWidth: slot.isSpeaking ? 2 : 1.5)
+            )
+            .shadow(color: slot.isSpeaking ? .ccSpeaking.opacity(0.7) : .clear, radius: 6)
+
+            if slot.isMuted {
+                Image(systemName: "speaker.slash.fill")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(2.5)
+                    .background(Circle().fill(.fgSerious))
+                    .offset(x: -Self.side / 2 + 3, y: -Self.side / 2 + 3)
+            }
+            CCPresenceDotView(dot: presence, size: 8)
+                .offset(x: Self.side / 2 - 2, y: Self.side / 2 - 2)
+        }
+        .frame(width: Self.side + 4, height: Self.side + 4)
+        .contentShape(Rectangle())
+        .scaleEffect(slot.isSpeaking ? 1.06 : 1)
+        .ccAnimation(CC.Motion.snap, value: slot.isSpeaking)
     }
 }
 
