@@ -28,22 +28,17 @@ struct AppView: View {
         Group {
             if slot.isConnected {
                 interactions()
-                    // 房间成员条挂在**这一页**的顶上，不提到 chrome 里 ——
-                    // 每页的成员不一样，跟着页面走才对得上。
-                    //
-                    // ⚠️ 这是 `overlay`，**不占位置**。任何顶对齐的主画面内容
-                    //    都会被它盖住，那种内容要自己让开 `CCRosterRow.height`。
-                    // 牌子 ＋ 紧贴着它下面那条状态带。
+                    // 顶上只挂那条状态带。原来上面还有一排房间成员牌（我／语音助手／
+                    // bot 名），Chris 2026-12-07 删了：「没啥用了」—— 它浮在聊天上面，
+                    // 压住了下面的字，而谁在线顶部大头像已经看得见。
                     //
                     // ⚠️ 这是 overlay，**不占位置**（浮在主画面上）。以前状态屏
                     //    做在中间那块大屏上，于是「有数字人就放数字人、没有才放状态」
                     //    得二选一 —— 而这两样根本不冲突。挪上来之后中间还给
                     //    数字人/柱子，两边都在，顺带也不会再压到牌子上。
                     .overlay(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            CCRosterRow()
-                            CCBotStatusStrip(status: slot.botStatus)
-                        }
+                        CCBotStatusStrip(status: slot.botStatus)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     // 播放控制。**跟服务端那个播放器是同一个** ——
                     // 手机上按暂停，飞书卡片的进度条会跟着停。

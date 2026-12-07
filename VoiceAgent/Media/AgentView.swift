@@ -32,7 +32,7 @@ struct AgentView: View {
     /// 2. **要比收起动画长一点** —— 否则刚开始收就被下一句拽回来，
     ///    画面在「收一半」和「展开」之间来回抖。
     private static let hideGrace: TimeInterval = 1.4
-    /// 采样间隔。跟 `CCRosterRow` 同一个量级，别更密 —— 这两处会同时重算。
+    /// 采样间隔。跟 `CCBotStatusStrip` 同一个量级，别更密 —— 这两处会同时重算。
     private static let tick: TimeInterval = 0.2
 
     /// 定时器的起点。**必须是存下来的固定值，不能每次写 `.now`。**
@@ -83,9 +83,8 @@ struct AgentView: View {
                     .transition(.ccLineReveal)
             } else if slot.isConnected {
                 // 这里原来在柱子底下写一行「在听,说吧 / 它在说 / 在想…」。
-                // 2026-09-18 Chris 让去掉 —— 同样的信息现在在顶部那排
-                // `CCRosterRow` 的助手牌子上（而且那儿还顺带告诉你
-                // 房间里还有谁），底下再写一遍是重复。
+                // 2026-09-18 Chris 让去掉 —— 当时同样的信息在顶部那排成员牌上
+                // （成员牌 2026-12-07 也删了），底下再写一遍是重复。
                 //
                 // ⭐ 活脸：**只有这个房间选了活脸皮肤时**才换成「大脸 ＋ 脸下面一排小柱子」。
                 //    没选（还是 emoji / 照片）就是原来那排柱子，大小位置一点不变（Chris 2026-10-05）。
@@ -123,7 +122,7 @@ struct AgentView: View {
     ///
     /// `ccIsSpeaking` 读的是 `participant.isSpeaking` / `agentState`，这些**不保证
     /// 会让 `Session` 发出变更通知** —— 不通知就不重算 body，`onChange` 也就
-    /// 永远不触发。顶上那排 `CCRosterRow` 当初就是踩了这个才改成 `TimelineView`
+    /// 永远不触发。原来顶上那排成员牌（已删）当初就是踩了这个才改成 `TimelineView`
     /// 定时刷的，这里是同一个坑，用同一个办法。
     ///
     /// 放在 `overlay` 里而不是包住整个 body：`TimelineView` 每个 tick 都会重算
@@ -137,7 +136,7 @@ struct AgentView: View {
     /// 2026-09-20：原来它无条件常驻。当时还兼着「采样 isSpeaking」的活，
     /// 现在 `slot.isSpeaking` 是 @Observable 镜像，那一半理由也没了。
     private var sampler: some View {
-        // ⭐ 看不见就把周期拉到一小时。写法理由见 `CCRosterRow`。
+        // ⭐ 看不见就把周期拉到一小时。写法理由见 `CCBotStatusStrip.sampler`。
         TimelineView(.periodic(from: epoch, by: rendering ? Self.tick : 3600)) { ctx in
             Color.clear
                 .allowsHitTesting(false)

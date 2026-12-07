@@ -196,8 +196,11 @@ struct CCBotStatusStrip: View {
 
     /// **只在「在忙」时才挂** —— 空闲时秒数是冻住的，跳了也改变不了任何像素。
     private var sampler: some View {
-        // ⭐ 看不见就把周期拉到一小时（等于停跳）。写法理由见 `CCRosterRow`
-        //    那段 —— `TimelineSchedule` 没有 `.never`，三元两支要同类型。
+        // ⭐ 看不见就把周期拉到一小时（等于停跳）。
+        //    ⚠️ 为什么不是 `.never`：**`TimelineSchedule` 没有 `.never`**。
+        //    `.explicit([.now])` 语义更准，但它跟 `.periodic` 是不同类型，三元两支要同类型。
+        //    ⚠️ 也不能写成 `if rendering { TimelineView } else { … }` —— 两棵不同的树，
+        //    切换时整块重建、闪一下。
         TimelineView(.periodic(from: epoch, by: rendering ? Self.tick : 3600)) { ctx in
             Color.clear
                 .allowsHitTesting(false)

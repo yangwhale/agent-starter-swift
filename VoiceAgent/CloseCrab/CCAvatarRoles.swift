@@ -35,8 +35,8 @@ nonisolated enum CCPersonaRole: String, CaseIterable, Sendable {
     /// 覆盖，而且不报错：用户给助手换了图，兔子也跟着变了。
     func key(room: String) -> String { "\(room)|\(rawValue)" }
 
-    /// 给用户看的称呼。跟 `CCRosterRole.title` 一致 —— 本人那块牌子上实际显示的
-    /// 是 bot 自己的名字（Bunny），这里是拿不到名字时的通称。
+    /// 给用户看的称呼。界面上本人一般直接显示 bot 自己的名字（Bunny），
+    /// 这里是拿不到名字时的通称。
     var title: String {
         switch self {
         case .principal: "本人"

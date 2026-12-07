@@ -470,8 +470,8 @@ extension Session {
     /// 于是 SDK 那条关联查不到它，`avatarVideoTrack` 恒为 nil：
     /// **数字人明明在房间里、视频轨也发着（实测 384×704），屏幕上却只有柱子。**
     ///
-    /// 所以这里按 `lk.avatar_provider` 全房扫 —— 跟 `CCRosterRow` 认角色
-    /// 用的是同一个判据，将来再挪归属也不用改这里。
+    /// 所以这里按 `lk.avatar_provider` 全房扫 —— 认 Avatar 只看这个属性，
+    /// 将来再挪归属也不用改这里。
     var ccAvatarVideoTrack: (any VideoTrack)? {
         // SDK 能找到就用它的（标准接法，比如换回挂语音助手时）。
         if let t = agent.avatarVideoTrack { return t }
