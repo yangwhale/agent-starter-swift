@@ -299,6 +299,10 @@ enum CCChatLook {
                                        dark: Color(red: 0.24, green: 0.71, blue: 0.41))
     static let onMine = Color.black.opacity(0.88)
     static let timestamp = Color.ccAdaptive(light: Color(white: 0.55), dark: Color(white: 0.45))
+    /// 输入行底条（比聊天底略浅 / 略深一档）和输入框底色。
+    static let inputBar = Color.ccAdaptive(light: Color(white: 0.97), dark: Color(white: 0.11))
+    static let field = Color.ccAdaptive(light: .white, dark: Color(white: 0.19))
+    static let hairline = Color.ccAdaptive(light: Color(white: 0.85), dark: Color(white: 0.2))
 }
 
 extension Color {

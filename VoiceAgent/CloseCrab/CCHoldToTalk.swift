@@ -39,6 +39,9 @@ struct CCTalkBar: View {
     @EnvironmentObject private var localMedia: LocalMedia
     @Environment(CCMicPolicy.self) private var mic
     @Environment(CCRoomSlot.self) private var slot
+    /// 微信输入行那种扁平样式：40pt 高、6pt 圆角、实色底，不用玻璃（手机聊天页输入行里用）。
+    /// Chris 2026-12-08 07:12：「下边这一块严格对标微信的格式、大小、比例」。
+    var flat = false
 
     private var note: CCVoiceNote { slot.voiceNote }
 
@@ -57,13 +60,13 @@ struct CCTalkBar: View {
                 .font(.system(size: 17, weight: .semibold))
                 .contentTransition(.symbolEffect(.replace))
             Text(verbatim: look.label)
-                .font(CC.Font.title)
+                .font(flat ? .system(size: 16, weight: .semibold) : CC.Font.title)
                 .lineLimit(1)
                 .contentTransition(.numericText())
         }
         .foregroundStyle(foreground)
         .frame(maxWidth: .infinity)
-        .frame(height: CC.Size.bar)
+        .frame(height: flat ? 40 : CC.Size.bar)
         // Liquid Glass 本体。`.interactive()` 让它在手指按下时自己产生
         // 折射和高光的形变 —— 这是系统按钮的那套反馈，自己用 scaleEffect
         // 模仿永远差一口气。
@@ -73,11 +76,12 @@ struct CCTalkBar: View {
         //    一整条饱和色块会比手机上显得重得多。
         #if os(macOS)
             .ccFlatBar(radius: CC.Radius.bar, tint: macTint)
+            .overlay(alignment: .leading) { holdingPulse }
+            .contentShape(.cc(CC.Radius.bar))
         #else
-            .glassEffect(glass, in: .cc(CC.Radius.bar))
+            .modifier(TalkSurface(flat: flat, glass: glass, fill: flatFill))
+            .overlay(alignment: .leading) { holdingPulse }
         #endif
-        .overlay(alignment: .leading) { holdingPulse }
-        .contentShape(.cc(CC.Radius.bar))
         // 变黄 / 变绿**不做渐变**：这是「可以开口了」的信号，0.18 s 的淡入就是 0.18 s 的迟疑。
         // 其余状态（发送中、已发、取消…）照旧淡入淡出。
         .ccAnimation(look.tone == .live || look.tone == .warming ? nil : CC.Motion.fade, value: look)
@@ -179,6 +183,37 @@ struct CCTalkBar: View {
             case .warn: .orange
             case .cancel: .red
             case .idle: nil          // 待机＝系统控件底色
+            }
+        }
+    #endif
+
+    #if !os(macOS)
+        /// 扁平样式的底色：待机跟输入框同色，其余跟玻璃那套同一组颜色（黄＝先别说，绿＝在录）。
+        private var flatFill: Color {
+            switch look.tone {
+            case .warming: .yellow.opacity(0.7)
+            case .live, .micOn, .ok: .ccSpeaking
+            case .busy: .blue
+            case .warn: .orange
+            case .cancel: .red
+            case .idle: CCChatLook.field
+            }
+        }
+
+        private struct TalkSurface: ViewModifier {
+            let flat: Bool
+            let glass: Glass
+            let fill: Color
+            func body(content: Content) -> some View {
+                if flat {
+                    content
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(fill))
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                } else {
+                    content
+                        .glassEffect(glass, in: .cc(CC.Radius.bar))
+                        .contentShape(.cc(CC.Radius.bar))
+                }
             }
         }
     #endif

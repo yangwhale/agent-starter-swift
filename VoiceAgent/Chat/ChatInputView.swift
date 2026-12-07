@@ -37,6 +37,32 @@ struct ChatInputView: View {
                 .frame(maxWidth: maxLineWidth)
                 .safeAreaPadding(.horizontal, 4 * .grid)
                 .safeAreaPadding(.bottom, 4 * .grid)
+        #elseif os(iOS)
+            // 手机：**照微信输入行的尺寸比例**（Chris 2026-12-08 07:12「严格对标微信，人家 10 亿人测过」）：
+            // 整条一块浅底 ＋ 顶上一根细线；左右是 30pt 描边圆圈图标；中间 40pt 高、6pt 圆角的白条，
+            // 语音态是「按住 说话」，打字态是输入框。
+            HStack(alignment: .center, spacing: 10) {
+                modeButton()
+                if voiceMode {
+                    CCTalkBar(flat: true)
+                } else {
+                    textField()
+                        .frame(minHeight: 40)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(CCChatLook.field))
+                }
+                plusButton()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(CCChatLook.inputBar.ignoresSafeArea(edges: .bottom))
+            .overlay(alignment: .top) {
+                Rectangle().fill(CCChatLook.hairline).frame(height: 0.5)
+            }
+            .sheet(isPresented: $plusPresented) {
+                CCPlusPanel()
+                    .presentationDetents([.height(260)])
+            }
         #else
             // 一行合并：左边切换键 ＋ 「按住说话」或打字框（Chris 2026-12-07，像微信）。
             // 底部那条独立的说话条在开着文字框时就不画了（见 `CCRootView.bottomBar`）。
@@ -85,10 +111,11 @@ struct ChatInputView: View {
             plusPresented = true
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(.fg1)
-                .frame(width: 12 * .grid, height: 12 * .grid)
-                .background(Circle().fill(.bg2))
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(.fg0)
+                .frame(width: 30, height: 30)
+                .overlay(Circle().strokeBorder(Color.fg0, lineWidth: 1.4))
+                .contentShape(Rectangle().inset(by: -7))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: "更多功能"))
@@ -100,11 +127,12 @@ struct ChatInputView: View {
             voiceMode.toggle()
             keyboardFocus = !voiceMode
         } label: {
-            Image(systemName: voiceMode ? "keyboard" : "mic")
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(.fg1)
-                .frame(width: 12 * .grid, height: 12 * .grid)
-                .background(Circle().fill(.bg2))
+            Image(systemName: voiceMode ? "keyboard" : "speaker.wave.2")
+                .font(.system(size: voiceMode ? 13 : 14, weight: .regular))
+                .foregroundStyle(.fg0)
+                .frame(width: 30, height: 30)
+                .overlay(Circle().strokeBorder(Color.fg0, lineWidth: 1.4))
+                .contentShape(Rectangle().inset(by: -7))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: voiceMode ? "切到打字" : "切到语音"))
@@ -141,7 +169,13 @@ struct ChatInputView: View {
         #if !os(visionOS)
         .foregroundStyle(.fg1)
         #endif
+        #if os(iOS)
+        // 微信输入框：字跟框边留得少，整框 40pt 上下。
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        #else
         .padding()
+        #endif
     }
 
     @ViewBuilder
