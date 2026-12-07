@@ -471,7 +471,7 @@ private struct CCShell: View {
         private func chatScreen(_ slot: CCRoomSlot) -> some View {
             page(slot, chat: true, showStatusStrip: false,
                  inlineQuickReply: rooms.presence(for: slot))
-                .background(Color.bg1)
+                .background(CCChatLook.background)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .principal) {

@@ -76,10 +76,19 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 3 * .grid) {
-                    ForEach(rows.reversed()) { row in
-                        view(for: row, lastAgent: lastAgent)
-                            .upsideDown()
-                            .id(row.id)
+                    ForEach(Array(rows.enumerated()).reversed(), id: \.element.id) { i, row in
+                        VStack(spacing: 3 * .grid) {
+                            // 跟上一条隔了 5 分钟以上，先插一行时间（微信那样）。
+                            if i == 0 || row.date.timeIntervalSince(rows[i - 1].date) > 300 {
+                                Text(verbatim: Self.stamp(row.date))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(CCChatLook.timestamp)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            view(for: row, lastAgent: lastAgent)
+                        }
+                        .upsideDown()
+                        .id(row.id)
                     }
                 }
                 .padding(.vertical, 2 * .grid)
@@ -106,6 +115,18 @@ struct ChatView: View {
         }
     }
 
+    /// 时间行：今天「晚上 7:20」，昨天「昨天 晚上 7:20」，更早「11月24日 下午1:27」。
+    private static func stamp(_ d: Date) -> String {
+        let cal = Calendar.current
+        let h = cal.component(.hour, from: d)
+        let part = h < 6 ? "凌晨" : h < 12 ? "上午" : h < 13 ? "中午" : h < 18 ? "下午" : "晚上"
+        let h12 = h % 12 == 0 ? 12 : h % 12
+        let hm = "\(part) \(h12):" + String(format: "%02d", cal.component(.minute, from: d))
+        if cal.isDateInToday(d) { return hm }
+        if cal.isDateInYesterday(d) { return "昨天 " + hm }
+        return "\(cal.component(.month, from: d))月\(cal.component(.day, from: d))日 " + hm
+    }
+
     // MARK: - 头像
 
     /// bot 头像：跟会话列表 / 房间方块同一张图（传过图用图，否则 emoji / 首字母）。
@@ -129,12 +150,11 @@ struct ChatView: View {
             .font(.system(size: 18))
             .foregroundStyle(.white.opacity(0.9))
             .frame(width: Self.avatarSide, height: Self.avatarSide)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Self.mine))
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.3)))
     }
 
     private static let avatarSide: CGFloat = 36
-    /// 「我」这边的气泡色（微信那种绿，压暗一点配深色底）。
-    private static let mine = Color(red: 0.20, green: 0.48, blue: 0.29)
+    private static let mine = CCChatLook.mine
 
     // MARK: - 气泡
 
@@ -144,10 +164,10 @@ struct ChatView: View {
             Spacer(minLength: 12 * .grid)
             Text(text)
                 .font(.system(size: 16))
-                .foregroundStyle(.white)
+                .foregroundStyle(CCChatLook.onMine)
                 .padding(.horizontal, 3 * .grid)
                 .padding(.vertical, 2 * .grid)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Self.mine))
+                .ccBubble(Self.mine, tailLeft: false)
             myAvatar
         }
     }
@@ -164,7 +184,7 @@ struct ChatView: View {
             }
             .padding(.horizontal, 3 * .grid)
             .padding(.vertical, 2 * .grid)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.bg2))
+            .ccBubble(CCChatLook.theirs, tailLeft: true)
             Spacer(minLength: 12 * .grid)
         }
     }
@@ -225,17 +245,17 @@ struct ChatView: View {
                             .monospacedDigit()
                     }
                     .font(.system(size: 14))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(CCChatLook.onMine.opacity(0.7))
                     if let line {
                         Text(verbatim: line)
                             .font(.system(size: 16))
-                            .foregroundStyle(clip.transcript?.status == .ok ? Color.white : Color.white.opacity(0.6))
+                            .foregroundStyle(clip.transcript?.status == .ok ? CCChatLook.onMine : CCChatLook.onMine.opacity(0.55))
                             .multilineTextAlignment(.leading)
                     }
                 }
                 .padding(.horizontal, 3 * .grid)
                 .padding(.vertical, 2 * .grid)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Self.mine))
+                .ccBubble(Self.mine, tailLeft: false)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: playing ? "停止回放" : "回放这段语音"))
@@ -265,6 +285,48 @@ struct ChatView: View {
         }
     }
 
+}
+
+/// 聊天页 / 会话列表的配色，照微信深色模式（Chris 2026-12-07 23:29 发的参考图）：
+/// 中性深灰底（不带蓝），对方灰气泡，自己绿气泡配深色字。
+enum CCChatLook {
+    static let background = Color(white: 0.07)
+    static let theirs = Color(white: 0.17)
+    static let mine = Color(red: 0.24, green: 0.71, blue: 0.41)
+    static let onMine = Color.black.opacity(0.88)
+    static let timestamp = Color(white: 0.45)
+}
+
+/// 气泡侧边那个小尖角（微信那种），尖朝 `pointsLeft` 那边。
+struct CCBubbleTail: Shape {
+    var pointsLeft: Bool
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        if pointsLeft {
+            p.move(to: CGPoint(x: r.maxX, y: r.minY))
+            p.addLine(to: CGPoint(x: r.minX, y: r.midY))
+            p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
+        } else {
+            p.move(to: CGPoint(x: r.minX, y: r.minY))
+            p.addLine(to: CGPoint(x: r.maxX, y: r.midY))
+            p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
+        }
+        p.closeSubpath()
+        return p
+    }
+}
+
+private extension View {
+    /// 圆角气泡底 ＋ 侧边小尖角。
+    func ccBubble(_ color: Color, tailLeft: Bool) -> some View {
+        background(RoundedRectangle(cornerRadius: 6).fill(color))
+            .background(alignment: tailLeft ? .topLeading : .topTrailing) {
+                CCBubbleTail(pointsLeft: tailLeft)
+                    .fill(color)
+                    .frame(width: 6, height: 11)
+                    .offset(x: tailLeft ? -5 : 5, y: 12)
+            }
+    }
 }
 
 private struct UpsideDown: ViewModifier {

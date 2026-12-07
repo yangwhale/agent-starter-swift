@@ -29,14 +29,14 @@ struct CCChatListView: View {
                         CCChatListRow(slot: slot, presence: rooms.presence(for: slot))
                     }
                     .buttonStyle(.plain)
-                    .listRowBackground(Color.bg1)
+                    .listRowBackground(CCChatLook.background)
                     .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
         }
-        .background(Color.bg1)
+        .background(CCChatLook.background)
         .navigationTitle(Text(verbatim: "CloseCrab"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -79,6 +79,8 @@ private struct CCChatListRow: View {
             }
         }
         .contentShape(Rectangle())
+        // 分隔线从文字那里开始，不从头像底下穿过（微信那样）。
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 62 }
         .accessibilityElement(children: .combine)
     }
 
@@ -109,10 +111,6 @@ private struct CCChatListRow: View {
 
     /// 这一行第二行写什么。优先级：等你回话 > 在忙 > 最后一句（回复或你的语音）> 没连上。
     private var preview: (text: String, date: Date?, busy: Bool) {
-        if let s = slot.botStatus.snap {
-            if !s.wait.isEmpty { return ("等你回话：\(s.wait)", nil, true) }
-            if s.on { return ("在忙 · \(s.act.isEmpty ? "处理中" : s.act)", nil, true) }
-        }
         var best: (String, Date)?
         if let m = slot.session.messages.last {
             switch m.content {
@@ -127,6 +125,11 @@ private struct CCChatListRow: View {
         if let c = slot.voiceNote.clips.clips.last, c.date > (best?.1 ?? .distantPast) {
             let t = c.transcript?.text ?? ""
             best = (t.isEmpty ? "[语音]" : "[语音] \(t)", c.date)
+        }
+        // 等你回话 / 在忙 排最前，但时间照样显示最后一条消息的（右上角不空着）。
+        if let s = slot.botStatus.snap {
+            if !s.wait.isEmpty { return ("等你回话：\(s.wait)", best?.1, true) }
+            if s.on { return ("在忙 · \(s.act.isEmpty ? "处理中" : s.act)", best?.1, true) }
         }
         if let best { return (best.0, best.1, false) }
         return (slot.isConnected ? "" : "没连上", nil, false)
