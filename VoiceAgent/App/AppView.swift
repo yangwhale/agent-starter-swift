@@ -125,10 +125,13 @@ struct AppView: View {
                 .onTapGesture { keyboardFocus = false }
                 #endif
             if let presence = inlineQuickReply {
-                CCQuickReplyBar(slot: slot, presence: presence)
+                CCQuickReplyBar(slot: slot, presence: presence, compact: true)
                     .padding(.horizontal, 4 * .grid)
+            } else {
+                // 手机全屏聊天页的播放控制挂在最后一条回复的气泡上（`ChatView.playbackControls`），
+                // 这里不再浮一条；宽屏仍用这条。
+                playbackBar
             }
-            playbackBar
             ChatInputView(keyboardFocus: _keyboardFocus)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

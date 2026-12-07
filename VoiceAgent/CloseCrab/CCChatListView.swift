@@ -120,6 +120,10 @@ private struct CCChatListRow: View {
                 best = (t.trimmingCharacters(in: .whitespacesAndNewlines), m.timestamp)
             }
         }
+        // 刚重启时会话里还是空的：用本地存下的最后一条（`CCChatHistory`）。
+        if let l = CCChatHistory.shared.lines(room: slot.name).last, l.date > (best?.1 ?? .distantPast) {
+            best = (l.text, l.date)
+        }
         if let c = slot.voiceNote.clips.clips.last, c.date > (best?.1 ?? .distantPast) {
             let t = c.transcript?.text ?? ""
             best = (t.isEmpty ? "[语音]" : "[语音] \(t)", c.date)
@@ -153,7 +157,10 @@ struct CCChatTitle: View {
             Text(verbatim: slot.name)
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(.fg0)
-            Text(verbatim: s?.headline ?? (slot.isConnected ? "空闲" : "没连上"))
+            // 在等你回话时只写「等你回话」—— 问的是什么，下面快捷回复和最后一条回复里都有，
+            // 这里再写一遍是同一句话说两遍（Chris 2026-12-07）。
+            Text(verbatim: s.map { $0.wait.isEmpty ? $0.headline : "等你回话" }
+                 ?? (slot.isConnected ? "空闲" : "没连上"))
                 .font(.system(size: 11.5))
                 .foregroundStyle(busy ? Color.orange : Color.fg3)
                 .lineLimit(1)

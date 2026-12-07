@@ -24,6 +24,9 @@ import SwiftUI
 struct CCQuickReplyBar: View {
     let slot: CCRoomSlot
     let presence: CCPresenceDot
+    /// 小号胶囊、不画图标（手机全屏聊天页，排在输入行上面）。Chris 2026-12-07：
+    /// 两颗大按钮 ＋ 播放条 ＋ 输入行占了屏幕四分之一；星星、箭头图标没意思。
+    var compact = false
 
     /// 「已回复」到点要撤下 —— 这不是属性变化，靠这个 tick 让 body 再算一次。
     @State private var tick = 0
@@ -70,7 +73,7 @@ struct CCQuickReplyBar: View {
                     let roomy = choices.count <= 2
                     HStack(spacing: roomy ? CC.Space.snug : CC.Space.tight) {
                         ForEach(choices, id: \.self) { c in
-                            button(c, icon: roomy)
+                            button(c, icon: roomy && !compact)
                         }
                     }
                 }
@@ -104,7 +107,7 @@ struct CCQuickReplyBar: View {
                 label(c.short, icon ? c.symbol : nil, fixed: false)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: CC.Size.bar)
+            .frame(height: compact ? 38 : CC.Size.bar)
             .contentShape(.cc(CC.Radius.bar))
         }
         .buttonStyle(.plain)
@@ -124,7 +127,7 @@ struct CCQuickReplyBar: View {
                     .font(.system(size: 17, weight: .semibold))
             }
             Text(verbatim: title)
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: compact ? 15 : 17, weight: .semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(fixed ? 1 : 0.8)
         }

@@ -1,0 +1,70 @@
+import Foundation
+
+/// 聊天框里的文字消息（bot 的回复、你打的字）**落一份到本地**，重启 / 重装后还在。
+///
+/// Chris 2026-12-07 23:27：一长串语音条后面没有 bot 的回复 —— 语音条存在手机上，
+/// 回复却只在 LiveKit 那条会话的内存里，App 一重启就只剩一半。
+///
+/// - 一个房间一份 JSON：Application Support/chat-history/<房间>.json，只留最近 `keep` 条
+/// - 只存文字，不存语音（语音在 `CCVoiceClips`）
+/// - `ChatView` 每次消息数变了就 `record` 一次；当前会话里已有的（按 id）不重复存
+@MainActor
+final class CCChatHistory {
+    static let shared = CCChatHistory()
+
+    struct Line: Codable, Identifiable, Equatable {
+        let id: String
+        let date: Date
+        /// true ＝ bot 一侧（左边）
+        let agent: Bool
+        let text: String
+    }
+
+    private static let keep = 200
+    private var cache: [String: [Line]] = [:]
+
+    private func url(_ room: String) -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("chat-history", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("\(room).json")
+    }
+
+    func lines(room: String) -> [Line] {
+        if let c = cache[room] { return c }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .secondsSince1970
+        let out = (try? Data(contentsOf: url(room))).flatMap { try? dec.decode([Line].self, from: $0) } ?? []
+        cache[room] = out
+        return out
+    }
+
+    /// 把这些消息并进本地记录，有变化才写盘。
+    ///
+    /// 按 id **覆盖**而不是「见过就跳过」：语音助手的转写是流式的，同一个 id 的文字会越长越全，
+    /// 只留第一次见到的那版就是半句话。
+    func record(room: String, _ new: [Line]) {
+        var all = lines(room: room)
+        var index = Dictionary(all.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var changed = false
+        for l in new where !l.text.isEmpty {
+            if let i = index[l.id] {
+                if all[i].text != l.text { all[i] = l; changed = true }
+            } else {
+                index[l.id] = all.count
+                all.append(l)
+                changed = true
+            }
+        }
+        guard changed else { return }
+        all.sort { $0.date < $1.date }
+        if all.count > Self.keep { all.removeFirst(all.count - Self.keep) }
+        cache[room] = all
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .secondsSince1970
+        if let data = try? enc.encode(all) {
+            try? data.write(to: url(room), options: .atomic)
+        }
+    }
+}

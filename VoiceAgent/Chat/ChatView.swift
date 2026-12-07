@@ -12,69 +12,194 @@ struct ChatView: View {
     @EnvironmentObject private var session: Session
     @Environment(CCRoomSlot.self) private var slot
 
-    /// 聊天框里的一行：LiveKit 的消息，或者按住说话发出去的一段原声（「我」的语音气泡）。
+    /// 聊天框里的一行：一条文字（bot 回复 / 你打的字 / 语音助手转写），或者按住说话发出去的一段原声。
     ///
     /// 原来直接用 LiveKitComponents 的 `ChatScrollView`，它只认 `session.messages`，塞不进本地的
     /// 语音气泡（Chris 12-07 17:30 要在聊天框里回放自己录的原声）。所以这里照它的写法（倒置的
     /// ScrollView ＋ LazyVStack，新消息在底部、自动贴底）自己排一份，两种按时间混排。
+    ///
+    /// 文字一律先换成 `CCChatHistory.Line` 再画：当前会话里的（`session.messages`）和
+    /// 本地存下来的老记录是同一种东西，按 id 合并（Chris 12-07 23:27：重启后只剩语音条、回复全没了）。
     private enum Row: Identifiable {
-        case message(ReceivedMessage)
+        case line(CCChatHistory.Line)
         case clip(CCVoiceClips.Clip)
         var id: String {
             switch self {
-            case let .message(m): "m-\(m.id)"
+            case let .line(l): "m-\(l.id)"
             case let .clip(c): "c-\(c.id)"
             }
         }
         var date: Date {
             switch self {
-            case let .message(m): m.timestamp
+            case let .line(l): l.date
             case let .clip(c): c.date
             }
         }
     }
 
+    private var liveLines: [CCChatHistory.Line] {
+        session.messages.map { m in
+            switch m.content {
+            case let .agentTranscript(t):
+                CCChatHistory.Line(id: m.id, date: m.timestamp, agent: true,
+                                   text: t.trimmingCharacters(in: .whitespacesAndNewlines))
+            case let .userTranscript(t), let .userInput(t):
+                CCChatHistory.Line(id: m.id, date: m.timestamp, agent: false,
+                                   text: t.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
+    }
+
     private var rows: [Row] {
-        (session.messages.map(Row.message) + slot.voiceNote.clips.clips.map(Row.clip))
+        // 本地记录打底，当前会话同 id 的覆盖它（流式转写可能比存下的那版更全）。
+        var byID: [String: CCChatHistory.Line] = [:]
+        for l in CCChatHistory.shared.lines(room: slot.name) { byID[l.id] = l }
+        for l in liveLines where !l.text.isEmpty { byID[l.id] = l }
+        return (byID.values.map(Row.line) + slot.voiceNote.clips.clips.map(Row.clip))
             .sorted { $0.date < $1.date }
+    }
+
+    /// 最后一条 bot 回复的 id —— 播放控制挂在它的气泡上（不再单独浮一条播放栏）。
+    private func lastAgentID(_ rows: [Row]) -> String? {
+        for r in rows.reversed() { if case let .line(l) = r, l.agent { return l.id } }
+        return nil
+    }
+
+    /// 消息变了（新来一条，或者流式转写长了）就落盘一次。
+    private var recordKey: String {
+        "\(session.messages.count)|\(liveLines.last?.text.count ?? 0)"
     }
 
     var body: some View {
         let rows = rows
+        let lastAgent = lastAgentID(rows)
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack {
+                LazyVStack(spacing: 3 * .grid) {
                     ForEach(rows.reversed()) { row in
-                        view(for: row)
+                        view(for: row, lastAgent: lastAgent)
                             .upsideDown()
                             .id(row.id)
                     }
                 }
+                .padding(.vertical, 2 * .grid)
             }
             .onChange(of: rows.count) { _, _ in proxy.scrollTo(rows.last?.id) }
             .upsideDown()
         }
-        .padding(.horizontal)
+        .padding(.horizontal, 3 * .grid)
         .ccAnimation(.default, value: rows.count)
+        .onChange(of: recordKey, initial: true) { _, _ in
+            CCChatHistory.shared.record(room: slot.name, liveLines)
+        }
+        // 气泡上的播放控制要知道播到哪 —— 聊天开着就挂号轮询（原来是那条浮着的播放栏挂号）。
+        .onAppear { slot.playback.acquirePolling("chat-view") }
+        .onDisappear { slot.playback.releasePolling("chat-view") }
     }
 
     @ViewBuilder
-    private func view(for row: Row) -> some View {
+    private func view(for row: Row, lastAgent: String?) -> some View {
         switch row {
-        case let .message(m): message(m)
+        case let .line(l):
+            if l.agent { agentBubble(l, controls: l.id == lastAgent) } else { userBubble(l.text) }
         case let .clip(c): voiceBubble(c)
         }
     }
 
-    private func message(_ message: ReceivedMessage) -> some View {
-        ZStack {
-            switch message.content {
-            case let .userTranscript(text), let .userInput(text):
-                userTranscript(text)
-            case let .agentTranscript(text):
-                agentTranscript(text)
+    // MARK: - 头像
+
+    /// bot 头像：跟会话列表 / 房间方块同一张图（传过图用图，否则 emoji / 首字母）。
+    private var botAvatar: some View {
+        Group {
+            if let img = CCRoomIcons.shared.image(for: slot.name) {
+                img.resizable().scaledToFill()
+            } else {
+                Text(verbatim: CCRoomIcons.shared.icon(for: slot.name))
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.fg0)
             }
         }
+        .frame(width: Self.avatarSide, height: Self.avatarSide)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color.bg2))
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+    }
+
+    private var myAvatar: some View {
+        Image(systemName: "person.fill")
+            .font(.system(size: 18))
+            .foregroundStyle(.white.opacity(0.9))
+            .frame(width: Self.avatarSide, height: Self.avatarSide)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Self.mine))
+    }
+
+    private static let avatarSide: CGFloat = 36
+    /// 「我」这边的气泡色（微信那种绿，压暗一点配深色底）。
+    private static let mine = Color(red: 0.20, green: 0.48, blue: 0.29)
+
+    // MARK: - 气泡
+
+    /// 「我」打的字 / 语音助手转写的我的话。
+    private func userBubble(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 2 * .grid) {
+            Spacer(minLength: 12 * .grid)
+            Text(text)
+                .font(.system(size: 16))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 3 * .grid)
+                .padding(.vertical, 2 * .grid)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Self.mine))
+            myAvatar
+        }
+    }
+
+    /// bot 的回复：左边头像 ＋ 灰气泡。最后一条带播放控制（暂停 / 继续 / 重播）。
+    private func agentBubble(_ l: CCChatHistory.Line, controls: Bool) -> some View {
+        HStack(alignment: .top, spacing: 2 * .grid) {
+            botAvatar
+            VStack(alignment: .leading, spacing: 2 * .grid) {
+                Text(l.text)
+                    .font(.system(size: 16))
+                    .foregroundStyle(.fg0)
+                if controls { playbackControls }
+            }
+            .padding(.horizontal, 3 * .grid)
+            .padding(.vertical, 2 * .grid)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.bg2))
+            Spacer(minLength: 12 * .grid)
+        }
+    }
+
+    /// 气泡里那行播放控制。跟服务端播放器是同一个（飞书卡片上点暂停，这里跟着变）。
+    @ViewBuilder
+    private var playbackControls: some View {
+        let p = slot.playback
+        if p.isActive || p.canReplay || slot.isSpeaking {
+            HStack(spacing: 4 * .grid) {
+                if p.isActive && !p.isPaused {
+                    controlButton("pause.fill", "暂停") { Task { await p.pause() } }
+                } else if p.isActive {
+                    controlButton("play.fill", "继续") { Task { await p.resume() } }
+                }
+                if p.canReplay {
+                    controlButton("arrow.counterclockwise", "重播") { Task { await p.replay() } }
+                }
+                if p.isActive, let total = p.total, total > 0 {
+                    ProgressView(value: min(p.played, total), total: total)
+                        .tint(.fg2)
+                        .frame(maxWidth: 90)
+                }
+            }
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.fg2)
+        }
+    }
+
+    private func controlButton(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .labelStyle(.titleAndIcon)
+        }
+        .buttonStyle(.plain)
     }
 
     /// 「我」的语音气泡：播放键 ＋ 时长，转写回来以后**写在同一个气泡里**。点一下回放原声，再点停。
@@ -85,8 +210,8 @@ struct ChatView: View {
         let playing = slot.voiceNote.clips.playingID == clip.id
         // 服务端转写（cc.voice.transcript）还没回来就只显示播放那一行。
         let line = CCVoiceNoteRules.transcriptLine(clip.transcript)
-        return HStack(spacing: 2 * .grid) {
-            Spacer(minLength: 4 * .grid)
+        return HStack(alignment: .top, spacing: 2 * .grid) {
+            Spacer(minLength: 12 * .grid)
             // 没发出去：气泡左边一个小三角，点一下按原 id 重发（跟微信那个红叹号一个位置）。
             if !clip.sent { retryButton(clip) }
             Button {
@@ -99,24 +224,22 @@ struct ChatView: View {
                         Text(verbatim: String(format: "%.1f″", clip.duration))
                             .monospacedDigit()
                     }
-                    .font(.system(size: 15))
-                    .foregroundStyle(.fg2)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.white.opacity(0.75))
                     if let line {
                         Text(verbatim: line)
-                            .font(.system(size: 17))
-                            .foregroundStyle(clip.transcript?.status == .ok ? Color.fg1 : Color.fg4)
+                            .font(.system(size: 16))
+                            .foregroundStyle(clip.transcript?.status == .ok ? Color.white : Color.white.opacity(0.6))
                             .multilineTextAlignment(.leading)
                     }
                 }
-                .padding(.horizontal, 4 * .grid)
+                .padding(.horizontal, 3 * .grid)
                 .padding(.vertical, 2 * .grid)
-                .background(
-                    RoundedRectangle(cornerRadius: .cornerRadiusLarge)
-                        .fill(.bg2)
-                )
+                .background(RoundedRectangle(cornerRadius: 8).fill(Self.mine))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: playing ? "停止回放" : "回放这段语音"))
+            myAvatar
         }
     }
 
@@ -142,29 +265,6 @@ struct ChatView: View {
         }
     }
 
-    private func userTranscript(_ text: String) -> some View {
-        HStack {
-            Spacer(minLength: 4 * .grid)
-            Text(text.trimmingCharacters(in: .whitespacesAndNewlines))
-                .font(.system(size: 17))
-                .padding(.horizontal, 4 * .grid)
-                .padding(.vertical, 2 * .grid)
-                .foregroundStyle(.fg1)
-                .background(
-                    RoundedRectangle(cornerRadius: .cornerRadiusLarge)
-                        .fill(.bg2)
-                )
-        }
-    }
-
-    private func agentTranscript(_ text: String) -> some View {
-        HStack {
-            Text(text.trimmingCharacters(in: .whitespacesAndNewlines))
-                .font(.system(size: 17))
-                .padding(.vertical, 2 * .grid)
-            Spacer(minLength: 4 * .grid)
-        }
-    }
 }
 
 private struct UpsideDown: ViewModifier {
