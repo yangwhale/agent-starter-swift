@@ -220,12 +220,21 @@ struct CCChatHeader: View {
     let active: CCRoomSlot
     let onSwitch: (String) -> Void
 
+    /// 最多放 4 个（Chris 2026-12-08）。当前这个一定在里面，其余按原顺序补满，顺序不打乱。
+    private var shown: [CCRoomSlot] {
+        let all = rooms.slots
+        guard all.count > 4 else { return all }
+        let others = all.filter { $0.name != active.name }.prefix(3).map(\.name)
+        let keep = Set(others + [active.name])
+        return all.filter { keep.contains($0.name) }
+    }
+
     var body: some View {
         let s = active.botStatus.snap
         let busy = s.map { $0.on || !$0.wait.isEmpty } ?? false
         VStack(spacing: 2) {
             HStack(alignment: .center, spacing: 8) {
-                ForEach(rooms.slots) { slot in
+                ForEach(shown) { slot in
                     CCMiniTile(slot: slot, isActive: slot.name == active.name,
                                presence: rooms.presence(for: slot))
                         // 双击写在单击前面：SwiftUI 会等双击判定失败再认单击。
