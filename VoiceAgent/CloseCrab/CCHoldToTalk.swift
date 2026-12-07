@@ -12,7 +12,8 @@ import SwiftUI
 /// 现在按住＝本地录一段，松手＝把这段发给当前房间的 bot（`CCVoiceNote`，规则在
 /// `CCVoiceNoteRules`）。**所以现在「松开发送」才是对的文案** —— 松手之前 bot 确实听不见。
 ///
-/// ⚠️ Mac 全局热键和 Apple Watch 那两条按住说话没改，仍走 `CCMicPolicy` 开 / 闭麦。
+/// Apple Watch 大按钮同样改成录一段发 bot（见 `CCWatchLink`）。⚠️ 只有 Mac 全局热键没改，
+/// 仍走 `CCMicPolicy` 开 / 闭麦。
 /// 它们按着的时候这条显示「松开结束」（`micHeld`）。
 ///
 /// ## 为什么从「中间一大片」改成「底部一条」

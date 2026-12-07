@@ -4,6 +4,16 @@ import WatchConnectivity
 
 /// 手表上的「按住说话」—— 手机这一半。
 ///
+/// ## 2026-12-07 起：手表录一段，手机转发给 bot
+///
+/// Chris：手表上那个大按钮也改成「按住录音、松手发送」，跟手机说话条一样，送到 bot 的
+/// `cc.voice`，不再连 Gemini Live。现在手表自己录 m4a，松手 `transferFile` 过来；
+/// 这边收下（`CCWatchForwarder.didReceive file`，回调返回前必须把文件挪走）、交给当前房间的
+/// `CCVoiceNote.upload` 发出去，再把结果回给手表（`voiceResult`，`sendMessage` ＋
+/// `transferUserInfo` 双发，手表按 clip id 只认第一份）。
+///
+/// 下面这套 begin / end / ping 开麦协议**保留**：只有旧版手表还会发，新版不再走。
+///
 /// 手表只是又一个外部触发源，跟 Mac 的全局热键（`CCMacHotkey.apply`）同一个用法：
 /// 按下 → 当前房间 `micPolicy.beginHold`，松手 → `endHold`（**900ms 尾巴照留**，
 /// 那是给模型判断「说完了」的静音，见 `CCMicPolicy.releaseTailMs`）。不另起一套开麦逻辑。
@@ -56,6 +66,8 @@ final class CCWatchLink {
         case .command(CCWatchProtocol.ping): lastPing = .now
         case .command(CCWatchProtocol.hello): push(force: true)
         case .command: break
+        case let .voiceFile(url, id): Task { await relayVoice(url: url, id: id) }
+        case let .voiceFailed(id, why): replyVoice(id: id, error: why, room: "")
         case .reachable(let ok):
             if !ok, holding { end(reason: "手表不可达") }
             if ok { push(force: true) }
@@ -103,6 +115,32 @@ final class CCWatchLink {
                 self.push(force: false)
             }
         }
+    }
+
+    // MARK: - 手表录的一段 → bot
+
+    private func relayVoice(url: URL, id: String) async {
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard let slot = rooms?.active, slot.isConnected else {
+            print("[CCWatchLink] 手表语音 \(id)：没有连着的房间")
+            replyVoice(id: id, error: "手机上没有连着的房间", room: "")
+            return
+        }
+        let err = await slot.voiceNote.upload(url)
+        print("[CCWatchLink] 手表语音 \(id) → \(slot.name)：\(err ?? "已发出")")
+        replyVoice(id: id, error: err, room: slot.name)
+    }
+
+    private func replyVoice(id: String, error: String?, room: String) {
+        let msg = CCWatchProtocol.voiceResultMessage(id: id, error: error, room: room)
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
+        // 双发：sendMessage 快但手表 app 不在前台就收不到；transferUserInfo 慢但排队保证送到。
+        // 手表按 clip id 只认第一份。
+        if session.isReachable {
+            session.sendMessage(msg, replyHandler: nil, errorHandler: Self.logSendError)
+        }
+        session.transferUserInfo(msg)
     }
 
     // MARK: - 判
@@ -165,6 +203,10 @@ nonisolated final class CCWatchForwarder: NSObject, WCSessionDelegate, @unchecke
     enum Event: Sendable {
         case command(String)
         case reachable(Bool)
+        /// 手表录的一段，已经挪到我们自己的临时目录里了。
+        case voiceFile(URL, id: String)
+        /// 收到了但没能落盘 —— 也要回手表一声，别让它干等到超时。
+        case voiceFailed(id: String, why: String)
     }
 
     private let onEvent: @Sendable (Event) async -> Void
@@ -198,6 +240,23 @@ nonisolated final class CCWatchForwarder: NSObject, WCSessionDelegate, @unchecke
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         guard let k = message[CCWatchProtocol.kind] as? String else { return }
         forward(.command(k))
+    }
+
+    /// 手表 `transferFile` 过来的录音。⚠️ **回调一返回系统就删这个文件**，
+    /// 所以必须在这里同步挪走，不能交给异步任务再去读。
+    func session(_ session: WCSession, didReceive file: WCSessionFile) {
+        guard let id = CCWatchProtocol.voiceClipID(fromMetadata: file.metadata) else { return }
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cc-watch-\(id).m4a")
+        do {
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.moveItem(at: file.fileURL, to: dest)
+        } catch {
+            print("[CCWatchLink] 手表语音落盘失败：\(error.localizedDescription)")
+            forward(.voiceFailed(id: id, why: "手机存不下这段录音"))
+            return
+        }
+        forward(.voiceFile(dest, id: id))
     }
 }
 #endif

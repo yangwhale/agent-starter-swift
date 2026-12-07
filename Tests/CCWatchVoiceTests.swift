@@ -1,0 +1,93 @@
+// 手表「按住录音、松手发送」的协议与按钮外观（`CCWatchProtocol` 新增那一段）—— 2026-12-07。
+//
+// 要钉住的：
+//   ① transferFile 的 metadata 往返：只认 kind=voice 且带非空 id；别的文件 / 缺 id 一律不认；
+//   ② 结果消息往返：成功 error=nil、失败带原因、失败但原因空时给兜底文字；字段缺 / 类型错不认；
+//      跟 state 消息互不误认；只用 plist 安全的值（String / Int）；
+//   ③ 按钮外观：手机没连上 / 没房间压过待机和录音中，但**压不过发送中和结果** ——
+//      松手后手机一断也得看见结果；文案跟手机说话条同一套（「松开发送」「已发给 jarvis」）、
+//      失败时按钮上只写「没发出去」、原因放下一行并截断；准备中写「先别说」。
+//
+// 跑法（Tests/README.md 同一套）：
+//
+//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCVoiceNoteRules.swift VoiceAgent/CloseCrab/CCWatchProtocol.swift /tmp/swtest/
+//   cp Tests/CCWatchVoiceTests.swift /tmp/swtest/main.swift
+//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
+//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
+//                CCVoiceNoteRules.swift CCWatchProtocol.swift main.swift -o t && ./t'
+
+import Foundation
+
+var passed = 0
+var failed = 0
+
+func check(_ label: String, _ cond: Bool, _ detail: String = "") {
+    if cond {
+        passed += 1
+    } else {
+        failed += 1
+        print("  ✗ \(label)\(detail.isEmpty ? "" : ": \(detail)")")
+    }
+}
+
+typealias W = CCWatchProtocol
+
+func plistSafe(_ d: [String: Any]) -> Bool {
+    d.values.allSatisfy { $0 is String || $0 is Int }
+}
+
+// MARK: - ① metadata
+
+let md = W.voiceMetadata(id: "C1")
+check("⭐ metadata 往返", W.voiceClipID(fromMetadata: md) == "C1")
+check("metadata plist 安全", plistSafe(md))
+check("nil metadata 不认", W.voiceClipID(fromMetadata: nil) == nil)
+check("别的 kind 不认", W.voiceClipID(fromMetadata: [W.kind: "photo", W.clipID: "C1"]) == nil)
+check("缺 id 不认", W.voiceClipID(fromMetadata: [W.kind: W.voice]) == nil)
+check("空 id 不认", W.voiceClipID(fromMetadata: W.voiceMetadata(id: "")) == nil)
+check("id 类型错不认", W.voiceClipID(fromMetadata: [W.kind: W.voice, W.clipID: 7]) == nil)
+
+// MARK: - ② 结果
+
+let okMsg = W.voiceResultMessage(id: "C2", error: nil, room: "jarvis")
+check("⭐ 成功往返", W.parseVoiceResult(okMsg) == .init(id: "C2", error: nil, room: "jarvis"))
+check("结果 plist 安全", plistSafe(okMsg))
+let bad = W.voiceResultMessage(id: "C3", error: "jarvis 不在房间里", room: "jarvis")
+check("⭐ 失败带原因", W.parseVoiceResult(bad)?.error == "jarvis 不在房间里")
+check("失败但原因空 ⇒ 兜底文字", W.parseVoiceResult(W.voiceResultMessage(id: "C4", error: "", room: ""))?.error == "手机没发出去")
+check("缺 ok 不认", W.parseVoiceResult([W.kind: W.voiceResult, W.clipID: "C5"]) == nil)
+check("ok 类型错不认", W.parseVoiceResult([W.kind: W.voiceResult, W.clipID: "C5", W.ok: "1"]) == nil)
+check("缺 id 不认", W.parseVoiceResult([W.kind: W.voiceResult, W.ok: 1]) == nil)
+check("缺 room 当空", W.parseVoiceResult([W.kind: W.voiceResult, W.clipID: "C6", W.ok: 1])?.room == "")
+let stateMsg: [String: Any] = [W.kind: W.state, W.phase: "idle", W.room: "jarvis", W.seq: 3]
+check("⭐ state 消息不会被当成结果", W.parseVoiceResult(stateMsg) == nil)
+check("结果消息不会被当成录音 metadata", W.voiceClipID(fromMetadata: okMsg) == nil)
+check("键名不撞", Set([W.kind, W.phase, W.room, W.seq, W.clipID, W.ok, W.why]).count == 7)
+check("命令名不撞", Set([W.begin, W.end, W.ping, W.hello, W.state, W.voice, W.voiceResult]).count == 7)
+check("等结果的超时比手机最长录音传输合理（10–60 秒）", W.voiceResultTimeout >= 10 && W.voiceResultTimeout <= 60)
+
+// MARK: - ③ 按钮外观
+
+func look(_ reach: Bool, _ ph: W.Phase?, _ n: CCVoiceNotePhase, _ room: String = "jarvis") -> (title: String, hint: String, icon: String, tone: CCVoiceNoteRules.Tone) {
+    W.watchLook(reachable: reach, phonePhase: ph, note: n, room: room)
+}
+
+check("待机", look(true, .idle, .idle).title == "按住说话" && look(true, .idle, .idle).hint == "jarvis")
+check("⭐ 手机没连上压过待机", look(false, .idle, .idle).title == "手机没连上")
+check("手机没连上提示去开 App", look(false, nil, .idle).hint.contains("打开手机"))
+check("没房间", look(true, .noRoom, .idle).title == "没有房间")
+check("没连上优先于没房间", look(false, .noRoom, .idle).title == "手机没连上")
+check("录音中手机断了 ⇒ 显示断了（按钮不能假装在工作）", look(false, .idle, .recording).title == "手机没连上")
+check("⭐ 发送中手机断了 ⇒ 仍显示发送中", look(false, .idle, .sending).tone == .busy)
+check("⭐ 结果压过没连上：已发", look(false, .idle, .sent).title == "已发给 jarvis")
+check("结果压过没房间：失败", look(true, .noRoom, .failed("x")).title == "没发出去")
+check("太短压过没连上", look(false, nil, .tooShort).title.contains("太短"))
+check("准备中：先别说、黄档", look(true, .idle, .starting).title == "先别说" && look(true, .idle, .starting).tone == .warming)
+check("⭐ 在录：松开发送、绿档", look(true, .idle, .recording).title == "松开发送" && look(true, .idle, .recording).tone == .live)
+check("失败：按钮只写没发出去，原因在下一行", look(true, .idle, .failed("手机没回应")) == ("没发出去", "手机没回应", "exclamationmark.triangle", .warn))
+check("失败原因截到 14 字", look(true, .idle, .failed(String(repeating: "长", count: 30))).hint.count == 14)
+check("已发显示的是传进来的房间名", look(true, .idle, .sent, "bunny").title == "已发给 bunny")
+check("没房间名时已发写 bot", look(true, .idle, .sent, "").title == "已发给 bot")
+
+print("通过 \(passed) 条，失败 \(failed) 条")
+exit(failed == 0 ? 0 : 1)

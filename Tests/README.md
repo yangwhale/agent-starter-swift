@@ -22,6 +22,7 @@
 | `CCQuickReply.swift`（＋`CCFaceMood` `CCPresence`） | `CCQuickReplyTests.swift` | 33 | 快捷回复的**共用规则**（app 主界面那两颗按钮和锁屏卡片同一份）：两句完整原句与简写、只认脸是「等你」（断线残值 / 按住说话都不出，拿真 derive 走）、「已回复：<完整原句>」恰好 3 秒左闭右开且窗口内不管还等不等都显示、过窗还在等就重新出按钮、提示句去空白截 40；6 条变异全杀 |
 | `CCAskNotifyPolicy.swift`（＋`CCQuickReply` `CCFaceMood` `CCPresence`） | `CCAskNotifyPolicyTests.swift` | 74 | 「bot 在等你」本地通知（2026-10-06）：**按边沿发**（一句挂 5 分钟只响 1 次、过 60 秒也不自己再响）、前台时出现的问题切后台不补发、找网络不发不撤（重连回来同一句不算新问题）、挂断 / bot 不在才撤、回答过就撤但旧回复撤不掉新问题、同房间同句 60 秒左闭右开去重（去空白、时钟倒退不算、撤通知不清去重记录）、按住说话不算在等（拿真 derive 走）；按钮跟主界面同一份、按下标从 userInfo 取回完整原句、越界 nil；category id 跨进程稳定（期望值用 Python 独立算）、字段边界不撞；14 条变异全杀（1 条编译期、1 条靠越界崩溃） |
 | `CCVoiceNoteRules.swift` | `CCVoiceNoteRulesTests.swift` | 67 | 「按住说话」录一段发 bot（2026-12-07）：跟服务端逐字对齐的 topic `cc.voice` / `<房间>-speaker` / 512 字节–5 MB 上下限；没连上 / 麦常开 / 准备·录·发中不接新按下、结果提示期间接；< 0.5 秒误触左闭右开且优先于空文件；每档文案图标色调、「发送」只在真在录时出现、热键 / 手表开麦时显示「松开结束」；准备中＋在录算「在听」；6 条变异全杀（1 条编译期） |
+| `CCWatchProtocol.swift`（＋`CCVoiceNoteRules`） | `CCWatchVoiceTests.swift` | 36 | 手表按住录音、松手发送（2026-12-07）：transferFile metadata 往返（只认 kind=voice 且非空 id）、手机回的结果往返（失败带原因、空原因兜底、缺字段 / 类型错不认、跟 state 消息互不误认、plist 安全）；手表按钮：手机没连上 / 没房间压过待机和录音中、**压不过发送中和结果**，失败按钮只写「没发出去」原因放下一行截 14 字；5 条变异 4 杀 1 等价（`okv == 1` ↔ `okv != 0`，值域只有 0/1） |
 
 > `CCVisibilityPolicy` 那条不对称最值得留意：**两个方向的代价完全不一样。**
 > 误判成「看不见」会让正在看的人画面断掉并重起（首帧 1.26 秒 + 重抢槽位），

@@ -78,6 +78,7 @@
 		CC2B00000000000000000006 /* Exceptions for "VoiceAgent" folder in "CloseCrabWatch" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
+				CloseCrab/CCVoiceNoteRules.swift,
 				CloseCrab/CCWatchProtocol.swift,
 			);
 			target = CC2B0000000000000000000B /* CloseCrabWatch */;
@@ -470,6 +471,7 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = CloseCrab;
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "按住说话时在手表上录一段语音，发给你的 bot";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
 				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.higcp.closecrab.voice;
 				INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = NO;
@@ -496,6 +498,7 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = CloseCrab;
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "按住说话时在手表上录一段语音，发给你的 bot";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
 				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.higcp.closecrab.voice;
 				INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = NO;

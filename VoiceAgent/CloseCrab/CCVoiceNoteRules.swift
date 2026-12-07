@@ -13,7 +13,8 @@ import Foundation
 /// 注入 bot 的对话，回复照文字消息那样回来（文字 ＋ 语音播报）。
 /// 服务端那半、失败时谁来说话，见 CloseCrab 仓库 `docs/livekit-cross-end-contract.md` 的 3c。
 ///
-/// ⚠️ Mac 的全局热键和 Apple Watch 的按住说话**没改**，仍是开 / 闭麦（`CCMicPolicy`）。
+/// Apple Watch 大按钮同日也改成这条（手表录、`transferFile` 给手机、手机 `CCVoiceNote.upload` 发出），
+/// 这份规则两边共用。⚠️ 只有 Mac 的全局热键**没改**，仍是开 / 闭麦（`CCMicPolicy`）。
 ///
 /// ## 为什么单独抽出来
 ///
@@ -93,7 +94,7 @@ public nonisolated enum CCVoiceNoteRules {
 
     /// - Parameters:
     ///   - micAlwaysOn: 麦克风手动常开着（不是按住开的）。
-    ///   - micHeld: Mac 热键 / 手表正按着开麦（`CCMicPolicy.isHolding`）。那条路没改，
+    ///   - micHeld: Mac 热键（或旧版手表）正按着开麦（`CCMicPolicy.isHolding`）。那条路没改，
     ///     这时条上照旧显示它的状态，不显示「按住说话」骗人。
     public static func look(phase: CCVoiceNotePhase, micAlwaysOn: Bool, micHeld: Bool = false,
                             botName: String) -> Look {

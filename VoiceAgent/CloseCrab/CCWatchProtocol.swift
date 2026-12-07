@@ -39,6 +39,79 @@ nonisolated enum CCWatchProtocol {
         case live
     }
 
+    // MARK: 按住录音、松手发送（2026-12-07 起手表大按钮走这条）
+    //
+    // 手表自己录一段 m4a（16 kHz 单声道，跟手机说话条同一套 `CCVoiceNoteRules`），
+    // 松手后 `transferFile` 交给手机，手机用 `CCVoiceNote.upload` 经 LiveKit 字节流
+    // `cc.voice` 发给当前房间的 `<房间名>-speaker`，再把结果回给手表。
+    // 上面 begin / end / ping 那套开麦协议手机端还认（旧版手表），新手表不再发。
+
+    /// 手表 → 手机：`transferFile` 的 metadata 里 `kind` 的值。
+    static let voice = "voice"
+    /// 手机 → 手表：一段录音的结果。
+    static let voiceResult = "voiceResult"
+    /// 这段录音的 id（手表生成），结果要带回来对号。
+    static let clipID = "id"
+    static let ok = "ok"
+    static let why = "why"
+
+    /// 手表松手之后，最多等手机回结果这么久；过了就当失败，按钮别一直转。
+    static let voiceResultTimeout: TimeInterval = 30
+
+    static func voiceMetadata(id: String) -> [String: Any] {
+        [Self.kind: Self.voice, Self.clipID: id]
+    }
+
+    /// 从 metadata 里取出 clip id。不是录音、或没带 id 的返回 nil。
+    static func voiceClipID(fromMetadata m: [String: Any]?) -> String? {
+        guard let m, m[Self.kind] as? String == Self.voice,
+              let id = m[Self.clipID] as? String, !id.isEmpty else { return nil }
+        return id
+    }
+
+    /// 手机回给手表的结果。`room` 是发到了哪个房间（成功时手表显示「已发给 <room>」）。
+    static func voiceResultMessage(id: String, error: String?, room: String) -> [String: Any] {
+        [Self.kind: Self.voiceResult, Self.clipID: id, Self.ok: error == nil ? 1 : 0,
+         Self.why: error ?? "", Self.room: room]
+    }
+
+    struct VoiceResult: Equatable, Sendable {
+        let id: String
+        /// nil = 成功
+        let error: String?
+        let room: String
+    }
+
+    static func parseVoiceResult(_ m: [String: Any]) -> VoiceResult? {
+        guard m[Self.kind] as? String == Self.voiceResult,
+              let id = m[Self.clipID] as? String, !id.isEmpty,
+              let okv = m[Self.ok] as? Int else { return nil }
+        let reason = (m[Self.why] as? String) ?? ""
+        return VoiceResult(id: id, error: okv == 1 ? nil : (reason.isEmpty ? "手机没发出去" : reason),
+                           room: m[Self.room] as? String ?? "")
+    }
+
+    /// 手表大按钮长什么样。手机连不上 / 没房间时压过录音状态 —— 按钮不能假装能用；
+    /// 但正在发、刚发完的结果要照样显示，不然松手后手机一断就看不到结果。
+    static func watchLook(reachable: Bool, phonePhase: Phase?, note: CCVoiceNotePhase,
+                          room: String) -> (title: String, hint: String, icon: String, tone: CCVoiceNoteRules.Tone) {
+        let busyOrResult: Bool = switch note {
+        case .idle, .starting, .recording: false
+        case .sending, .sent, .tooShort, .failed: true
+        }
+        if !busyOrResult {
+            if !reachable { return ("手机没连上", "打开手机上的 CloseCrab", "iphone.slash", .idle) }
+            if phonePhase == .noRoom { return ("没有房间", "先在手机上连一个房间", "mic.slash", .idle) }
+        }
+        let look = CCVoiceNoteRules.look(phase: note, micAlwaysOn: false, botName: room)
+        // 手表屏幕小：失败原因放下面那行，按钮上只写「没发出去」。
+        if case let .failed(why) = note {
+            return ("没发出去", CCVoiceNoteRules.clip(why, 14), look.icon, look.tone)
+        }
+        let title = note == .starting ? "先别说" : look.label
+        return (title, room, look.icon, look.tone)
+    }
+
     /// 按住期间手表多久发一次心跳。
     static let heartbeatInterval: TimeInterval = 1.0
     /// 手机超过这么久收不到心跳就当手表丢了，自动松手。

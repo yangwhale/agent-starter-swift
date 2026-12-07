@@ -30,7 +30,7 @@ final class CCRoomSlot: Identifiable {
     let voiceNote: CCVoiceNote
 
     /// 手指正按着说话 —— 不管走的是哪条路：说话条录一段（`voiceNote`），
-    /// 还是 Mac 热键 / 手表那条开麦（`micPolicy`）。脸摆「在听」、快捷回复收起、
+    /// 还是 Mac 热键（以及旧版手表）那条开麦（`micPolicy`）。脸摆「在听」、快捷回复收起、
     /// 「在等你」不算，都认这一个。
     var isHoldingToTalk: Bool { micPolicy.isHolding || voiceNote.phase.isHeld }
 

@@ -1,37 +1,33 @@
 import SwiftUI
 
-/// 一颗大圆按钮。四种样子，全照手机回报的状态画：
+/// 一颗大圆按钮。文案 / 图标 / 色调全走 `CCWatchProtocol.watchLook`（纯函数，有单测），
+/// 跟手机说话条同一套阶段（`CCVoiceNotePhase`）：
 ///
-/// - 不能用（手机没连上 / 没有房间）：暗灰 + 一句提示，按了不发
+/// - 不能用（手机没连上 / 没有房间）：暗灰 + 一句提示，按了不录
 /// - 没按：蓝，「按住说话」
-/// - 按着、还没通：灰 + 转圈，「连接中」—— **先别说话**
-/// - 按着、通了：绿，「说吧」（变绿那一下手表会震）
+/// - 按下、录音机还没起来：灰 + 转圈，「先别说」
+/// - 在录：绿，「松开发送」（变绿那一下手表会震）
+/// - 发送中：蓝 + 转圈；发出去：绿「已发给 jarvis」；太短 / 失败：橙，下面一行写原因
 struct CCWatchTalkView: View {
     let model: CCWatchModel
 
-    private var isLive: Bool { model.pressing && model.phase == .live }
-    private var isWarming: Bool { model.pressing && model.phase != .live }
+    private var look: (title: String, hint: String, icon: String, tone: CCVoiceNoteRules.Tone) {
+        CCWatchProtocol.watchLook(reachable: model.reachable, phonePhase: model.phase,
+                                  note: model.note,
+                                  room: model.note == .sent ? model.sentRoom : model.room)
+    }
 
     private var color: Color {
-        if !model.canTalk { return .gray.opacity(0.35) }
-        if isLive { return .green }
-        if isWarming { return .gray }
-        return .blue
+        switch look.tone {
+        case .idle: model.canTalk ? .blue : .gray.opacity(0.35)
+        case .warming: .gray
+        case .live, .ok, .micOn: .green
+        case .busy: .blue
+        case .warn: .orange
+        }
     }
 
-    private var title: String {
-        if !model.reachable { return "手机没连上" }
-        if model.phase == .noRoom { return "没有房间" }
-        if isLive { return "说吧" }
-        if isWarming { return "连接中" }
-        return "按住说话"
-    }
-
-    private var hint: String {
-        if !model.reachable { return "打开手机上的 CloseCrab" }
-        if model.phase == .noRoom { return "先在手机上连一个房间" }
-        return model.room
-    }
+    private var spinning: Bool { look.tone == .warming || look.tone == .busy }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -41,16 +37,19 @@ struct CCWatchTalkView: View {
                     .scaleEffect(model.pressing ? 0.94 : 1)
                     .animation(.easeOut(duration: 0.12), value: model.pressing)
                 VStack(spacing: 4) {
-                    if isWarming {
+                    if spinning {
                         ProgressView().tint(.white)
                     } else {
-                        Image(systemName: isLive ? "waveform" : "mic.fill")
+                        Image(systemName: look.icon)
                             .font(.system(size: 30, weight: .semibold))
                     }
-                    Text(title)
+                    Text(look.title)
                         .font(.headline)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
                 }
                 .foregroundStyle(.white)
+                .padding(.horizontal, 6)
             }
             .aspectRatio(1, contentMode: .fit)
             .contentShape(Circle())
@@ -61,7 +60,7 @@ struct CCWatchTalkView: View {
             )
             .sensoryFeedback(.impact, trigger: model.pressing) { _, now in !now }
 
-            Text(hint)
+            Text(look.hint)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)

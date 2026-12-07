@@ -179,12 +179,23 @@ final class CCVoiceNote {
 
     private func send(_ url: URL) async {
         defer { discardFile() }
+        if let why = await upload(url) {
+            fail(why)
+        } else {
+            flash(.sent, for: CCVoiceNoteRules.flashOK)
+        }
+    }
+
+    /// 把一段录好的 m4a 发给这个房间的 bot。成功返回 nil，失败返回原因。**不碰 `phase`、不删文件。**
+    ///
+    /// 手机说话条（`send`）和手表录的那段（`CCWatchLink` 收到 `transferFile` 后）共用这一个出口。
+    func upload(_ url: URL) async -> String? {
         let target = Participant.Identity(from: CCVoiceNoteRules.speakerIdentity(room: roomName))
         // 先看 bot 在不在 —— 不在的话字节流发给一个不存在的人，SDK 不一定报错，
         // 界面会显示「已发出」而其实没人收。
+        guard session.isConnected else { return "\(roomName) 没连上" }
         guard session.room.remoteParticipants[target] != nil else {
-            fail("\(roomName) 不在房间里")
-            return
+            return "\(roomName) 不在房间里"
         }
         do {
             _ = try await session.room.localParticipant.sendFile(
@@ -196,9 +207,9 @@ final class CCVoiceNote {
                     name: CCVoiceNoteRules.fileName
                 )
             )
-            flash(.sent, for: CCVoiceNoteRules.flashOK)
+            return nil
         } catch {
-            fail(error.localizedDescription)
+            return error.localizedDescription
         }
     }
 
