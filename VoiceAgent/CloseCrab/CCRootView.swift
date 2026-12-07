@@ -451,21 +451,42 @@ private struct CCShell: View {
         ///   原来控制栏上的开关先收进右上角 ⋯（第二步再拆成正式菜单）。
         /// - 返回就是回列表，房间不断。
         private func phoneLayout() -> some View {
-            NavigationStack {
-                CCChatListView(
-                    rooms: rooms,
-                    onOpen: { name in
-                        rooms.activate(name)
-                        openRoom = name
-                    },
-                    onSettings: { roomsPresented = true }
-                )
-                .navigationDestination(item: $openRoom) { name in
-                    if let slot = rooms.slots.first(where: { $0.name == name }) {
-                        chatScreen(slot)
+            // 底部一排标签（微信那样）：聊天 / 房间 / 设置。Chris 2026-12-07 指着微信首页：
+            // 「你不觉得缺点啥？」—— 原来设置和房间管理藏在右上角齿轮里。
+            TabView {
+                Tab {
+                    NavigationStack {
+                        CCChatListView(
+                            rooms: rooms,
+                            onOpen: { name in
+                                rooms.activate(name)
+                                openRoom = name
+                            },
+                            onSettings: { roomsPresented = true }
+                        )
+                        .navigationDestination(item: $openRoom) { name in
+                            if let slot = rooms.slots.first(where: { $0.name == name }) {
+                                chatScreen(slot)
+                                    // 进了聊天页底部标签收起来（微信也是），把地方留给输入行。
+                                    .toolbar(.hidden, for: .tabBar)
+                            }
+                        }
                     }
+                } label: {
+                    Label("聊天", systemImage: "bubble.left.and.bubble.right.fill")
+                }
+                Tab {
+                    CCRoomListView()
+                } label: {
+                    Label("房间", systemImage: "person.2.fill")
+                }
+                Tab {
+                    CloseCrabSettingsView()
+                } label: {
+                    Label("设置", systemImage: "gearshape.fill")
                 }
             }
+            .tint(CCChatLook.mine)
         }
 
         private func chatScreen(_ slot: CCRoomSlot) -> some View {

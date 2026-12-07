@@ -20,6 +20,8 @@ struct CCChatListView: View {
     let onSettings: () -> Void
 
     @Environment(\.ccRendering) private var rendering
+    /// 正在换头像的那个房间（左滑 / 长按 →「换头像」）。
+    @State private var iconEditing: CCRoomRef?
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: rendering ? 1 : 3600)) { _ in
@@ -29,12 +31,47 @@ struct CCChatListView: View {
                         CCChatListRow(slot: slot, presence: rooms.presence(for: slot))
                     }
                     .buttonStyle(.plain)
+                    // 原来方块上的「双击静音、长按换图标」搬到这里，照微信：左滑出按钮，长按出菜单。
+                    // Chris 2026-12-07：「三个 bot 单独开关语音都没有开关 …… 不知道咋打开」。
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button {
+                            CCHaptics.toggleMute()
+                            rooms.toggleMute(slot.name)
+                        } label: {
+                            Label(slot.isMuted ? "取消静音" : "静音",
+                                  systemImage: slot.isMuted ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                        }
+                        .tint(slot.isMuted ? .green : .orange)
+                        Button {
+                            iconEditing = CCRoomRef(id: slot.name)
+                        } label: {
+                            Label("换头像", systemImage: "photo")
+                        }
+                        .tint(.gray)
+                    }
+                    .contextMenu {
+                        Button {
+                            rooms.toggleMute(slot.name)
+                        } label: {
+                            Label(slot.isMuted ? "取消静音" : "静音",
+                                  systemImage: slot.isMuted ? "speaker.wave.2" : "speaker.slash")
+                        }
+                        Button {
+                            iconEditing = CCRoomRef(id: slot.name)
+                        } label: {
+                            Label("换头像", systemImage: "photo")
+                        }
+                    }
                     .listRowBackground(CCChatLook.background)
                     .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+        }
+        .sheet(item: $iconEditing) { ref in
+            CCIconPickerSheet(room: ref.id)
+                .presentationDetents([.medium])
         }
         .background(CCChatLook.background)
         .navigationTitle(Text(verbatim: "CloseCrab"))
@@ -72,10 +109,20 @@ private struct CCChatListRow: View {
                             .foregroundStyle(.fg3)
                     }
                 }
-                Text(verbatim: preview.text)
-                    .font(.system(size: 14))
-                    .foregroundStyle(preview.busy ? Color.orange : Color.fg3)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(verbatim: preview.text)
+                        .font(.system(size: 14))
+                        .foregroundStyle(preview.busy ? Color.orange : Color.fg3)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    // 静音了：右边一个小喇叭斜杠（微信「免打扰」那个铃铛的位置）。
+                    if slot.isMuted {
+                        Image(systemName: "speaker.slash.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.fg3)
+                            .accessibilityLabel(Text(verbatim: "已静音"))
+                    }
+                }
             }
         }
         .contentShape(Rectangle())
@@ -103,6 +150,7 @@ private struct CCChatListRow: View {
                     .strokeBorder(slot.isSpeaking ? Color.ccSpeaking : .clear, lineWidth: 2)
             )
             .shadow(color: slot.isSpeaking ? .ccSpeaking.opacity(0.6) : .clear, radius: 8)
+            .opacity(slot.isMuted ? 0.55 : 1)
 
             CCPresenceDotView(dot: presence, size: 13)
                 .offset(x: 3, y: 3)
