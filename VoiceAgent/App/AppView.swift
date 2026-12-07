@@ -23,6 +23,10 @@ struct AppView: View {
     /// 字幕开关。**由 chrome 持有**，跨房间共享，所以这里是只读的值不是 `@State`。
     let chat: Bool
     @FocusState.Binding var keyboardFocus: Bool
+    /// 顶上那条状态带画不画。手机全屏聊天页把状态收进导航栏了（`CCChatTitle`），这里就不再画。
+    var showStatusStrip = true
+    /// 非 nil ＝ 快捷回复排进聊天那一列、输入框正上方（手机全屏聊天页没有底栏了）。
+    var inlineQuickReply: CCPresenceDot?
 
     var body: some View {
         Group {
@@ -36,8 +40,10 @@ struct AppView: View {
                     // 原来是 overlay、不占位置，开着文字框时它正好盖住最上面那条消息
                     // （Chris 2026-12-07 截图）。
                     .safeAreaInset(edge: .top, spacing: 0) {
-                        CCBotStatusStrip(status: slot.botStatus)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if showStatusStrip {
+                            CCBotStatusStrip(status: slot.botStatus)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                     // 播放控制。**跟服务端那个播放器是同一个** ——
                     // 手机上按暂停，飞书卡片的进度条会跟着停。
@@ -118,6 +124,10 @@ struct AppView: View {
                 .contentShape(Rectangle())
                 .onTapGesture { keyboardFocus = false }
                 #endif
+            if let presence = inlineQuickReply {
+                CCQuickReplyBar(slot: slot, presence: presence)
+                    .padding(.horizontal, 4 * .grid)
+            }
             playbackBar
             ChatInputView(keyboardFocus: _keyboardFocus)
         }

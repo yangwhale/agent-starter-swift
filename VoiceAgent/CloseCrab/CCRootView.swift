@@ -133,6 +133,10 @@ private struct CCShell: View {
     /// 不是某个房间的属性，跟着房间走反而每次都要重开。
     @State private var chat = false
     @State private var roomsPresented = false
+    /// 手机：当前点进去的那个 bot（nil ＝ 停在会话列表）。
+    @State private var openRoom: String?
+    /// 手机聊天页右上角 ⋯ 弹出的控制面板。
+    @State private var controlsPresented = false
     @FocusState private var keyboardFocus: Bool
 
     /// 屏幕亮着吗。**两端都要** —— 省电闸门（`CCRenderGate`）读它决定要不要画。
@@ -428,6 +432,77 @@ private struct CCShell: View {
 
     @ViewBuilder
     private func touchLayout() -> some View {
+        #if os(iOS)
+            phoneLayout()
+        #else
+            tileLayout()
+        #endif
+    }
+
+    #if os(iOS)
+        /// 手机：**微信式两级** —— 首页会话列表，点一个 bot 推进它的全屏聊天。
+        ///
+        /// Chris 2026-12-07 23:17 定的（示意图确认后先做第一步）。原来那套方块行 ＋ 横滑分页 ＋
+        /// 底部说话条 ＋ 控制栏（`tileLayout`）手机上不再用；visionOS 仍走它。
+        ///
+        /// - 点进去先 `rooms.activate`：麦克风、Now Playing、耳机按键都跟着「当前房间」走，
+        ///   跟原来横滑切过去是同一条路。
+        /// - 聊天页底部只剩输入那一行（打字 / 按住说话切换），快捷回复排在它上面；
+        ///   原来控制栏上的开关先收进右上角 ⋯（第二步再拆成正式菜单）。
+        /// - 返回就是回列表，房间不断。
+        private func phoneLayout() -> some View {
+            NavigationStack {
+                CCChatListView(
+                    rooms: rooms,
+                    onOpen: { name in
+                        rooms.activate(name)
+                        openRoom = name
+                    },
+                    onSettings: { roomsPresented = true }
+                )
+                .navigationDestination(item: $openRoom) { name in
+                    if let slot = rooms.slots.first(where: { $0.name == name }) {
+                        chatScreen(slot)
+                    }
+                }
+            }
+        }
+
+        private func chatScreen(_ slot: CCRoomSlot) -> some View {
+            page(slot, chat: true, showStatusStrip: false,
+                 inlineQuickReply: rooms.presence(for: slot))
+                .background(Color.bg1)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        CCChatTitle(slot: slot)
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            controlsPresented = true
+                        } label: {
+                            Image(systemName: "ellipsis")
+                        }
+                        .accessibilityLabel(Text(verbatim: "控制"))
+                    }
+                }
+                .sheet(isPresented: $controlsPresented) {
+                    // 第一步先把原来的控制栏整条搬进来（静音 / 耳机控制 / 挂断……），
+                    // 第二步按示意图拆成一条条开关。
+                    ControlBar(chat: .constant(true))
+                        .padding(4 * .grid)
+                        .environmentObject(slot.session)
+                        .environmentObject(slot.localMedia)
+                        .environment(slot.micPolicy)
+                        .environment(slot)
+                        .presentationDetents([.height(140)])
+                }
+        }
+    #endif
+
+    /// 方块行 ＋ 横滑分页 ＋ 底部说话条 ＋ 控制栏。手机 2026-12-07 起改走 `phoneLayout`，这里只剩 visionOS 用。
+    @ViewBuilder
+    private func tileLayout() -> some View {
         VStack(spacing: 0) {
             // 方块行 + 颈部。绑在一起是因为颈部要读方块的位置：
             // preference 只能从子树往上冒，overlay 必须挂在**包住方块行**的那一层。
@@ -598,8 +673,10 @@ private struct CCShell: View {
         }
     #endif
 
-    private func page(_ slot: CCRoomSlot) -> some View {
-        AppView(chat: chat, keyboardFocus: $keyboardFocus)
+    private func page(_ slot: CCRoomSlot, chat: Bool? = nil, showStatusStrip: Bool = true,
+                      inlineQuickReply: CCPresenceDot? = nil) -> some View {
+        AppView(chat: chat ?? self.chat, keyboardFocus: $keyboardFocus,
+                showStatusStrip: showStatusStrip, inlineQuickReply: inlineQuickReply)
             .environmentObject(slot.session)
             .environmentObject(slot.localMedia)
             .environment(slot.micPolicy)
