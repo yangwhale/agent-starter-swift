@@ -118,6 +118,9 @@
         /// 交替说话时来回跳，而你捏耳机想控制的永远是你正在听的那个。
         func attach(_ remote: CCPlaybackRemote?, room: String) {
             wireIfNeeded()
+            // 2026-12-08：耳机捏一下 20:20 以后一条命令都到不了，而 attach / publish / clear 原来
+            // 都不写 console，「卡片建没建起来」从日志里看不出。这几处一律打进 CCPTTTrace（只在状态变了时）。
+            CCPTTTrace.mark("NowPlaying attach 房间=\(room) remote=\(remote != nil) 耳机控制=\(CCAudioSessionPolicy.shared.headsetControl)")
             // 开关关着（混音模式）：wireIfNeeded 刚把命令全 enable 了，按回去，
             // 否则 app 一启动锁屏上又冒出那张空白卡片。
             if !CCAudioSessionPolicy.shared.headsetControl {
@@ -141,6 +144,7 @@
             guard remote === target else { return }
             // 耳机控制关着（混音模式）：本来就当不了卡片主人，别往系统里写一张死卡片。
             guard CCAudioSessionPolicy.shared.headsetControl else {
+                traceCard("撤（耳机控制关）")
                 clear()
                 return
             }
@@ -150,9 +154,11 @@
             // **不赖着不走**：Now Playing 只有一张，我们占着它，用户的
             // 音乐 app 就从锁屏上消失了。没东西可控的时候占着它是耍流氓。
             guard remote.isActive || remote.canReplay else {
+                traceCard("撤（没在播也没可重播）")
                 clear()
                 return
             }
+            traceCard("挂着（\(remote.isActive ? (remote.isPaused ? "暂停" : "在播") : "播完可重播")）")
 
             var info: [String: Any] = [
                 MPMediaItemPropertyTitle: room,
@@ -192,6 +198,14 @@
             MPMediaItemArtwork(boundsSize: img.size) { _ in img }
         }
 
+        /// 卡片状态变了才记一行（publish 每秒一次，原样打会刷屏）。
+        private var lastCardTrace = ""
+        private func traceCard(_ s: String) {
+            guard s != lastCardTrace else { return }
+            lastCardTrace = s
+            CCPTTTrace.mark("NowPlaying 卡片：\(s)")
+        }
+
         /// 交还卡片。断开连接、或者这个房间彻底没东西可播时调。
         func clear() {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -206,6 +220,7 @@
         /// 所以关：清信息 ＋ 把注册过的命令全部 disable；开：重新 enable，
         /// 下一次进度轮询的 `publish` 会把卡片画回来。
         func setSystemControls(_ on: Bool) {
+            CCPTTTrace.mark("NowPlaying 系统控件 \(on ? "开" : "关")")
             if on { wireIfNeeded() }
             let c = MPRemoteCommandCenter.shared()
             for cmd in [c.togglePlayPauseCommand, c.playCommand, c.pauseCommand,
