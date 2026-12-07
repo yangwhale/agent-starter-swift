@@ -284,7 +284,7 @@ final class CCVoiceNote {
         let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
         CCPTTTrace.mark("文件写完 \(bytes) 字节 \(String(format: "%.1f", duration)) 秒")
 
-        // 多短都发（Chris 17:03），交给服务端 chirp_3。文件立刻发，会话切回在后台队列上做、不等。
+        // 多短都发（Chris 17:03），交给服务端 chirp_3。文件立刻发（两种模式都常驻，松手不切会话）。
         switch CCVoiceNoteRules.verdict(bytes: bytes) {
         case let .bad(why):
             discardFile()
