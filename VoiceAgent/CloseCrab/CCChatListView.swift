@@ -19,15 +19,40 @@ struct CCChatListView: View {
     let rooms: CCRooms
     let onOpen: (String) -> Void
     let onSettings: () -> Void
+    /// 右上角「＋」菜单里的「管理房间」：切到底部「房间」那一格。
+    var onRooms: () -> Void = {}
 
     @Environment(\.ccRendering) private var rendering
     /// 正在换头像的那个房间（左滑 / 长按 →「换头像」）。
     @State private var iconEditing: CCRoomRef?
+    @State private var query = ""
+
+    private var shown: [CCRoomSlot] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        return q.isEmpty ? rooms.slots : rooms.slots.filter { $0.name.lowercased().contains(q) }
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: rendering ? 1 : 3600)) { _ in
             List {
-                ForEach(rooms.slots) { slot in
+                // 搜索框：灰底上一条白色圆角条，跟微信首页同一个位置、同一个样子。按名字筛 bot。
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 15))
+                        .foregroundStyle(CCChatLook.secondaryText)
+                    TextField("搜索", text: $query)
+                        .font(.system(size: 16))
+                        .multilineTextAlignment(query.isEmpty ? .center : .leading)
+                        .submitLabel(.search)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 36)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(CCChatLook.row))
+                .listRowBackground(CCChatLook.page)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 10, trailing: 8))
+
+                ForEach(shown) { slot in
                     Button { onOpen(slot.name) } label: {
                         CCChatListRow(slot: slot, presence: rooms.presence(for: slot))
                     }
@@ -42,7 +67,7 @@ struct CCChatListView: View {
                             Label(slot.isMuted ? "取消静音" : "静音",
                                   systemImage: slot.isMuted ? "speaker.wave.2.fill" : "speaker.slash.fill")
                         }
-                        .tint(slot.isMuted ? .green : .orange)
+                        .tint(slot.isMuted ? CCChatLook.brand : .orange)
                         Button {
                             iconEditing = CCRoomRef(id: slot.name)
                         } label: {
@@ -63,21 +88,37 @@ struct CCChatListView: View {
                             Label("换头像", systemImage: "photo")
                         }
                     }
-                    .listRowBackground(CCChatLook.background)
-                    .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
+                    .listRowBackground(CCChatLook.row)
+                    .listRowSeparatorTint(CCChatLook.separator)
+                    .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, 0)
         }
         .sheet(item: $iconEditing) { ref in
             CCIconPickerSheet(room: ref.id)
                 .presentationDetents([.medium])
         }
-        .background(CCChatLook.background)
+        .background(CCChatLook.page)
         .navigationTitle(Text(verbatim: "CloseCrab"))
         .navigationBarTitleDisplayMode(.inline)
-        // 右上角齿轮去掉了：底部标签栏里已经有「房间」「设置」，再放一个是同一件事说两遍。
+        .toolbarBackground(CCChatLook.page, for: .navigationBar)
+        .toolbar {
+            // 右上角一个描边「⊕」，跟微信同位置；点开就地下拉（管理房间 / 设置）。
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button { onRooms() } label: { Label("管理房间", systemImage: "person.2") }
+                    Button { onSettings() } label: { Label("设置", systemImage: "gearshape") }
+                } label: {
+                    Image(systemName: "plus.circle")
+                        .font(.system(size: 22, weight: .regular))
+                        .foregroundStyle(CCChatLook.primaryText)
+                }
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
     }
 }
 
@@ -94,26 +135,26 @@ private struct CCChatListRow: View {
                 HStack {
                     Text(verbatim: slot.name)
                         .font(.system(size: 17))
-                        .foregroundStyle(.fg0)
+                        .foregroundStyle(CCChatLook.primaryText)
                         .lineLimit(1)
                     Spacer()
                     if let d = preview.date {
                         Text(verbatim: Self.timeLabel(d))
                             .font(.system(size: 12))
-                            .foregroundStyle(.fg3)
+                            .foregroundStyle(CCChatLook.secondaryText)
                     }
                 }
                 HStack(spacing: 6) {
                     Text(verbatim: preview.text)
                         .font(.system(size: 14))
-                        .foregroundStyle(preview.busy ? Color.orange : Color.fg3)
+                        .foregroundStyle(preview.busy ? Color.orange : CCChatLook.secondaryText)
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     // 静音了：右边一个小喇叭斜杠（微信「免打扰」那个铃铛的位置）。
                     if slot.isMuted {
-                        Image(systemName: "speaker.slash.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.fg3)
+                        Image(systemName: "bell.slash")
+                            .font(.system(size: 13))
+                            .foregroundStyle(CCChatLook.secondaryText)
                             .accessibilityLabel(Text(verbatim: "已静音"))
                     }
                 }
@@ -121,7 +162,7 @@ private struct CCChatListRow: View {
         }
         .contentShape(Rectangle())
         // 分隔线从文字那里开始，不从头像底下穿过（微信那样）。
-        .alignmentGuide(.listRowSeparatorLeading) { _ in 62 }
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 60 }
         .accessibilityElement(children: .combine)
     }
 
@@ -136,11 +177,11 @@ private struct CCChatListRow: View {
                         .foregroundStyle(.fg0)
                 }
             }
-            .frame(width: 50, height: 50)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color.bg2))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .frame(width: 48, height: 48)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.bg2))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(
-                RoundedRectangle(cornerRadius: 10)
+                RoundedRectangle(cornerRadius: 6)
                     .strokeBorder(slot.isSpeaking ? Color.ccSpeaking : .clear, lineWidth: 2)
             )
             .shadow(color: slot.isSpeaking ? .ccSpeaking.opacity(0.6) : .clear, radius: 8)

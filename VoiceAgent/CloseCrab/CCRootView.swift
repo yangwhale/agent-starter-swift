@@ -477,26 +477,14 @@ private struct CCShell: View {
         ///   原来控制栏上的开关先收进右上角 ⋯（第二步再拆成正式菜单）。
         /// - 返回就是回列表，房间不断。
         private func phoneLayout() -> some View {
-            // 底部一排标签（微信那样）：聊天 / 房间 / 设置。Chris 2026-12-07 指着微信首页：
-            // 「你不觉得缺点啥？」—— 原来设置和房间管理藏在右上角齿轮里。
-            // 第四格「挂断」：Chris 2026-12-08「放到下边那三个按钮的右边，凑成四个」。
-            // 它不是一页 —— 选中它的那一下拦下来，挂断全部，标签停在原来那格。
-            TabView(selection: Binding(
-                get: { phoneTab },
-                set: { new in
-                    if new == "hangup" {
-                        // 连着 ＝ 挂断全部；已经挂断 ＝ 重新连上（这一格跟着变成「连接」）。
-                        if rooms.wantConnected {
-                            Task { await rooms.endAll() }
-                        } else {
-                            Task { await rooms.startAll() }
-                        }
-                    } else {
-                        phoneTab = new
-                    }
-                }
-            )) {
-                Tab(value: "chat") {
+            // 底部四格：聊天 / 房间 / 设置 / 挂断（连接）。
+            //
+            // ⚠️ 2026-12-08 13:08 起**不用系统 TabView**：iOS 26 的 TabView 是一条浮起来的 Liquid Glass 胶囊，
+            // 跟微信那条贴底的扁平标签栏质感差很远（Chris：「做成一模一样的」）。改成自己画：
+            // 三页叠在一起只切显示（各自的导航状态不丢），底下一条 #F7F7F7 扁平条 ＋ 顶上一根细线。
+            // 「挂断」那格不是一页：点了就挂断全部 / 重新连上，选中的格不变。
+            VStack(spacing: 0) {
+                ZStack {
                     NavigationStack {
                         CCChatListView(
                             rooms: rooms,
@@ -506,42 +494,84 @@ private struct CCShell: View {
                                 // 挂断着点进来：顺手把勾选的房间重新连上。
                                 if !rooms.wantConnected { Task { await rooms.startAll() } }
                             },
-                            onSettings: { roomsPresented = true }
+                            onSettings: { phoneTab = "settings" },
+                            onRooms: { phoneTab = "rooms" }
                         )
                         .navigationDestination(item: $openRoom) { name in
                             if let slot = rooms.slots.first(where: { $0.name == name }) {
                                 chatScreen(slot)
-                                    // 进了聊天页底部标签收起来（微信也是），把地方留给输入行。
-                                    .toolbar(.hidden, for: .tabBar)
                             }
                         }
                     }
-                } label: {
-                    Label("聊天", systemImage: "bubble.left.and.bubble.right.fill")
-                }
-                Tab(value: "rooms") {
-                    CCRoomListView()
-                        .environment(\.ccDone, { phoneTab = "chat" })
-                } label: {
-                    Label("房间", systemImage: "person.2.fill")
-                }
-                Tab(value: "settings") {
-                    CloseCrabSettingsView()
-                        .environment(\.ccDone, { phoneTab = "chat" })
-                } label: {
-                    Label("设置", systemImage: "gearshape.fill")
-                }
-                Tab(value: "hangup") {
-                    Color.clear
-                } label: {
-                    if rooms.wantConnected {
-                        Label("挂断", systemImage: "phone.down.fill")
-                    } else {
-                        Label("连接", systemImage: "phone.fill")
+                    .opacity(phoneTab == "chat" ? 1 : 0)
+                    .allowsHitTesting(phoneTab == "chat")
+
+                    if phoneTab == "rooms" {
+                        CCRoomListView()
+                            .environment(\.ccDone, { phoneTab = "chat" })
                     }
+                    if phoneTab == "settings" {
+                        CloseCrabSettingsView()
+                            .environment(\.ccDone, { phoneTab = "chat" })
+                    }
+                }
+                // 进了聊天页（微信也是）标签栏收起来，把地方留给输入行。
+                if openRoom == nil || phoneTab != "chat" {
+                    phoneTabBar()
                 }
             }
             .tint(CCChatLook.brand)
+        }
+
+        /// 微信那样的扁平标签栏：图标 ＋ 小字，选中的用品牌绿，其余深灰。
+        private func phoneTabBar() -> some View {
+            HStack(spacing: 0) {
+                tabItem("chat", "聊天", "bubble.left.and.bubble.right", "bubble.left.and.bubble.right.fill")
+                tabItem("rooms", "房间", "person.2", "person.2.fill")
+                tabItem("settings", "设置", "gearshape", "gearshape.fill")
+                Button {
+                    if rooms.wantConnected {
+                        Task { await rooms.endAll() }
+                    } else {
+                        Task { await rooms.startAll() }
+                    }
+                } label: {
+                    tabLabel(rooms.wantConnected ? "挂断" : "连接",
+                             rooms.wantConnected ? "phone.down" : "phone",
+                             tint: rooms.wantConnected ? Color.red : CCChatLook.primaryText)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 7)
+            .padding(.bottom, 2)
+            .background(CCChatLook.tabBar.ignoresSafeArea(edges: .bottom))
+            .overlay(alignment: .top) {
+                Rectangle().fill(CCChatLook.separator).frame(height: 0.5)
+            }
+        }
+
+        private func tabItem(_ tag: String, _ title: String, _ icon: String, _ selectedIcon: String) -> some View {
+            let on = phoneTab == tag
+            return Button {
+                phoneTab = tag
+            } label: {
+                tabLabel(title, on ? selectedIcon : icon, tint: on ? CCChatLook.brand : CCChatLook.primaryText)
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(on ? .isSelected : [])
+        }
+
+        private func tabLabel(_ title: String, _ icon: String, tint: Color) -> some View {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 22, weight: .regular))
+                    .frame(height: 26)
+                Text(verbatim: title)
+                    .font(.system(size: 10, weight: .medium))
+            }
+            .foregroundStyle(tint)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
 
         private func chatScreen(_ slot: CCRoomSlot) -> some View {

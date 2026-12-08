@@ -306,6 +306,19 @@ enum CCChatLook {
     static let inputBar = Color.ccAdaptive(light: Color(white: 0.97), dark: Color(white: 0.11))
     static let field = Color.ccAdaptive(light: .white, dark: Color(white: 0.19))
     static let hairline = Color.ccAdaptive(light: Color(white: 0.85), dark: Color(white: 0.2))
+    // 会话列表 / 标签栏，照微信首页（Chris 2026-12-08 13:08「做成一模一样的」）：
+    // 顶部和搜索区灰底 #EDEDED，列表行白底，次要字 #B2B2B2，分隔线 #E5E5E5，标签栏 #F7F7F7。
+    static let page = Color.ccAdaptive(light: Color(red: 237 / 255, green: 237 / 255, blue: 237 / 255),
+                                       dark: Color(white: 0.07))
+    static let row = Color.ccAdaptive(light: .white, dark: Color(white: 0.1))
+    static let secondaryText = Color.ccAdaptive(light: Color(red: 178 / 255, green: 178 / 255, blue: 178 / 255),
+                                                dark: Color(white: 0.42))
+    static let primaryText = Color.ccAdaptive(light: Color(red: 25 / 255, green: 25 / 255, blue: 25 / 255),
+                                              dark: Color(white: 0.9))
+    static let separator = Color.ccAdaptive(light: Color(red: 229 / 255, green: 229 / 255, blue: 229 / 255),
+                                            dark: Color(white: 0.17))
+    static let tabBar = Color.ccAdaptive(light: Color(red: 247 / 255, green: 247 / 255, blue: 247 / 255),
+                                         dark: Color(white: 0.09))
 }
 
 extension Color {
