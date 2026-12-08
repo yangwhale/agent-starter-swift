@@ -203,6 +203,13 @@ final class CCVoiceNote {
         #if os(iOS)
             // App 在后台：系统不让新开录音（`record()` 直接返回 false），改用退后台前就挂好的麦。
             // 挂着的麦没在跑（独占音频关着）就照旧走下面那条，失败了会说「录音机起不来」。
+            // 后台而且没挂麦（独占音频关着）：系统不会让我们开录，直接说清楚原因，
+            // 别让手表 / 耳机那头以为在录（12-08 14:31：手表卡在「发送中」）。
+            if UIApplication.shared.applicationState != .active, !CCBackgroundMic.shared.isRunning {
+                releaseSession()
+                fail("手机在后台：打开独占音频才能用")
+                return
+            }
             if UIApplication.shared.applicationState != .active, CCBackgroundMic.shared.isRunning {
                 let url = FileManager.default.temporaryDirectory
                     .appendingPathComponent("cc-ptt-\(UUID().uuidString).m4a")

@@ -51,6 +51,7 @@ final class CCWatchModel {
 
     @ObservationIgnored private var forwarder: CCWatchSideForwarder?
     @ObservationIgnored private var heartbeat: Task<Void, Never>?
+    @ObservationIgnored private var sendingWatch: Task<Void, Never>?
 
     init() {
         guard WCSession.isSupported() else { return }
@@ -113,7 +114,32 @@ final class CCWatchModel {
         } else {
             send(CCWatchProtocol.pttUp)
             note = .sending
+            armSendingTimeout()
         }
+    }
+
+    /// 松手后等手机回话。手机在后台被挂起、或者结果消息丢了，手表都会一直「发送中」转圈 ——
+    /// 超时就当没发出去，提示一句再回到待机。
+    private func armSendingTimeout() {
+        sendingWatch?.cancel()
+        sendingWatch = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(CCWatchProtocol.sendingTimeout))
+            guard !Task.isCancelled, let self, self.note == .sending else { return }
+            self.note = .failed("手机没回话，可能没发出去")
+            WKInterfaceDevice.current().play(.failure)
+            try? await Task.sleep(for: .seconds(CCVoiceNoteRules.flashFail))
+            if case .failed = self.note { self.note = .idle }
+        }
+    }
+
+    /// 四个角的播放遥控：发给手机，手机照当前房间的播放器执行。
+    func remote(_ kind: String) {
+        guard reachable else {
+            WKInterfaceDevice.current().play(.failure)
+            return
+        }
+        WKInterfaceDevice.current().play(.click)
+        send(kind)
     }
 
     // MARK: - 收
@@ -137,6 +163,7 @@ final class CCWatchModel {
                 }
             }
             note = n
+            if n != .sending { sendingWatch?.cancel() }
             if phase == .noRoom, pressing { release() }
         }
     }

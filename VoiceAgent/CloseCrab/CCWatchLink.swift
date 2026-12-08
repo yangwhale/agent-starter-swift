@@ -75,12 +75,32 @@ final class CCWatchLink {
         case .command(CCWatchProtocol.pttCancel): end(reason: "取消区松手", cancel: true)
         case .command(CCWatchProtocol.ping): lastPing = .now
         case .command(CCWatchProtocol.hello): push(force: true)
+        case .command(CCWatchProtocol.playToggle): playback { _ = await $0.smartToggle() }
+        case .command(CCWatchProtocol.replay): playback { await $0.replay() }
+        case .command(CCWatchProtocol.seekBack): seek(-1)
+        case .command(CCWatchProtocol.seekFwd): seek(1)
         case .command: break
         case let .voiceFile(url, id): Task { await relayVoice(url: url, id: id) }
         case let .voiceFailed(id, why): replyVoice(id: id, error: why, room: "")
         case .reachable(let ok):
             if !ok, holding { end(reason: "手表不可达") }
             if ok { push(force: true) }
+        }
+    }
+
+    /// 手表角上的播放遥控：交给当前房间的服务端播放器（同锁屏 / 耳机那一套）。
+    private func playback(_ op: @escaping @MainActor (CCPlaybackRemote) async -> Void) {
+        guard let remote = rooms?.active?.playback else { return }
+        Task { await op(remote) }
+    }
+
+    /// 前进 / 倒退 10 秒。服务端收的是比例：长度未知时退回 15%（同 CCNowPlaying）。
+    private func seek(_ sign: Double) {
+        playback { remote in
+            await remote.refresh()
+            let s = CCWatchProtocol.seekSeconds
+            let ratio: Double = if let total = remote.total, total > 0 { min(s / total, 1) } else { 0.15 }
+            await remote.seek(sign * ratio)
         }
     }
 

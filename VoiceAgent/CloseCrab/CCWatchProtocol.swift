@@ -124,6 +124,17 @@ nonisolated enum CCWatchProtocol {
     static let pttUp = "pttUp"
     /// 在取消区松手（上滑取消）
     static let pttCancel = "pttCancel"
+
+    // 手表四个角上的播放遥控（Chris 2026-12-08 14:32）：左上倒退、右上前进、左下暂停 / 继续、右下重播。
+    // 手机收到后照「当前房间」那个服务端播放器执行，跟锁屏 / 耳机的播放控制是同一个。
+    static let playToggle = "playToggle"
+    static let replay = "replay"
+    static let seekBack = "seekBack"
+    static let seekFwd = "seekFwd"
+    /// 前进 / 倒退一次跳多少秒（跟语音口令「向前 / 向后 10 秒」一致）。
+    static let seekSeconds: Double = 10
+    /// 手表松手后等手机回话最多多久。超过就当没发出去，别一直转圈（12-08 14:31 卡在「发送中」）。
+    static let sendingTimeout: TimeInterval = 20
     /// `state` 消息里手机按住说话的阶段。
     static let noteKey = "n"
 
