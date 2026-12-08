@@ -1,0 +1,150 @@
+#if os(iOS)
+
+import AVFoundation
+import Foundation
+
+/// 后台按住说话用的「一直挂着的麦克风」。
+///
+/// ## 为什么要有它
+///
+/// iOS 不让后台的 App **新开**录音：App 退到后台以后再调 `AVAudioRecorder.record()`，
+/// 系统直接返回 false（连错误都不给）。2026-12-08 12:10 实测：手机 App 在后台，手表按下，
+/// 手机收到了 pttDown、会话也就绪，`record()` 返回 false，手表上显示「录音机起不来」；
+/// 前台同一行代码一次成功。锁屏捏 AirPods 也是同一个根子。
+///
+/// 能做的只有「继续用」：**在退到后台之前**就把麦克风输入开起来，一直挂着；
+/// 按下时只是开始把进来的声音写进文件，松手收尾。
+///
+/// Chris 12-08 12:1x 拍板：独占音频开着时，后台一直挂着麦（代价是顶上橙点常亮、多费点电）。
+/// 独占音频关着时不挂，后台照旧不能按住说话。
+///
+/// ## 生命周期
+///
+/// - 场景进 `.inactive`（切后台 / 锁屏的第一步，App 这时还算前台）→ `start()`
+/// - 回 `.active` → `stop()`；正在录的那段录完再停
+/// - 前台按住说话照旧走 `AVAudioRecorder`，这里不掺和
+@MainActor
+final class CCBackgroundMic {
+    static let shared = CCBackgroundMic()
+
+    private var engine: AVAudioEngine?
+    private let writer = Writer()
+    /// 回前台时正在录，录完再停。
+    private var stopWhenIdle = false
+
+    var isRunning: Bool { engine?.isRunning ?? false }
+
+    /// 场景变了。只在独占音频开着、而且是**从前台往后台走**（active → inactive）时挂麦；
+    /// 从后台回来途中那一下 inactive 不挂，免得橙点闪一下。
+    func scene(from old: Bool, toActive: Bool, toInactive: Bool) {
+        if toActive {
+            if writer.isCapturing { stopWhenIdle = true } else { stop() }
+        } else if old, toInactive, CCAudioSessionPolicy.shared.headsetControl, engine == nil {
+            start()
+        }
+    }
+
+    private func start() {
+        let e = AVAudioEngine()
+        let input = e.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            CCPTTTrace.mark("后台挂麦：输入格式无效（\(format)），不挂")
+            return
+        }
+        input.installTap(onBus: 0, bufferSize: 2048, format: format, block: Self.makeTap(writer))
+        do {
+            try e.start()
+            engine = e
+            CCPTTTrace.mark("后台挂麦：开始（\(Int(format.sampleRate)) Hz × \(format.channelCount)）")
+        } catch {
+            input.removeTap(onBus: 0)
+            CCPTTTrace.mark("后台挂麦：起不来 \(error.localizedDescription)")
+        }
+    }
+
+    private func stop() {
+        stopWhenIdle = false
+        guard let e = engine else { return }
+        e.inputNode.removeTap(onBus: 0)
+        e.stop()
+        engine = nil
+        CCPTTTrace.mark("后台挂麦：停")
+    }
+
+    /// ⚠️ **必须 nonisolated 构造。** tap 回调在音频线程上跑；在 MainActor 方法里写闭包，
+    /// Swift 6 会把它推断成 MainActor 隔离，音频线程一调就崩（同 `CCNowPlaying.makeArtwork`）。
+    nonisolated private static func makeTap(_ w: Writer) -> AVAudioNodeTapBlock {
+        { buffer, _ in w.append(buffer) }
+    }
+
+    /// 开始把声音写进 `url`（m4a）。挂着的麦没在跑就抛错，调用方退回 `AVAudioRecorder`。
+    func beginCapture(url: URL) throws {
+        guard let e = engine, e.isRunning else { throw MicError.notRunning }
+        let format = e.inputNode.outputFormat(forBus: 0)
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            // 采样率、声道跟着输入走：AVAudioFile 要求写进去的缓冲和它的处理格式一致。
+            AVSampleRateKey: format.sampleRate,
+            AVNumberOfChannelsKey: format.channelCount,
+            AVEncoderBitRateKey: CCVoiceNoteRules.bitRate,
+        ]
+        let file = try AVAudioFile(forWriting: url, settings: settings,
+                                   commonFormat: format.commonFormat, interleaved: format.isInterleaved)
+        writer.begin(file, sampleRate: format.sampleRate)
+    }
+
+    /// 收尾，返回录了多少秒。
+    func endCapture() -> TimeInterval {
+        let d = writer.end()
+        if stopWhenIdle { stop() }
+        return d
+    }
+
+    enum MicError: LocalizedError {
+        case notRunning
+        var errorDescription: String? { "后台麦克风没挂上" }
+    }
+
+    /// 录音线程上写文件。tap 回调在音频线程，开始 / 收尾在主线程，用锁隔开。
+    /// `nonisolated`：工程默认 MainActor 隔离，而 `append` 是音频线程调的。
+    nonisolated private final class Writer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var file: AVAudioFile?
+        private var frames: AVAudioFramePosition = 0
+        private var rate: Double = 48000
+
+        var isCapturing: Bool { lock.withLock { file != nil } }
+
+        func begin(_ f: AVAudioFile, sampleRate: Double) {
+            lock.withLock {
+                file = f
+                frames = 0
+                rate = sampleRate
+            }
+        }
+
+        func append(_ buffer: AVAudioPCMBuffer) {
+            lock.withLock {
+                guard let f = file else { return }
+                do {
+                    try f.write(from: buffer)
+                    frames += AVAudioFramePosition(buffer.frameLength)
+                } catch {
+                    file = nil      // 写坏了就停，收尾时按已写的长度算
+                }
+            }
+        }
+
+        func end() -> TimeInterval {
+            lock.withLock {
+                let d = Double(frames) / rate
+                file = nil          // AVAudioFile 释放时把 m4a 收尾写完
+                frames = 0
+                return d
+            }
+        }
+    }
+}
+
+#endif

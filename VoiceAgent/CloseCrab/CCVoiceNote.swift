@@ -2,6 +2,9 @@ import AVFoundation
 import Foundation
 import LiveKit
 import Observation
+#if os(iOS)
+    import UIKit
+#endif
 
 /// 「按住说话」干活的那一半：按住录一段，松手经 LiveKit 字节流发给 bot 本体。
 ///
@@ -47,6 +50,8 @@ final class CCVoiceNote {
     #if os(iOS) || os(visionOS)
     /// 这一段有没有动过音频会话。动过才还，没动过别乱还。
     @ObservationIgnored private var holdsSession = false
+    /// 这一段走的是后台挂着的麦（`CCBackgroundMic`），不是 `AVAudioRecorder`。
+    @ObservationIgnored private var viaBackgroundMic = false
     #endif
 
     init(session: Session, roomName: String) {
@@ -195,6 +200,32 @@ final class CCVoiceNote {
             }
         #endif
 
+        #if os(iOS)
+            // App 在后台：系统不让新开录音（`record()` 直接返回 false），改用退后台前就挂好的麦。
+            // 挂着的麦没在跑（独占音频关着）就照旧走下面那条，失败了会说「录音机起不来」。
+            if UIApplication.shared.applicationState != .active, CCBackgroundMic.shared.isRunning {
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("cc-ptt-\(UUID().uuidString).m4a")
+                do {
+                    try CCBackgroundMic.shared.beginCapture(url: url)
+                    viaBackgroundMic = true
+                    fileURL = url
+                    CCPTTTrace.mark("后台：用挂着的麦开始写")
+                    phase = .recording
+                    CCPTTTrace.mark("变绿（松开发送）")
+                    maxTimer = Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(CCVoiceNoteRules.maxDuration))
+                        guard !Task.isCancelled else { return }
+                        self?.finish()
+                    }
+                    if releasedEarly { finish() }
+                    return
+                } catch {
+                    CCPTTTrace.mark("后台挂麦写不了：\(error.localizedDescription)，退回录音机")
+                }
+            }
+        #endif
+
         do {
             // 录音机提前建好（`prepareNext`），按下这里只剩 record()。
             // 不提前 prepareToRecord：那一步会把输入链路备好，可能让麦克风橙点常亮。
@@ -280,9 +311,23 @@ final class CCVoiceNote {
 
     /// 停录、判、发。
     private func finish() {
-        guard phase == .recording || phase == .sending, let rec = recorder, let url = fileURL else { return }
-        let duration = rec.currentTime
-        stopRecorder()
+        guard phase == .recording || phase == .sending, let url = fileURL else { return }
+        let duration: TimeInterval
+        #if os(iOS)
+            if viaBackgroundMic {
+                viaBackgroundMic = false
+                duration = CCBackgroundMic.shared.endCapture()
+                stopRecorder()
+            } else {
+                guard let rec = recorder else { return }
+                duration = rec.currentTime
+                stopRecorder()
+            }
+        #else
+            guard let rec = recorder else { return }
+            duration = rec.currentTime
+            stopRecorder()
+        #endif
         let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
         CCPTTTrace.mark("文件写完 \(bytes) 字节 \(String(format: "%.1f", duration)) 秒")
 
@@ -301,6 +346,13 @@ final class CCVoiceNote {
         defer { prepareNext() }          // 下一次按下也只剩 record()
         maxTimer?.cancel()
         maxTimer = nil
+        #if os(iOS)
+            // 取消 / 作废走到这里时，后台挂麦那一段也要收尾（不然下一段会接着往旧文件里写）。
+            if viaBackgroundMic {
+                viaBackgroundMic = false
+                _ = CCBackgroundMic.shared.endCapture()
+            }
+        #endif
         recorder?.stop()
         recorder = nil
         releaseSession()

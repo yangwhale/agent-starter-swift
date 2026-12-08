@@ -331,8 +331,13 @@ private struct CCShell: View {
         //    ⚠️ 这跟上面那个渲染闸门**不是一回事**，别因为都读 `scenePhase`
         //    就把它们合并：渲染闸门管「画不画」，这条管「录不录」。
         //    合并的话以后想让后台继续画（比如画中画）就会顺手把麦也放开。
-        .onChange(of: scenePhase, initial: true) { _, phase in
+        .onChange(of: scenePhase, initial: true) { old, phase in
             rooms.enforceGlobalMic(foreground: phase == .active)
+            #if os(iOS)
+            // 往后台走的第一步（还算前台）就把麦挂上，后台手表 / 耳机才能按住说话（见 CCBackgroundMic）。
+            CCBackgroundMic.shared.scene(from: old == .active, toActive: phase == .active,
+                                         toInactive: phase == .inactive)
+            #endif
             #if os(iOS) || os(visionOS)
             // 只记日志：前后台切换时会话 / 路由的样子（会话不跟前后台变，只跟「耳机控制」开关绑定）。
             CCAudioSessionPolicy.shared.setForeground(phase == .active)
