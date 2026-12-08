@@ -500,8 +500,11 @@ private struct CCShell: View {
             // 跟微信那条贴底的扁平标签栏质感差很远（Chris：「做成一模一样的」）。改成自己画：
             // 三页叠在一起只切显示（各自的导航状态不丢），底下一条 #F7F7F7 扁平条 ＋ 顶上一根细线。
             // 「挂断」那格不是一页：点了就挂断全部 / 重新连上，选中的格不变。
-            VStack(spacing: 0) {
-                ZStack {
+            // ⚠️ 标签栏**挂在每一页自己的底部**（safeAreaInset），不放在外层 VStack 里跟着
+            // openRoom 显示 / 隐藏。原来那样：点进聊天页的那一刻外层先拿掉标签栏、整块重新排版，
+            // 聊天页底下那截要等这次重排才到位 —— Chris 12-08 13:50 / 14:13 说的「下边那条晚出来」。
+            // 挂在列表页上，推进聊天页时它就跟着列表一起滑走（微信也是这样），聊天页从头就是完整的。
+            ZStack {
                     NavigationStack {
                         CCChatListView(
                             rooms: rooms,
@@ -514,6 +517,7 @@ private struct CCShell: View {
                             onSettings: { phoneTab = "settings" },
                             onRooms: { phoneTab = "rooms" }
                         )
+                        .safeAreaInset(edge: .bottom, spacing: 0) { phoneTabBar() }
                         .navigationDestination(item: $openRoom) { name in
                             if let slot = rooms.slots.first(where: { $0.name == name }) {
                                 chatScreen(slot)
@@ -526,16 +530,13 @@ private struct CCShell: View {
                     if phoneTab == "rooms" {
                         CCRoomListView()
                             .environment(\.ccDone, { phoneTab = "chat" })
+                            .safeAreaInset(edge: .bottom, spacing: 0) { phoneTabBar() }
                     }
                     if phoneTab == "settings" {
                         CloseCrabSettingsView()
                             .environment(\.ccDone, { phoneTab = "chat" })
+                            .safeAreaInset(edge: .bottom, spacing: 0) { phoneTabBar() }
                     }
-                }
-                // 进了聊天页（微信也是）标签栏收起来，把地方留给输入行。
-                if openRoom == nil || phoneTab != "chat" {
-                    phoneTabBar()
-                }
             }
             .tint(CCChatLook.brand)
         }
