@@ -33,13 +33,55 @@ final class CCBackgroundMic {
     private var stopWhenIdle = false
 
     var isRunning: Bool { engine?.isRunning ?? false }
+    /// 后台挂麦这条路开着没有（就算被打断暂时停了，按下时也会就地重挂）。
+    var isArmed: Bool { wanted }
+    /// 现在「该挂着」吗（往后台走了、独占音频开着、还没回前台）。被打断后靠它决定要不要重挂。
+    private var wanted = false
+    private var observers: [NSObjectProtocol] = []
+
+    private init() {
+        // ⚠️ 12-08 14:31 实测：后台两次 AVAudioSession 打断（来电 / Siri / 别的 App 抢音频）以后，
+        // 挂着的 AVAudioEngine 就停了、也没再挂上，之后手表按下全部失败。所以：
+        // 打断结束、引擎配置变了（路由切换，比如 AirPods 来回切）都要重挂。
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil,
+                                        queue: .main) { note in
+            let ended = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
+                .flatMap(AVAudioSession.InterruptionType.init(rawValue:)) == .ended
+            MainActor.assumeIsolated { CCBackgroundMic.shared.interrupted(ended: ended) }
+        })
+        observers.append(nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil,
+                                        queue: .main) { _ in
+            MainActor.assumeIsolated { CCBackgroundMic.shared.reconfigure() }
+        })
+    }
+
+    private func interrupted(ended: Bool) {
+        CCPTTTrace.mark("后台挂麦：音频被打断\(ended ? "结束" : "开始")")
+        guard ended, wanted else { return }
+        restart(reason: "打断结束")
+    }
+
+    private func reconfigure() {
+        guard wanted else { return }
+        restart(reason: "引擎配置变了（路由切换）")
+    }
+
+    private func restart(reason: String) {
+        if writer.isCapturing { return }       // 正在写的那段别打断；写完回前台前还会再检查
+        CCPTTTrace.mark("后台挂麦：重挂（\(reason)）")
+        stop(keepWanted: true)
+        start()
+    }
 
     /// 场景变了。只在独占音频开着、而且是**从前台往后台走**（active → inactive）时挂麦；
     /// 从后台回来途中那一下 inactive 不挂，免得橙点闪一下。
     func scene(from old: Bool, toActive: Bool, toInactive: Bool) {
         if toActive {
+            wanted = false
             if writer.isCapturing { stopWhenIdle = true } else { stop() }
         } else if old, toInactive, CCAudioSessionPolicy.shared.headsetControl, engine == nil {
+            wanted = true
             start()
         }
     }
@@ -63,7 +105,8 @@ final class CCBackgroundMic {
         }
     }
 
-    private func stop() {
+    private func stop(keepWanted: Bool = false) {
+        if !keepWanted { wanted = false }
         stopWhenIdle = false
         guard let e = engine else { return }
         e.inputNode.removeTap(onBus: 0)
@@ -80,6 +123,8 @@ final class CCBackgroundMic {
 
     /// 开始把声音写进 `url`（m4a）。挂着的麦没在跑就抛错，调用方退回 `AVAudioRecorder`。
     func beginCapture(url: URL) throws {
+        // 被打断过、引擎停了：先就地重挂一次再写（仍算「继续用」，会话还是我们的）。
+        if wanted, !(engine?.isRunning ?? false) { restart(reason: "按下时发现没在跑") }
         guard let e = engine, e.isRunning else { throw MicError.notRunning }
         let format = e.inputNode.outputFormat(forBus: 0)
         let settings: [String: Any] = [
