@@ -165,7 +165,7 @@ struct CCWatchWave: View {
 
     var body: some View {
         Canvas { ctx, size in
-            let n = CCWatchModel.levelCount
+            let n = 40   // 跟 CCWatchModel.levelCount 一致（Canvas 渲染闭包里不碰 MainActor 的静态量）
             let half = size.width / 2
             let step = half / CGFloat(n)
             let barW = max(1.5, step * 0.55)
