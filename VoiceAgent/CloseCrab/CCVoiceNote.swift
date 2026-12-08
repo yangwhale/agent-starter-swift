@@ -10,16 +10,16 @@ import Observation
 /// 按住说话的两声提示音（Chris 2026-12-08 15:27）：**真正能开口了**响一声，**发出去了**再响一声。
 /// 闭着眼用手表 / 耳机时全靠它知道「录上没有、发出去没有」。只在 iOS 上放（系统提示音）。
 enum CCPTTSound {
-    /// 开始录（系统「开始录音」音）。
+    /// 开始录：系统最短的一声「叮」（Tink）。Chris 12-08 15:30 定。
     static func live() {
         #if os(iOS)
-            AudioServicesPlaySystemSound(1113)
+            AudioServicesPlaySystemSound(1057)
         #endif
     }
-    /// 发出去了：系统最短的一声「叮」（Tink）。邮件那声「咻」太长（Chris 15:29「要最短的」）。
+    /// 发出去了：iMessage 发送那声「咻」（SentMessage）。Chris 12-08 15:30 定。
     static func sent() {
         #if os(iOS)
-            AudioServicesPlaySystemSound(1057)
+            AudioServicesPlaySystemSound(1004)
         #endif
     }
 }
