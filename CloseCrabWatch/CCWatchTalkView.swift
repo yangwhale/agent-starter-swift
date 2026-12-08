@@ -83,8 +83,17 @@ struct CCWatchTalkView: View {
 
     /// 中间的大按钮：径向渐变（上亮下暗，像一颗凸起的按钮）、顶上一圈细高光、外面一层同色光晕；
     /// 按下时微缩、光晕收紧。房间名写在按钮里最下面一行，不再单独占一行。
+    private var recording: Bool { model.note == .recording }
+
     private var talkButton: some View {
         ZStack {
+            // 录音时按钮两侧一条往前走的红色波形（最新的在两头，往按钮里走），像系统「语音备忘录」。
+            if recording {
+                CCWatchWave(levels: model.levels)
+                    .frame(height: 40)
+                    .frame(maxWidth: .infinity)
+                    .transition(.opacity)
+            }
             Circle()
                 .fill(
                     RadialGradient(colors: [color.opacity(0.95), color.opacity(0.72), color.opacity(0.5)],
@@ -107,11 +116,20 @@ struct CCWatchTalkView: View {
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
-                Text(look.hint)
-                    .font(.system(size: 10, design: .rounded))
-                    .opacity(0.8)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                if recording, let t0 = model.recordStartedAt {
+                    // 录音计时，跟语音备忘录一样精确到十分之一秒。
+                    TimelineView(.periodic(from: t0, by: 0.1)) { ctx in
+                        Text(verbatim: Self.clock(ctx.date.timeIntervalSince(t0)))
+                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                    }
+                } else {
+                    Text(look.hint)
+                        .font(.system(size: 10, design: .rounded))
+                        .opacity(0.8)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
             }
             .foregroundStyle(.white)
             .shadow(color: .black.opacity(0.25), radius: 1, y: 1)
@@ -133,5 +151,35 @@ struct CCWatchTalkView: View {
                 .onEnded { _ in model.release() }
         )
         .sensoryFeedback(.impact, trigger: model.pressing) { _, now in !now }
+    }
+
+    private static func clock(_ t: TimeInterval) -> String {
+        let s = max(0, t)
+        return String(format: "%02d:%04.1f", Int(s) / 60, s.truncatingRemainder(dividingBy: 60))
+    }
+}
+
+/// 录音电平波形：按钮左右各画一半，最新的电平在最外侧，越往里越旧（声音从两边往按钮里流）。
+struct CCWatchWave: View {
+    let levels: [Float]
+
+    var body: some View {
+        Canvas { ctx, size in
+            let n = CCWatchModel.levelCount
+            let half = size.width / 2
+            let step = half / CGFloat(n)
+            let barW = max(1.5, step * 0.55)
+            let mid = size.height / 2
+            let padded = Array(repeating: Float(0), count: max(0, n - levels.count)) + levels.suffix(n)
+            for (i, v) in padded.enumerated() {
+                let h = max(2, CGFloat(v) * size.height)
+                // i 越大越新：放在离中心越远的地方
+                let offset = CGFloat(i) * step + step / 2
+                for x in [half - offset, half + offset] {
+                    let r = CGRect(x: x - barW / 2, y: mid - h / 2, width: barW, height: h)
+                    ctx.fill(Path(roundedRect: r, cornerRadius: barW / 2), with: .color(.red.opacity(0.9)))
+                }
+            }
+        }
     }
 }

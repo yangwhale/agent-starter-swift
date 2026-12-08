@@ -92,6 +92,13 @@ final class CCWatchModel {
     }
     @ObservationIgnored private var lastReachable: Date?
 
+    /// 录音时的电平（0…1，最近一段），画成按钮两侧往前走的波形（Chris 12-08 17:00：学系统「语音备忘录」）。
+    private(set) var levels: [Float] = []
+    /// 这一段开始录的时刻，画「00:06.9」计时用。
+    private(set) var recordStartedAt: Date?
+    @ObservationIgnored private var meterTask: Task<Void, Never>?
+    static let levelCount = 40
+
     func hello() { send(CCWatchProtocol.hello) }
 
     /// 四个角的播放遥控：发给手机，手机照当前房间的播放器执行。
@@ -139,6 +146,7 @@ final class CCWatchModel {
             cancelArmed = false
             maxTimer?.cancel()
             maxTimer = nil
+            stopMeter()
             recorder?.stop()
             recorder = nil
             if let url = fileURL { try? FileManager.default.removeItem(at: url) }
@@ -215,6 +223,7 @@ final class CCWatchModel {
             }
             recorder = rec
             fileURL = url
+            startMeter(rec)
         } catch {
             deactivate()
             fail("录音机起不来")
@@ -230,8 +239,37 @@ final class CCWatchModel {
         if releasedEarly { finish() }
     }
 
+    /// 电平只用来画波形，不拿来判静音（静音交给服务端，12-07 定的）。每 50 ms 取一次。
+    private func startMeter(_ rec: AVAudioRecorder) {
+        rec.isMeteringEnabled = true
+        levels = []
+        recordStartedAt = .now
+        meterTask?.cancel()
+        meterTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard let self, let r = self.recorder else { return }
+                r.updateMeters()
+                let db = r.averagePower(forChannel: 0)          // −160…0 dB
+                let v = max(0, min(1, (db + 50) / 50))          // 低于 −50 dB 当静音
+                var l = self.levels
+                l.append(v)
+                if l.count > Self.levelCount { l.removeFirst(l.count - Self.levelCount) }
+                self.levels = l
+            }
+        }
+    }
+
+    private func stopMeter() {
+        meterTask?.cancel()
+        meterTask = nil
+        recordStartedAt = nil
+        levels = []
+    }
+
     private func finish() {
         guard note == .recording || note == .sending, let rec = recorder, let url = fileURL else { return }
+        stopMeter()
         let duration = rec.currentTime
         maxTimer?.cancel()
         maxTimer = nil
