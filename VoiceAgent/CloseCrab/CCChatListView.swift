@@ -294,4 +294,50 @@ private struct CCMiniTile: View {
     }
 }
 
+/// 聊天页右上角「⋯」：就地往下弹的菜单（原来控制栏上的几样开关）。
+///
+/// 单独拆成一个视图，是为了用 `@ObservedObject` 订阅 `LocalMedia` —— 麦克风开没开
+/// 要在菜单里打勾，不订阅的话菜单里会是旧状态。
+struct CCChatMenu: View {
+    let rooms: CCRooms
+    let slot: CCRoomSlot
+    @ObservedObject var localMedia: LocalMedia
+    private var policy: CCAudioSessionPolicy { .shared }
+
+    var body: some View {
+        Menu {
+            Button {
+                Task { await localMedia.toggleMicrophone() }
+            } label: {
+                Label(localMedia.isMicrophoneEnabled ? "挂断语音通话" : "语音通话",
+                      systemImage: localMedia.isMicrophoneEnabled ? "phone.down" : "phone")
+            }
+            Button {
+                policy.setHeadsetControl(!policy.headsetControl)
+            } label: {
+                Label(policy.headsetControl ? "独占音频：开" : "独占音频：关",
+                      systemImage: policy.headsetControl ? "checkmark.circle.fill" : "circle")
+            }
+            Button {
+                CCHaptics.toggleMute()
+                rooms.toggleMute(slot.name)
+            } label: {
+                Label(slot.isMuted ? "取消静音 \(slot.name)" : "静音 \(slot.name)",
+                      systemImage: slot.isMuted ? "speaker.wave.2" : "speaker.slash")
+            }
+            Divider()
+            Button(role: .destructive) {
+                Task { await rooms.endAll() }
+            } label: {
+                Label("挂断全部", systemImage: "phone.down.fill")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.fg0)
+        }
+        .accessibilityLabel(Text(verbatim: "更多"))
+    }
+}
+
 #endif
