@@ -51,6 +51,19 @@ final class CCWatchLink {
     private var watchdog: Task<Void, Never>?
     private var lastPushed: CCWatchProtocol.Phase?
     private var lastNote = ""
+    private var lastAsk: [String] = []
+    private var askPoller: Task<Void, Never>?
+
+    /// 手表 App 此刻在不在前台（手机这边看 WCSession 可达 ＝ 手表 App 开着）。
+    /// 手表开着时手机不再发「bot 在等你」的系统通知 —— 通知会镜像到手表、盖住大按钮（Chris 19:56），
+    /// 选项改成直接显示在手表上。
+    var watchAppFrontmost: Bool { WCSession.isSupported() && WCSession.default.isReachable }
+
+    /// 当前房间 bot 在等你回话时的选项（没在等 ＝ 空）。
+    private func currentAsk() -> [CCQuickReply.Choice] {
+        guard let snap = rooms?.active?.botStatus.snap, !snap.wait.isEmpty else { return [] }
+        return CCQuickReply.choices(options: snap.opts, labels: snap.optl)
+    }
     private var seq = 0
 
     func attach(rooms: CCRooms) {
@@ -74,18 +87,38 @@ final class CCWatchLink {
         case .command(CCWatchProtocol.pttUp), .command(CCWatchProtocol.end): end(reason: "松手")
         case .command(CCWatchProtocol.pttCancel): end(reason: "取消区松手", cancel: true)
         case .command(CCWatchProtocol.ping): lastPing = .now
-        case .command(CCWatchProtocol.hello): push(force: true)
+        case .command(CCWatchProtocol.hello): push(force: true); startAskPoller()
         case .command(CCWatchProtocol.playToggle): playback { _ = await $0.smartToggle() }
         case .command(CCWatchProtocol.replay): playback { await $0.replay() }
         case .command(CCWatchProtocol.seekBack): seek(-1)
         case .command(CCWatchProtocol.seekFwd): seek(1)
         case .command: break
+        case let .quick(t): quick(t)
         case let .voiceFile(url, id): Task { await relayVoice(url: url, id: id) }
         case let .voiceFailed(id, why): replyVoice(id: id, error: why, room: "")
         case .reachable(let ok):
             if !ok, holding { end(reason: "手表不可达") }
             if ok { push(force: true) }
         }
+    }
+
+    /// 手表开着时每秒看一眼 bot 有没有在等你回话、选项变没变，变了就推给手表。手表关了就停。
+    private func startAskPoller() {
+        guard askPoller == nil else { return }
+        askPoller = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self else { return }
+                guard self.watchAppFrontmost else { self.askPoller = nil; return }
+                self.push(force: false)
+            }
+        }
+    }
+
+    /// 手表点了竖条上的选项：照手机快捷回复那条路发给 bot。
+    private func quick(_ text: String) {
+        guard let slot = rooms?.active, !text.isEmpty else { return }
+        Task { await slot.quickReply.send(text) }
     }
 
     /// 手表角上的播放遥控：交给当前房间的服务端播放器（同锁屏 / 耳机那一套）。
@@ -208,19 +241,23 @@ final class CCWatchLink {
     private func push(force: Bool) {
         let (phase, room) = currentPhase()
         let note = CCWatchProtocol.encodeNote((heldSlot ?? rooms?.active)?.voiceNote.phase ?? .idle)
-        guard force || phase != lastPushed || note != lastNote else { return }
+        guard force || phase != lastPushed || note != lastNote || currentAsk().map(\.text) != lastAsk else { return }
         lastNote = note
         if phase == .live, lastPushed != .live {
             print("[CCWatchLink] 通了 → 推 live")
         }
         lastPushed = phase
         seq += 1
+        let ask = currentAsk()
+        lastAsk = ask.map(\.text)
         let msg: [String: Any] = [
             CCWatchProtocol.kind: CCWatchProtocol.state,
             CCWatchProtocol.phase: phase.rawValue,
             CCWatchProtocol.room: room,
             CCWatchProtocol.seq: seq,
             CCWatchProtocol.noteKey: note,
+            CCWatchProtocol.askTexts: ask.map(\.text),
+            CCWatchProtocol.askShorts: ask.map(\.short),
         ]
         let session = WCSession.default
         guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
@@ -247,6 +284,7 @@ final class CCWatchLink {
 nonisolated final class CCWatchForwarder: NSObject, WCSessionDelegate, @unchecked Sendable {
     enum Event: Sendable {
         case command(String)
+        case quick(String)
         case reachable(Bool)
         /// 手表录的一段，已经挪到我们自己的临时目录里了。
         case voiceFile(URL, id: String)
@@ -295,6 +333,10 @@ nonisolated final class CCWatchForwarder: NSObject, WCSessionDelegate, @unchecke
             } catch {
                 forward(.voiceFailed(id: id, why: "手机存不下这段录音"))
             }
+            return
+        }
+        if k == CCWatchProtocol.quickReply, let t = message[CCWatchProtocol.textKey] as? String {
+            forward(.quick(t))
             return
         }
         forward(.command(k))

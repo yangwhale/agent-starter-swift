@@ -37,8 +37,13 @@ struct CCWatchTalkView: View {
         // 角上的钮也没变大，反而把大按钮压小了）。工具栏角位的好处是时间留在正中间、四颗钮贴着屏幕四角，
         // 不占中间的地方；这次把四颗钮本身做大（44 pt、图标 19 pt），大按钮占满中间。
         NavigationStack {
-            talkButton
-                .padding(.horizontal, 10)
+            // bot 在等你回话：大按钮左右各一根竖长条，竖着写选项，点了直接回（Chris 19:56）。
+            HStack(spacing: 6) {
+                if model.askTexts.count >= 2 { askBar(0) }
+                talkButton
+                if model.askTexts.count >= 2 { askBar(1) }
+            }
+                .padding(.horizontal, model.askTexts.count >= 2 ? 2 : 10)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         corner("gobackward.10", "倒退 10 秒", CCWatchProtocol.seekBack)
@@ -60,6 +65,27 @@ struct CCWatchTalkView: View {
         }
         // 抬腕放下（常亮暗屏）时整体压暗，不显示「手机没连上」那种吓人的状态（见 CCWatchModel.shownReachable）。
         .opacity(dimmed ? 0.5 : 1)
+    }
+
+    /// 竖长条选项：字一个一个竖着排，玻璃底。左边是第一个（推荐的），右边第二个。
+    private func askBar(_ i: Int) -> some View {
+        let label = model.askShorts.indices.contains(i) ? model.askShorts[i] : model.askTexts[i]
+        return Button {
+            model.answer(i)
+        } label: {
+            VStack(spacing: 1) {
+                ForEach(Array(label.prefix(6).enumerated()), id: \.offset) { _, ch in
+                    Text(String(ch))
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                }
+            }
+            .foregroundStyle(.white)
+            .frame(width: 30)
+            .frame(maxHeight: .infinity)
+            .background(RoundedRectangle(cornerRadius: 15).fill(i == 0 ? Color.green.opacity(0.55) : Color.white.opacity(0.18)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: model.askTexts[i]))
     }
 
     private func corner(_ symbol: String, _ label: String, _ kind: String) -> some View {

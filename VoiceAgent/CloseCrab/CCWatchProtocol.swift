@@ -133,6 +133,12 @@ nonisolated enum CCWatchProtocol {
 
     // 手表四个角上的播放遥控（Chris 2026-12-08 14:32）：左上倒退、右上前进、左下暂停 / 继续、右下重播。
     // 手机收到后照「当前房间」那个服务端播放器执行，跟锁屏 / 耳机的播放控制是同一个。
+    /// bot 在等你回话时推给手表的两个选项（完整答案 / 竖条上显示的短字），以及手表点了以后发回的命令。
+    /// Chris 2026-12-08 19:56：两个选项放大按钮左右两侧，竖着的长条、竖着写字。
+    static let askTexts = "qt"
+    static let askShorts = "qs"
+    static let quickReply = "quick"
+    static let textKey = "t"
     static let playToggle = "playToggle"
     static let replay = "replay"
     static let seekBack = "seekBack"

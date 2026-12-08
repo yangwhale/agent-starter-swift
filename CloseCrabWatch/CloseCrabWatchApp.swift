@@ -32,7 +32,12 @@ struct CloseCrabWatchApp: App {
         WindowGroup {
             CCWatchTalkView(model: model)
                 .onChange(of: scenePhase, initial: true) { _, phase in
-                    if phase == .active { model.hello(); model.prewarmSession() }
+                    if phase == .active {
+                        model.hello(); model.prewarmSession()
+                        // 放下手腕后别那么快退回表盘（Chris 19:56：像运动 App 那样一直留着，按表冠才走）。
+                        // 这个开关把「回表盘」的超时延到约 8 分钟；要一直留着，见 CCWatchModel 注释里的手表设置。
+                        WKApplication.shared().isFrontmostTimeoutExtended = true
+                    }
                     // 抬腕放下 / 切走时手指可能还「按着」—— 当成松手（录了的照发）。
                     if phase != .active, model.pressing { model.release() }
                 }
@@ -100,6 +105,27 @@ final class CCWatchModel {
     static let levelCount = 40
 
     func hello() { send(CCWatchProtocol.hello) }
+
+    /// bot 在等你回话时的选项（完整答案 / 竖条上的短字）。手机每秒对一次，变了就推过来。
+    private(set) var askTexts: [String] = []
+    private(set) var askShorts: [String] = []
+
+    /// 点了大按钮旁边竖条上的选项：发给手机，手机照快捷回复那条路发给 bot。
+    func answer(_ index: Int) {
+        guard askTexts.indices.contains(index), shownReachable else {
+            WKInterfaceDevice.current().play(.failure)
+            return
+        }
+        let s = WCSession.default
+        guard s.activationState == .activated else { return }
+        WKInterfaceDevice.current().play(.click)
+        s.sendMessage([CCWatchProtocol.kind: CCWatchProtocol.quickReply,
+                       CCWatchProtocol.textKey: askTexts[index]],
+                      replyHandler: nil, errorHandler: Self.logSendError)
+        // 点完先收起来，等手机推回新状态（bot 收到后就不在「等你」了）。
+        askTexts = []
+        askShorts = []
+    }
 
     /// 四个角的播放遥控：发给手机，手机照当前房间的播放器执行。
     func remote(_ kind: String) {
@@ -430,10 +456,12 @@ final class CCWatchModel {
             if ok || reachable { lastReachable = .now }   // 从可达变不可达那一刻也记，宽限从这时算
             reachable = ok
             if ok { hello(); retryNowIfPending() }
-        case .state(let raw, let room):
+        case .state(let raw, let room, let texts, let shorts):
             guard let p = CCWatchProtocol.Phase(rawValue: raw) else { return }
             phase = p
             self.room = room
+            askTexts = texts
+            askShorts = shorts
         case let .voiceResult(r):
             settle(id: r.id, error: r.error, room: r.room)
         case let .transferFailed(id, why):
@@ -459,7 +487,7 @@ final class CCWatchModel {
 nonisolated final class CCWatchSideForwarder: NSObject, WCSessionDelegate, @unchecked Sendable {
     enum Event: Sendable {
         case reachable(Bool)
-        case state(phase: String, room: String)
+        case state(phase: String, room: String, askTexts: [String], askShorts: [String])
         case voiceResult(CCWatchProtocol.VoiceResult)
         /// 录音没传到手机（`transferFile` 自己报的错）
         case transferFailed(id: String, why: String)
@@ -486,7 +514,9 @@ nonisolated final class CCWatchSideForwarder: NSObject, WCSessionDelegate, @unch
         }
         guard msg[CCWatchProtocol.kind] as? String == CCWatchProtocol.state,
               let p = msg[CCWatchProtocol.phase] as? String else { return }
-        forward(.state(phase: p, room: msg[CCWatchProtocol.room] as? String ?? ""))
+        forward(.state(phase: p, room: msg[CCWatchProtocol.room] as? String ?? "",
+                       askTexts: msg[CCWatchProtocol.askTexts] as? [String] ?? [],
+                       askShorts: msg[CCWatchProtocol.askShorts] as? [String] ?? []))
     }
 
     func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: (any Error)?) {

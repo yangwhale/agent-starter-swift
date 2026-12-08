@@ -176,6 +176,11 @@
         // MARK: - UserNotifications
 
         private func post(room: String, text: String, opts: [String]?, optl: [String]?) {
+            // 手表 App 开着：选项直接显示在手表大按钮两侧，不发系统通知（会镜像到手表、盖住大按钮）。
+            if CCWatchLink.shared.watchAppFrontmost {
+                print("[CCAskNotifier] 手表 App 开着，不发通知（选项在手表上）")
+                return
+            }
             let choices = CCAskNotifyPolicy.choices(options: opts, labels: optl)
             let catID = CCAskNotifyPolicy.categoryID(choices: choices)
             // 按钮上写短标签，点了发完整原句（句子在 userInfo 里，按下标取）。
