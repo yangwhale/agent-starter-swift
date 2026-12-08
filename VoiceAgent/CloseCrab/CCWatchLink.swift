@@ -18,7 +18,7 @@ import WatchConnectivity
 /// 直接调当前房间同一个 `CCVoiceNote.press / release`，手机用当前设备的麦录。按住期间手表每秒 `ping`，
 /// 超过 3.5 秒收不到就自己松手（照常发）；`CCVoiceNote` 自己还有最长 120 秒自动停。
 /// 录音阶段放进 `state` 消息（`n`）推给手表。旧版手表发的 begin / end 按同样处理；
-/// 手表录好传文件那条（`relayVoice`）留着给更旧的版本，新版不再走。
+/// 手表录好传文件那条（`relayVoice`）：2026-12-08 16:30 起又是**主路**（手表自己录、手机只转发）。
 ///
 /// 手表只是又一个外部触发源，跟 Mac 的全局热键（`CCMacHotkey.apply`）同一个用法：
 /// 按下 → 当前房间 `micPolicy.beginHold`，松手 → `endHold`（**900ms 尾巴照留**，
@@ -162,9 +162,11 @@ final class CCWatchLink {
             replyVoice(id: id, error: "手机上没有连着的房间", room: "")
             return
         }
-        let err = await slot.voiceNote.upload(url)
+        // 用同一个 id 发：服务端转写回来按它挂回聊天框里这条气泡（跟手机按住说话一样）。
+        let clipID = UUID().uuidString
+        let err = await slot.voiceNote.upload(url, id: clipID)
         print("[CCWatchLink] 手表语音 \(id) → \(slot.name)：\(err ?? "已发出")")
-        kept = slot.voiceNote.clips.add(from: url, duration: nil, sent: err == nil) != nil
+        kept = slot.voiceNote.clips.add(from: url, duration: nil, sent: err == nil, id: clipID) != nil
         replyVoice(id: id, error: err, room: slot.name)
     }
 
