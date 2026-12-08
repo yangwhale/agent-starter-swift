@@ -16,10 +16,10 @@ enum CCPTTSound {
             AudioServicesPlaySystemSound(1113)
         #endif
     }
-    /// 发出去了（系统「邮件已发送」音）。
+    /// 发出去了：系统最短的一声「叮」（Tink）。邮件那声「咻」太长（Chris 15:29「要最短的」）。
     static func sent() {
         #if os(iOS)
-            AudioServicesPlaySystemSound(1001)
+            AudioServicesPlaySystemSound(1057)
         #endif
     }
 }
