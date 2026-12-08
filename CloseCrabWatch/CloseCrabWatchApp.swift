@@ -79,13 +79,24 @@ final class CCWatchModel {
     }
 
     /// 这颗按钮现在能不能用。不能用时按了也不录，免得假装在工作。
-    var canTalk: Bool { reachable && phase != .noRoom }
+    var canTalk: Bool { shownReachable && phase != .noRoom }
+
+    /// 界面上算不算「连着」。
+    ///
+    /// Chris 2026-12-08 16:58：手表一放下熄屏就显示「手机没连上」，抬起来用又没毛病。
+    /// 这是正常的：watchOS 上 App 一退到后台 / 熄屏，WCSession 就报不可达；抬腕回前台一秒内又可达。
+    /// 所以界面别跟着这一下跳：最近两分钟内连上过，就照常显示可用；真按下去发的时候
+    /// （`ship`）仍按此刻真实的可达性判，那时手腕已经抬起来了。
+    var shownReachable: Bool {
+        reachable || (lastReachable.map { Date.now.timeIntervalSince($0) < 120 } ?? false)
+    }
+    @ObservationIgnored private var lastReachable: Date?
 
     func hello() { send(CCWatchProtocol.hello) }
 
     /// 四个角的播放遥控：发给手机，手机照当前房间的播放器执行。
     func remote(_ kind: String) {
-        guard reachable else {
+        guard shownReachable else {
             WKInterfaceDevice.current().play(.failure)
             return
         }
@@ -338,6 +349,7 @@ final class CCWatchModel {
     private func handle(_ event: CCWatchSideForwarder.Event) {
         switch event {
         case .reachable(let ok):
+            if ok || reachable { lastReachable = .now }   // 从可达变不可达那一刻也记，宽限从这时算
             reachable = ok
             if ok { hello() }
         case .state(let raw, let room):

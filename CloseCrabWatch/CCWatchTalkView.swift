@@ -12,7 +12,7 @@ struct CCWatchTalkView: View {
     let model: CCWatchModel
 
     private var look: (title: String, hint: String, icon: String, tone: CCVoiceNoteRules.Tone) {
-        CCWatchProtocol.watchLook(reachable: model.reachable, phonePhase: model.phase,
+        CCWatchProtocol.watchLook(reachable: model.shownReachable, phonePhase: model.phase,
                                   note: model.note, cancelArmed: model.cancelArmed,
                                   room: model.note == .sent ? model.sentRoom : model.room)
     }
@@ -30,25 +30,35 @@ struct CCWatchTalkView: View {
 
     private var spinning: Bool { look.tone == .warming || look.tone == .busy }
 
+    @Environment(\.isLuminanceReduced) private var dimmed
+
     var body: some View {
-        // 四个角是播放遥控（Chris 2026-12-08 14:32）：左上倒退、右上前进、左下暂停 / 继续、右下重播。
-        // 用系统工具栏的四个角位：watchOS 自己会画成玻璃小圆钮、避开右上角的时间，不用手摆坐标。
-        NavigationStack {
+        // 2026-12-08 16:58 重新排版（Chris：四个角的按钮太小、整个不好看）：
+        // 不用系统工具栏那四颗小钮了 —— 上一排「倒退 / 前进」、中间大按钮、下一排「暂停 / 重播」，
+        // 四颗都是 46 pt 的玻璃圆钮（手指好按），整屏深色渐变打底，大按钮带光晕。
+        // 上一排排在时间下面，不跟右上角的时钟抢位置。
+        VStack(spacing: 6) {
+            HStack {
+                corner("gobackward.10", "倒退 10 秒", CCWatchProtocol.seekBack)
+                Spacer()
+                corner("goforward.10", "前进 10 秒", CCWatchProtocol.seekFwd)
+            }
             talkButton
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        corner("gobackward.10", "倒退 10 秒", CCWatchProtocol.seekBack)
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        corner("goforward.10", "前进 10 秒", CCWatchProtocol.seekFwd)
-                    }
-                    ToolbarItemGroup(placement: .bottomBar) {
-                        corner("playpause.fill", "暂停 / 继续", CCWatchProtocol.playToggle)
-                        Spacer()
-                        corner("arrow.counterclockwise", "重播", CCWatchProtocol.replay)
-                    }
-                }
+            HStack {
+                corner("playpause.fill", "暂停 / 继续", CCWatchProtocol.playToggle)
+                Spacer()
+                corner("arrow.counterclockwise", "重播", CCWatchProtocol.replay)
+            }
         }
+        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            LinearGradient(colors: [Color(red: 0.07, green: 0.09, blue: 0.16), .black],
+                           startPoint: .top, endPoint: .bottom)
+            .ignoresSafeArea()
+        )
+        // 抬腕放下（常亮暗屏）时整体压暗，不显示「手机没连上」那种吓人的状态（见 CCWatchModel.canTalk）。
+        .opacity(dimmed ? 0.5 : 1)
     }
 
     private func corner(_ symbol: String, _ label: String, _ kind: String) -> some View {
@@ -56,64 +66,72 @@ struct CCWatchTalkView: View {
             model.remote(kind)
         } label: {
             Image(systemName: symbol)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 46, height: 46)
+                .background(Circle().fill(.ultraThinMaterial))
+                .overlay(
+                    Circle().strokeBorder(
+                        LinearGradient(colors: [.white.opacity(0.45), .white.opacity(0.05)],
+                                       startPoint: .top, endPoint: .bottom),
+                        lineWidth: 1)
+                )
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: label))
     }
 
-    /// 中间的大按钮。质感（Chris：「现在有点土」）：径向渐变打底（上亮下暗，像一颗凸起的按钮）、
-    /// 顶上一圈细高光、外面一层同色光晕；按下时微缩、光晕收紧。
+    /// 中间的大按钮：径向渐变（上亮下暗，像一颗凸起的按钮）、顶上一圈细高光、外面一层同色光晕；
+    /// 按下时微缩、光晕收紧。房间名写在按钮里最下面一行，不再单独占一行。
     private var talkButton: some View {
-        VStack(spacing: 6) {
-            ZStack {
-                Circle()
-                    .fill(
-                        RadialGradient(colors: [color.opacity(0.95), color.opacity(0.75), color.opacity(0.55)],
-                                       center: UnitPoint(x: 0.5, y: 0.3), startRadius: 4, endRadius: 80)
-                    )
-                Circle()
-                    .strokeBorder(
-                        LinearGradient(colors: [.white.opacity(0.55), .white.opacity(0.05)],
-                                       startPoint: .top, endPoint: .bottom),
-                        lineWidth: 1.5
-                    )
-                VStack(spacing: 3) {
-                    if spinning {
-                        ProgressView().tint(.white)
-                    } else {
-                        Image(systemName: look.icon)
-                            .font(.system(size: 26, weight: .semibold))
-                    }
-                    Text(look.title)
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
+        ZStack {
+            Circle()
+                .fill(
+                    RadialGradient(colors: [color.opacity(0.95), color.opacity(0.72), color.opacity(0.5)],
+                                   center: UnitPoint(x: 0.5, y: 0.28), startRadius: 4, endRadius: 75)
+                )
+            Circle()
+                .strokeBorder(
+                    LinearGradient(colors: [.white.opacity(0.6), .white.opacity(0.05)],
+                                   startPoint: .top, endPoint: .bottom),
+                    lineWidth: 1.5
+                )
+            VStack(spacing: 2) {
+                if spinning {
+                    ProgressView().tint(.white)
+                } else {
+                    Image(systemName: look.icon)
+                        .font(.system(size: 24, weight: .semibold))
                 }
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.25), radius: 1, y: 1)
-                .padding(.horizontal, 6)
+                Text(look.title)
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Text(look.hint)
+                    .font(.system(size: 10, design: .rounded))
+                    .opacity(0.8)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
-            .shadow(color: color.opacity(model.pressing ? 0.35 : 0.6), radius: model.pressing ? 6 : 12)
-            .scaleEffect(model.pressing ? 0.94 : 1)
-            .animation(.easeOut(duration: 0.12), value: model.pressing)
-            .aspectRatio(1, contentMode: .fit)
-            .contentShape(Circle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { v in
-                        model.press()
-                        // 上滑取消：往上拖过 1/4 屏高变红「松开取消」，拖回来恢复。
-                        model.drag(dy: Double(v.translation.height))
-                    }
-                    .onEnded { _ in model.release() }
-            )
-            .sensoryFeedback(.impact, trigger: model.pressing) { _, now in !now }
-
-            Text(look.hint)
-                .font(.system(size: 12, design: .rounded))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.25), radius: 1, y: 1)
+            .padding(.horizontal, 10)
         }
-        .padding(.horizontal, 14)
+        .shadow(color: color.opacity(model.pressing ? 0.35 : 0.65), radius: model.pressing ? 6 : 14)
+        .scaleEffect(model.pressing ? 0.94 : 1)
+        .animation(.easeOut(duration: 0.12), value: model.pressing)
+        .aspectRatio(1, contentMode: .fit)
+        .frame(maxHeight: .infinity)
+        .contentShape(Circle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { v in
+                    model.press()
+                    // 上滑取消：往上拖过 1/4 屏高变红「松开取消」，拖回来恢复。
+                    model.drag(dy: Double(v.translation.height))
+                }
+                .onEnded { _ in model.release() }
+        )
+        .sensoryFeedback(.impact, trigger: model.pressing) { _, now in !now }
     }
 }
