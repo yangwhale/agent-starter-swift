@@ -273,6 +273,19 @@ nonisolated final class CCWatchForwarder: NSObject, WCSessionDelegate, @unchecke
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         guard let k = message[CCWatchProtocol.kind] as? String else { return }
+        // 手表把整段录音装在消息里直接发来（快通道）：同步落盘，再走跟传文件同一条转发。
+        if k == CCWatchProtocol.voiceData {
+            guard let id = message[CCWatchProtocol.clipID] as? String,
+                  let data = message[CCWatchProtocol.dataKey] as? Data else { return }
+            let dest = FileManager.default.temporaryDirectory.appendingPathComponent("cc-watch-\(id).m4a")
+            do {
+                try data.write(to: dest, options: .atomic)
+                forward(.voiceFile(dest, id: id))
+            } catch {
+                forward(.voiceFailed(id: id, why: "手机存不下这段录音"))
+            }
+            return
+        }
         forward(.command(k))
     }
 

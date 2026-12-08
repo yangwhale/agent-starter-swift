@@ -48,6 +48,12 @@ nonisolated enum CCWatchProtocol {
 
     /// 手表 → 手机：`transferFile` 的 metadata 里 `kind` 的值。
     static let voice = "voice"
+    /// 手表录的一段**直接装在实时消息里**发给手机（`sendMessage`，秒到）。
+    /// 12-08 16:43：`transferFile` 是后台慢传，常常 30 秒都没送到，手表就超时了。
+    static let voiceData = "voiceData"
+    static let dataKey = "d"
+    /// 实时消息装得下的上限（WatchConnectivity 单条消息约 64 KB）。超过才退回 `transferFile`。
+    static let voiceDataMaxBytes = 60_000
     /// 手机 → 手表：一段录音的结果。
     static let voiceResult = "voiceResult"
     /// 这段录音的 id（手表生成），结果要带回来对号。

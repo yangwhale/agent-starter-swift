@@ -187,12 +187,13 @@ final class CCWatchModel {
         guard activated else { fail("音频会话起不来"); return }
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("cc-watch-\(UUID().uuidString).m4a")
+        // 16 kHz / 24 kbps：识别够用（服务端 chirp_3），每秒约 3 KB —— 20 秒内的一段装得进一条实时消息。
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: CCVoiceNoteRules.sampleRate,
-            AVNumberOfChannelsKey: CCVoiceNoteRules.channels,
+            AVSampleRateKey: 16_000,
+            AVNumberOfChannelsKey: 1,
             AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
-            AVEncoderBitRateKey: CCVoiceNoteRules.bitRate,
+            AVEncoderBitRateKey: 24_000,
         ]
         do {
             let rec = try AVAudioRecorder(url: url, settings: settings)
@@ -267,15 +268,36 @@ final class CCWatchModel {
         let id = UUID().uuidString
         pendingID = id
         note = .sending
-        let transfer = s.transferFile(url, metadata: CCWatchProtocol.voiceMetadata(id: id))
+        // 快通道：装得下就整段塞进实时消息（秒到）；装不下、或者实时消息发失败，才退回 transferFile。
+        var transfer: WCSessionFileTransfer?
+        if let data = try? Data(contentsOf: url), data.count <= CCWatchProtocol.voiceDataMaxBytes {
+            let msg: [String: Any] = [CCWatchProtocol.kind: CCWatchProtocol.voiceData,
+                                      CCWatchProtocol.clipID: id, CCWatchProtocol.dataKey: data]
+            s.sendMessage(msg, replyHandler: nil, errorHandler: Self.messageFailed(id: id, url: url))
+            print("[CCWatch] 快通道发 \(data.count) 字节")
+        } else {
+            transfer = s.transferFile(url, metadata: CCWatchProtocol.voiceMetadata(id: id))
+            print("[CCWatch] 太大，走 transferFile")
+        }
         resultTimer?.cancel()
         resultTimer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(CCWatchProtocol.voiceResultTimeout))
             guard !Task.isCancelled, let self, self.pendingID == id else { return }
-            transfer.cancel()
+            transfer?.cancel()
             try? FileManager.default.removeItem(at: url)
             self.pendingID = nil
             self.fail("手机没回应")
+        }
+    }
+
+    /// 快通道发失败（比如这一刻手机够不着）：退回 transferFile 排队送。系统在自己的队列上回调。
+    nonisolated private static func messageFailed(id: String, url: URL) -> @Sendable (any Error) -> Void {
+        { error in
+            print("[CCWatch] 快通道失败：\(error.localizedDescription)，退回 transferFile")
+            Task { @MainActor in
+                guard WCSession.default.activationState == .activated else { return }
+                _ = WCSession.default.transferFile(url, metadata: CCWatchProtocol.voiceMetadata(id: id))
+            }
         }
     }
 
