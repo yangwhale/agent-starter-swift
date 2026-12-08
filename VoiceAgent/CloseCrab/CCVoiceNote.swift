@@ -7,19 +7,39 @@ import Observation
     import UIKit
 #endif
 
-/// 按住说话的两声提示音（Chris 2026-12-08 15:27）：**真正能开口了**响一声，**发出去了**再响一声。
-/// 闭着眼用手表 / 耳机时全靠它知道「录上没有、发出去没有」。只在 iOS 上放（系统提示音）。
+/// 按住说话的两声提示音（Chris 2026-12-08 15:27 / 15:30）：**真正能开口了**一声最短的「叮」，
+/// **发出去了**一声 iMessage 的「咻」。闭着眼用手表 / 耳机时全靠它知道录上没有、发出去没有。
+///
+/// ⚠️ **不用 `AudioServicesPlaySystemSound`**：那条路跟着静音键走，Chris 手机常年静音
+/// （15:32 装好后一声都没听到）。改成用我们自己的音频会话（PlayAndRecord，不受静音键管）
+/// 去放系统自带的那两段音效文件；找不到文件才退回系统音。
+@MainActor
 enum CCPTTSound {
-    /// 开始录：系统最短的一声「叮」（Tink）。Chris 12-08 15:30 定。
-    static func live() {
+    static func live() { play(["Tink.caf", "key_press_click.caf"], fallbackID: 1057) }
+    static func sent() { play(["SentMessage.caf", "sms_sent.caf"], fallbackID: 1004) }
+
+    #if os(iOS)
+        private static var players: [String: AVAudioPlayer] = [:]
+    #endif
+
+    private static func play(_ names: [String], fallbackID: UInt32) {
         #if os(iOS)
-            AudioServicesPlaySystemSound(1057)
-        #endif
-    }
-    /// 发出去了：iMessage 发送那声「咻」（SentMessage）。Chris 12-08 15:30 定。
-    static func sent() {
-        #if os(iOS)
-            AudioServicesPlaySystemSound(1004)
+            let dir = "/System/Library/Audio/UISounds/"
+            for n in names {
+                if let p = players[n] {
+                    p.currentTime = 0
+                    p.play()
+                    return
+                }
+                let url = URL(fileURLWithPath: dir + n)
+                guard FileManager.default.fileExists(atPath: url.path),
+                      let p = try? AVAudioPlayer(contentsOf: url) else { continue }
+                p.prepareToPlay()
+                players[n] = p
+                p.play()
+                return
+            }
+            AudioServicesPlaySystemSound(fallbackID)
         #endif
     }
 }
