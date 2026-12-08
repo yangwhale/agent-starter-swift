@@ -320,10 +320,7 @@ final class CCWatchModel {
         // 快通道：装得下就整段塞进实时消息（秒到）；装不下、或者实时消息发失败，才退回 transferFile。
         var transfer: WCSessionFileTransfer?
         if let data = try? Data(contentsOf: url), data.count <= CCWatchProtocol.voiceDataMaxBytes {
-            let msg: [String: Any] = [CCWatchProtocol.kind: CCWatchProtocol.voiceData,
-                                      CCWatchProtocol.clipID: id, CCWatchProtocol.dataKey: data]
-            s.sendMessage(msg, replyHandler: nil, errorHandler: Self.messageFailed(id: id, url: url))
-            print("[CCWatch] 快通道发 \(data.count) 字节")
+            fastSend(id: id, data: data, url: url, attempt: 1)
         } else {
             transfer = s.transferFile(url, metadata: CCWatchProtocol.voiceMetadata(id: id))
             print("[CCWatch] 太大，走 transferFile")
@@ -339,14 +336,57 @@ final class CCWatchModel {
         }
     }
 
-    /// 快通道发失败（比如这一刻手机够不着）：退回 transferFile 排队送。系统在自己的队列上回调。
-    nonisolated private static func messageFailed(id: String, url: URL) -> @Sendable (any Error) -> Void {
+    // MARK: - 快通道（实时消息带数据）＋ 短重试
+    //
+    // tommy 12-08 18:0x 查到：WCSession 实时通道时通时断（17:54–17:58 每几秒到几十秒翻一次），
+    // 碰上断的那一下要等约 6 秒才报错，之前一报错就退 transferFile 排队，于是变慢。
+    // 现在：失败先别退排队，1 秒后再试，最多 3 次；这期间通道一恢复（reachable 变回 YES）立刻重发。
+    // 都不行才退 transferFile。
+
+    @ObservationIgnored private var retryPending: (id: String, data: Data, url: URL, attempt: Int)?
+
+    private func fastSend(id: String, data: Data, url: URL, attempt: Int) {
+        guard pendingID == id else { return }               // 已经有结果 / 超时了
+        let msg: [String: Any] = [CCWatchProtocol.kind: CCWatchProtocol.voiceData,
+                                  CCWatchProtocol.clipID: id, CCWatchProtocol.dataKey: data]
+        print("[CCWatch] 快通道第 \(attempt) 次发 \(data.count) 字节")
+        WCSession.default.sendMessage(msg, replyHandler: nil, errorHandler: Self.fastFailed { [weak self] err in
+            self?.fastFailed(id: id, data: data, url: url, attempt: attempt, why: err)
+        })
+    }
+
+    private func fastFailed(id: String, data: Data, url: URL, attempt: Int, why: String) {
+        guard pendingID == id else { return }
+        print("[CCWatch] 快通道第 \(attempt) 次失败：\(why)")
+        guard attempt < 3 else {
+            retryPending = nil
+            print("[CCWatch] 快通道 3 次都没成，退回 transferFile")
+            _ = WCSession.default.transferFile(url, metadata: CCWatchProtocol.voiceMetadata(id: id))
+            return
+        }
+        retryPending = (id, data, url, attempt + 1)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, let p = self.retryPending, p.id == id else { return }
+            self.retryPending = nil
+            self.fastSend(id: p.id, data: p.data, url: p.url, attempt: p.attempt)
+        }
+    }
+
+    /// 通道一恢复就把等着重试的那段立刻发掉，不等那 1 秒。
+    private func retryNowIfPending() {
+        guard let p = retryPending else { return }
+        retryPending = nil
+        fastSend(id: p.id, data: p.data, url: p.url, attempt: p.attempt)
+    }
+
+    /// WatchConnectivity 的错误回调在系统自己的队列上：nonisolated 构造，回主线程再处理。
+    nonisolated private static func fastFailed(
+        _ onMain: @escaping @MainActor @Sendable (String) -> Void) -> @Sendable (any Error) -> Void
+    {
         { error in
-            print("[CCWatch] 快通道失败：\(error.localizedDescription)，退回 transferFile")
-            Task { @MainActor in
-                guard WCSession.default.activationState == .activated else { return }
-                _ = WCSession.default.transferFile(url, metadata: CCWatchProtocol.voiceMetadata(id: id))
-            }
+            let why = error.localizedDescription
+            Task { @MainActor in onMain(why) }
         }
     }
 
@@ -389,7 +429,7 @@ final class CCWatchModel {
         case .reachable(let ok):
             if ok || reachable { lastReachable = .now }   // 从可达变不可达那一刻也记，宽限从这时算
             reachable = ok
-            if ok { hello() }
+            if ok { hello(); retryNowIfPending() }
         case .state(let raw, let room):
             guard let p = CCWatchProtocol.Phase(rawValue: raw) else { return }
             phase = p
