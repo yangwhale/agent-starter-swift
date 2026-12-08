@@ -153,10 +153,21 @@ final class CCWatchLink {
 
     // MARK: - 手表录的一段 → bot
 
+    /// 最近转发过的手表语音 id。同一段可能从快通道和 transferFile **各到一次**：
+    /// 快通道其实送到了，手表那头却等到超时报错、又退回 transferFile 补发（tommy 12-08 18:10 实测
+    /// 同一个 clip 4555BB07 转发了两次，bot 收到两条一样的话）。按 id 只认第一份。
+    private var relayedIDs: [String] = []
+
     private func relayVoice(url: URL, id: String) async {
         // 发完之后挪进聊天框的原声里（跟手机按住说话同一套气泡，Chris 17:45）；挪不走才删。
         var kept = false
         defer { if !kept { try? FileManager.default.removeItem(at: url) } }
+        if relayedIDs.contains(id) {
+            print("[CCWatchLink] 手表语音 \(id)：重复到达，忽略")
+            return
+        }
+        relayedIDs.append(id)
+        if relayedIDs.count > 50 { relayedIDs.removeFirst(relayedIDs.count - 50) }
         guard let slot = rooms?.active, slot.isConnected else {
             print("[CCWatchLink] 手表语音 \(id)：没有连着的房间")
             replyVoice(id: id, error: "手机上没有连着的房间", room: "")
