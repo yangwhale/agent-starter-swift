@@ -531,14 +531,10 @@
                     CCLiveActivityLog.shared.log("⚠️ 推不出去：系统里找不到这张卡")
                     return
                 }
-                if let alert {
-                    // 标题 / 正文是运行时字符串：走字符串插值进 LocalizedStringResource
-                    // （没有对应的本地化条目，系统按原文显示）。
-                    await a.update(content, alertConfiguration: AlertConfiguration(
-                        title: "\(alert.title)", body: "\(alert.body)", sound: .default))
-                } else {
-                    await a.update(content)
-                }
+                // ⛔ 2026-12-08 20:00 起不再带 AlertConfiguration：Chris「不要在灵动岛弹通知，每回弹的也没用，
+                //    嘣一下变成巨大的灵动岛，烦」。卡片内容照常静默更新（灵动岛小图标、锁屏卡片照常变）。
+                _ = alert
+                await a.update(content)
                 // ⛔ 这里原来「等 1 秒回读 `content`，不一样就作废 lastPushed、定闹钟补推」。
                 //    第二张诊断截图证明它是错的，而且有害：
                 //    ① 回读的 `content` 会**滞后一份**（第一张图里每次「没收」显示的都正好是上一次推的），

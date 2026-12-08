@@ -175,7 +175,13 @@
 
         // MARK: - UserNotifications
 
+        /// 弹不弹「bot 在等你」的系统通知。2026-12-08 20:00 Chris 定：不弹。
+        static let notificationsOn = false
+
         private func post(room: String, text: String, opts: [String]?, optl: [String]?) {
+            // ⛔ 2026-12-08 20:00 起手机一律不弹「bot 在等你」的系统通知（Chris：不要弹通知了）。
+            //    选项在 App 里的快捷回复、手表竖条上都能点。要恢复就把 notificationsOn 改回 true。
+            guard Self.notificationsOn else { return }
             // 手表 App 开着：选项直接显示在手表大按钮两侧，不发系统通知（会镜像到手表、盖住大按钮）。
             if CCWatchLink.shared.watchAppFrontmost {
                 print("[CCAskNotifier] 手表 App 开着，不发通知（选项在手表上）")
