@@ -111,8 +111,12 @@ struct CCTalkBar: View {
         // 下一台录音机先建好，按下只剩 record()。会话常驻与否跟控制栏上的「耳机控制」开关绑定
         // （CCAudioSessionPolicy.setHeadsetControl），这里不管。
         .onAppear {
-            note.prepareNext()
-            CCHaptics.pttPrepare()      // 第一下按下的震动不迟半拍
+            // 挪到下一轮再做：建录音机要碰音频子系统，放在出现这一帧里会拖慢点进聊天页时
+            // 输入行那一截的首帧（Chris 2026-12-08 13:50：底下那截比上面晚出来）。
+            Task { @MainActor in
+                note.prepareNext()
+                CCHaptics.pttPrepare()      // 第一下按下的震动不迟半拍
+            }
         }
     }
 

@@ -47,6 +47,16 @@ struct CCRootView: View {
     /// 放在最外层而不是每页一个：`matchedGeometryEffect` 的两端如果落在
     /// 不同 namespace 里会直接崩（`namespace!` 强解包）。
     @Namespace private var namespace
+    @Environment(\.horizontalSizeClass) private var rootSizeClass
+
+    /// 手机竖屏（微信式两级界面）。那里每一页都是实色底，背景图根本露不出来。
+    private var compactPhone: Bool {
+        #if os(iOS)
+            return rootSizeClass != .regular
+        #else
+            return false
+        #endif
+    }
 
     var body: some View {
         Group {
@@ -61,7 +71,14 @@ struct CCRootView: View {
         // 背景垫在最底下。它是 Liquid Glass 的折射源 —— 没有它,
         // 上面所有玻璃都只是半透明灰块。详见 CCBackdrop。
         .background {
-            CCBackdrop(tint: rooms.active.map { CCIdentityColor.color(for: $0.name) })
+            // 手机上不再画背景图（Chris 2026-12-08 13:50）：微信式界面每一页都是实色底，
+            // 背景图唯一露出来的时候，是点进聊天页时底部那截还没画出来的一瞬间 —— 露出来一块蓝天，
+            // 正是他截图里那个毛病。改成跟聊天页同色的实色底：露也露不出东西，还省掉一张常驻大图。
+            if compactPhone {
+                CCChatLook.background.ignoresSafeArea()
+            } else {
+                CCBackdrop(tint: rooms.active.map { CCIdentityColor.color(for: $0.name) })
+            }
         }
         #if os(macOS)
             .onAppear {
