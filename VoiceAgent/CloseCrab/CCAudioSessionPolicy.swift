@@ -262,13 +262,35 @@ final class CCAudioSessionPolicy {
     }()
     nonisolated static let voiceNoteResident = AudioSessionConfiguration(
         category: .playAndRecord, categoryOptions: recordOptions, mode: .default)
+    /// **共享模式（独占音频关）只用手机自己的麦，耳机照常放**（Chris 2026-12-08 16:06）：
+    /// 「按一下就走手机麦克风采集，不打断耳机上的播放，飞书语音输入法的问题是它会把播放也抢走」。
+    ///
+    /// 做法是**不带 `.allowBluetoothHFP` / `.bluetoothHighQualityRecording`**：只允许 A2DP 的话，
+    /// 蓝牙耳机只能当输出（A2DP 是单向的），输入自然落到机身麦；耳机一直待在 A2DP 高音质上，
+    /// 不会为了录音切到通话模式（那一切就是「播放被抢走 / 变窄带」）。再加 `.mixWithOthers`：
+    /// 别的 App 的声音照放。独占模式（`voiceNoteResident`）不变，仍从正在听的设备（AirPods）录。
     nonisolated static let voiceNoteTransient = AudioSessionConfiguration(
-        category: .playAndRecord, categoryOptions: recordOptions.union(.mixWithOthers), mode: .default)
+        category: .playAndRecord,
+        categoryOptions: [.defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay, .mixWithOthers],
+        mode: .default)
 
     /// 让输入跟着输出走：输出在蓝牙耳机上就用那个耳机的麦，输出在机身（外放 / 听筒）就用机身麦。
     /// 已经一致就什么都不做 —— 设一次 preferredInput 就是一次路由变化。线程安全（只碰会话单例）。
     nonisolated static func followOutputForInput(_ session: AVAudioSession = .sharedInstance()) {
         guard session.category == .playAndRecord else { return }
+        // 共享模式（混音）一律用机身麦，见 `voiceNoteTransient`。
+        if session.categoryOptions.contains(.mixWithOthers) {
+            let inPort = session.currentRoute.inputs.first?.portType
+            guard inPort != .builtInMic,
+                  let mic = (session.availableInputs ?? []).first(where: { $0.portType == .builtInMic }) else { return }
+            do {
+                try session.setPreferredInput(mic)
+                CCPTTTrace.mark("共享模式：输入用机身麦（耳机继续放）")
+            } catch {
+                CCPTTTrace.mark("⚠️ 共享模式设机身麦失败：\(error.localizedDescription)")
+            }
+            return
+        }
         let route = session.currentRoute
         let btOut: Set<AVAudioSession.Port> = [.bluetoothHFP, .bluetoothA2DP, .bluetoothLE]
         let outPort = route.outputs.first?.portType
