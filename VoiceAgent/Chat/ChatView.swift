@@ -110,7 +110,7 @@ struct ChatView: View {
     private func view(for row: Row, lastAgent: String?) -> some View {
         switch row {
         case let .line(l):
-            if l.agent { agentBubble(l, controls: l.id == lastAgent) } else { userBubble(l.text) }
+            if l.agent { agentBubble(l, latest: l.id == lastAgent) } else { userBubble(l.text) }
         case let .clip(c): voiceBubble(c)
         }
     }
@@ -173,14 +173,14 @@ struct ChatView: View {
     }
 
     /// bot 的回复：左边头像 ＋ 灰气泡。最后一条带播放控制（暂停 / 继续 / 重播）。
-    private func agentBubble(_ l: CCChatHistory.Line, controls: Bool) -> some View {
+    private func agentBubble(_ l: CCChatHistory.Line, latest: Bool) -> some View {
         HStack(alignment: .top, spacing: 2 * .grid) {
             botAvatar
             VStack(alignment: .leading, spacing: 2 * .grid) {
                 Text(l.text)
                     .font(.system(size: 16))
                     .foregroundStyle(.fg0)
-                if controls { playbackControls }
+                playbackControls(fid: Self.fid(of: l), latest: latest)
             }
             .padding(.horizontal, 3 * .grid)
             .padding(.vertical, 2 * .grid)
@@ -189,35 +189,62 @@ struct ChatView: View {
         }
     }
 
-    /// 气泡里那行播放控制。跟服务端播放器是同一个（飞书卡片上点暂停，这里跟着变）。
+    /// 这条回复对应服务端播放器里的哪一段。服务端发回复文字时把段 id 设成 `ccr-<fid>`
+    /// （`livekit_out.publish_reply_text`），聊天消息的 id 就是它；不是这个前缀（老记录、语音助手转写）就是 nil。
+    static func fid(of l: CCChatHistory.Line) -> String? {
+        l.id.hasPrefix("ccr-") ? String(l.id.dropFirst(4)) : nil
+    }
+
+    /// 气泡里那行播放控制：**每条回复都有**（Chris 12-08 22:29：「前面发过的那些按钮别消失，
+    /// 点哪句重播哪句」），四颗齐全：后退 10 秒、暂停 / 继续、重播、前进 10 秒。
+    ///
+    /// - 正在放的就是这条：四颗都作用在它上面，外加一条进度。
+    /// - 放的不是这条：点「播放」或「重播」都是从头放这条；前进 / 后退变灰（没在放的东西没法拖）。
+    /// - 认不出是哪一段（老记录）：只在最后一条上给，作用于当前段，跟原来一样。
     @ViewBuilder
-    private var playbackControls: some View {
+    private func playbackControls(fid: String?, latest: Bool) -> some View {
         let p = slot.playback
-        if p.isActive || p.canReplay || slot.isSpeaking {
+        let isCurrent = fid != nil ? (fid == p.fid) : latest
+        if fid != nil || (latest && (p.isActive || p.canReplay || slot.isSpeaking)) {
             HStack(spacing: 4 * .grid) {
-                if p.isActive && !p.isPaused {
+                controlButton("gobackward.10", "后退") { Task { await Self.seek(p, -1) } }
+                    .disabled(!(isCurrent && p.isActive))
+                if isCurrent && p.isActive && !p.isPaused {
                     controlButton("pause.fill", "暂停") { Task { await p.pause() } }
-                } else if p.isActive {
+                } else if isCurrent && p.isActive {
                     controlButton("play.fill", "继续") { Task { await p.resume() } }
+                } else {
+                    controlButton("play.fill", "播放") { Task { await Self.replay(p, fid) } }
                 }
-                if p.canReplay {
-                    controlButton("arrow.counterclockwise", "重播") { Task { await p.replay() } }
-                }
-                if p.isActive, let total = p.total, total > 0 {
+                controlButton("arrow.counterclockwise", "重播") { Task { await Self.replay(p, fid) } }
+                controlButton("goforward.10", "前进") { Task { await Self.seek(p, 1) } }
+                    .disabled(!(isCurrent && p.isActive))
+                if isCurrent, p.isActive, let total = p.total, total > 0 {
                     ProgressView(value: min(p.played, total), total: total)
                         .tint(.fg2)
-                        .frame(maxWidth: 90)
+                        .frame(maxWidth: 60)
                 }
             }
-            .font(.system(size: 13, weight: .medium))
+            .labelStyle(.iconOnly)
+            .font(.system(size: 15, weight: .medium))
             .foregroundStyle(.fg2)
         }
+    }
+
+    private static func replay(_ p: CCPlaybackRemote, _ fid: String?) async {
+        if let fid { await p.replay(fid: fid) } else { await p.replay() }
+    }
+
+    /// 前进 / 后退 10 秒（服务端收比例：长度未知时退回 15%，同耳机遥控）。
+    private static func seek(_ p: CCPlaybackRemote, _ sign: Double) async {
+        let ratio: Double = if let total = p.total, total > 0 { min(10 / total, 1) } else { 0.15 }
+        await p.seek(sign * ratio)
     }
 
     private func controlButton(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: symbol)
-                .labelStyle(.titleAndIcon)
+                .labelStyle(.iconOnly)   // 四颗齐了放不下字，只留图标（读屏仍念标题）
         }
         .buttonStyle(.plain)
     }

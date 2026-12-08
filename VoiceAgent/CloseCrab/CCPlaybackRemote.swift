@@ -100,6 +100,10 @@ final class CCPlaybackRemote {
     /// 让客户端先查一次进度再重播是没必要的往返（它注释里专门写了这点）。
     func replay() async { await call("replay") }
 
+    /// 重播**指定的那一段**（聊天框里点哪条回复就重播哪条，Chris 12-08 22:29）。
+    /// 服务端 replay RPC 认 payload 里的 fid（`livekit_out._replay`）。
+    func replay(fid: String) async { await call("replay", payload: ["fid": fid]) }
+
     /// 「一颗键」的判定：在播就停，停着就继续，**播完了就重播**。
     /// 返回 refresh 之后、动手之前的状态和做了什么（给诊断日志看 —— 2026-09-24 查
     /// 「耳机 resume 不好使」就是靠「之前什么状态」那一栏）。
