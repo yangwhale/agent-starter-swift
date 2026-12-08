@@ -295,9 +295,12 @@ struct ChatView: View {
 enum CCChatLook {
     static let background = Color.ccAdaptive(light: Color(white: 0.93), dark: Color(white: 0.07))
     static let theirs = Color.ccAdaptive(light: .white, dark: Color(white: 0.17))
-    static let mine = Color.ccAdaptive(light: Color(red: 0.58, green: 0.92, blue: 0.41),
+    static let mine = Color.ccAdaptive(light: Color(red: 149 / 255, green: 236 / 255, blue: 105 / 255),
                                        dark: Color(red: 0.24, green: 0.71, blue: 0.41))
     static let onMine = Color.black.opacity(0.88)
+    /// 微信的品牌绿 #07C160：标签栏选中、开关、当前头像框用它。气泡那个浅绿（#95EC69）只用在气泡上 ——
+    /// Chris 2026-12-08 11:25：「这个绿也太浅了，跟微信那个绿的色号不一样」（标签栏染的是气泡色）。
+    static let brand = Color(red: 7 / 255, green: 193 / 255, blue: 96 / 255)
     static let timestamp = Color.ccAdaptive(light: Color(white: 0.55), dark: Color(white: 0.45))
     /// 输入行底条（比聊天底略浅 / 略深一档）和输入框底色。
     static let inputBar = Color.ccAdaptive(light: Color(white: 0.97), dark: Color(white: 0.11))

@@ -271,7 +271,7 @@ private struct CCMiniTile: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 7)
                     .strokeBorder(slot.isSpeaking ? Color.ccSpeaking
-                                  : (isActive ? CCChatLook.mine : .clear),
+                                  : (isActive ? CCChatLook.brand : .clear),
                                   lineWidth: 2)
             )
             .shadow(color: slot.isSpeaking ? .ccSpeaking.opacity(0.7) : .clear, radius: 6)

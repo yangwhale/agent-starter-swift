@@ -17,6 +17,7 @@ struct CCRoomListView: View {
     private var directory: CCRoomDirectory { .shared }
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.ccDone) private var ccDone
     @State private var switchingTo: String?
     @State private var settingsPresented = false
     @State private var diagPresented = false
@@ -63,7 +64,7 @@ struct CCRoomListView: View {
                         .disabled(switchingTo != nil)
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button { dismiss() } label: { Text(verbatim: "完成") }
+                        Button { if let ccDone { ccDone() } else { dismiss() } } label: { Text(verbatim: "完成") }
                             .disabled(switchingTo != nil)
                     }
                 }
@@ -207,7 +208,7 @@ struct CCRoomListView: View {
     private func select(_ room: CCRoom) {
         guard switchingTo == nil else { return }
         guard room.name != config.room else {
-            dismiss()
+            if let ccDone { ccDone() } else { dismiss() }
             return
         }
 
@@ -215,6 +216,6 @@ struct CCRoomListView: View {
         // 以前这里要 end() → start() 整个重连，等一两秒；现在是瞬间的。
         // 没连着时 activate 也只是改选择，等用户点连接。
         rooms.activate(room.name)
-        dismiss()
+        if let ccDone { ccDone() } else { dismiss() }
     }
 }

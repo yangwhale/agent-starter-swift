@@ -5,6 +5,10 @@ extension EnvironmentValues {
     @Entry var videoEnabled: Bool = true
     @Entry var textEnabled: Bool = true
     @Entry var namespace: Namespace.ID? // don't initialize outside View
+    /// 「完成」该做什么。设置 / 房间页放在手机底部标签里时，`dismiss()` 什么都不做
+    /// （它不是弹出来的），这时由标签栏注入「切回聊天那一格」。nil ＝ 照常 dismiss。
+    /// Chris 2026-12-08 11:25：「点了完成啥反应也没有，那啥意思呢？」
+    @Entry var ccDone: (() -> Void)? = nil
 
     /// 几何动画 id 的分区前缀 —— **每一页一个，值是房间名**。
     ///

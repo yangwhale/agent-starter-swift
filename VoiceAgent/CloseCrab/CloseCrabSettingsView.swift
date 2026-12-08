@@ -9,6 +9,7 @@ struct CloseCrabSettingsView: View {
     @Bindable private var config = CloseCrabConfig.shared
     private var directory: CCRoomDirectory { .shared }
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.ccDone) private var ccDone
     /// 数字人那一路。**读单例不用 `@EnvironmentObject`** —— 后者忘了注入是
     /// 运行时崩溃而不是编译错误，而下面那个 `#Preview` 必然注入不了。
     private var avatar: CCAvatarLink { .shared }
@@ -66,7 +67,7 @@ struct CloseCrabSettingsView: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button { dismiss() } label: { Text(verbatim: "完成") }
+                            Button { if let ccDone { ccDone() } else { dismiss() } } label: { Text(verbatim: "完成") }
                         }
                     }
             }

@@ -490,11 +490,13 @@ private struct CCShell: View {
                 }
                 Tab(value: "rooms") {
                     CCRoomListView()
+                        .environment(\.ccDone, { phoneTab = "chat" })
                 } label: {
                     Label("房间", systemImage: "person.2.fill")
                 }
                 Tab(value: "settings") {
                     CloseCrabSettingsView()
+                        .environment(\.ccDone, { phoneTab = "chat" })
                 } label: {
                     Label("设置", systemImage: "gearshape.fill")
                 }
@@ -504,7 +506,7 @@ private struct CCShell: View {
                     Label("挂断", systemImage: "phone.down.fill")
                 }
             }
-            .tint(CCChatLook.mine)
+            .tint(CCChatLook.brand)
         }
 
         private func chatScreen(_ slot: CCRoomSlot) -> some View {

@@ -63,9 +63,9 @@ struct CCPlusPanel: View {
             VStack(spacing: 6) {
                 Image(systemName: symbol)
                     .font(.system(size: 24))
-                    .foregroundStyle(on ? CCChatLook.onMine : Color.fg0)
+                    .foregroundStyle(on ? Color.white : Color.fg0)
                     .frame(width: 60, height: 60)
-                    .background(RoundedRectangle(cornerRadius: 14).fill(on ? CCChatLook.mine : CCChatLook.theirs))
+                    .background(RoundedRectangle(cornerRadius: 14).fill(on ? CCChatLook.brand : CCChatLook.theirs))
                 Text(verbatim: title)
                     .font(.system(size: 12))
                     .foregroundStyle(.fg2)
