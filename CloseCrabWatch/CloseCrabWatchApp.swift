@@ -34,9 +34,9 @@ struct CloseCrabWatchApp: App {
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     if phase == .active {
                         model.hello(); model.prewarmSession()
-                        // 放下手腕后别那么快退回表盘（Chris 19:56：像运动 App 那样一直留着，按表冠才走）。
-                        // 这个开关把「回表盘」的超时延到约 8 分钟；要一直留着，见 CCWatchModel 注释里的手表设置。
-                        WKApplication.shared().isFrontmostTimeoutExtended = true
+                        // 放下手腕后别退回表盘（Chris 19:56）：watchOS 26 没有让普通 App 自己延长前台的接口
+                        // （isFrontmostTimeoutExtended 已不存在，tommy 12-08 20:0x 编译报错）。
+                        // 要一直留着，靠手表设置「通用 → 返回时钟 → CloseCrab → 返回 App」。
                     }
                     // 抬腕放下 / 切走时手指可能还「按着」—— 当成松手（录了的照发）。
                     if phase != .active, model.pressing { model.release() }
