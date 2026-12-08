@@ -519,19 +519,25 @@ private struct CCShell: View {
                             openRoom = name
                         }
                     }
+                    // 照微信：右上角就是一个黑色「⋯」，不带玻璃圆底、不染绿（Chris 2026-12-08 10:12）。
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             controlsPresented = true
                         } label: {
                             Image(systemName: "ellipsis")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(.fg0)
                         }
                         .accessibilityLabel(Text(verbatim: "控制"))
                     }
+                    .sharedBackgroundVisibility(.hidden)
                 }
                 .sheet(isPresented: $controlsPresented) {
                     // 第一步先把原来的控制栏整条搬进来（静音 / 耳机控制 / 挂断……），
                     // 第二步按示意图拆成一条条开关。
                     ControlBar(chat: .constant(true))
+                        // 已经在聊天页里了，「打开文字框」那颗用不上（Chris 2026-12-08 10:12）。
+                        .environment(\.textEnabled, false)
                         .padding(4 * .grid)
                         .environmentObject(slot.session)
                         .environmentObject(slot.localMedia)
