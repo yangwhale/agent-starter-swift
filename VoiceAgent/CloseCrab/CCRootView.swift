@@ -597,6 +597,9 @@ private struct CCShell: View {
                  inlineQuickReply: rooms.presence(for: slot))
                 .background(CCChatLook.background)
                 .navigationBarTitleDisplayMode(.inline)
+                // 导航栏实色、跟底下输入行同一个底色，上下对称（微信那样），不透出、不模糊。
+                .toolbarBackground(CCChatLook.inputBar, for: .navigationBar)
+                .toolbarBackgroundVisibility(.visible, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .principal) {
                         CCChatHeader(rooms: rooms, active: slot) { name in

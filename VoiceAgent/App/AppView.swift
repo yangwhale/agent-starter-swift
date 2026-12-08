@@ -117,7 +117,9 @@ struct AppView: View {
     private func chatStack() -> some View {
         VStack(spacing: 0) {
             ChatView()
-                .blurredTop()
+                // 手机全屏聊天页（有 inlineQuickReply 的那种）照微信：上沿是一条明确的分隔线，
+                // 不要渐隐、不要 iOS 26 的滚动边缘模糊（Chris 2026-12-08 17:07：上沿要跟下沿对称）。
+                .modifier(ChatTopEdge(crisp: inlineQuickReply != nil))
                 // **显式声明「剩下的空间归我」**（理由见 `wideInteractions`）。
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 #if os(iOS)
@@ -263,5 +265,24 @@ struct AppView: View {
                 .multilineTextAlignment(.center)
         }
         .padding(6 * .grid)
+    }
+}
+
+/// 聊天列表上沿：手机全屏聊天页是「实色导航栏 ＋ 一根细线」的硬边（同输入行那条），
+/// 其余（宽屏 / 叠在波形下面时）照旧顶部渐隐。
+private struct ChatTopEdge: ViewModifier {
+    let crisp: Bool
+    func body(content: Content) -> some View {
+        if crisp {
+            content
+                #if os(iOS)
+                .scrollEdgeEffectHidden(true, for: .top)
+                #endif
+                .overlay(alignment: .top) {
+                    Rectangle().fill(CCChatLook.hairline).frame(height: 0.5)
+                }
+        } else {
+            content.blurredTop()
+        }
     }
 }
