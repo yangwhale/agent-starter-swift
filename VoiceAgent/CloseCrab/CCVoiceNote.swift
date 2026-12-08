@@ -3,8 +3,26 @@ import Foundation
 import LiveKit
 import Observation
 #if os(iOS)
+    import AudioToolbox
     import UIKit
 #endif
+
+/// 按住说话的两声提示音（Chris 2026-12-08 15:27）：**真正能开口了**响一声，**发出去了**再响一声。
+/// 闭着眼用手表 / 耳机时全靠它知道「录上没有、发出去没有」。只在 iOS 上放（系统提示音）。
+enum CCPTTSound {
+    /// 开始录（系统「开始录音」音）。
+    static func live() {
+        #if os(iOS)
+            AudioServicesPlaySystemSound(1113)
+        #endif
+    }
+    /// 发出去了（系统「邮件已发送」音）。
+    static func sent() {
+        #if os(iOS)
+            AudioServicesPlaySystemSound(1001)
+        #endif
+    }
+}
 
 /// 「按住说话」干活的那一半：按住录一段，松手经 LiveKit 字节流发给 bot 本体。
 ///
@@ -219,6 +237,7 @@ final class CCVoiceNote {
                     fileURL = url
                     CCPTTTrace.mark("后台：用挂着的麦开始写")
                     phase = .recording
+                    CCPTTSound.live()
                     CCPTTTrace.mark("变绿（松开发送）")
                     maxTimer = Task { [weak self] in
                         try? await Task.sleep(for: .seconds(CCVoiceNoteRules.maxDurationBackground))
@@ -255,6 +274,7 @@ final class CCVoiceNote {
         }
 
         phase = .recording
+        CCPTTSound.live()
         CCPTTTrace.mark("变绿（松开发送）")
         logRoute()
         maxTimer = Task { [weak self] in
@@ -415,6 +435,7 @@ final class CCVoiceNote {
             if stillShowing { fail(why) } else { CCHaptics.pttFailed() }
         } else {
             CCHaptics.pttSent()
+            CCPTTSound.sent()
             if stillShowing { flash(.sent, for: CCVoiceNoteRules.flashOK) }
         }
     }

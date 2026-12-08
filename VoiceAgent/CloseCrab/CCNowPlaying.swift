@@ -366,13 +366,14 @@
             switch action {
             case .startTalking:
                 guard let note = voiceNote else { return .noActionableNowPlayingItem }
-                AudioServicesPlaySystemSound(1113)      // 「开始录」短提示音：闭眼时听得见
+                // 「开始录」那一声挪到 CCVoiceNote 真正开录的那一刻（CCPTTSound.live），这里不再先响 ——
+                // 原来这里一响用户就开口，录音机其实还没起来（12-08 起改）。
                 note.press(micAlwaysOn: micOn())
                 return .success
             case .stopTalking:
                 guard let note = voiceNote else { return .noActionableNowPlayingItem }
                 note.release()
-                AudioServicesPlaySystemSound(1114)      // 「结束录」提示音
+                // 结束不再单独响：发出去时 CCPTTSound.sent 会响一声确认。
                 return .success
             case .togglePlayback:
                 return toggle(via: name)
