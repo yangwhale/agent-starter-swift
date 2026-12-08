@@ -105,9 +105,15 @@ final class CloseCrabConfig {
     ///
     /// 当前说话的那个**不许取消** —— 直接忽略，而不是弹个提示。
     /// 想让它下线，先把话筒切给别人，那才是用户真正的意图。
-    func toggleOnline(_ name: String) {
-        CCStore.toggleOnline(name)
+    /// 返回 false ＝ 勾掉的是最后一个（名单不变），调用方当「全部挂断」处理。
+    @discardableResult
+    func toggleOnline(_ name: String) -> Bool {
+        let changed = CCStore.toggleOnline(name)
+        // 勾掉当前那个时话筒会挪到别的房间：把 room 也对齐过来（它的 didSet 会顺带同步名单）。
+        let r = CCStore.room
+        if r != room { room = r }
         syncOnline()
+        return changed
     }
 
     /// 拉到新名单之后更新本地缓存，顺带校一次当前选择。

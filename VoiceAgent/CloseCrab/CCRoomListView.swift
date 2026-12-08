@@ -113,23 +113,29 @@ struct CCRoomListView: View {
     /// 经常连外层一起触发 —— 症状是勾一下在线，顺手把话筒也切过去了。
     /// 改成裸 HStack + 两个各自的手势，边界就清楚了。
     private func row(_ room: CCRoom) -> some View {
-        let isOnline = config.onlineRooms.contains(room.name)
+        // 挂断以后一个都不算在线：勾只在「真要连着」时画出来。
+        let isOnline = config.onlineRooms.contains(room.name) && rooms.wantConnected
         let isActive = room.name == config.room
         let locked = switchingTo != nil
 
         return HStack(spacing: 12) {
             Button {
-                config.toggleOnline(room.name)
+                // 2026-12-08：大家平等，当前那个也能勾掉（话筒挪到剩下的第一个）；
+                // 勾掉最后一个 ＝ 全部挂断。挂断状态下点任意一个 ＝ 勾上它并连接。
+                if !rooms.wantConnected {
+                    if !config.onlineRooms.contains(room.name) { config.toggleOnline(room.name) }
+                    Task { await rooms.startAll() }
+                } else if !config.toggleOnline(room.name) {
+                    Task { await rooms.endAll() }
+                }
             } label: {
                 Image(systemName: isOnline ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 20))
-                    // 当前说话的那个勾不掉（见 CloseCrabConfig.toggleOnline），
-                    // 所以画成灰的，明说「这个你动不了」而不是点了没反应。
-                    .foregroundStyle(isActive ? .secondary : (isOnline ? Color.accentColor : .secondary))
+                    .foregroundStyle(isOnline ? Color.accentColor : .secondary)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(locked || isActive)
+            .disabled(locked)
 
             statusDot(room)
 

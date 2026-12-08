@@ -161,6 +161,18 @@ private struct CCShell: View {
     /// （见 [[feedback_verify-never-fabricate]]：编得过 ≠ 值是我以为的那个。）
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
+    /// 手机竖屏形态（走 `phoneLayout` 的那种）。
+    private var isPhone: Bool {
+        #if os(iOS)
+            return !isWide
+        #else
+            return false
+        #endif
+    }
+
+    /// 这次启动是不是已经自动连过了。静态的：`CCShell` 会随当前房间重建，不能靠 @State。
+    private static var autoConnected = false
+
     /// **这块屏按宽屏排还是按手机排。** 判据见 `CCLayout.swift`。
     private var isWide: Bool {
         #if os(macOS)
@@ -189,13 +201,20 @@ private struct CCShell: View {
 
     var body: some View {
         ZStack {
-            if active.isConnected {
+            // 手机不要开屏选 bot 那一页了（Chris 2026-12-08：「进去以后再选不也来得及吗」）：
+            // 直接进会话列表，启动时自动把勾选的房间连上；挂断以后列表还在，点一行就重新连。
+            if active.isConnected || isPhone {
                 connected()
             } else {
                 StartView()
             }
 
             errors()
+        }
+        .task {
+            guard isPhone, !Self.autoConnected else { return }
+            Self.autoConnected = true          // 一次启动只自动连一次；用户挂断后不再自己连回去
+            if !rooms.wantConnected { await rooms.startAll() }
         }
         // chrome 读当前槽位。每一页会在自己子树里覆盖成本页的。
         // `session` / `localMedia` 是 LiveKit SDK 的类型，还是 ObservableObject，
@@ -461,7 +480,12 @@ private struct CCShell: View {
                 get: { phoneTab },
                 set: { new in
                     if new == "hangup" {
-                        Task { await rooms.endAll() }
+                        // 连着 ＝ 挂断全部；已经挂断 ＝ 重新连上（这一格跟着变成「连接」）。
+                        if rooms.wantConnected {
+                            Task { await rooms.endAll() }
+                        } else {
+                            Task { await rooms.startAll() }
+                        }
                     } else {
                         phoneTab = new
                     }
@@ -474,6 +498,8 @@ private struct CCShell: View {
                             onOpen: { name in
                                 rooms.activate(name)
                                 openRoom = name
+                                // 挂断着点进来：顺手把勾选的房间重新连上。
+                                if !rooms.wantConnected { Task { await rooms.startAll() } }
                             },
                             onSettings: { roomsPresented = true }
                         )
@@ -503,7 +529,11 @@ private struct CCShell: View {
                 Tab(value: "hangup") {
                     Color.clear
                 } label: {
-                    Label("挂断", systemImage: "phone.down.fill")
+                    if rooms.wantConnected {
+                        Label("挂断", systemImage: "phone.down.fill")
+                    } else {
+                        Label("连接", systemImage: "phone.fill")
+                    }
                 }
             }
             .tint(CCChatLook.brand)

@@ -157,8 +157,15 @@ nonisolated enum CCStore {
     }
 
     /// 勾 / 取消勾。当前房间取消不掉的规则也在 `CCRoomSelection` 里。
-    static func toggleOnline(_ name: String) {
-        onlineRooms = CCRoomSelection.toggle(name, in: onlineRooms, all: rooms, active: room)
+    /// 返回 false ＝ 勾掉的是最后一个在线房间，名单没改，调用方当「全部挂断」。
+    @discardableResult
+    static func toggleOnline(_ name: String) -> Bool {
+        guard let r = CCRoomSelection.toggleFree(name, in: onlineRooms, all: rooms, active: room) else {
+            return false
+        }
+        if r.active != room { room = r.active }   // 先挪话筒，再写名单（名单按新的当前房间校）
+        onlineRooms = r.picked
+        return true
     }
 
     // MARK: - 语音处理

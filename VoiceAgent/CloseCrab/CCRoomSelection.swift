@@ -44,6 +44,27 @@ nonisolated public enum CCRoomSelection {
 }
 
 /// 槽位该怎么增删排。**纯数据，不碰连接**，所以能离线测。
+nonisolated public extension CCRoomSelection {
+    /// 2026-12-08 起的勾选规则：**大家平等，当前对着说话的那个也能勾掉**（Chris：「谁也没有可以点、
+    /// 不可以点的事情，即使都点掉也没关系」）。
+    ///
+    /// - 勾掉当前那个、还剩别的：话筒挪到剩下的第一个（按名单顺序），不变量 2 照样成立。
+    /// - 勾掉的是**最后一个**：返回 nil —— 在线名单不能为空（会让「当前房间」没处放），
+    ///   调用方把它当成「全部挂断」处理。
+    static func toggleFree(_ name: String, in picked: [String], all: [String],
+                           active: String) -> (picked: [String], active: String)?
+    {
+        let cur = normalize(all: all, picked: picked, active: active)
+        if !cur.contains(name) {
+            return (normalize(all: all, picked: cur + [name], active: active), active)
+        }
+        let rest = cur.filter { $0 != name }
+        guard let first = rest.first else { return nil }
+        let nextActive = rest.contains(active) ? active : first
+        return (normalize(all: all, picked: rest, active: nextActive), nextActive)
+    }
+}
+
 nonisolated public struct CCSlotPlan: Equatable, Sendable {
     /// 要新建连接的房间（按目标顺序）。
     public let toAdd: [String]
