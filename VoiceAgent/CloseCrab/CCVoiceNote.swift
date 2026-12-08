@@ -221,7 +221,7 @@ final class CCVoiceNote {
                     phase = .recording
                     CCPTTTrace.mark("变绿（松开发送）")
                     maxTimer = Task { [weak self] in
-                        try? await Task.sleep(for: .seconds(CCVoiceNoteRules.maxDuration))
+                        try? await Task.sleep(for: .seconds(CCVoiceNoteRules.maxDurationBackground))
                         guard !Task.isCancelled else { return }
                         self?.finish()
                     }

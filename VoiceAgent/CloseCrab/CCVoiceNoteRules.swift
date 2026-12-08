@@ -30,6 +30,9 @@ public nonisolated enum CCVoiceNoteRules {
     /// 最长录这么久，到点自动当松手发出去 —— 防「松手事件丢了，一直在录」。
     /// 服务端上限是 5 MB，16 kHz 单声道 AAC 120 秒才 0.5 MB 左右，离得很远。
     public static let maxDuration: TimeInterval = 120
+    /// 后台（手表 / 耳机遥控、App 不在前台）一段最长多久。Chris 2026-12-08 15:26 定：30 秒自动停 ——
+    /// 后台是「捏一下开始、再捏一下停」，第二下没捏上就会把旁边的谈话一直录进去（15:22 那段）。
+    public static let maxDurationBackground: TimeInterval = 30
     /// 跟服务端 `_VOICE_MAX_BYTES` 对齐：超了服务端整段丢，这边就别白传了。
     public static let maxBytes = 5 * 1024 * 1024
 
