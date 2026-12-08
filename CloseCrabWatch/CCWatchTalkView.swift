@@ -33,31 +33,32 @@ struct CCWatchTalkView: View {
     @Environment(\.isLuminanceReduced) private var dimmed
 
     var body: some View {
-        // 2026-12-08 16:58 重新排版（Chris：四个角的按钮太小、整个不好看）：
-        // 不用系统工具栏那四颗小钮了 —— 上一排「倒退 / 前进」、中间大按钮、下一排「暂停 / 重播」，
-        // 四颗都是 46 pt 的玻璃圆钮（手指好按），整屏深色渐变打底，大按钮带光晕。
-        // 上一排排在时间下面，不跟右上角的时钟抢位置。
-        VStack(spacing: 6) {
-            HStack {
-                corner("gobackward.10", "倒退 10 秒", CCWatchProtocol.seekBack)
-                Spacer()
-                corner("goforward.10", "前进 10 秒", CCWatchProtocol.seekFwd)
-            }
+        // 12-08 17:17 退回系统工具栏的四个角位（Chris：自己排的那版把整个上排占了、时间被挤走，
+        // 角上的钮也没变大，反而把大按钮压小了）。工具栏角位的好处是时间留在正中间、四颗钮贴着屏幕四角，
+        // 不占中间的地方；这次把四颗钮本身做大（44 pt、图标 19 pt），大按钮占满中间。
+        NavigationStack {
             talkButton
-            HStack {
-                corner("playpause.fill", "暂停 / 继续", CCWatchProtocol.playToggle)
-                Spacer()
-                corner("arrow.counterclockwise", "重播", CCWatchProtocol.replay)
-            }
+                .padding(.horizontal, 10)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        corner("gobackward.10", "倒退 10 秒", CCWatchProtocol.seekBack)
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        corner("goforward.10", "前进 10 秒", CCWatchProtocol.seekFwd)
+                    }
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        corner("playpause.fill", "暂停 / 继续", CCWatchProtocol.playToggle)
+                        Spacer()
+                        corner("arrow.counterclockwise", "重播", CCWatchProtocol.replay)
+                    }
+                }
+                .background(
+                    LinearGradient(colors: [Color(red: 0.07, green: 0.09, blue: 0.16), .black],
+                                   startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
+                )
         }
-        .padding(.horizontal, 6)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(
-            LinearGradient(colors: [Color(red: 0.07, green: 0.09, blue: 0.16), .black],
-                           startPoint: .top, endPoint: .bottom)
-            .ignoresSafeArea()
-        )
-        // 抬腕放下（常亮暗屏）时整体压暗，不显示「手机没连上」那种吓人的状态（见 CCWatchModel.canTalk）。
+        // 抬腕放下（常亮暗屏）时整体压暗，不显示「手机没连上」那种吓人的状态（见 CCWatchModel.shownReachable）。
         .opacity(dimmed ? 0.5 : 1)
     }
 
@@ -67,17 +68,8 @@ struct CCWatchTalkView: View {
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 46, height: 46)
-                .background(Circle().fill(.ultraThinMaterial))
-                .overlay(
-                    Circle().strokeBorder(
-                        LinearGradient(colors: [.white.opacity(0.45), .white.opacity(0.05)],
-                                       startPoint: .top, endPoint: .bottom),
-                        lineWidth: 1)
-                )
+                .frame(width: 44, height: 44)
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: label))
     }
 
