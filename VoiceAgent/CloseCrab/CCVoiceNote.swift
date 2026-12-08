@@ -279,24 +279,40 @@ final class CCVoiceNote {
     /// 提前建好的下一台录音机（只建对象，不 prepare）。用掉一台就再建一台。
     @ObservationIgnored private var spare: (AVAudioRecorder, URL)?
 
-    private static let recorderSettings: [String: Any] = [
-        AVFormatIDKey: kAudioFormatMPEG4AAC,
-        AVSampleRateKey: CCVoiceNoteRules.sampleRate,
-        AVNumberOfChannelsKey: CCVoiceNoteRules.channels,
-        AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
-        AVEncoderBitRateKey: CCVoiceNoteRules.bitRate,
-    ]
-
-    private static func makeRecorder() throws -> (AVAudioRecorder, URL) {
+    /// `nonisolated`：预建录音机挪到后台线程做（见 `prepareNext`），这里不能碰 MainActor 的东西。
+    nonisolated private static func makeRecorder() throws -> (AVAudioRecorder, URL) {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("cc-ptt-\(UUID().uuidString).m4a")
-        return (try AVAudioRecorder(url: url, settings: recorderSettings), url)
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: CCVoiceNoteRules.sampleRate,
+            AVNumberOfChannelsKey: CCVoiceNoteRules.channels,
+            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+            AVEncoderBitRateKey: CCVoiceNoteRules.bitRate,
+        ]
+        return (try AVAudioRecorder(url: url, settings: settings), url)
     }
 
+    /// 后台线程建好的录音机交回主线程用的壳（AVAudioRecorder 不是 Sendable）。
+    private struct RecorderBox: @unchecked Sendable { let value: (AVAudioRecorder, URL)? }
+    @ObservationIgnored private var preparing = false
+
     /// 预热时调：把下一台录音机先建好。已经有了就不动。
+    ///
+    /// **在后台线程建**（Chris 2026-12-08 13:53：「凡是会挡 UI 刷新的，都不该在主线程里」）。
+    /// 建录音机要碰音频子系统，放主线程会拖住那一帧 —— 点进聊天页时输入行晚出来就是它。
+    /// 还没建好就按下了也没关系：`takeRecorder` 会当场现建（那是「没它不能用」的情况）。
     func prepareNext() {
-        guard spare == nil else { return }
-        spare = try? Self.makeRecorder()
+        guard spare == nil, !preparing else { return }
+        preparing = true
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let box = RecorderBox(value: try? Self.makeRecorder())
+            await MainActor.run {
+                guard let self else { return }
+                self.preparing = false
+                if self.spare == nil { self.spare = box.value }
+            }
+        }
     }
 
     private func takeRecorder() throws -> (AVAudioRecorder, URL) {

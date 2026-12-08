@@ -25,6 +25,7 @@ final class CCVoiceClips {
     }
 
     private(set) var clips: [Clip] = []
+    private static let io = DispatchQueue(label: "cc.voice-clips.io", qos: .utility)
     /// 正在放的那条
     private(set) var playingID: String?
 
@@ -116,7 +117,8 @@ final class CCVoiceClips {
     private func saveTranscript(_ t: CCVoiceNoteRules.Transcript) {
         let obj: [String: String] = ["id": t.id, "status": t.status.rawValue, "text": t.text]
         guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
-        try? data.write(to: transcriptURL(t.id), options: .atomic)
+        let dest = transcriptURL(t.id)
+        Self.io.async { try? data.write(to: dest, options: .atomic) }   // 写盘不挡主线程
     }
 
     private func loadTranscript(_ id: String) -> CCVoiceNoteRules.Transcript? {

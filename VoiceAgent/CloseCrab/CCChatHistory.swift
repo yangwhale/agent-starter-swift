@@ -21,6 +21,7 @@ final class CCChatHistory {
     }
 
     private static let keep = 200
+    private static let io = DispatchQueue(label: "cc.chat-history.io", qos: .utility)
     private var cache: [String: [Line]] = [:]
 
     private func url(_ room: String) -> URL {
@@ -63,8 +64,10 @@ final class CCChatHistory {
         cache[room] = all
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .secondsSince1970
+        // 写盘挪到后台串行队列（不挡 UI；串行保证新的那份不会被旧的覆盖）。
         if let data = try? enc.encode(all) {
-            try? data.write(to: url(room), options: .atomic)
+            let dest = url(room)
+            Self.io.async { try? data.write(to: dest, options: .atomic) }
         }
     }
 }
