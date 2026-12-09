@@ -17,13 +17,13 @@ import Observation
 ///
 /// ## 什么时候把远程的声音还回来
 ///
-/// - 用户停了本地（`stop()`），或者新的一段直播开始了（远程 fid 变了、而且在播）—— 立刻还，本地停掉。
-/// - 本地**播完了**：远程要是还在推**同一段**（本地往前拖过、比远程先到结尾），先不还，
-///   等远程那段播完或换段再还 —— 不然刚听完的尾巴会被远程再念一遍。
-/// - 本地**暂停**不还：暂停是「先别出声」，这时候把远程放出来就是另一种出声。
+/// Chris 12-09 10:19 起交给直播时移（`CCLiveTimeshift`）：
 ///
-/// 远程换没换段靠 `CCPlaybackRemote.refresh()` 每次拉完进度回调 `remoteDidRefresh`。
-/// 本地在用的时候挂号要进度轮询（`pollOwner`），保证锁屏 / 聊天页关着时也能及时发现新的一段。
+/// - 本地出声期间远程**新说的话不再打断本地**（原来「新的一段直播开始就停本地」那条去掉了），进时移缓冲。
+/// - 本地暂停 / 播完 / 停掉：缓冲里有积压就先放积压、远程继续压着，放空了才还；没积压立刻还。
+/// - 这边只报告「本地出不出声」（`slot.setSpeakerDucked`），压不压远程由时移决定。
+///
+/// 本地在用的时候挂号要进度轮询（`pollOwner`）：`remoteDidRefresh` 靠它认出「远程推的就是本地在放的这段」。
 ///
 /// ## 音频会话
 ///
@@ -66,8 +66,6 @@ final class CCLocalReplyPlayer {
     @ObservationIgnored private var ticker: Task<Void, Never>?
     /// 第几次装段。播完回调是异步回到主线程的，旧段的回调靠它认出自己过期了。
     @ObservationIgnored private var generation = 0
-    /// 开始本地播时远程在播哪段。远程换成别的段而且在播 ＝ 新的一段直播开始了。
-    @ObservationIgnored private var remoteFidAtStart = ""
     /// 本地播完了、远程还在推同一段：先不还声音，等远程播完 / 换段（见类注释）。
     @ObservationIgnored private var holdDuckFor: (room: String, fid: String)?
     @ObservationIgnored private weak var holdSlot: CCRoomSlot?
@@ -138,7 +136,6 @@ final class CCLocalReplyPlayer {
         duration = p.duration
         played = p.currentTime
         isPlaying = !paused
-        remoteFidAtStart = slot.playback.fid
         // 只有真在出声才占住远程那路；暂停着装段不占（Chris 12-09 10:00：不播就别占着）。
         slot.setSpeakerDucked(!paused)
         slot.playback.acquirePolling(Self.pollOwner)
@@ -195,9 +192,12 @@ final class CCLocalReplyPlayer {
     // MARK: - 远程那边的进度（`CCPlaybackRemote.refresh` 回调）
 
     func remoteDidRefresh(room: String, fid: String, active: Bool, paused: Bool = false, played: Double = 0) {
-        // 新的一段直播开始了：停本地、还声音（Chris 12-09 规则）。其余远程状态一概不看 ——
-        // 本地在放就不理远程，本地不放时远程那路本来就没被占着（见 `toggle` / `finished`）。
-        if player != nil, self.room == room, active, !fid.isEmpty, fid != remoteFidAtStart { stop() }
+        // Chris 12-09 10:19：新的一段直播不再打断本地，进时移缓冲（`CCLiveTimeshift`）。
+        // 只剩一件事：远程推的就是本地正在放的这段（手动切到本地的直播段），那份跟本地重复，缓冲里的丢掉 ——
+        // 不然本地放完，时移会把同一段再念一遍。
+        if isPlaying, self.room == room, active, !fid.isEmpty, fid == self.fid {
+            CCLiveTimeshift.shared.dropDuplicate(room: room)
+        }
     }
 
     // MARK: - 内部
@@ -284,9 +284,10 @@ final class CCLocalReplyPlayer {
     /// 这里 100 ms 采一拍、4 拍一窗、≥ 2 拍（200 ms ≥ 160 ms）超门槛算说话。
     /// 量法不完全一样（服务端读每个包的 RFC 6464 电平，这里读 `AVAudioPlayer` 的平均功率），
     /// 但门槛和节奏对齐了，绿框闪的样子接近直播。
-    private static let activeDB: Float = -35
-    private static let gateWindowTicks = 4
-    private static let gateMinActiveTicks = 2
+    /// 直播时移（`CCLiveTimeshift.meter`）也用这三个，所以不是 private。
+    static let activeDB: Float = -35
+    static let gateWindowTicks = 4
+    static let gateMinActiveTicks = 2
 
     private func meterTick(_ p: AVAudioPlayer) {
         p.updateMeters()
@@ -408,7 +409,7 @@ extension CCLocalReplyPlayer {
         if let fid, CCReplyAudioStore.shared.has(room: slot.name, fid: fid) {
             // 正在直播：远程在出声 → 这一下是「暂停」：切到本地、停在当前位置、远程静音；
             //          远程本来就停着 → 这一下是「继续」：从远程停住的位置本地接着放。
-            // 不在直播：本地从头放（`handoffIfLive` 已经刷过一次进度，`remoteFidAtStart` 是新的）。
+            // 不在直播：本地从头放。
             // 远程在本端静音着（本地正装着别的段）：远程「在出声」用户也听不见，界面显示的是「播放」，
             // 按了就该出声 —— 切过来接着放，别按 `.toggle` 当成「暂停」停住。
             let mode: HandoffMode = slot.speakerDucked ? .play : .toggle
@@ -434,9 +435,6 @@ extension CCLocalReplyPlayer {
     /// 重播那一颗：本地有就本地从头放，没有就远程重播。
     func routeReplay(_ slot: CCRoomSlot, fid: String?) async {
         if let fid, CCReplyAudioStore.shared.has(room: slot.name, fid: fid) {
-            // 先刷一次远程进度：`play` 要记「开始时远程在播哪段」，拿旧值的话
-            // 下一次轮询会把远程当前段误认成「新的一段开始了」，刚起的本地马上被停。
-            await slot.playback.refresh()
             if play(slot: slot, fid: fid) { return }
         }
         stopIfLoaded(slot)

@@ -149,8 +149,7 @@ final class CCPlaybackRemote {
         total = json["total"] as? Double
         fid = json["fid"] as? String ?? ""
 
-        // 本地在放回复的完整音频时，远程换段了（新的一段直播开始）就停本地、把远程声音还回来；
-        // 本地播完了在等远程同一段播完的，远程播完了也在这儿还（Chris 12-09，见 `CCLocalReplyPlayer`）。
+        // 本地在放的就是远程正在推的这段时，让直播时移丢掉重复的那份（Chris 12-09 10:19，见 `CCLocalReplyPlayer`）。
         // 同样挂在这里而不是按钮上：远程自己往前走（换段、播完）只有这一处看得到。
         CCLocalReplyPlayer.shared.remoteDidRefresh(room: roomName, fid: fid, active: isActive,
                                                     paused: isPaused, played: played)

@@ -396,13 +396,19 @@ struct CCVoiceBars: View {
         .accessibilityHidden(true)
     }
 
-    /// 本地回复播放器此刻装着的是不是这个房间的段（暂停中也算 —— 暂停时远程那条也是静音的）。
+    /// 本地回复播放器此刻装着的是不是这个房间的段（暂停中也算 —— 暂停时远程那条也是静音的），
+    /// 或者直播时移正在放这个房间的积压（Chris 12-09 10:19，远程那条同样静音着）。
     private var localActive: Bool {
         guard let r = localRoom else { return false }
-        return CCLocalReplyPlayer.shared.room == r
+        let ts = CCLiveTimeshift.shared
+        return CCLocalReplyPlayer.shared.room == r || (ts.room == r && ts.isPlaying)
     }
 
-    private var localLevel: Float { localActive ? CCLocalReplyPlayer.shared.barLevel : 0 }
+    private var localLevel: Float {
+        guard localActive else { return 0 }
+        let ts = CCLiveTimeshift.shared
+        return max(CCLocalReplyPlayer.shared.barLevel, ts.room == localRoom ? ts.barLevel : 0)
+    }
 
     /// 挂了哪几条轨的指纹。排序过 —— 参与者字典的遍历顺序不保证稳定，
     /// 不排的话同一批轨可能每次算出不同的串，白白重挂。

@@ -78,42 +78,46 @@ struct ChatView: View {
     var body: some View {
         let rows = rows
         let lastAgent = lastAgentID(rows)
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 3 * .grid) {
-                    // 列表是倒置的（第一个画在最底下），所以卡片写在 ForEach **前面**。
-                    if working {
-                        workingCard
-                            .transition(.opacity)
-                            .upsideDown()
-                            .id(Self.workingID)
-                    }
-                    ForEach(Array(rows.enumerated()).reversed(), id: \.element.id) { i, row in
-                        VStack(spacing: 3 * .grid) {
-                            // 跟上一条隔了 5 分钟以上，先插一行时间（微信那样）。
-                            if i == 0 || row.date.timeIntervalSince(rows[i - 1].date) > 300 {
-                                Text(verbatim: Self.stamp(row.date))
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(CCChatLook.timestamp)
-                                    .frame(maxWidth: .infinity)
-                            }
-                            view(for: row, lastAgent: lastAgent)
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 3 * .grid) {
+                        // 列表是倒置的（第一个画在最底下），所以卡片写在 ForEach **前面**。
+                        if working {
+                            workingCard
+                                .transition(.opacity)
+                                .upsideDown()
+                                .id(Self.workingID)
                         }
-                        .upsideDown()
-                        .id(row.id)
+                        ForEach(Array(rows.enumerated()).reversed(), id: \.element.id) { i, row in
+                            VStack(spacing: 3 * .grid) {
+                                // 跟上一条隔了 5 分钟以上，先插一行时间（微信那样）。
+                                if i == 0 || row.date.timeIntervalSince(rows[i - 1].date) > 300 {
+                                    Text(verbatim: Self.stamp(row.date))
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(CCChatLook.timestamp)
+                                        .frame(maxWidth: .infinity)
+                                }
+                                view(for: row, lastAgent: lastAgent)
+                            }
+                            .upsideDown()
+                            .id(row.id)
+                        }
                     }
+                    .padding(.vertical, 2 * .grid)
                 }
-                .padding(.vertical, 2 * .grid)
+                .onChange(of: rows.count) { _, _ in
+                    // 卡片挂着时贴到卡片（它在最底下），否则贴最新一条。
+                    if working { proxy.scrollTo(Self.workingID) } else { proxy.scrollTo(rows.last?.id) }
+                }
+                // 卡片一弹出来就滚到底，一发消息就看得见它在转。
+                .onChange(of: working) { _, on in
+                    if on { proxy.scrollTo(Self.workingID) }
+                }
+                .upsideDown()
             }
-            .onChange(of: rows.count) { _, _ in
-                // 卡片挂着时贴到卡片（它在最底下），否则贴最新一条。
-                if working { proxy.scrollTo(Self.workingID) } else { proxy.scrollTo(rows.last?.id) }
-            }
-            // 卡片一弹出来就滚到底，一发消息就看得见它在转。
-            .onChange(of: working) { _, on in
-                if on { proxy.scrollTo(Self.workingID) }
-            }
-            .upsideDown()
+            // 直播时移的积压控制条：最底下、输入栏上方，有积压才出现（Chris 12-09 10:19，见 `CCLiveTimeshift`）。
+            CCTimeshiftBar(room: slot.name)
         }
         .padding(.horizontal, 3 * .grid)
         .ccAnimation(.default, value: rows.count)

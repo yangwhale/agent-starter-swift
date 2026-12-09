@@ -343,7 +343,7 @@ final class CCRoomSlot: Identifiable {
         if ae?.localizedDescription != agentError?.localizedDescription { agentError = ae }
     }
 
-    /// 合并三个「在出声」来源（见 `isSpeaking` 文档），变了才写。
+    /// 合并「在出声」来源（见 `isSpeaking` 文档；12-09 10:19 起多一个直播时移），变了才写。
     ///
     /// 除了 `refresh` 每轮调，`CCLocalReplyPlayer`（本地说话翻转）和 `setSpeakerDucked`
     /// （远程那条算不算）也直接调 —— 它们的变化不经过 `session.objectWillChange`。
@@ -351,6 +351,9 @@ final class CCRoomSlot: Identifiable {
         let speakerID = "\(name)-speaker"
         let local = CCLocalReplyPlayer.shared
         var sp = local.room == name && local.isSpeaking
+        // 直播时移在放积压（Chris 12-09 10:19）：跟本地回放一样算「本地在说」。
+        let ts = CCLiveTimeshift.shared
+        if !sp { sp = ts.room == name && ts.isSpeaking }
         if !sp, case .speaking = session.agent.agentState { sp = true }
         if !sp {
             let ducked = speakerDucked
@@ -430,9 +433,19 @@ final class CCRoomSlot: Identifiable {
     /// 所以跟上面的 `isMuted` 不一样：**只动本地音量，不 `set(enabled:)`** —— 那一步会让 SFU
     /// 停止往这台手机下发，恢复时还要等它重新发；音量是本地的，瞬时生效、瞬时还原。
     /// 语音助手（`agent-*`）那条不动：本地放的只是 bot 本体的回复。
+    ///
+    /// Chris 12-09 10:19 起「压不压」由直播时移（`CCLiveTimeshift`）决定：本地回放停了、积压里还有东西时
+    /// 先放积压、远程继续压着，放空了才还。所以本地回放调 `setSpeakerDucked`（只报告自己出不出声），
+    /// 真正拧音量的是 `applySpeakerDuck`（只有 `CCLiveTimeshift` 调）。
     private(set) var speakerDucked = false
 
+    /// 本地回放出声 / 不出声了（`CCLocalReplyPlayer` 调）。转给时移决定压不压远程。
     func setSpeakerDucked(_ on: Bool) {
+        CCLiveTimeshift.shared.localAudible(self, on)
+    }
+
+    /// 真正把 bot 那张嘴在本端拧到 0 / 还原。只有 `CCLiveTimeshift` 调。
+    func applySpeakerDuck(_ on: Bool) {
         guard on != speakerDucked else { return }
         speakerDucked = on
         handledTracks.removeAll()         // 目标变了，所有轨道都要重新处理一遍
@@ -499,6 +512,10 @@ final class CCRoomSlot: Identifiable {
         let pending = pairs.filter { !handledTracks.contains(ObjectIdentifier($0.1)) }
         guard !pending.isEmpty else { return }
         handledTracks.formUnion(pending.map { ObjectIdentifier($0.1) })
+        // bot 那张嘴重连换了新轨道对象：时移正绑着这个房间的话，renderer 挂到新轨道上。
+        for (_, track, isSpeaker) in pending where isSpeaker {
+            CCLiveTimeshift.shared.trackAppeared(track, room: name)
+        }
 
         let muted = isMuted
         let ducked = speakerDucked
