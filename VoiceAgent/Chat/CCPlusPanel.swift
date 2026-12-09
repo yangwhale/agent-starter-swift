@@ -80,7 +80,7 @@ struct CCPlusPanel: View {
 
 #endif
 
-#if os(iOS)
+#if os(iOS) || os(macOS)
 
 /// 常用短句（输入行加号左边那颗）。点一句就直接发给 bot，跟打字发出去走同一条路。
 ///
@@ -105,12 +105,22 @@ struct CCPhrasesSheet: View {
             List {
                 Section {
                     ForEach(phrases, id: \.self) { p in
-                        Button {
-                            Task { await slot.session.send(text: p) }
-                            dismiss()
-                        } label: {
-                            Text(verbatim: p).foregroundStyle(.fg0)
+                        #if os(macOS)
+                        // Mac 的 List 没有左滑删除 / 编辑模式：每行右边一颗垃圾桶。
+                        HStack {
+                            phraseButton(p)
+                            Spacer()
+                            Button {
+                                save(phrases.filter { $0 != p })
+                            } label: {
+                                Image(systemName: "trash").foregroundStyle(.fg3)
+                            }
+                            .buttonStyle(.plain)
+                            .help(Text(verbatim: "删掉这句"))
                         }
+                        #else
+                        phraseButton(p)
+                        #endif
                     }
                     .onDelete { idx in
                         var l = phrases
@@ -134,9 +144,30 @@ struct CCPhrasesSheet: View {
                 }
             }
             .navigationTitle(Text(verbatim: "常用短句"))
+            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { EditButton() }
+            #else
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                }
+            }
+            #endif
         }
+    }
+
+    private func phraseButton(_ p: String) -> some View {
+        Button {
+            Task { await slot.session.send(text: p) }
+            dismiss()
+        } label: {
+            Text(verbatim: p).foregroundStyle(.fg0)
+        }
+        #if os(macOS)
+        .buttonStyle(.plain)
+        #endif
     }
 
     private func add() {

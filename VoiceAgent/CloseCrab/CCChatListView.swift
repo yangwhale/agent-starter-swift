@@ -2,7 +2,10 @@ import LiveKit
 import LiveKitComponents
 import SwiftUI
 
-#if os(iOS)
+// iOS：首页会话列表（两级导航）。macOS：「微信 Mac 版」的左栏（`CCRootView.macChatLayout`），
+// 右边是选中 bot 的聊天页。两端共用这一份；Mac 不一样的地方各自就地 `#if os(macOS)`，iOS 分支原样不动。
+// visionOS 不用（仍走 `tileLayout`）。
+#if os(iOS) || os(macOS)
 
 /// 手机首页：**会话列表**，一个 bot 一行，点进去是这个 bot 的全屏聊天。
 ///
@@ -21,6 +24,8 @@ struct CCChatListView: View {
     let onSettings: () -> Void
     /// 右上角「＋」菜单里的「管理房间」：切到底部「房间」那一格。
     var onRooms: () -> Void = {}
+    /// Mac 左栏：右边正打开着的那个 bot，这一行画成选中色（微信 Mac 版那样）。手机不传（nil ＝ 不画选中）。
+    var selected: String? = nil
 
     @Environment(\.ccRendering) private var rendering
     /// 正在换头像的那个房间（左滑 / 长按 →「换头像」）。
@@ -72,7 +77,10 @@ struct CCChatListView: View {
                         TextField(text: $query, prompt: leading ? Text(verbatim: "搜索") : nil) {
                             EmptyView()
                         }
-                        .font(.system(size: 16))
+                        #if os(macOS)
+                        .textFieldStyle(.plain)
+                        #endif
+                        .font(.system(size: Self.searchFont))
                         .submitLabel(.search)
                         .focused($searching)
                     }
@@ -81,7 +89,7 @@ struct CCChatListView: View {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 15))
                             Text(verbatim: "搜索")
-                                .font(.system(size: 16))
+                                .font(.system(size: Self.searchFont))
                         }
                         .foregroundStyle(CCChatLook.secondaryText)
                         .allowsHitTesting(false)
@@ -89,8 +97,12 @@ struct CCChatListView: View {
                 }
                 .animation(.easeOut(duration: 0.15), value: leading)
                 .padding(.horizontal, 10)
-                .frame(height: 36)
+                .frame(height: Self.searchHeight)
                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(CCChatLook.row))
+                #if os(macOS)
+                // 微信 Mac 版：搜索框右边紧挨一颗「＋」（手机上它在导航栏右上角，Mac 左栏没有导航栏）。
+                .modifier(CCTrailingAccessory(spacing: 8) { plusMenu })
+                #endif
                 .listRowBackground(CCChatLook.page)
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 10, trailing: 8))
@@ -134,7 +146,8 @@ struct CCChatListView: View {
                     }
                     // 最后一行底下也要线（Chris 12-09 09:29：白行和灰底之间要有那条线）。
                     // plain 列表最后一行的系统分隔线不一定画，所以最后一行自己在行背景底边画一条通栏细线。
-                    .listRowBackground(CCChatLook.row.overlay(alignment: .bottom) {
+                    .listRowBackground((slot.name == selected ? CCChatLook.selectedRow : CCChatLook.row)
+                        .overlay(alignment: .bottom) {
                         if slot.name == lastName {
                             Rectangle().fill(CCChatLook.separator).frame(height: 0.5)
                         }
@@ -156,6 +169,7 @@ struct CCChatListView: View {
         }
         // 整页灰底，跟顶部导航同色；行自己是白的。
         .background(CCChatLook.page)
+        #if os(iOS)
         .navigationTitle(Text(verbatim: "CloseCrab"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(CCChatLook.page, for: .navigationBar)
@@ -181,12 +195,81 @@ struct CCChatListView: View {
             }
             .sharedBackgroundVisibility(.hidden)
         }
+        #endif
     }
+
+    #if os(iOS)
+        private static let searchFont: CGFloat = 16
+        private static let searchHeight: CGFloat = 36
+    #else
+        private static let searchFont: CGFloat = 13
+        private static let searchHeight: CGFloat = 28
+    #endif
+
+    #if os(macOS)
+        /// Mac 左栏搜索框右边那颗「＋」：管理房间 / 设置，外加连接 / 挂断全部
+        /// （手机上「挂断 / 连接」在底部标签栏第四格，Mac 没有标签栏，放这儿）。
+        private var plusMenu: some View {
+            Menu {
+                Button { onRooms() } label: { Label("管理房间", systemImage: "person.2") }
+                Button { onSettings() } label: { Label("设置", systemImage: "gearshape") }
+                Divider()
+                if rooms.wantConnected {
+                    Button(role: .destructive) { Task { await rooms.endAll() } } label: {
+                        Label("挂断全部", systemImage: "phone.down")
+                    }
+                } else {
+                    Button { Task { await rooms.startAll() } } label: {
+                        Label("连接", systemImage: "phone")
+                    }
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(CCChatLook.primaryText)
+                    .frame(width: Self.searchHeight, height: Self.searchHeight)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(CCChatLook.row))
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help(Text(verbatim: "管理房间 / 设置 / 连接"))
+        }
+    #endif
 }
+
+#if os(macOS)
+    /// 在一个视图右边并排挂一个小件（Mac 左栏：搜索框 ＋「＋」）。写成修饰符是为了能挂进
+    /// 搜索框那条修饰符链的 `#if` 里，不用把 iOS 那段改写成 HStack。
+    private struct CCTrailingAccessory<Accessory: View>: ViewModifier {
+        let spacing: CGFloat
+        @ViewBuilder let accessory: () -> Accessory
+        func body(content: Content) -> some View {
+            HStack(spacing: spacing) {
+                content
+                accessory()
+            }
+        }
+    }
+#endif
 
 private struct CCChatListRow: View {
     let slot: CCRoomSlot
     let presence: CCPresenceDot
+
+    /// 头像边长和三行字号。手机照微信 iOS（48 / 17 / 14 / 12）；Mac 照微信 Mac 版左栏，小一号。
+    #if os(macOS)
+        static let side: CGFloat = 40
+        private static let nameFont: CGFloat = 14
+        private static let previewFont: CGFloat = 12
+        private static let timeFont: CGFloat = 11
+    #else
+        static let side: CGFloat = 48
+        private static let nameFont: CGFloat = 17
+        private static let previewFont: CGFloat = 14
+        private static let timeFont: CGFloat = 12
+    #endif
 
     var body: some View {
         HStack(spacing: 12) {
@@ -194,13 +277,13 @@ private struct CCChatListRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(verbatim: CCBotName.display(slot.name))
-                        .font(.system(size: 17))
+                        .font(.system(size: Self.nameFont))
                         .foregroundStyle(CCChatLook.primaryText)
                         .lineLimit(1)
                     Spacer()
                     if let d = preview.date {
                         Text(verbatim: CCChatTime.label(d))
-                            .font(.system(size: 12))
+                            .font(.system(size: Self.timeFont))
                             .foregroundStyle(CCChatLook.secondaryText)
                             .lineLimit(1)
                             .layoutPriority(1)
@@ -208,7 +291,7 @@ private struct CCChatListRow: View {
                 }
                 HStack(spacing: 6) {
                     Text(verbatim: preview.text)
-                        .font(.system(size: 14))
+                        .font(.system(size: Self.previewFont))
                         .foregroundStyle(preview.busy ? Color.orange : CCChatLook.secondaryText)
                         .lineLimit(1)
                     Spacer(minLength: 0)
@@ -226,7 +309,7 @@ private struct CCChatListRow: View {
         .padding(.trailing, 16)
         .contentShape(Rectangle())
         // 分隔线从文字那里开始（头像 48 ＋ 间距 12），不从头像底下穿过；右端到行的最右边（微信那样）。
-        .alignmentGuide(.listRowSeparatorLeading) { _ in 60 }
+        .alignmentGuide(.listRowSeparatorLeading) { _ in Self.side + 12 }
         .alignmentGuide(.listRowSeparatorTrailing) { d in d.width }
         .accessibilityElement(children: .combine)
     }
@@ -236,9 +319,9 @@ private struct CCChatListRow: View {
     /// 没有未读的概念，所以右上角也不放小红点。
     /// Chris 12-09 09:43：说话时头像位置换成金属柱子（`CCSpeakingAvatar`），绿框跟它同一个判断（`speakingShown`）。
     private var avatar: some View {
-        CCSpeakingAvatar(slot: slot, side: 48, offline: presence.ccLooksOffline(botPresent: slot.botPresent))
+        CCSpeakingAvatar(slot: slot, side: Self.side, offline: presence.ccLooksOffline(botPresent: slot.botPresent))
             .overlay(
-                RoundedRectangle(cornerRadius: CCSquareAvatar.cornerRadius(for: 48), style: .continuous)
+                RoundedRectangle(cornerRadius: CCSquareAvatar.cornerRadius(for: Self.side), style: .continuous)
                     .strokeBorder(slot.speakingShown ? Color.ccSpeaking : .clear, lineWidth: 2)
             )
             .shadow(color: slot.speakingShown ? .ccSpeaking.opacity(0.6) : .clear, radius: 8)
@@ -318,35 +401,68 @@ struct CCChatHeader: View {
     }
 
     var body: some View {
+        #if os(macOS)
+            // Mac 标题栏只有一行高：头像和状态并排，不上下叠。名字窗口标题里已经有了，状态这里不再重复。
+            HStack(alignment: .center, spacing: 10) {
+                tiles
+                statusText(withName: false)
+            }
+        #else
+            VStack(spacing: 2) {
+                tiles
+                statusText(withName: true)
+            }
+        #endif
+    }
+
+    private var tiles: some View {
+        HStack(alignment: .center, spacing: 8) {
+            ForEach(shown) { slot in
+                CCMiniTile(slot: slot, isActive: slot.name == active.name,
+                           presence: rooms.presence(for: slot))
+                    #if os(macOS)
+                    // ⚠️ Mac 上不挂双击静音：挂了双击，单击就得等双击判定窗口（约半秒）才认 ——
+                    // Chris 2026-09-21 在 Mac 侧栏上明确否过这个（「单击切换增加了 1 秒的延迟，感觉卡顿」，
+                    // 见 `CCRoomSidebarRow`）。静音走右键菜单。
+                    .onTapGesture {
+                        if slot.name != active.name { onSwitch(slot.name) }
+                    }
+                    .contextMenu {
+                        Button(slot.isMuted ? "取消静音" : "静音") { rooms.toggleMute(slot.name) }
+                    }
+                    .help(Text(verbatim: "\(CCBotName.display(slot.name))（右键静音）"))
+                    #else
+                    // 双击写在单击前面：SwiftUI 会等双击判定失败再认单击。
+                    .onTapGesture(count: 2) {
+                        CCHaptics.toggleMute()
+                        rooms.toggleMute(slot.name)
+                    }
+                    .onTapGesture {
+                        if slot.name != active.name { onSwitch(slot.name) }
+                    }
+                    #endif
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: "\(CCBotName.display(slot.name))\(slot.isMuted ? "，已静音" : "")"))
+                    .accessibilityAction(named: Text(verbatim: slot.isMuted ? "取消静音" : "静音")) {
+                        rooms.toggleMute(slot.name)
+                    }
+            }
+        }
+    }
+
+    /// 在等你回话时只写「等你回话」—— 问的是什么，下面快捷回复和最后一条回复里都有。
+    private func statusText(withName: Bool) -> some View {
         let s = active.botStatus.snap
         let busy = s.map { $0.on || !$0.wait.isEmpty } ?? false
-        VStack(spacing: 2) {
-            HStack(alignment: .center, spacing: 8) {
-                ForEach(shown) { slot in
-                    CCMiniTile(slot: slot, isActive: slot.name == active.name,
-                               presence: rooms.presence(for: slot))
-                        // 双击写在单击前面：SwiftUI 会等双击判定失败再认单击。
-                        .onTapGesture(count: 2) {
-                            CCHaptics.toggleMute()
-                            rooms.toggleMute(slot.name)
-                        }
-                        .onTapGesture {
-                            if slot.name != active.name { onSwitch(slot.name) }
-                        }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(Text(verbatim: "\(CCBotName.display(slot.name))\(slot.isMuted ? "，已静音" : "")"))
-                        .accessibilityAction(named: Text(verbatim: slot.isMuted ? "取消静音" : "静音")) {
-                            rooms.toggleMute(slot.name)
-                        }
-                }
-            }
-            // 在等你回话时只写「等你回话」—— 问的是什么，下面快捷回复和最后一条回复里都有。
-            Text(verbatim: "\(CCBotName.display(active.name)) · " + (s.map { $0.wait.isEmpty ? $0.headline : "等你回话" }
-                 ?? (active.isConnected ? "空闲" : "没连上")))
-                .font(.system(size: 10.5))
-                .foregroundStyle(busy ? Color.orange : Color.fg3)
-                .lineLimit(1)
-        }
+        let state = s.map { $0.wait.isEmpty ? $0.headline : "等你回话" } ?? (active.isConnected ? "空闲" : "没连上")
+        return Text(verbatim: withName ? "\(CCBotName.display(active.name)) · " + state : state)
+            #if os(macOS)
+            .font(.system(size: 11))
+            #else
+            .font(.system(size: 10.5))
+            #endif
+            .foregroundStyle(busy ? Color.orange : Color.fg3)
+            .lineLimit(1)
     }
 }
 
@@ -400,7 +516,12 @@ private struct CCMiniTile: View {
     let presence: CCPresenceDot
 
     /// 当前这个大、其余小一号且变淡 —— 一眼看出谁是主（Chris 2026-12-08：两个图标分不清主次）。
-    private var side: CGFloat { isActive ? 34 : 26 }
+    #if os(macOS)
+        // Mac 标题栏矮（约 52pt），小一号才放得下、不被裁。
+        private var side: CGFloat { isActive ? 28 : 22 }
+    #else
+        private var side: CGFloat { isActive ? 34 : 26 }
+    #endif
 
     var body: some View {
         let radius = CCSquareAvatar.cornerRadius(for: side)
@@ -440,7 +561,9 @@ struct CCChatMenu: View {
     let rooms: CCRooms
     let slot: CCRoomSlot
     @ObservedObject var localMedia: LocalMedia
-    private var policy: CCAudioSessionPolicy { .shared }
+    #if os(iOS)
+        private var policy: CCAudioSessionPolicy { .shared }
+    #endif
 
     var body: some View {
         Menu {
@@ -450,12 +573,15 @@ struct CCChatMenu: View {
                 Label(localMedia.isMicrophoneEnabled ? "挂断语音通话" : "语音通话",
                       systemImage: localMedia.isMicrophoneEnabled ? "phone.down" : "phone")
             }
+            #if os(iOS)
+            // 独占 / 共享音频会话只有 iOS 有（`CCAudioSessionPolicy` 整个文件是 iOS / visionOS 的），Mac 不放。
             Button {
                 policy.setHeadsetControl(!policy.headsetControl)
             } label: {
                 Label(policy.headsetControl ? "独占音频：开" : "独占音频：关",
                       systemImage: policy.headsetControl ? "checkmark.circle.fill" : "circle")
             }
+            #endif
             Button {
                 CCHaptics.toggleMute()
                 rooms.toggleMute(slot.name)
@@ -474,6 +600,10 @@ struct CCChatMenu: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(.fg0)
         }
+        #if os(macOS)
+        .menuIndicator(.hidden)
+        .help(Text(verbatim: "更多"))
+        #endif
         .accessibilityLabel(Text(verbatim: "更多"))
     }
 }

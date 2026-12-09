@@ -369,7 +369,7 @@ private struct CCReplyControls: View {
                 controlButton("goforward.10", "前进") { Task { await local.routeSeek(s, fid: fid, sign: 1) } }
                     .disabled(!canSeek)
                 if let fid, local.canHandoff(s, fid: fid) {
-                    controlButton("iphone", "切到本地播放") {
+                    controlButton(Self.localSymbol, "切到本地播放") {
                         Task { await local.handoffIfLive(s, fid: fid, mode: .play) }
                     }
                 }
@@ -389,6 +389,13 @@ private struct CCReplyControls: View {
             .foregroundStyle(.fg2)
         }
     }
+
+    /// 「切到本地」那颗的图标：本机长什么样画什么。
+    #if os(macOS)
+        private static let localSymbol = "laptopcomputer"
+    #else
+        private static let localSymbol = "iphone"
+    #endif
 
     private func controlButton(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -423,6 +430,8 @@ enum CCChatLook {
     static let page = Color.ccAdaptive(light: Color(red: 237 / 255, green: 237 / 255, blue: 237 / 255),
                                        dark: Color(white: 0.07))
     static let row = Color.ccAdaptive(light: .white, dark: Color(white: 0.1))
+    /// Mac 左栏里右边正打开着的那一行（微信 Mac 版的选中灰）。手机不用。
+    static let selectedRow = Color.ccAdaptive(light: Color(white: 0.87), dark: Color(white: 0.2))
     static let secondaryText = Color.ccAdaptive(light: Color(red: 178 / 255, green: 178 / 255, blue: 178 / 255),
                                                 dark: Color(white: 0.42))
     static let primaryText = Color.ccAdaptive(light: Color(red: 25 / 255, green: 25 / 255, blue: 25 / 255),

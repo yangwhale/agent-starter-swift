@@ -79,15 +79,16 @@ struct ChatInputView: View {
                 } else {
                     textRow()
                 }
-                #if os(iOS)
-                    plusButton()
+                #if os(macOS)
+                    // 常用短句：跟手机同一份列表（`cc.phrases`），点一句直接发（2026-12-09 同步到 Mac）。
+                    phrasesButton()
                 #endif
             }
             .frame(maxWidth: maxLineWidth)
-            #if os(iOS)
-            .sheet(isPresented: $plusPresented) {
-                CCPlusPanel()
-                    .presentationDetents([.height(260)])
+            #if os(macOS)
+            .sheet(isPresented: $phrasesPresented) {
+                CCPhrasesSheet()
+                    .frame(minWidth: 380, idealWidth: 420, minHeight: 440, idealHeight: 520)
             }
             #endif
             .safeAreaPadding(.horizontal, 4 * .grid)
@@ -110,7 +111,7 @@ struct ChatInputView: View {
             .clipShape(RoundedRectangle(cornerRadius: 6 * .grid))
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(macOS)
         /// 常用短句（微信表情按钮那个位置）。Chris 2026-12-08 07:38。
         private func phrasesButton() -> some View {
             Button {

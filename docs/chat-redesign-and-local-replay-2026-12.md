@@ -535,6 +535,20 @@ Chris 12-08 20:00：「灵动岛每回嘣一下变巨大、没用，不要弹通
 
 ---
 
+<a name="mac-同步"></a>
+## 附：同步到 macOS（12-09 11:10 起）
+
+Chris 12-09 11:10：「手机 App 上的改动都同步到 MacBook 的 CloseCrab App 上去。」**本机 Linux 编不了，未经 Xcode 验证。**
+
+- 布局照微信 Mac 版两栏（`CCRootView.macChatLayout`，`#if os(macOS)`，**iPad 宽屏仍走 `wideLayout` 不变**）：
+  左栏 `CCChatListView`（加 `selected` 选中灰行、搜索框右边一颗「＋」：管理房间 / 设置 / 连接·挂断全部），
+  右栏聊天页（`page(chat: true, inlineQuickReply:)`，`.id(房间名)` 换 bot 整页重建），标题栏放 `CCChatHeader` ＋ `CCChatMenu` ＋ 原来的三颗。
+- Mac 也去掉开屏选 bot 页、启动自动连一次（`usesChatList`）；原底部说话条 ＋ 控制栏不再出现；⌘T「显示字幕」变灰。
+- `CCChatHeader` 在 Mac 上不挂双击静音（会拖慢单击，09-21 侧栏否过），改右键；头像和状态并排；「⋯」菜单去掉「独占音频」（`CCAudioSessionPolicy` 只有 iOS）。
+- 常用短句接进 Mac 输入行（`CCPhrasesSheet` 放开到 macOS，行尾垃圾桶代替左滑删）。
+- 回复音频本地缓存 / 本地播放 / 五颗控制 / 时移 / 说话动效 / 处理中卡片本来就是跨平台代码，Mac 直接用；「切到本地」图标在 Mac 上是笔记本。
+- 没搬：后台挂麦、手表、灵动岛 / 锁屏卡片、底部四格标签栏、手机样式按住说话、＋ 面板、独占 / 共享音频。
+
 <a name="十提交索引"></a>
 ## 十、提交索引
 

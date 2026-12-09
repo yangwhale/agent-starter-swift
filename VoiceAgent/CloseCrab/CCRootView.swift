@@ -49,10 +49,13 @@ struct CCRootView: View {
     @Namespace private var namespace
     @Environment(\.horizontalSizeClass) private var rootSizeClass
 
-    /// 手机竖屏（微信式两级界面）。那里每一页都是实色底，背景图根本露不出来。
+    /// 手机竖屏（微信式两级界面）/ Mac（微信 Mac 版两栏，2026-12-09 起）。
+    /// 那里每一页都是实色底，背景图根本露不出来。
     private var compactPhone: Bool {
         #if os(iOS)
             return rootSizeClass != .regular
+        #elseif os(macOS)
+            return true
         #else
             return false
         #endif
@@ -187,6 +190,17 @@ private struct CCShell: View {
         #endif
     }
 
+    /// 走「会话列表 ＋ 聊天」那套微信式界面：手机竖屏，以及 Mac（Chris 2026-12-09 11:10：
+    /// 「手机 App 上的改动都同步到 MacBook 上去」）。这两种都不要开屏选 bot 页，启动自动连一次。
+    /// iPad 宽屏、visionOS 不在内，照旧。
+    private var usesChatList: Bool {
+        #if os(macOS)
+            return true
+        #else
+            return isPhone
+        #endif
+    }
+
     /// 这次启动是不是已经自动连过了。静态的：`CCShell` 会随当前房间重建，不能靠 @State。
     private static var autoConnected = false
 
@@ -220,7 +234,7 @@ private struct CCShell: View {
         ZStack {
             // 手机不要开屏选 bot 那一页了（Chris 2026-12-08：「进去以后再选不也来得及吗」）：
             // 直接进会话列表，启动时自动把勾选的房间连上；挂断以后列表还在，点一行就重新连。
-            if active.isConnected || isPhone {
+            if active.isConnected || usesChatList {
                 connected()
             } else {
                 StartView()
@@ -229,7 +243,7 @@ private struct CCShell: View {
             errors()
         }
         .task {
-            guard isPhone, !Self.autoConnected else { return }
+            guard usesChatList, !Self.autoConnected else { return }
             Self.autoConnected = true          // 一次启动只自动连一次；用户挂断后不再自己连回去
             if !rooms.wantConnected { await rooms.startAll() }
         }
@@ -301,7 +315,8 @@ private struct CCShell: View {
         // **用 focusedSceneValue 而不是单例**：值跟着当前获得焦点的窗口走，
         // 将来一个房间一个窗口时才不会作用错对象。理由写在 CCMacCommands 里。
         .focusedSceneValue(\.ccRoomDrawer, $roomsPresented)
-        .focusedSceneValue(\.ccChatVisible, $chat)
+        // 「显示 / 隐藏字幕」（⌘T）不再发布：Mac 改成微信式两栏后右边一直是聊天，没有「收起字幕」这回事，
+        // 不发布这个值菜单项就自己变灰（`CCMacCommands` 里 `.disabled(chat == nil)`）。
         #endif
     }
 
@@ -328,11 +343,16 @@ private struct CCShell: View {
     @ViewBuilder
     private func connected() -> some View {
         Group {
-            if isWide {
-                wideLayout()
-            } else {
-                touchLayout()
-            }
+            #if os(macOS)
+                // Mac 2026-12-09 起走微信 Mac 版两栏（`macChatLayout`）。iPad 宽屏仍是下面的 `wideLayout`。
+                macChatLayout()
+            #else
+                if isWide {
+                    wideLayout()
+                } else {
+                    touchLayout()
+                }
+            #endif
         }
         // ⭐ **chrome 也要管。** 方块行不在分页里，它常驻在这一层 ——
         //    而每个方块各有一份 `CCVoiceBars`（＝ 一个音频渲染器 ＋ 一个 30fps 泵）。
@@ -438,26 +458,7 @@ private struct CCShell: View {
                 //    弹出的抽屉里就有齿轮。再加一排是同一件事说两遍。
                 .toolbar {
                     ToolbarItemGroup(placement: .primaryAction) {
-                        Button {
-                            roomsPresented = true
-                        } label: {
-                            Image(systemName: "person.2")
-                        }
-                        .help(Text(verbatim: "管理房间（⌘K）"))
-
-                        Button {
-                            openDiagWindow(id: CCWindowID.diagnostics)
-                        } label: {
-                            Image(systemName: "waveform.badge.magnifyingglass")
-                        }
-                        .help(Text(verbatim: "诊断（⌘⌥D）"))
-
-                        Button {
-                            openSettingsWindow()
-                        } label: {
-                            Image(systemName: "gearshape")
-                        }
-                        .help(Text(verbatim: "设置（⌘,）"))
+                        macToolbarButtons()
                     }
                 }
                 #endif
@@ -472,6 +473,84 @@ private struct CCShell: View {
         .navigationSplitViewStyle(.balanced)
         #endif
     }
+
+    #if os(macOS)
+        /// 右上角那三颗：管理房间 / 诊断 / 设置。Mac 两种布局（现行 `macChatLayout`、留着的 `wideLayout`）共用。
+        @ViewBuilder
+        private func macToolbarButtons() -> some View {
+            Button {
+                roomsPresented = true
+            } label: {
+                Image(systemName: "person.2")
+            }
+            .help(Text(verbatim: "管理房间（⌘K）"))
+
+            Button {
+                openDiagWindow(id: CCWindowID.diagnostics)
+            } label: {
+                Image(systemName: "waveform.badge.magnifyingglass")
+            }
+            .help(Text(verbatim: "诊断（⌘⌥D）"))
+
+            Button {
+                openSettingsWindow()
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .help(Text(verbatim: "设置（⌘,）"))
+        }
+
+        /// Mac：**照微信 Mac 版两栏** —— 左边会话列表（手机首页那套 `CCChatListView`），
+        /// 右边选中 bot 的聊天页（手机全屏聊天那套：气泡、时间分隔、每条回复五颗播放键、
+        /// 处理中卡片 ＋「用时 · 步数」、时移积压条）。Chris 2026-12-09 11:10。
+        ///
+        /// - 点左边一行 ＝ `rooms.activate`（跟手机点进聊天页同一条路：麦克风、通知都跟「当前房间」走）；
+        ///   挂断着点进来顺手把勾选的房间连上。
+        /// - 手机聊天页顶上那排小头像（`CCChatHeader`）和「⋯」菜单（`CCChatMenu`）放进右边的标题栏。
+        /// - 原来底部的说话条 ＋ 控制栏不要了：说话条并进输入行（左边那颗切打字 / 按住说话），
+        ///   语音通话 / 静音 / 挂断全部在「⋯」里，连接 / 挂断全部也在左栏搜索框旁的「＋」里。
+        ///   全局热键（右 Option / 空格）不依赖底栏，照旧能用。
+        ///
+        /// ⚠️ 只动 Mac：iPad 宽屏仍走 `wideLayout`（这里是 `#if os(macOS)`，不是 `isWide`）。
+        private func macChatLayout() -> some View {
+            NavigationSplitView {
+                CCChatListView(
+                    rooms: rooms,
+                    onOpen: { name in
+                        rooms.activate(name)
+                        if !rooms.wantConnected { Task { await rooms.startAll() } }
+                    },
+                    onSettings: { openSettingsWindow() },
+                    onRooms: { roomsPresented = true },
+                    selected: rooms.activeName
+                )
+                .navigationSplitViewColumnWidth(min: 220, ideal: 270, max: 380)
+            } detail: {
+                macChatPage(active)
+            }
+        }
+
+        private func macChatPage(_ slot: CCRoomSlot) -> some View {
+            page(slot, chat: true, showStatusStrip: false,
+                 inlineQuickReply: rooms.presence(for: slot))
+                // 换 bot 时整页重建：`ChatView` 的进度轮询挂号（onAppear / onDisappear）、滚动位置都按房间来，
+                // 手机上每次推进聊天页本来就是新的一页，这里对齐那个行为。
+                .id(slot.name)
+                .background(CCChatLook.background)
+                .navigationTitle(CCBotName.display(slot.name))
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        CCChatHeader(rooms: rooms, active: slot) { name in
+                            rooms.activate(name)
+                        }
+                    }
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        CCChatMenu(rooms: rooms, slot: slot, localMedia: slot.localMedia)
+                        macToolbarButtons()
+                    }
+                }
+        }
+    #endif
 
     @ViewBuilder
     private func touchLayout() -> some View {
