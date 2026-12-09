@@ -162,18 +162,8 @@ struct ChatView: View {
 
     /// bot 头像：跟会话列表 / 房间方块同一张图（传过图用图，否则 emoji / 首字母）。
     private var botAvatar: some View {
-        Group {
-            if let img = CCRoomIcons.shared.image(for: slot.name) {
-                img.resizable().scaledToFill()
-            } else {
-                Text(verbatim: CCRoomIcons.shared.icon(for: slot.name))
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.fg0)
-            }
-        }
-        .frame(width: Self.avatarSide, height: Self.avatarSide)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color.bg2))
-        .clipShape(RoundedRectangle(cornerRadius: 7))
+        // 跟会话列表同一个组件：浅色底的圆角方块 + emoji / 图片（Chris 12-09 11:34 截图里聊天页头像还是白底 emoji）。
+        CCSquareAvatar(room: slot.name, side: Self.avatarSide)
     }
 
     private var myAvatar: some View {
@@ -194,11 +184,14 @@ struct ChatView: View {
         private static let textSize: CGFloat = 14
         private static let avatarGap: CGFloat = 12
         private static let sideInset: CGFloat = 20
+        /// 气泡最宽多少（微信 Mac 版气泡大约占聊天区六成多，不会横贯整屏）。
+        private static let bubbleMax: CGFloat = 560
     #else
         private static let theirs = CCChatLook.theirs
         private static let textSize: CGFloat = 16
         private static let avatarGap: CGFloat = 2 * .grid
         private static let sideInset: CGFloat = 3 * .grid
+        private static let bubbleMax: CGFloat = .infinity
     #endif
 
     // MARK: - 气泡
@@ -241,17 +234,27 @@ struct ChatView: View {
     private func agentBubble(_ l: CCChatHistory.Line, latest: Bool) -> some View {
         HStack(alignment: .top, spacing: Self.avatarGap) {
             botAvatar
+            CCMaxWidth(max: Self.bubbleMax) {
             VStack(alignment: .leading, spacing: 2 * .grid) {
-                Text(l.text)
+                Text(Self.rendered(l.text))
                     .font(.system(size: Self.textSize))
                     .foregroundStyle(.fg0)
+                    .textSelection(.enabled)
                 CCReplyControls(slot: slot, fid: Self.fid(of: l), latest: latest)
+            }
             }
             .padding(.horizontal, 3 * .grid)
             .padding(.vertical, 2 * .grid)
             .ccBubble(Self.theirs, tailLeft: true)
             Spacer(minLength: 12 * .grid)
         }
+    }
+
+    /// bot 回复是 markdown（**粗体**、`代码`、列表）。`Text(String)` 不解析 markdown，原样显示星号 ——
+    /// Chris 12-09 11:34 Mac 截图里满屏 `**`。只解析行内语法、保留换行（列表的「- 」照原样显示，够读）。
+    static func rendered(_ s: String) -> AttributedString {
+        (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(s)
     }
 
     /// 这条回复对应服务端播放器里的哪一段。服务端发回复文字时把段 id 设成 `ccr-<fid>`
@@ -517,5 +520,24 @@ private struct UpsideDown: ViewModifier {
 private extension View {
     func upsideDown() -> some View {
         modifier(UpsideDown())
+    }
+}
+
+
+/// 给子视图的宽度提议封顶，但尺寸仍跟着子视图走（短消息不会被撑到最大宽度）。
+/// `.frame(maxWidth:)` 做不到这一点：它会把框撑到 maxWidth。`max` 取 `.infinity` 时原样透传，iOS 行为不变。
+struct CCMaxWidth: Layout {
+    let max: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let w = proposal.width.map { Swift.min($0, max) } ?? (max.isFinite ? max : nil)
+        return child.sizeThatFits(ProposedViewSize(width: w, height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        child.place(at: bounds.origin, anchor: .topLeading,
+                    proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
     }
 }
