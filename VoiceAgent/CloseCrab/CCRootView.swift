@@ -418,7 +418,7 @@ private struct CCShell: View {
                 //
                 //    ⚠️ 这不是「顺手加个标题」，是**那颗开关的载体**。
                 //    删它之前先确认侧栏还有别的出路。
-                .navigationTitle(active.name)
+                .navigationTitle(CCBotName.display(active.name))   // 只改显示（Chris 12-09 09:17）
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
                 #if os(macOS)
@@ -554,9 +554,11 @@ private struct CCShell: View {
                         Task { await rooms.startAll() }
                     }
                 } label: {
+                    // Chris 12-09 09:17：图标保持红色，文字跟其他三格一样的颜色（原来连字一起红，太抢眼）。
                     tabLabel(rooms.wantConnected ? "挂断" : "连接",
                              rooms.wantConnected ? "phone.down" : "phone",
-                             tint: rooms.wantConnected ? Color.red : CCChatLook.primaryText)
+                             tint: CCChatLook.primaryText,
+                             iconTint: rooms.wantConnected ? Color.red : CCChatLook.primaryText)
                 }
                 .buttonStyle(.plain)
             }
@@ -579,15 +581,17 @@ private struct CCShell: View {
             .accessibilityAddTraits(on ? .isSelected : [])
         }
 
-        private func tabLabel(_ title: String, _ icon: String, tint: Color) -> some View {
+        /// `iconTint` 不给就跟文字同色；「挂断」那格图标单独染红。
+        private func tabLabel(_ title: String, _ icon: String, tint: Color, iconTint: Color? = nil) -> some View {
             VStack(spacing: 3) {
                 Image(systemName: icon)
                     .font(.system(size: 22, weight: .regular))
                     .frame(height: 26)
+                    .foregroundStyle(iconTint ?? tint)
                 Text(verbatim: title)
                     .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(tint)
             }
-            .foregroundStyle(tint)
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
         }
@@ -930,7 +934,7 @@ private struct CCShell: View {
                     #if !os(macOS)
                         .controlSize(.small)
                     #endif
-                Text(verbatim: "\(active.name) " + reconnectLine(r, prefix: "正在重连", now: ctx.date))
+                Text(verbatim: "\(CCBotName.display(active.name)) " + reconnectLine(r, prefix: "正在重连", now: ctx.date))
                     .font(.system(size: 13))
                     .foregroundStyle(.fg2)
             }

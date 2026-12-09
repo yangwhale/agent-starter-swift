@@ -10,7 +10,7 @@ import SwiftUI
 /// 放到第一屏，点击某一个就进入这个 bot。」示意图确认后先做第一步（列表 ＋ 全屏聊天）。
 ///
 /// 一行的内容跟示意图一致：头像、名字、最后一句、时间；在忙 / 等你回话那行改成橙色；
-/// 在说话的头像外圈发亮；右下角在线点跟原来方块上的同一个组件。
+/// 在说话的头像外圈发亮。Chris 12-09 09:17：右下角在线点去掉，掉线 / 没连上改成头像整块变灰。
 /// 所有房间照旧后台连着（`CCRooms` 不变），这里只是换了个入口。
 ///
 /// ⚠️ 读 `session.messages` 不会触发重算（Session 是老式 ObservableObject，这里故意不订阅，
@@ -26,6 +26,13 @@ struct CCChatListView: View {
     /// 正在换头像的那个房间（左滑 / 长按 →「换头像」）。
     @State private var iconEditing: CCRoomRef?
     @State private var query = ""
+    @FocusState private var searching: Bool
+
+    /// 列表底色：浅色纯白、深色用系统分组背景（行和空白处同一个色）。
+    /// Chris 12-09 09:17：白底要一直铺到底栏，不能最后一行下面露一大片灰。
+    private static let listBG = Color(uiColor: UIColor {
+        $0.userInterfaceStyle == .dark ? UIColor.secondarySystemGroupedBackground.resolvedColor(with: $0) : .white
+    })
 
     private var shown: [CCRoomSlot] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -36,15 +43,35 @@ struct CCChatListView: View {
         TimelineView(.periodic(from: .now, by: rendering ? 1 : 3600)) { _ in
             List {
                 // 搜索框：灰底上一条白色圆角条，跟微信首页同一个位置、同一个样子。按名字筛 bot。
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 15))
-                        .foregroundStyle(CCChatLook.secondaryText)
-                    TextField("搜索", text: $query)
+                // Chris 12-09 09:17：没在搜的时候放大镜和「搜索」两个字**一起**居中，点进去 / 有字了再靠左。
+                // 做法：底下一直是一个占满整条的输入框（接点击），居中态时把左边的放大镜和占位字藏起来，
+                // 上面盖一组不接点击的「🔍 搜索」居中摆着。
+                let leading = searching || !query.isEmpty
+                ZStack {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 15))
+                            .foregroundStyle(CCChatLook.secondaryText)
+                            .opacity(leading ? 1 : 0)
+                        TextField(text: $query, prompt: leading ? Text(verbatim: "搜索") : nil) {
+                            Text(verbatim: "搜索")
+                        }
                         .font(.system(size: 16))
-                        .multilineTextAlignment(query.isEmpty ? .center : .leading)
                         .submitLabel(.search)
+                        .focused($searching)
+                    }
+                    if !leading {
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 15))
+                            Text(verbatim: "搜索")
+                                .font(.system(size: 16))
+                        }
+                        .foregroundStyle(CCChatLook.secondaryText)
+                        .allowsHitTesting(false)
+                    }
                 }
+                .animation(.easeOut(duration: 0.15), value: leading)
                 .padding(.horizontal, 10)
                 .frame(height: 36)
                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(CCChatLook.row))
@@ -52,6 +79,7 @@ struct CCChatListView: View {
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 10, trailing: 8))
 
+                let lastName = shown.last?.name
                 ForEach(shown) { slot in
                     Button { onOpen(slot.name) } label: {
                         CCChatListRow(slot: slot, presence: rooms.presence(for: slot))
@@ -88,9 +116,13 @@ struct CCChatListView: View {
                             Label("换头像", systemImage: "photo")
                         }
                     }
-                    .listRowBackground(CCChatLook.row)
+                    .listRowBackground(Self.listBG)
                     .listRowSeparatorTint(CCChatLook.separator)
-                    .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
+                    // 最后一行底下不画线（微信那样，白底直接铺下去）。
+                    .listRowSeparator(slot.name == lastName ? .hidden : .visible, edges: .bottom)
+                    // 右边距不放在行插入里，放进行内容（`CCChatListRow` 自己 padding）——
+                    // 分隔线的右端跟着行内容右缘走，插入留 16 的话线就在屏幕右边提前断了（Chris 12-09 09:17）。
+                    .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 0))
                 }
             }
             .listStyle(.plain)
@@ -101,11 +133,20 @@ struct CCChatListView: View {
             CCIconPickerSheet(room: ref.id)
                 .presentationDetents([.medium])
         }
-        .background(CCChatLook.page)
+        // 整页白底（搜索那一条自己是灰底），空白处一直白到底栏。
+        .background(Self.listBG)
         .navigationTitle(Text(verbatim: "CloseCrab"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(CCChatLook.page, for: .navigationBar)
         .toolbar {
+            // 标题自己画：系统 inline 标题是 semibold，微信首页那个是中等字重 17pt（Chris 12-09 09:17：不要粗体）。
+            // `navigationTitle` 仍然留着 —— 返回按钮和读屏用它。
+            ToolbarItem(placement: .principal) {
+                Text(verbatim: "CloseCrab")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(CCChatLook.primaryText)
+            }
+            .sharedBackgroundVisibility(.hidden)
             // 右上角一个描边「⊕」，跟微信同位置；点开就地下拉（管理房间 / 设置）。
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -126,22 +167,22 @@ private struct CCChatListRow: View {
     let slot: CCRoomSlot
     let presence: CCPresenceDot
 
-    private var icons: CCRoomIcons { .shared }
-
     var body: some View {
         HStack(spacing: 12) {
             avatar
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(verbatim: slot.name)
+                    Text(verbatim: CCBotName.display(slot.name))
                         .font(.system(size: 17))
                         .foregroundStyle(CCChatLook.primaryText)
                         .lineLimit(1)
                     Spacer()
                     if let d = preview.date {
-                        Text(verbatim: Self.timeLabel(d))
+                        Text(verbatim: CCChatTime.label(d))
                             .font(.system(size: 12))
                             .foregroundStyle(CCChatLook.secondaryText)
+                            .lineLimit(1)
+                            .layoutPriority(1)
                     }
                 }
                 HStack(spacing: 6) {
@@ -160,36 +201,26 @@ private struct CCChatListRow: View {
                 }
             }
         }
+        // 右边距在这里给，不在行插入里给 —— 分隔线才能一直通到屏幕右边（见列表那边的注释）。
+        .padding(.trailing, 16)
         .contentShape(Rectangle())
-        // 分隔线从文字那里开始，不从头像底下穿过（微信那样）。
+        // 分隔线从文字那里开始（头像 48 ＋ 间距 12），不从头像底下穿过；右端到行的最右边（微信那样）。
         .alignmentGuide(.listRowSeparatorLeading) { _ in 60 }
+        .alignmentGuide(.listRowSeparatorTrailing) { d in d.width }
         .accessibilityElement(children: .combine)
     }
 
+    /// 48pt 圆角方块头像（Chris 12-09 09:17 照微信）。在线什么都不标；掉线 / 没连上整块变灰。
+    /// 静音不再把头像调淡 —— 淡了跟「掉线变灰」分不清，静音看右边那个铃铛斜杠就够（微信免打扰也是这样）。
+    /// 没有未读的概念，所以右上角也不放小红点。
     private var avatar: some View {
-        ZStack(alignment: .bottomTrailing) {
-            Group {
-                if let img = icons.image(for: slot.name) {
-                    img.resizable().scaledToFill()
-                } else {
-                    Text(verbatim: icons.icon(for: slot.name))
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(.fg0)
-                }
-            }
-            .frame(width: 48, height: 48)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.bg2))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+        CCSquareAvatar(room: slot.name, side: 48, offline: presence.ccLooksOffline(botPresent: slot.botPresent))
             .overlay(
-                RoundedRectangle(cornerRadius: 6)
+                RoundedRectangle(cornerRadius: CCSquareAvatar.cornerRadius(for: 48), style: .continuous)
                     .strokeBorder(slot.isSpeaking ? Color.ccSpeaking : .clear, lineWidth: 2)
             )
             .shadow(color: slot.isSpeaking ? .ccSpeaking.opacity(0.6) : .clear, radius: 8)
-            .opacity(slot.isMuted ? 0.55 : 1)
-
-            CCPresenceDotView(dot: presence, size: 13)
-                .offset(x: 3, y: 3)
-        }
+            .accessibilityLabel(Text(verbatim: presence.spoken))
     }
 
     /// 这一行第二行写什么。优先级：等你回话 > 在忙 > 最后一句（回复或你的语音）> 没连上。
@@ -202,7 +233,9 @@ private struct CCChatListRow: View {
             }
         }
         // 刚重启时会话里还是空的：用本地存下的最后一条（`CCChatHistory`）。
-        if let l = CCChatHistory.shared.lines(room: slot.name).last, l.date > (best?.1 ?? .distantPast) {
+        // 跳过每轮结束写的「用时 X 秒 · N 步」总结行（`isTally`），时间也按真正那条取。
+        if let l = CCChatHistory.shared.lines(room: slot.name).last(where: { !$0.isTally }),
+           l.date > (best?.1 ?? .distantPast) {
             best = (l.text, l.date)
         }
         if let c = slot.voiceNote.clips.clips.last, c.date > (best?.1 ?? .distantPast) {
@@ -217,18 +250,18 @@ private struct CCChatListRow: View {
         if let best { return (best.0, best.1, false) }
         return (slot.isConnected ? "" : "没连上", nil, false)
     }
+}
 
-    private static func timeLabel(_ d: Date) -> String {
-        let cal = Calendar.current
-        let f = DateFormatter()
-        if cal.isDateInToday(d) {
-            f.dateFormat = "HH:mm"
-        } else if cal.isDateInYesterday(d) {
-            return "昨天"
-        } else {
-            f.dateFormat = "M/d"
+extension CCPresenceDot {
+    /// 头像要不要整块变灰：没连上 / 正在连 / 断了在重试，或者连着但 bot 不在房间（对用户来说就是它掉线了）。
+    /// 连着、bot 也在、只是本机网差（`degraded` 但 bot 在）不算 —— 那是能聊的。
+    /// Chris 12-09 09:17：在线什么都不标，掉线 / 没连上头像变灰。
+    func ccLooksOffline(botPresent: Bool) -> Bool {
+        switch self {
+        case .online: false
+        case .degraded: !botPresent
+        case .off, .retrying, .connecting: true
         }
-        return f.string(from: d)
     }
 }
 
@@ -268,14 +301,14 @@ struct CCChatHeader: View {
                             if slot.name != active.name { onSwitch(slot.name) }
                         }
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(Text(verbatim: "\(slot.name)\(slot.isMuted ? "，已静音" : "")"))
+                        .accessibilityLabel(Text(verbatim: "\(CCBotName.display(slot.name))\(slot.isMuted ? "，已静音" : "")"))
                         .accessibilityAction(named: Text(verbatim: slot.isMuted ? "取消静音" : "静音")) {
                             rooms.toggleMute(slot.name)
                         }
                 }
             }
             // 在等你回话时只写「等你回话」—— 问的是什么，下面快捷回复和最后一条回复里都有。
-            Text(verbatim: "\(active.name) · " + (s.map { $0.wait.isEmpty ? $0.headline : "等你回话" }
+            Text(verbatim: "\(CCBotName.display(active.name)) · " + (s.map { $0.wait.isEmpty ? $0.headline : "等你回话" }
                  ?? (active.isConnected ? "空闲" : "没连上")))
                 .font(.system(size: 10.5))
                 .foregroundStyle(busy ? Color.orange : Color.fg3)
@@ -284,38 +317,29 @@ struct CCChatHeader: View {
     }
 }
 
-/// 导航栏里的小头像：在说话外圈绿光，当前这个白圈，静音的变淡 ＋ 喇叭斜杠，右下角在线点。
+/// 导航栏里的小头像：在说话外圈绿光，当前这个品牌色框，静音的变淡 ＋ 喇叭斜杠。
+/// Chris 12-09 09:17：跟列表一样改成带浅色底的圆角方块（圆角＝边长 1/8），去掉右下角在线点，掉线整块变灰。
 private struct CCMiniTile: View {
     let slot: CCRoomSlot
     let isActive: Bool
     let presence: CCPresenceDot
 
-    private var icons: CCRoomIcons { .shared }
     /// 当前这个大、其余小一号且变淡 —— 一眼看出谁是主（Chris 2026-12-08：两个图标分不清主次）。
     private var side: CGFloat { isActive ? 34 : 26 }
 
     var body: some View {
+        let radius = CCSquareAvatar.cornerRadius(for: side)
         ZStack {
-            Group {
-                if let img = icons.image(for: slot.name) {
-                    img.resizable().scaledToFill()
-                } else {
-                    Text(verbatim: icons.icon(for: slot.name))
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.fg0)
-                }
-            }
-            .frame(width: side, height: side)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Color.bg2))
-            .clipShape(RoundedRectangle(cornerRadius: 7))
-            .opacity(slot.isMuted ? 0.45 : (isActive ? 1 : 0.6))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7)
-                    .strokeBorder(slot.isSpeaking ? Color.ccSpeaking
-                                  : (isActive ? CCChatLook.brand : .clear),
-                                  lineWidth: 2)
-            )
-            .shadow(color: slot.isSpeaking ? .ccSpeaking.opacity(0.7) : .clear, radius: 6)
+            CCSquareAvatar(room: slot.name, side: side,
+                           offline: presence.ccLooksOffline(botPresent: slot.botPresent))
+                .opacity(slot.isMuted ? 0.45 : (isActive ? 1 : 0.6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(slot.isSpeaking ? Color.ccSpeaking
+                                      : (isActive ? CCChatLook.brand : .clear),
+                                      lineWidth: 2)
+                )
+                .shadow(color: slot.isSpeaking ? .ccSpeaking.opacity(0.7) : .clear, radius: 6)
 
             if slot.isMuted {
                 Image(systemName: "speaker.slash.fill")
@@ -325,8 +349,6 @@ private struct CCMiniTile: View {
                     .background(Circle().fill(.fgSerious))
                     .offset(x: -side / 2 + 3, y: -side / 2 + 3)
             }
-            CCPresenceDotView(dot: presence, size: 8)
-                .offset(x: side / 2 - 2, y: side / 2 - 2)
         }
         .frame(width: side + 4, height: side + 4)
         .contentShape(Rectangle())
@@ -363,7 +385,7 @@ struct CCChatMenu: View {
                 CCHaptics.toggleMute()
                 rooms.toggleMute(slot.name)
             } label: {
-                Label(slot.isMuted ? "取消静音 \(slot.name)" : "静音 \(slot.name)",
+                Label(slot.isMuted ? "取消静音 \(CCBotName.display(slot.name))" : "静音 \(CCBotName.display(slot.name))",
                       systemImage: slot.isMuted ? "speaker.wave.2" : "speaker.slash")
             }
             Divider()

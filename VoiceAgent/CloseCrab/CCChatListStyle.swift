@@ -1,0 +1,121 @@
+import SwiftUI
+
+// 会话列表照微信精修用到的几样小件：显示名、时间文案、头像底色、圆角方块头像。
+//
+// Chris 12-09 09:17 拿微信首页截图逐项对比后定的「全部照改」。
+// 单独一个文件、不包 `#if os(iOS)`：显示名在 iPad / Mac 的标题和重连提示里也用。
+
+/// bot 名字的**显示**写法：首字母大写（bunny → Bunny、xiaoaitongxue → Xiaoaitongxue）。
+///
+/// Chris 12-09 09:17。只改显示，房间名本身（连 LiveKit、存本地、发消息用的）一律不动。
+/// 只动第一个字符，不用 `capitalized` —— 那个会把 `cc-tw` 变成 `Cc-Tw`、把后面的大写压成小写。
+enum CCBotName {
+    static func display(_ room: String) -> String {
+        guard let first = room.first else { return room }
+        return first.uppercased() + room.dropFirst()
+    }
+}
+
+/// 会话列表右上角的时间，照微信的中文写法。
+///
+/// Chris 12-09 09:17：今天「上午 9:06 / 下午 3:20 / 晚上 11:37 / 早上 7:27」，昨天「昨天 晚上 8:37」，
+/// 一周内「星期三」，更早「12月3日」，跨年「2025年12月3日」。
+/// 时段照微信：凌晨 0–5、早上 5–8、上午 8–12、中午 12–13、下午 13–18、晚上 18–24。
+/// 钟点是 12 小时制但不补零（下午 3:20），中午 12 点写 12、凌晨 0 点写 0。
+///
+/// 不用 `DateFormatter` 拼：系统语言是英文时它会吐 AM/PM 和英文星期，这里要的是固定中文。
+enum CCChatTime {
+    static func label(_ d: Date, now: Date = .now, calendar cal: Calendar = .current) -> String {
+        // 按「隔了几个自然日」分档，不按 24 小时算 —— 昨晚 11 点的消息今早 8 点看是「昨天」。
+        let day = cal.dateComponents([.day], from: cal.startOfDay(for: d), to: cal.startOfDay(for: now)).day ?? 0
+        if day == 0 { return clock(d, cal) }
+        if day == 1 { return "昨天 " + clock(d, cal) }
+        if day > 1, day < 7 {
+            let names = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"]
+            let w = cal.component(.weekday, from: d)   // 1＝星期日
+            return names[(w - 1 + 7) % 7]
+        }
+        let c = cal.dateComponents([.year, .month, .day], from: d)
+        let md = "\(c.month ?? 0)月\(c.day ?? 0)日"
+        return c.year == cal.component(.year, from: now) ? md : "\(c.year ?? 0)年" + md
+    }
+
+    /// 「上午 9:06」这样的钟点。
+    private static func clock(_ d: Date, _ cal: Calendar) -> String {
+        let h = cal.component(.hour, from: d)
+        let m = cal.component(.minute, from: d)
+        let period: String
+        switch h {
+        case 0 ..< 5: period = "凌晨"
+        case 5 ..< 8: period = "早上"
+        case 8 ..< 12: period = "上午"
+        case 12 ..< 13: period = "中午"
+        case 13 ..< 18: period = "下午"
+        default: period = "晚上"
+        }
+        let h12 = h > 12 ? h - 12 : h
+        return "\(period) \(h12):" + (m < 10 ? "0\(m)" : "\(m)")
+    }
+}
+
+/// 头像方块的浅色底：每个 bot 一个稳定的柔和底色。
+///
+/// Chris 12-09 09:17：微信头像是一块带底色的圆角方块，emoji 直接摆在灰底上显得「没做完」。
+/// 按房间名哈希挑一组预设浅色（跟 `CCIdentityColor` 同一个 djb2 哈希，**不用数组下标** ——
+/// 下标会随服务端名单顺序变，今天是桃色明天变蓝）。深色模式换成同色相压暗的一档，
+/// 不然一块亮粉色在深色页面上很扎眼。
+enum CCAvatarTint {
+    private static let palette: [(light: UInt32, dark: UInt32)] = [
+        (0xFDE7D6, 0x4A3528), // 桃
+        (0xDFF0E3, 0x24402D), // 薄荷
+        (0xDCEBFA, 0x233A52), // 天蓝
+        (0xEDE3F7, 0x3A2D4D), // 薰衣草
+        (0xFBE3EC, 0x4D2A37), // 樱粉
+        (0xFBF1CF, 0x4A4126), // 奶油黄
+        (0xDDF2F1, 0x1F4442), // 青
+    ]
+
+    static func color(for room: String) -> Color {
+        var hash: UInt64 = 5381
+        for byte in room.utf8 { hash = (hash &* 33) &+ UInt64(byte) }
+        let p = palette[Int(hash % UInt64(palette.count))]
+        return Color.ccAdaptive(light: Color(hex: p.light), dark: Color(hex: p.dark))
+    }
+}
+
+/// 圆角正方形头像（会话列表那一行、聊天页顶上的小头像共用）。
+///
+/// Chris 12-09 09:17：照微信比例 —— 48pt 方块配 6pt 圆角（＝边长 1/8，其他尺寸按比例），
+/// 方块里铺一层这个 bot 的浅色底，emoji 居中、字号约边长的 60%；传过图片就铺满方块。
+/// 掉线 / 没连上：整块去色 ＋ 半透明（`offline`），在线什么都不标 —— 右下角那颗绿点去掉了。
+/// 外圈（在说话的绿光、当前那个的品牌色框）由调用方叠，圆角用 `cornerRadius(for:)` 对齐。
+struct CCSquareAvatar: View {
+    let room: String
+    let side: CGFloat
+    var offline: Bool = false
+
+    private var icons: CCRoomIcons { .shared }
+
+    static func cornerRadius(for side: CGFloat) -> CGFloat { side / 8 }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius(for: side), style: .continuous)
+        Group {
+            if let img = icons.image(for: room) {
+                img.resizable().scaledToFill()
+            } else {
+                // 没设过 emoji 时这里是名字首字母，用深一点的正文色压在浅底上。
+                Text(verbatim: icons.icon(for: room))
+                    .font(.system(size: (side * 0.6).rounded(), weight: icons.hasCustomIcon(room) ? .regular : .medium))
+                    .foregroundStyle(CCChatLook.primaryText.opacity(0.8))
+                    .minimumScaleFactor(0.5)
+                    .lineLimit(1)
+            }
+        }
+        .frame(width: side, height: side)
+        .background(shape.fill(CCAvatarTint.color(for: room)))
+        .clipShape(shape)
+        .saturation(offline ? 0 : 1)
+        .opacity(offline ? 0.5 : 1)
+    }
+}
