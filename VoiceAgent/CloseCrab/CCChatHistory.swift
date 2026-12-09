@@ -18,6 +18,15 @@ final class CCChatHistory {
         /// true ＝ bot 一侧（左边）
         let agent: Bool
         let text: String
+        /// 特殊行的种类。nil ＝ 普通消息（老数据没有这个键，解出来就是 nil，照样能读）。
+        ///
+        /// `"tally"`：bot 干完一轮后留下的「用时 45 秒 · 12 步」（Chris 12-09 08:2x，飞书那种干活卡片收起后
+        /// 留的那行）。由 `CCBotStatus` 在忙 → 不忙时写入，id 是 `cct-<毫秒时间戳>`；聊天页画成居中小灰字，
+        /// 不画头像气泡、不挂播放控制。
+        var kind: String? = nil
+
+        static let tallyKind = "tally"
+        var isTally: Bool { kind == Self.tallyKind }
     }
 
     private static let keep = 200

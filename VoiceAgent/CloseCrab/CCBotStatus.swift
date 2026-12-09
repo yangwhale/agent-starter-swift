@@ -79,6 +79,27 @@ final class CCBotStatus {
     /// 最近一次「刚干完」的时刻（`on` 真→假且带了一句总结）。活脸靠它挂 3 秒笑脸。
     private(set) var finishedAt: Date?
 
+    // MARK: 本轮（一次「忙」）的计时和计数 —— 聊天窗口里那张「处理中」卡片用
+    //
+    // Chris 12-09 08:2x：「一发消息就能看到服务器正在干活 …… 像飞书那样一传话就弹出一个卡片，
+    // 一直在那刷刷刷刷着」。干完收起，原位留一行「用时 45 秒 · 12 步」。
+    //
+    // 放在这里而不是界面里：卡片退出聊天页再进来**不能归零**，而界面的 @State 一退出就没了；
+    // 「干完」那一下也得在这里判（唯一同时看得到新旧两份状态的地方，同 `onFaceEvent`）——
+    // 聊天页没开着的时候 bot 干完，那行总结照样要落进 `CCChatHistory`。
+
+    /// 这一轮从什么时候开始忙的。**按协议里的 `sec` 倒推**（收到快照那一刻 − `sec`），
+    /// 每来一份快照重新对一次 —— 不用卡片出现的时刻起算，所以中途进页面、退出再进都不归零。
+    /// 不忙时为 nil。
+    private(set) var busySince: Date?
+    /// 这一轮收到了几条过程记录（`cc.bot.step` 的行数）。**忙开始那一下清零。**
+    private(set) var roundSteps = 0
+    /// 收到过的过程记录总条数，只增不减 —— 卡片里给每条记录一个稳定 id（文字可能重复，不能拿文字当 id），
+    /// 也是卡片滚动动画盯着的值。
+    private(set) var stepSeq = 0
+    /// 总结行写进哪个房间的聊天记录（`CCChatHistory` 按房间名分文件）。
+    private let roomName: String
+
     /// 「等你回话」「刚干完」那一下叫一声 —— `CCRooms` 接到叮声上。
     ///
     /// 放在这里检测，是因为这是**唯一一处同时看得到新旧两份状态**的地方；
@@ -94,8 +115,10 @@ final class CCBotStatus {
     private var lastRaw: String?
 
     /// 绑定到一个房间。**由 `CCRoomSlot.init` 调，一次，此后不再调。**
-    init(room: Room) {
+    /// `roomName` 只用来把「用时 · 步数」那行总结落进对应房间的聊天记录。
+    init(room: Room, roomName: String) {
         self.room = room
+        self.roomName = roomName
         let fwd = Delegate(
             onState: { [weak self] raw in
                 Task { @MainActor in self?.ingest(raw) }
@@ -132,10 +155,12 @@ final class CCBotStatus {
     /// ⚠️ 已经是空的就**什么都不做**。调用它的那条订阅每秒会过很多次，
     /// 无脑写 `@Published` 等于每次都发一轮变更通知，白让界面重算。
     func clear() {
-        guard snap != nil || !steps.isEmpty || lastRaw != nil else { return }
+        guard snap != nil || !steps.isEmpty || lastRaw != nil || busySince != nil else { return }
         snap = nil
         steps.removeAll()
         lastRaw = nil
+        // 断线时这一轮的「干完」边沿收不到了，总结行就不写 —— 编一个时长出来比没有更糟。
+        busySince = nil
     }
 
     // MARK: - 解析
@@ -161,6 +186,7 @@ final class CCBotStatus {
         }
         lastRaw = raw
         let prev = snap
+        trackRound(prev: prev, next: s)
         snap = s
         // 边沿判定在 `CCFaceEvent.detect`（纯函数，离线测过）。
         // `prev == nil`（刚连上 / 断线清空后的第一份）不算事件 —— 规则写在那边。
@@ -175,10 +201,52 @@ final class CCBotStatus {
         guard let s = try? JSONDecoder().decode(StepPacket.self, from: data) else { return }
         for line in s.lines where !line.isEmpty {
             steps.append(line)
+            roundSteps += 1
+            stepSeq += 1
         }
         if steps.count > Self.maxSteps {
             steps.removeFirst(steps.count - Self.maxSteps)
         }
+    }
+
+    /// 一轮的开始 / 结束。**在 `snap = s` 之前调** —— 结束那一下要把总结行先写进聊天记录，
+    /// 这样界面因 `snap` 变化重算时同一帧里就读得到它（`CCChatHistory` 本身不是 Observable）。
+    ///
+    /// - 忙开始（之前不忙，或刚连上第一份就是忙）：步数清零、旧流水清掉（上一轮的不该出现在新卡片里）
+    /// - 忙中：按最新的 `sec` 重新对一次起点
+    /// - 忙 → 不忙：写一行「用时 X 秒 · N 步」。秒数用这份收尾快照的 `sec`（协议：结束后冻住，
+    ///   就是这一轮总时长）；万一是 0（老服务端）再用本地起点兜底。
+    ///   `prev == nil`（刚连上就是不忙）不算结束 —— 那一轮我们没看见开头，没法说用时多少。
+    private func trackRound(prev: Snapshot?, next s: Snapshot) {
+        let now = Date()
+        if s.on {
+            if prev?.on != true {
+                roundSteps = 0
+                steps.removeAll()
+            }
+            busySince = now.addingTimeInterval(-max(0, s.sec))
+            return
+        }
+        guard prev?.on == true else { busySince = nil; return }
+        let total = s.sec > 0 ? s.sec : busySince.map { now.timeIntervalSince($0) } ?? 0
+        busySince = nil
+        let text = Self.tallyText(seconds: total, steps: roundSteps)
+        CCChatHistory.shared.record(room: roomName, [
+            CCChatHistory.Line(id: "cct-\(Int(now.timeIntervalSince1970 * 1000))", date: now,
+                               agent: true, text: text, kind: CCChatHistory.Line.tallyKind),
+        ])
+    }
+
+    /// 「用时 45 秒 · 12 步」。没收到过程记录就只写用时（写「0 步」像是出了错）。
+    static func tallyText(seconds: Double, steps: Int) -> String {
+        let t = "用时 " + durationText(seconds)
+        return steps > 0 ? "\(t) · \(steps) 步" : t
+    }
+
+    /// 「12 秒」「1 分 05 秒」—— 卡片顶上那行和总结行共用，口径一致。
+    static func durationText(_ seconds: Double) -> String {
+        let n = max(0, Int(seconds.rounded()))
+        return n < 60 ? "\(n) 秒" : String(format: "%d 分 %02d 秒", n / 60, n % 60)
     }
 
     // MARK: - 数据形状（跟 closecrab/core/agent_state.py 的 snapshot() 对齐）

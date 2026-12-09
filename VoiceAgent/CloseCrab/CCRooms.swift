@@ -104,7 +104,7 @@ final class CCRoomSlot: Identifiable {
         micPolicy = CCMicPolicy(session: session)
         // ⭐ 现在就绑定，绑一次。**不要挪到界面 onAppear 里去** ——
         //    分页界面横滑时两页同时在场，那样会一页绑一次，后来的把先来的挤掉。
-        botStatus = CCBotStatus(room: session.room)
+        botStatus = CCBotStatus(room: session.room, roomName: name)
         // 目标参与者是 `<房间名>-speaker`，名字在这儿就定死了，
         // 不用等连上 —— `CCPlaybackRemote` 每次调用前自己查它在不在。
         playback = CCPlaybackRemote(room: session.room, roomName: name)

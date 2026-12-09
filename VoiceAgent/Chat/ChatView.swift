@@ -60,10 +60,15 @@ struct ChatView: View {
     }
 
     /// 最后一条 bot 回复的 id —— 播放控制挂在它的气泡上（不再单独浮一条播放栏）。
+    /// 「用时 · 步数」那行（`isTally`）也记在 bot 一侧，但它不是回复，跳过。
     private func lastAgentID(_ rows: [Row]) -> String? {
-        for r in rows.reversed() { if case let .line(l) = r, l.agent { return l.id } }
+        for r in rows.reversed() { if case let .line(l) = r, l.agent, !l.isTally { return l.id } }
         return nil
     }
+
+    /// bot 这一轮在不在跑（协议 `on`）—— 在跑就在最底下挂「处理中」卡片（Chris 12-09 08:2x）。
+    private var working: Bool { slot.botStatus.snap?.on == true }
+    private static let workingID = "cc-working"
 
     /// 消息变了（新来一条，或者流式转写长了）就落盘一次。
     private var recordKey: String {
@@ -76,6 +81,13 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 3 * .grid) {
+                    // 列表是倒置的（第一个画在最底下），所以卡片写在 ForEach **前面**。
+                    if working {
+                        workingCard
+                            .transition(.opacity)
+                            .upsideDown()
+                            .id(Self.workingID)
+                    }
                     ForEach(Array(rows.enumerated()).reversed(), id: \.element.id) { i, row in
                         VStack(spacing: 3 * .grid) {
                             // 跟上一条隔了 5 分钟以上，先插一行时间（微信那样）。
@@ -93,11 +105,20 @@ struct ChatView: View {
                 }
                 .padding(.vertical, 2 * .grid)
             }
-            .onChange(of: rows.count) { _, _ in proxy.scrollTo(rows.last?.id) }
+            .onChange(of: rows.count) { _, _ in
+                // 卡片挂着时贴到卡片（它在最底下），否则贴最新一条。
+                if working { proxy.scrollTo(Self.workingID) } else { proxy.scrollTo(rows.last?.id) }
+            }
+            // 卡片一弹出来就滚到底，一发消息就看得见它在转。
+            .onChange(of: working) { _, on in
+                if on { proxy.scrollTo(Self.workingID) }
+            }
             .upsideDown()
         }
         .padding(.horizontal, 3 * .grid)
         .ccAnimation(.default, value: rows.count)
+        // 干完那一下卡片淡出、原位冒出「用时 · 步数」那行（同一帧写进了聊天记录，见 `CCBotStatus.trackRound`）。
+        .ccAnimation(.easeOut(duration: 0.3), value: working)
         .onChange(of: recordKey, initial: true) { _, _ in
             CCChatHistory.shared.record(room: slot.name, liveLines)
         }
@@ -110,7 +131,13 @@ struct ChatView: View {
     private func view(for row: Row, lastAgent: String?) -> some View {
         switch row {
         case let .line(l):
-            if l.agent { agentBubble(l, latest: l.id == lastAgent) } else { userBubble(l.text) }
+            if l.isTally {
+                tallyLine(l.text)
+            } else if l.agent {
+                agentBubble(l, latest: l.id == lastAgent)
+            } else {
+                userBubble(l.text)
+            }
         case let .clip(c): voiceBubble(c)
         }
     }
@@ -157,6 +184,26 @@ struct ChatView: View {
     private static let mine = CCChatLook.mine
 
     // MARK: - 气泡
+
+    /// bot 在干活时最底下那张卡片：左边头像 ＋ 跟回复同一套灰气泡，里面是 `CCWorkingCard`。
+    private var workingCard: some View {
+        HStack(alignment: .top, spacing: 2 * .grid) {
+            botAvatar
+            CCWorkingCard(status: slot.botStatus)
+                .padding(.horizontal, 3 * .grid)
+                .padding(.vertical, 2 * .grid)
+                .ccBubble(CCChatLook.theirs, tailLeft: true)
+            Spacer(minLength: 12 * .grid)
+        }
+    }
+
+    /// 一轮干完留下的「用时 45 秒 · 12 步」：居中小灰字，跟时间行一个样子，不画头像气泡、不挂播放控制。
+    private func tallyLine(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.system(size: 12))
+            .foregroundStyle(CCChatLook.timestamp)
+            .frame(maxWidth: .infinity)
+    }
 
     /// 「我」打的字 / 语音助手转写的我的话。
     private func userBubble(_ text: String) -> some View {
