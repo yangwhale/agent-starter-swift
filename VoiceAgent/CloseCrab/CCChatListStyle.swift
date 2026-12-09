@@ -164,3 +164,12 @@ struct CCMyAvatarButton: View {
             }
     }
 }
+
+
+// MARK: - 功能开关
+
+/// 暂时下线的功能。Chris 12-09 17:2x：Gemini Live 语音助手归档（不好用，等新版再说），
+/// 「语音通话」按钮点了没人接，先藏起来。恢复：改成 true，并把服务端 lk-gemini-agent 重新启用。
+enum CCFeatures {
+    nonisolated static let voiceCall = false
+}

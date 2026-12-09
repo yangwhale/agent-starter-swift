@@ -374,17 +374,19 @@ struct CCMacChatHeader: View {
                 .foregroundStyle(CCMacLook.primary)
                 .lineLimit(1)
             Spacer(minLength: 12)
-            Button {
-                Task { await localMedia.toggleMicrophone() }
-            } label: {
-                Image(systemName: localMedia.isMicrophoneEnabled ? "phone.down.fill" : "phone")
-                    .font(.system(size: 16, weight: .regular))
-                    .foregroundStyle(localMedia.isMicrophoneEnabled ? Color.red : CCMacLook.icon)
-                    .frame(width: 26, height: 26)
-                    .contentShape(Rectangle())
+            if CCFeatures.voiceCall {
+                Button {
+                    Task { await localMedia.toggleMicrophone() }
+                } label: {
+                    Image(systemName: localMedia.isMicrophoneEnabled ? "phone.down.fill" : "phone")
+                        .font(.system(size: 16, weight: .regular))
+                        .foregroundStyle(localMedia.isMicrophoneEnabled ? Color.red : CCMacLook.icon)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(Text(verbatim: localMedia.isMicrophoneEnabled ? "挂断语音通话" : "语音通话"))
             }
-            .buttonStyle(.plain)
-            .help(Text(verbatim: localMedia.isMicrophoneEnabled ? "挂断语音通话" : "语音通话"))
 
             CCChatMenu(rooms: rooms, slot: slot, localMedia: localMedia)
                 .menuStyle(.button)

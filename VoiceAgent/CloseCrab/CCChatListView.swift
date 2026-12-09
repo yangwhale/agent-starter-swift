@@ -571,11 +571,13 @@ struct CCChatMenu: View {
 
     var body: some View {
         Menu {
-            Button {
-                Task { await localMedia.toggleMicrophone() }
-            } label: {
-                Label(localMedia.isMicrophoneEnabled ? "挂断语音通话" : "语音通话",
-                      systemImage: localMedia.isMicrophoneEnabled ? "phone.down" : "phone")
+            if CCFeatures.voiceCall {
+                Button {
+                    Task { await localMedia.toggleMicrophone() }
+                } label: {
+                    Label(localMedia.isMicrophoneEnabled ? "挂断语音通话" : "语音通话",
+                          systemImage: localMedia.isMicrophoneEnabled ? "phone.down" : "phone")
+                }
             }
             #if os(iOS)
             // 独占 / 共享音频会话只有 iOS 有（`CCAudioSessionPolicy` 整个文件是 iOS / visionOS 的），Mac 不放。

@@ -22,10 +22,12 @@ struct CCPlusPanel: View {
     var body: some View {
         LazyVGrid(columns: columns, spacing: 18) {
             // 语音通话 ＝ 麦克风常开，跟语音助手实时对话（原来控制栏最左那颗）。
-            item(localMedia.isMicrophoneEnabled ? "挂断通话" : "语音通话",
-                 localMedia.isMicrophoneEnabled ? "phone.down.fill" : "phone.fill",
-                 on: localMedia.isMicrophoneEnabled) {
-                Task { await localMedia.toggleMicrophone() }
+            if CCFeatures.voiceCall {
+                item(localMedia.isMicrophoneEnabled ? "挂断通话" : "语音通话",
+                     localMedia.isMicrophoneEnabled ? "phone.down.fill" : "phone.fill",
+                     on: localMedia.isMicrophoneEnabled) {
+                    Task { await localMedia.toggleMicrophone() }
+                }
             }
             item("重播", "arrow.counterclockwise", enabled: slot.playback.canReplay) {
                 Task { await slot.playback.replay() }
