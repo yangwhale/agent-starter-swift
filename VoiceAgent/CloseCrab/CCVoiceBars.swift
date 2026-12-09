@@ -71,6 +71,9 @@ final class CCVoiceMeter: AudioRenderer {
     private var incoming: Float = 0
     private var isSpeaking = false
     private var phase: Double = 0
+    /// 本地在放这个房间的回复（`CCLocalReplyPlayer`）：远程音轨不听（那条 bot 嘴在本端静音着，
+    /// 多半还根本没在推），电平改由 `feedLocal` 喂。2026-12-09 加（Chris 12-09 09:40）。
+    private var localOnly = false
 
     init(barCount: Int = 5) {
         self.barCount = barCount
@@ -83,7 +86,7 @@ final class CCVoiceMeter: AudioRenderer {
     func attach(_ tracks: [any AudioTrack]) {
         detach()
         desired = tracks
-        guard !tracks.isEmpty else { return }
+        guard !tracks.isEmpty || localOnly else { return }
         frames = 0
         isFallback = false
         // 挂上来的那一刻先**不**接渲染器 —— 等真的有人说话再接。
@@ -130,14 +133,38 @@ final class CCVoiceMeter: AudioRenderer {
         }
     }
 
-    /// 接上渲染器并开泵。**幂等。**
+    /// 接上渲染器并开泵。**幂等。** 本地模式不挂渲染器（远程那条不算），只开泵。
     private func engage() {
-        guard !desired.isEmpty else { return }
-        if attached.isEmpty {
-            attached = desired
-            for track in attached { track.add(audioRenderer: self) }
+        if localOnly {
+            for track in attached { track.remove(audioRenderer: self) }
+            attached = []
+        } else {
+            guard !desired.isEmpty else { return }
+            if attached.isEmpty {
+                attached = desired
+                for track in attached { track.add(audioRenderer: self) }
+            }
         }
         if pump == nil { startPump() }
+    }
+
+    /// 本地回复播放器接管 / 交还这个房间的声音。
+    func setLocalOnly(_ on: Bool) {
+        guard on != localOnly else { return }
+        localOnly = on
+        incoming = 0
+        if isSpeaking {
+            engage()                  // 本地：摘渲染器；交还：重新挂上远程的
+        } else if on {
+            disengage()
+        }
+    }
+
+    /// 本地播放器的电平（已按 `level(of:)` 同一个 -50…0 dB 映射成 0–1）。只在本地模式收。
+    func feedLocal(_ level: Float) {
+        guard localOnly else { return }
+        frames &+= 1
+        incoming = max(incoming, level)
     }
 
     /// 摘掉渲染器并停泵，柱子归零。
@@ -185,7 +212,7 @@ final class CCVoiceMeter: AudioRenderer {
         // 说着话却一帧没收到 —— 音频那条路是断的，切兜底。
         // 判据用 `frames == 0` 而不是「最近没收到帧」：后者在正常的静音段
         // 也成立，会让柱子在说话间隙乱抖。
-        let shouldFallback = isSpeaking && frames == 0
+        let shouldFallback = isSpeaking && frames == 0 && !localOnly
         if shouldFallback != isFallback { isFallback = shouldFallback }
 
         let drive: Float
@@ -226,6 +253,7 @@ final class CCVoiceMeter: AudioRenderer {
     // MARK: - 电平
 
     fileprivate func ingest(_ level: Float) {
+        guard !localOnly else { return }   // 远程那条在本端静音着，它的电平不算
         frames &+= 1
         // 取大的那个：波峰要立刻上去，回落交给衰减。
         // 反过来做的话，一个安静的缓冲就能把刚起来的柱子按回去，整排会闪。
@@ -294,6 +322,9 @@ struct CCVoiceBars: View {
     let tint: Color
     /// 排障开关打开时，在柱子底下显示收了多少帧、是不是在跑兜底。
     var showsDebug: Bool = false
+    /// 这排柱子属于哪个房间。给了的话，本地在放这个房间的回复时改由本地电平驱动
+    /// （`CCLocalReplyPlayer.barLevel`），远程音轨不听。不给 ＝ 原来的行为。
+    var localRoom: String? = nil
 
     @State private var meter = CCVoiceMeter(barCount: 5)
     /// 看不见就别画，也别听 —— 见 `CCRenderGate`。
@@ -346,6 +377,10 @@ struct CCVoiceBars: View {
             // 不渲染时连这一位都不用传：泵已经停了，传了也只是改个没人读的字段。
             if rendering { meter.setSpeaking(speaking) }
         }
+        .onChange(of: localActive, initial: true) { _, on in meter.setLocalOnly(on) }
+        .onChange(of: localLevel) { _, v in
+            if rendering { meter.feedLocal(v) }
+        }
         .onDisappear { meter.detach() }
         // ## 对 VoiceOver 隐藏，但信息没丢
         //
@@ -360,6 +395,14 @@ struct CCVoiceBars: View {
         // ⚠️ 哪天这两处文字被拿掉了，这一行要跟着改成真标签，不能就这么留着。
         .accessibilityHidden(true)
     }
+
+    /// 本地回复播放器此刻装着的是不是这个房间的段（暂停中也算 —— 暂停时远程那条也是静音的）。
+    private var localActive: Bool {
+        guard let r = localRoom else { return false }
+        return CCLocalReplyPlayer.shared.room == r
+    }
+
+    private var localLevel: Float { localActive ? CCLocalReplyPlayer.shared.barLevel : 0 }
 
     /// 挂了哪几条轨的指纹。排序过 —— 参与者字典的遍历顺序不保证稳定，
     /// 不排的话同一批轨可能每次算出不同的串，白白重挂。

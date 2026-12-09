@@ -29,6 +29,18 @@ import Observation
 ///
 /// 不碰。沿用 `CCAudioSessionPolicy` 管着的那个（没录音 `.playback`、录音 `.playAndRecord`），
 /// `AVAudioPlayer` 就在里面放 —— 跟 `CCVoiceClips` 回放自己的原声是同一个做法。
+///
+/// ## 界面靠什么跟着变（Chris 12-09 09:37 / 09:40 真机反馈后补的）
+///
+/// - **判断「本地装着哪段」只读可观察的 `room` / `fid`。** 原来 `isLoaded` 先看
+///   `@ObservationIgnored` 的 `player`，为 nil 时短路、根本没读 `room` / `fid` ——
+///   SwiftUI 只登记了「没装」那一刻实际读到的属性，切本地之后没人通知气泡重算：
+///   ±10 秒一直是灰的（`.disabled`）、进度条不出来、暂停 / 播放图标不换。
+/// - **「在说话」也要跟直播一样亮绿框、动柱子。** 直播时那些由服务端活跃说话人检测
+///   （`<房间>-speaker` 参与者的 `isSpeaking`）驱动；本地播放时远程那条在本端静音、
+///   而且多半根本没在推（重播旧段），所以这里开 `isMeteringEnabled` 自己量电平，
+///   按服务端同一套门槛算 `isSpeaking`，由 `CCRoomSlot.updateSpeaking` 合并。
+///   只在出声时跑 100 ms 的表头循环，暂停 / 停掉 / 播完立刻停。
 @MainActor
 @Observable
 final class CCLocalReplyPlayer {
@@ -39,9 +51,14 @@ final class CCLocalReplyPlayer {
     private(set) var fid: String?
     /// 正在出声。
     private(set) var isPlaying = false
-    /// 已放秒数 / 总秒数（界面画进度用，0.25 秒刷一次）。
+    /// 已放秒数 / 总秒数（界面画进度用，出声时 0.2 秒刷一次；暂停 / 拖动时当场写）。
     private(set) var played: Double = 0
     private(set) var duration: Double = 0
+    /// 本地这段此刻「在说话」：跟服务端活跃说话人检测同一套判据（见 `meterTick`）。
+    /// 绿框 / 活脸由 `CCRoomSlot.updateSpeaking` 把它和远程的合并。
+    private(set) var isSpeaking = false
+    /// 柱子用的 0–1 电平，映射跟 `CCVoiceMeter.level(of:)` 一样（-50…0 dB → 0…1）。不出声 ＝ 0。
+    private(set) var barLevel: Float = 0
 
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var finishRelay: FinishRelay?
@@ -54,16 +71,30 @@ final class CCLocalReplyPlayer {
     /// 本地播完了、远程还在推同一段：先不还声音，等远程播完 / 换段（见类注释）。
     @ObservationIgnored private var holdDuckFor: (room: String, fid: String)?
     @ObservationIgnored private weak var holdSlot: CCRoomSlot?
+    /// 表头循环的计数：每 4 拍（400 ms）判一次在不在说话，期间超过门槛的拍数。
+    @ObservationIgnored private var gateTicks = 0
+    @ObservationIgnored private var gateActive = 0
 
     private static let pollOwner = "local-reply"
 
     /// 这段是不是本地装着的那段（暂停中也算）。
+    ///
+    /// ⚠️ **只读可观察的 `room` / `fid`，别加 `player != nil &&`。** `player` 是
+    /// `@ObservationIgnored`，放在前面一短路，界面就没登记 `room` / `fid` ——
+    /// 切本地之后气泡不重算（12-09 09:37 那三个毛病的根因）。`room` / `fid` 跟 `player`
+    /// 同进同出（`play` 一起写、`teardownPlayer` 一起清），读它们就够了。
     func isLoaded(room: String, fid: String?) -> Bool {
-        player != nil && fid != nil && self.room == room && self.fid == fid
+        fid != nil && self.fid == fid && self.room == room
     }
 
     /// 这个房间有没有本地装着的段。
-    func isLoaded(room: String) -> Bool { player != nil && self.room == room }
+    func isLoaded(room: String) -> Bool { self.fid != nil && self.room == room }
+
+    /// 本地播完了、远程还在推同一段（在本端静音着）：这段在界面上算「没在放」，再按播放从头放本地。
+    func isHolding(room: String, fid: String?) -> Bool {
+        guard let h = holdDuckFor, let fid else { return false }
+        return h.room == room && h.fid == fid
+    }
 
     // MARK: - 动作
 
@@ -72,7 +103,7 @@ final class CCLocalReplyPlayer {
     @discardableResult
     func play(slot: CCRoomSlot, fid: String, at offset: Double = 0, paused: Bool = false) -> Bool {
         guard let url = CCReplyAudioStore.shared.url(room: slot.name, fid: fid) else { return false }
-        // 整段读进内存再放：几百 KB，换来「文件被 20 段上限删掉也不影响正在放的」。
+        // 整段读进内存再放：ALAC 约 43 KB/s，几分钟也就十来 MB，换来「文件被 20 段上限删掉也不影响正在放的」。
         guard let data = try? Data(contentsOf: url) else { return false }
         let p: AVAudioPlayer
         do {
@@ -91,6 +122,7 @@ final class CCLocalReplyPlayer {
         generation += 1
         let relay = FinishRelay(onFinish: Self.makeFinish(generation))
         p.delegate = relay
+        p.isMeteringEnabled = true      // 绿框 / 柱子用（`meterTick`）
         p.prepareToPlay()
         p.currentTime = max(0, min(offset, max(p.duration - 0.1, 0)))
         if !paused, !p.play() {
@@ -124,6 +156,7 @@ final class CCLocalReplyPlayer {
             isPlaying = p.play()
         }
         played = p.currentTime
+        startTicker()                   // 在出声就起表头循环，停了就收（含「在说话」归零）
     }
 
     /// 前后拖 `seconds` 秒（负数往回）。拖过结尾 ＝ 播完。
@@ -136,6 +169,12 @@ final class CCLocalReplyPlayer {
         }
         p.currentTime = max(0, target)
         played = p.currentTime
+        // 暂停中拖：AVAudioPlayer 不会自己出声，界面靠上面这次写 `played` 刷新。
+        // 在放中拖：正常情况下设 `currentTime` 不会让它停；万一停了（没核实过会不会发生）就补一次 `play()`。
+        if isPlaying, !p.isPlaying {
+            isPlaying = p.play()
+            if !isPlaying { startTicker() }   // 没起来：收循环、灭绿框
+        }
     }
 
     /// 停掉本地、把远程的声音还回来。
@@ -184,6 +223,7 @@ final class CCLocalReplyPlayer {
 
     /// 只拆本地播放器，不动远程音量。
     private func teardownPlayer() {
+        let old = slot
         ticker?.cancel()
         ticker = nil
         player?.delegate = nil
@@ -196,6 +236,11 @@ final class CCLocalReplyPlayer {
         isPlaying = false
         played = 0
         duration = 0
+        barLevel = 0
+        if isSpeaking {
+            isSpeaking = false
+            old?.localSpeechChanged()
+        }
     }
 
     /// 还远程声音、退掉进度轮询的号。
@@ -204,15 +249,74 @@ final class CCLocalReplyPlayer {
         s.playback.releasePolling(Self.pollOwner)
     }
 
+    /// 出声时才跑的 100 ms 循环：表头（绿框 / 柱子）＋ 每 2 拍写一次 `played`（进度条）。
+    /// 没在出声（暂停、没装）就不起、已起的收掉 —— 别空转。幂等，状态一变就调。
     private func startTicker() {
         ticker?.cancel()
+        ticker = nil
+        guard player != nil, isPlaying else {
+            barLevel = 0
+            setLocalSpeaking(false)
+            return
+        }
+        gateTicks = 0
+        gateActive = 0
         ticker = Task { [weak self] in
+            var n = 0
             while !Task.isCancelled {
-                guard let self, let p = self.player else { return }
-                self.played = p.currentTime
-                try? await Task.sleep(for: .milliseconds(250))
+                guard let self, let p = self.player, self.isPlaying else { return }
+                // 播放器自己停了（来电 / 别的 App 抢了音频会话打断）而我们没收到通知：
+                // 把状态同步成暂停，图标换回三角、绿框灭掉。播到结尾的由 delegate 收尾（`finished`）。
+                if !p.isPlaying {
+                    self.isPlaying = false
+                    self.played = p.currentTime
+                    self.barLevel = 0
+                    self.setLocalSpeaking(false)
+                    self.ticker = nil
+                    return
+                }
+                self.meterTick(p)
+                if n % 2 == 0 { self.played = p.currentTime }
+                n += 1
+                try? await Task.sleep(for: .milliseconds(CCLocalReplyPlayer.meterIntervalMs))
             }
         }
+    }
+
+    private static let meterIntervalMs = 100
+
+    /// 服务端（LiveKit SFU）活跃说话人检测的默认门槛，照 `pkg/sfu/audio/audiolevel.go`
+    /// `DefaultAudioLevelConfig`：`ActiveLevel 35`（-35 dBov）、`MinPercentile 40`、`UpdateInterval 400` ms ——
+    /// 每 400 ms 一个窗口，超过 -35 dB 的时间占到 40% 以上就算在说话。
+    /// 这里 100 ms 采一拍、4 拍一窗、≥ 2 拍（200 ms ≥ 160 ms）超门槛算说话。
+    /// 量法不完全一样（服务端读每个包的 RFC 6464 电平，这里读 `AVAudioPlayer` 的平均功率），
+    /// 但门槛和节奏对齐了，绿框闪的样子接近直播。
+    private static let activeDB: Float = -35
+    private static let gateWindowTicks = 4
+    private static let gateMinActiveTicks = 2
+
+    private func meterTick(_ p: AVAudioPlayer) {
+        p.updateMeters()
+        var db: Float = -160
+        for c in 0 ..< max(p.numberOfChannels, 1) {
+            db = max(db, p.averagePower(forChannel: c))
+        }
+        // 柱子：跟 `CCVoiceMeter.level(of:)` 同一个 -50…0 dB 映射，喂进同一套泵。
+        barLevel = min(max((db + 50) / 50, 0), 1)
+        if db > Self.activeDB { gateActive += 1 }
+        gateTicks += 1
+        if gateTicks >= Self.gateWindowTicks {
+            setLocalSpeaking(gateActive >= Self.gateMinActiveTicks)
+            gateTicks = 0
+            gateActive = 0
+        }
+    }
+
+    /// 变了才写、才通知槽位（只在真翻转时让绿框重算）。
+    private func setLocalSpeaking(_ on: Bool) {
+        guard on != isSpeaking else { return }
+        isSpeaking = on
+        slot?.localSpeechChanged()
     }
 
     /// ⚠️ **必须 nonisolated 构造**（同 `CCBackgroundMic.makeTap`）：播完回调由 AVFoundation 调，
@@ -305,17 +409,26 @@ extension CCLocalReplyPlayer {
     /// 暂停 / 播放那一颗。
     func routeToggle(_ slot: CCRoomSlot, fid: String?) async {
         if isLoaded(room: slot.name, fid: fid) { toggle(); return }
+        // 本地刚播完、远程还在本端静音地推同一段：界面上这段是「播放」，按了就本地从头放
+        // （同 `toggle` 的「播到头了再按就从头放」），别去接远程的位置。
+        if let fid, isHolding(room: slot.name, fid: fid), play(slot: slot, fid: fid) { return }
         if let fid, CCReplyAudioStore.shared.has(room: slot.name, fid: fid) {
             // 正在直播：远程在出声 → 这一下是「暂停」：切到本地、停在当前位置、远程静音；
             //          远程本来就停着 → 这一下是「继续」：从远程停住的位置本地接着放。
             // 不在直播：本地从头放（`handoffIfLive` 已经刷过一次进度，`remoteFidAtStart` 是新的）。
-            if await handoffIfLive(slot, fid: fid, mode: .toggle) { return }
+            // 远程在本端静音着（本地正装着别的段）：远程「在出声」用户也听不见，界面显示的是「播放」，
+            // 按了就该出声 —— 切过来接着放，别按 `.toggle` 当成「暂停」停住。
+            let mode: HandoffMode = slot.speakerDucked ? .play : .toggle
+            if await handoffIfLive(slot, fid: fid, mode: mode) { return }
             play(slot: slot, fid: fid)
             return
         }
         // 本地没有 → 照旧远程（跟原来气泡上那颗的三档一样）。
+        let wasDucked = slot.speakerDucked
         stopIfLoaded(slot)
         let p = slot.playback
+        // 远程本来就在推这段、只是本端静音着：把声音还回来就是「播放」，别再发 pause。
+        if wasDucked, p.isActive, !p.isPaused, fid == nil || p.fid == fid { return }
         if let fid, !(p.fid == fid && p.isActive) {
             await p.replay(fid: fid)
         } else if p.isActive {

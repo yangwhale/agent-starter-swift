@@ -171,6 +171,7 @@ struct AgentView: View {
                     isSpeaking: slot.isSpeaking,
                     tint: CCIdentityColor.color(for: slot.name),
                     showsDebug: config.netReadout,
+                    localRoom: slot.name,
                     barWidth: 8,
                     spacing: 6,
                     maxHeight: 44,
@@ -198,7 +199,8 @@ struct AgentView: View {
             tracks: slot.botAudioTracks,
             isSpeaking: slot.isSpeaking,
             tint: CCIdentityColor.color(for: rooms.activeName),
-            showsDebug: config.netReadout
+            showsDebug: config.netReadout,
+            localRoom: slot.name
         )
     }
 

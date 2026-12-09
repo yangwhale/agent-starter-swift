@@ -10,7 +10,8 @@ import Observation
 /// ## 从哪来
 ///
 /// 服务端（CloseCrab `livekit_out.publish_reply_audio`）在一段回复的 PCM 整段落盘写完后，
-/// 编码成 m4a（24 kHz 单声道 AAC 32 kbps，moov 前置），用 LiveKit **字节流**发过来：
+/// 编码成 m4a（2026-12-09 09:37 起**无损 ALAC**，48 kHz 立体声 16 bit 照落盘 PCM 原样，约 43 KB/s，
+/// moov 前置；`AVAudioPlayer` 直接认），用 LiveKit **字节流**发过来：
 /// topic `cc.reply-audio`，名字 `<fid>.m4a`，attributes `fid` / `duration`。
 /// `fid` 跟回复文字那条 `lk.transcription` 的 `lk.segment_id = "ccr-<fid>"` 去掉前缀是同一个
 /// （`ChatView.fid(of:)`），气泡靠它对上自己的音频。

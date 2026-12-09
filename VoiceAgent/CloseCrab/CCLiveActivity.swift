@@ -238,7 +238,15 @@
             // Chris：「一段话是连着的，中间隔几百毫秒不算停；卡片和灵动岛没有声波控件，
             // 不需要这个数据。」⇒ 卡片的「在说话」改成**服务端播放器在播这一段**
             // （`isActive && !isPaused`），整段只变两次：开始、结束（或暂停）。
-            let playing = slot.playback.isActive && !slot.playback.isPaused
+            // 2026-12-09：本地在放这个房间的回复（`CCLocalReplyPlayer`）也算在说话，跟 app 里的绿框一致；
+            // bot 嘴在本端静音（`speakerDucked`）时远程那段听不见，不算。三项**无条件都读**（见上面 ⚠️）。
+            let local = CCLocalReplyPlayer.shared
+            let localHere = local.room == slot.name
+            let localPlaying = local.isPlaying
+            let ducked = slot.speakerDucked
+            let playing = localHere
+                ? localPlaying
+                : (slot.playback.isActive && !slot.playback.isPaused && !ducked)
             let mood = CCFaceMood.derive(
                 presence: presence,
                 botPresent: slot.botPresent,

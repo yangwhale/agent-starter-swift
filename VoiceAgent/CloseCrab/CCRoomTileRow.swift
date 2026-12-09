@@ -158,7 +158,8 @@ private struct CCRoomTile: View {
         CCTileRing.derive(
             isConnected: slot.isConnected,
             isMuted: slot.isMuted,
-            isSpeaking: slot.isSpeaking
+            // 带 0.3 秒保持的那个：句间短停顿不让绿框和柱子来回闪（Chris 12-09 09:43）。
+            isSpeaking: slot.speakingShown
         )
     }
 
@@ -304,6 +305,7 @@ private struct CCRoomTile: View {
             CCVoiceBars(tracks: slot.botAudioTracks,
                         isSpeaking: true,
                         tint: identity,
+                        localRoom: slot.name,
                         barWidth: 4,
                         spacing: 3,
                         maxHeight: 24,

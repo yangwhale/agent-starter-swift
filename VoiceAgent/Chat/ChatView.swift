@@ -227,7 +227,7 @@ struct ChatView: View {
                 Text(l.text)
                     .font(.system(size: 16))
                     .foregroundStyle(.fg0)
-                playbackControls(fid: Self.fid(of: l), latest: latest)
+                CCReplyControls(slot: slot, fid: Self.fid(of: l), latest: latest)
             }
             .padding(.horizontal, 3 * .grid)
             .padding(.vertical, 2 * .grid)
@@ -240,76 +240,6 @@ struct ChatView: View {
     /// （`livekit_out.publish_reply_text`），聊天消息的 id 就是它；不是这个前缀（老记录、语音助手转写）就是 nil。
     static func fid(of l: CCChatHistory.Line) -> String? {
         l.id.hasPrefix("ccr-") ? String(l.id.dropFirst(4)) : nil
-    }
-
-    /// 气泡里那行播放控制：**每条回复都有**（Chris 12-08 22:29：「前面发过的那些按钮别消失，
-    /// 点哪句重播哪句」），四颗齐全：后退 10 秒、暂停 / 继续、重播、前进 10 秒。
-    ///
-    /// - 正在放的就是这条：四颗都作用在它上面，外加一条进度。
-    /// - 放的不是这条：点「播放」或「重播」都是从头放这条；前进 / 后退变灰（没在放的东西没法拖）。
-    /// - 认不出是哪一段（老记录）：只在最后一条上给，作用于当前段，跟原来一样。
-    ///
-    /// ## 2026-12-09 起：本地有这段的完整音频就本地放（Chris 12-09 08:10）
-    ///
-    /// 服务端每段回复整段生成完会把 m4a 推过来（`cc.reply-audio` → `CCReplyAudioStore`）。
-    /// 本地有 → 四颗都控本地播放器（`CCLocalReplyPlayer`）；没有 → 照旧 RPC 遥控服务端。
-    /// 正在直播的那段文件到了以后，点它的任何一颗都会**从远程当前位置切到本地**、远程在本端静音
-    /// （不给服务器发 pause / stop）。判断全在 `CCLocalReplyPlayer.route*`，手表共用同一份。
-    ///
-    /// 第五颗「切到本地」（Chris 12-09 08:13）：直播信号断断续续时手动切。只在
-    /// **文件到了 ＋ 这段正在直播 ＋ 还没切过来** 时出现（`canHandoff`）。
-    /// ⛔ 文件到了**不自动切**（Chris 08:16：怕时间轴对不准，切的那一下卡、回闪或跳一段）—— 只在人点了才切。
-    @ViewBuilder
-    private func playbackControls(fid: String?, latest: Bool) -> some View {
-        let s = slot
-        let p = s.playback
-        let local = CCLocalReplyPlayer.shared
-        let isLocal = local.isLoaded(room: s.name, fid: fid)
-        let isCurrent = fid != nil ? (fid == p.fid) : latest
-        // 远程那边：这条正在放（暂停也算）。本地装着这条时远程那套状态不看。
-        let remoteLive = !isLocal && isCurrent && p.isActive
-        let canSeek = isLocal || remoteLive
-        if fid != nil || (latest && (p.isActive || p.canReplay || s.isSpeaking)) {
-            HStack(spacing: 4 * .grid) {
-                controlButton("gobackward.10", "后退") { Task { await local.routeSeek(s, fid: fid, sign: -1) } }
-                    .disabled(!canSeek)
-                if isLocal ? local.isPlaying : (remoteLive && !p.isPaused) {
-                    controlButton("pause.fill", "暂停") { Task { await local.routeToggle(s, fid: fid) } }
-                } else if isLocal || remoteLive {
-                    controlButton("play.fill", "继续") { Task { await local.routeToggle(s, fid: fid) } }
-                } else {
-                    controlButton("play.fill", "播放") { Task { await local.routeToggle(s, fid: fid) } }
-                }
-                controlButton("arrow.counterclockwise", "重播") { Task { await local.routeReplay(s, fid: fid) } }
-                controlButton("goforward.10", "前进") { Task { await local.routeSeek(s, fid: fid, sign: 1) } }
-                    .disabled(!canSeek)
-                if let fid, local.canHandoff(s, fid: fid) {
-                    controlButton("iphone", "切到本地播放") {
-                        Task { await local.handoffIfLive(s, fid: fid, mode: .play) }
-                    }
-                }
-                if isLocal, local.duration > 0 {
-                    ProgressView(value: min(local.played, local.duration), total: local.duration)
-                        .tint(.fg2)
-                        .frame(maxWidth: 60)
-                } else if remoteLive, let total = p.total, total > 0 {
-                    ProgressView(value: min(p.played, total), total: total)
-                        .tint(.fg2)
-                        .frame(maxWidth: 60)
-                }
-            }
-            .labelStyle(.iconOnly)
-            .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(.fg2)
-        }
-    }
-
-    private func controlButton(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
-                .labelStyle(.iconOnly)   // 四颗齐了放不下字，只留图标（读屏仍念标题）
-        }
-        .buttonStyle(.plain)
     }
 
     /// 「我」的语音气泡：播放键 ＋ 时长，转写回来以后**写在同一个气泡里**。点一下回放原声，再点停。
@@ -375,6 +305,94 @@ struct ChatView: View {
         }
     }
 
+}
+
+/// 气泡里那行播放控制：**每条回复都有**（Chris 12-08 22:29：「前面发过的那些按钮别消失，
+/// 点哪句重播哪句」），四颗齐全：后退 10 秒、暂停 / 继续、重播、前进 10 秒。
+///
+/// - 正在放的就是这条：四颗都作用在它上面，外加一条进度。
+/// - 放的不是这条：点「播放」或「重播」都是从头放这条；前进 / 后退变灰（没在放的东西没法拖）。
+/// - 认不出是哪一段（老记录）：只在最后一条上给，作用于当前段，跟原来一样。
+///
+/// ## 2026-12-09 起：本地有这段的完整音频就本地放（Chris 12-09 08:10）
+///
+/// 服务端每段回复整段生成完会把音频推过来（`cc.reply-audio` → `CCReplyAudioStore`）。
+/// 本地有 → 四颗都控本地播放器（`CCLocalReplyPlayer`）；没有 → 照旧 RPC 遥控服务端。
+/// 正在直播的那段文件到了以后，点它的任何一颗都会**从远程当前位置切到本地**、远程在本端静音
+/// （不给服务器发 pause / stop）。判断全在 `CCLocalReplyPlayer.route*`，手表共用同一份。
+///
+/// 第五颗「切到本地」（Chris 12-09 08:13）：直播信号断断续续时手动切。只在
+/// **文件到了 ＋ 这段正在直播 ＋ 还没切过来** 时出现（`canHandoff`）。
+/// ⛔ 文件到了**不自动切**（Chris 08:16：怕时间轴对不准，切的那一下卡、回闪或跳一段）—— 只在人点了才切。
+///
+/// ## 为什么单独成一个 View（Chris 12-09 09:37：本地播放时 ±10 秒失效、进度条没了、图标不换）
+///
+/// 原来是 `ChatView` 里的一个 `@ViewBuilder` 方法，挂在倒置 `LazyVStack` 的 `ForEach` 行闭包里。
+/// 根因是 `CCLocalReplyPlayer.isLoaded` 先看 `@ObservationIgnored` 的 `player` 短路，界面没登记
+/// `room` / `fid`（已在那边修掉）；顺手把这行拆成独立的 View —— **自己的 `body` 就是自己的观察范围**，
+/// 本地 / 远程播放器哪个属性变了只重算这一行，不靠懒加载行闭包的观察登记，也不牵动整页。
+///
+/// 「在放」一律按**听得见**算：远程那条在本端被静音（`speakerDucked`，本地刚播完、远程还在推同一段）时
+/// 远程那套状态不算「在放」—— 显示「播放」、不给进度、不能拖。
+private struct CCReplyControls: View {
+    let slot: CCRoomSlot
+    let fid: String?
+    let latest: Bool
+
+    var body: some View {
+        let s = slot
+        let p = s.playback
+        let local = CCLocalReplyPlayer.shared
+        let isLocal = local.isLoaded(room: s.name, fid: fid)
+        let isCurrent = fid != nil ? (fid == p.fid) : latest
+        // 远程那边：这条正在放（暂停也算）、而且听得见。本地装着这条时远程那套状态不看。
+        let remoteLive = !isLocal && isCurrent && p.isActive && !s.speakerDucked
+        let canSeek = isLocal || remoteLive
+        // 播放 / 暂停图标跟实际出声走：本地看 `local.isPlaying`，远程看 `isPaused`。
+        let audible = isLocal ? local.isPlaying : (remoteLive && !p.isPaused)
+        if fid != nil || (latest && (p.isActive || p.canReplay || s.isSpeaking)) {
+            HStack(spacing: 4 * .grid) {
+                controlButton("gobackward.10", "后退") { Task { await local.routeSeek(s, fid: fid, sign: -1) } }
+                    .disabled(!canSeek)
+                if audible {
+                    controlButton("pause.fill", "暂停") { Task { await local.routeToggle(s, fid: fid) } }
+                } else if isLocal || remoteLive {
+                    controlButton("play.fill", "继续") { Task { await local.routeToggle(s, fid: fid) } }
+                } else {
+                    controlButton("play.fill", "播放") { Task { await local.routeToggle(s, fid: fid) } }
+                }
+                controlButton("arrow.counterclockwise", "重播") { Task { await local.routeReplay(s, fid: fid) } }
+                controlButton("goforward.10", "前进") { Task { await local.routeSeek(s, fid: fid, sign: 1) } }
+                    .disabled(!canSeek)
+                if let fid, local.canHandoff(s, fid: fid) {
+                    controlButton("iphone", "切到本地播放") {
+                        Task { await local.handoffIfLive(s, fid: fid, mode: .play) }
+                    }
+                }
+                // 同一条进度：本地播时吃本地播放器的 played / duration（出声时 0.2 秒刷一次），远程吃 progress 轮询。
+                if isLocal, local.duration > 0 {
+                    ProgressView(value: min(local.played, local.duration), total: local.duration)
+                        .tint(.fg2)
+                        .frame(maxWidth: 60)
+                } else if remoteLive, let total = p.total, total > 0 {
+                    ProgressView(value: min(p.played, total), total: total)
+                        .tint(.fg2)
+                        .frame(maxWidth: 60)
+                }
+            }
+            .labelStyle(.iconOnly)
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(.fg2)
+        }
+    }
+
+    private func controlButton(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .labelStyle(.iconOnly)   // 四颗齐了放不下字，只留图标（读屏仍念标题）
+        }
+        .buttonStyle(.plain)
+    }
 }
 
 /// 聊天页 / 会话列表的配色，照微信（Chris 2026-12-07 23:29 发的参考图），**跟系统深浅色走**：

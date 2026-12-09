@@ -33,9 +33,24 @@ struct CCChatListView: View {
     /// Chris 12-09 09:29 纠正：「为了三个 bot 下面不露出不一样的地方，其实就是要露出不一样的地方，
     /// 不能把背景跟 bot 弄成一个颜色」。09:17 那版把空白处也刷白是错的。
 
+    /// 照微信：最后有消息的排最上面（Chris 12-09 09:44）。时间跟行上右上角显示的是同一个
+    /// （`CCChatListRow.lastMessageDate`：会话里最后一条 / 本地记录最后一条非总结行 / 最后一段语音，取最新）。
+    /// 一条消息都没有的排最后、保持原顺序。同一时间按原顺序 —— 稳定，不来回跳
+    /// （不靠 `sorted` 自身稳不稳，显式拿原下标兜底）。
     private var shown: [CCRoomSlot] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        return q.isEmpty ? rooms.slots : rooms.slots.filter { $0.name.lowercased().contains(q) }
+        let base = q.isEmpty ? rooms.slots : rooms.slots.filter { $0.name.lowercased().contains(q) }
+        return base.enumerated()
+            .map { (i: $0.offset, slot: $0.element, at: CCChatListRow.lastMessageDate($0.element)) }
+            .sorted { a, b in
+                switch (a.at, b.at) {
+                case let (x?, y?) where x != y: return x > y
+                case (.some, nil): return true
+                case (nil, .some): return false
+                default: return a.i < b.i
+                }
+            }
+            .map { $0.slot }
     }
 
     var body: some View {
@@ -217,18 +232,34 @@ private struct CCChatListRow: View {
     /// 48pt 圆角方块头像（Chris 12-09 09:17 照微信）。在线什么都不标；掉线 / 没连上整块变灰。
     /// 静音不再把头像调淡 —— 淡了跟「掉线变灰」分不清，静音看右边那个铃铛斜杠就够（微信免打扰也是这样）。
     /// 没有未读的概念，所以右上角也不放小红点。
+    /// Chris 12-09 09:43：说话时头像位置换成金属柱子（`CCSpeakingAvatar`），绿框跟它同一个判断（`speakingShown`）。
     private var avatar: some View {
-        CCSquareAvatar(room: slot.name, side: 48, offline: presence.ccLooksOffline(botPresent: slot.botPresent))
+        CCSpeakingAvatar(slot: slot, side: 48, offline: presence.ccLooksOffline(botPresent: slot.botPresent))
             .overlay(
                 RoundedRectangle(cornerRadius: CCSquareAvatar.cornerRadius(for: 48), style: .continuous)
-                    .strokeBorder(slot.isSpeaking ? Color.ccSpeaking : .clear, lineWidth: 2)
+                    .strokeBorder(slot.speakingShown ? Color.ccSpeaking : .clear, lineWidth: 2)
             )
-            .shadow(color: slot.isSpeaking ? .ccSpeaking.opacity(0.6) : .clear, radius: 8)
+            .shadow(color: slot.speakingShown ? .ccSpeaking.opacity(0.6) : .clear, radius: 8)
             .accessibilityLabel(Text(verbatim: presence.spoken))
     }
 
     /// 这一行第二行写什么。优先级：等你回话 > 在忙 > 最后一句（回复或你的语音）> 没连上。
     private var preview: (text: String, date: Date?, busy: Bool) {
+        let best = Self.lastMessage(slot)
+        // 等你回话 / 在忙 排最前，但时间照样显示最后一条消息的（右上角不空着）。
+        if let s = slot.botStatus.snap {
+            if !s.wait.isEmpty { return ("等你回话：\(s.wait)", best?.1, true) }
+            if s.on { return ("在忙 · \(s.act.isEmpty ? "处理中" : s.act)", best?.1, true) }
+        }
+        if let best { return (best.0, best.1, false) }
+        return (slot.isConnected ? "" : "没连上", nil, false)
+    }
+}
+
+extension CCChatListRow {
+    /// 这个房间最后一条消息：文字和时间。会话里最后一条、本地记录最后一条（跳过总结行）、
+    /// 最后一段语音，三者取最新。行上的预览和列表排序（`CCChatListView.shown`）都用它，口径一致。
+    static func lastMessage(_ slot: CCRoomSlot) -> (String, Date)? {
         var best: (String, Date)?
         if let m = slot.session.messages.last {
             switch m.content {
@@ -246,14 +277,10 @@ private struct CCChatListRow: View {
             let t = c.transcript?.text ?? ""
             best = (t.isEmpty ? "[语音]" : "[语音] \(t)", c.date)
         }
-        // 等你回话 / 在忙 排最前，但时间照样显示最后一条消息的（右上角不空着）。
-        if let s = slot.botStatus.snap {
-            if !s.wait.isEmpty { return ("等你回话：\(s.wait)", best?.1, true) }
-            if s.on { return ("在忙 · \(s.act.isEmpty ? "处理中" : s.act)", best?.1, true) }
-        }
-        if let best { return (best.0, best.1, false) }
-        return (slot.isConnected ? "" : "没连上", nil, false)
+        return best
     }
+
+    static func lastMessageDate(_ slot: CCRoomSlot) -> Date? { lastMessage(slot)?.1 }
 }
 
 extension CCPresenceDot {
@@ -321,6 +348,48 @@ struct CCChatHeader: View {
     }
 }
 
+/// 方块头像 ⇄ 说话时的**金属柱子**（Chris 12-09 09:43：「找回原来那个金属光泽的竖条条」）。
+///
+/// 柱子不是新做的，就是原来方块行（`CCRoomTileRow.face`）说话时盖住头像的那个 `CCVoiceBars`
+/// （09-15 `28bd5f5` 自己接音频表头、`bea382f` 两条 bot 音轨都喂；10-05 `d7fb619` 换成跟活脸同款的
+/// 金属材质 `CCMetal` / `ccMetalGlow`）。微信化改版换成 `CCSquareAvatar` 时只留了绿框，柱子丢了。
+///
+/// - 说话（`speakingShown`，带 0.3 秒保持，句间停顿不闪回头像）→ 头像底色上一排柱子，身份色金属；
+///   本地在放这个房间的回复时柱子吃本地电平（`localRoom`）。
+/// - 不说话 → 原来的头像。
+/// - 尺寸照方块行那版的比例缩（54pt 方块配 4/3/24），柱子只在说话时存在，不说话不挂表头。
+private struct CCSpeakingAvatar: View {
+    let slot: CCRoomSlot
+    let side: CGFloat
+    var offline: Bool = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: CCSquareAvatar.cornerRadius(for: side), style: .continuous)
+        ZStack {
+            if slot.speakingShown, !offline {
+                shape
+                    .fill(CCAvatarTint.color(for: slot.name))
+                    .frame(width: side, height: side)
+                CCVoiceBars(tracks: slot.botAudioTracks,
+                            isSpeaking: slot.speakingShown,
+                            tint: CCIdentityColor.color(for: slot.name),
+                            localRoom: slot.name,
+                            barWidth: side / 12,
+                            spacing: side / 16,
+                            maxHeight: side * 0.5,
+                            glow: 0.22)
+                    .transition(.opacity)
+            } else {
+                CCSquareAvatar(room: slot.name, side: side, offline: offline)
+                    .transition(.opacity)
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(shape)
+        .ccAnimation(.easeOut(duration: 0.15), value: slot.speakingShown)
+    }
+}
+
 /// 导航栏里的小头像：在说话外圈绿光，当前这个品牌色框，静音的变淡 ＋ 喇叭斜杠。
 /// Chris 12-09 09:17：跟列表一样改成带浅色底的圆角方块（圆角＝边长 1/8），去掉右下角在线点，掉线整块变灰。
 private struct CCMiniTile: View {
@@ -334,16 +403,16 @@ private struct CCMiniTile: View {
     var body: some View {
         let radius = CCSquareAvatar.cornerRadius(for: side)
         ZStack {
-            CCSquareAvatar(room: slot.name, side: side,
-                           offline: presence.ccLooksOffline(botPresent: slot.botPresent))
+            CCSpeakingAvatar(slot: slot, side: side,
+                             offline: presence.ccLooksOffline(botPresent: slot.botPresent))
                 .opacity(slot.isMuted ? 0.45 : (isActive ? 1 : 0.6))
                 .overlay(
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(slot.isSpeaking ? Color.ccSpeaking
+                        .strokeBorder(slot.speakingShown ? Color.ccSpeaking
                                       : (isActive ? CCChatLook.brand : .clear),
                                       lineWidth: 2)
                 )
-                .shadow(color: slot.isSpeaking ? .ccSpeaking.opacity(0.7) : .clear, radius: 6)
+                .shadow(color: slot.speakingShown ? .ccSpeaking.opacity(0.7) : .clear, radius: 6)
 
             if slot.isMuted {
                 Image(systemName: "speaker.slash.fill")
@@ -356,8 +425,8 @@ private struct CCMiniTile: View {
         }
         .frame(width: side + 4, height: side + 4)
         .contentShape(Rectangle())
-        .scaleEffect(slot.isSpeaking ? 1.06 : 1)
-        .ccAnimation(CC.Motion.snap, value: slot.isSpeaking)
+        .scaleEffect(slot.speakingShown ? 1.06 : 1)
+        .ccAnimation(CC.Motion.snap, value: slot.speakingShown)
     }
 }
 

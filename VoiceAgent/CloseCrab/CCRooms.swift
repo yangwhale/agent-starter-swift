@@ -171,9 +171,21 @@ final class CCRoomSlot: Identifiable {
     ///
     /// 语义状态优先是有道理的：它表达的是「轮到它了」，比音量早一点点，
     /// 界面反应会显得跟手。旁路那条没有语义状态可用，只能退回音量。
+    ///
+    /// 2026-12-09 起还有第三个来源：**本地在放这个房间某段回复**（`CCLocalReplyPlayer.isSpeaking`，
+    /// 本地电平按服务端同一套门槛算的）。而 bot 那张嘴（`<房间>-speaker`）在本端被静音
+    /// （`speakerDucked`）时，它的 `isSpeaking` **不算** —— 听不见的声音不该亮绿框
+    /// （本地暂停时远程还在推，不排除的话绿框照闪）。合并在 `updateSpeaking`。
     private(set) var isSpeaking: Bool = false
     /// 最近一次「停止出声」的时刻。活脸的说话宽限用（`CCFaceMood.speakingHold`）。
     private(set) var speechEndedAt: Date?
+    /// 界面「在说话」样子（绿框、头像位置的金属柱子）用这个：`isSpeaking` 加 0.3 秒保持。
+    ///
+    /// Chris 12-09 09:43：bot 一直在说、句子之间短停顿时，柱子和头像来回闪。
+    /// 变真立刻变真；变假要连续 `speakingShownHold` 没声音才变假，期间又出声就接着亮。
+    private(set) var speakingShown: Bool = false
+    @ObservationIgnored private var speakingShownOff: Task<Void, Never>?
+    static let speakingShownHold = Duration.milliseconds(300)
 
     /// 给波形用的**全部** bot 音轨 —— 语音助手的 ＋ 旁路的。
     ///
@@ -293,13 +305,7 @@ final class CCRoomSlot: Identifiable {
             if lost { onConnectionLost?() }
         }
 
-        let sp = session.ccIsSpeaking
-        if sp != isSpeaking {
-            // 记下「刚停下」的时刻，活脸靠它把句间停顿吃掉（见 `CCFaceMood.speakingHold`）。
-            // 只在 true → false 那一下写 —— 每帧写会让读它的视图白白重算。
-            if isSpeaking && !sp { speechEndedAt = Date() }
-            isSpeaking = sp
-        }
+        updateSpeaking()
 
         let ph: CCPresencePhase = switch session.room.connectionState {
         case .connecting: .connecting
@@ -335,6 +341,50 @@ final class CCRoomSlot: Identifiable {
         let ae = session.agent.error
         if ae?.localizedDescription != agentError?.localizedDescription { agentError = ae }
     }
+
+    /// 合并三个「在出声」来源（见 `isSpeaking` 文档），变了才写。
+    ///
+    /// 除了 `refresh` 每轮调，`CCLocalReplyPlayer`（本地说话翻转）和 `setSpeakerDucked`
+    /// （远程那条算不算）也直接调 —— 它们的变化不经过 `session.objectWillChange`。
+    private func updateSpeaking() {
+        let speakerID = "\(name)-speaker"
+        let local = CCLocalReplyPlayer.shared
+        var sp = local.room == name && local.isSpeaking
+        if !sp, case .speaking = session.agent.agentState { sp = true }
+        if !sp {
+            let ducked = speakerDucked
+            sp = session.ccBotParticipants.contains { p in
+                p.isSpeaking && !(ducked && p.identity?.stringValue == speakerID)
+            }
+        }
+        if sp != isSpeaking {
+            // 记下「刚停下」的时刻，活脸靠它把句间停顿吃掉（见 `CCFaceMood.speakingHold`）。
+            // 只在 true → false 那一下写 —— 每帧写会让读它的视图白白重算。
+            if isSpeaking && !sp { speechEndedAt = Date() }
+            isSpeaking = sp
+        }
+        updateSpeakingShown()
+    }
+
+    /// `speakingShown` 的 0.3 秒保持：真 → 立刻；假 → 等满保持时间还没出声才落。
+    private func updateSpeakingShown() {
+        if isSpeaking {
+            speakingShownOff?.cancel()
+            speakingShownOff = nil
+            if !speakingShown { speakingShown = true }
+            return
+        }
+        guard speakingShown, speakingShownOff == nil else { return }
+        speakingShownOff = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.speakingShownHold)
+            guard let self, !Task.isCancelled else { return }
+            self.speakingShownOff = nil
+            if !self.isSpeaking { self.speakingShown = false }
+        }
+    }
+
+    /// 本地回复播放器的「在说话」翻转了 / 换段了（`CCLocalReplyPlayer` 调）。
+    func localSpeechChanged() { updateSpeaking() }
 
     /// 旧名字留着：方块上的小波形只关心「有没有东西在响」，给它第一条就够。
     var agentAudioTrack: (any AudioTrack)? { session.agent.audioTrack ?? botAudioTracks.first }
@@ -386,6 +436,7 @@ final class CCRoomSlot: Identifiable {
         speakerDucked = on
         handledTracks.removeAll()         // 目标变了，所有轨道都要重新处理一遍
         enforceMute()
+        updateSpeaking()                  // 远程那条算不算「在说话」跟着变
     }
 
     func applyMute(_ muted: Bool) {
