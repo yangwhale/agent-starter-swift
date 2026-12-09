@@ -67,8 +67,10 @@ struct CCChatListView: View {
                             .font(.system(size: 15))
                             .foregroundStyle(CCChatLook.secondaryText)
                             .opacity(leading ? 1 : 0)
+                        // ⚠️ 标签必须是空的：prompt 为 nil 时 iOS 会拿标签当占位字，左边就多出一个「搜索」，
+                        // 和中间盖着的那组撞成两个（12-09 09:51 tommy 截图）。
                         TextField(text: $query, prompt: leading ? Text(verbatim: "搜索") : nil) {
-                            Text(verbatim: "搜索")
+                            EmptyView()
                         }
                         .font(.system(size: 16))
                         .submitLabel(.search)
