@@ -69,30 +69,15 @@ struct ChatInputView: View {
                 CCPhrasesSheet()
                     .presentationDetents([.medium, .large])
             }
+        #elseif os(macOS)
+            // Mac：照微信 Mac 版 —— 底部一整块大的多行输入框，下面一排小图标（常用短句、按住说话的麦克风），
+            // 右下角「发送」。回车发送、Shift+回车换行。Chris 2026-12-09 截图重做，见 `CCMacComposer`。
+            CCMacComposer()
         #else
-            // 一行合并：左边切换键 ＋ 「按住说话」或打字框（Chris 2026-12-07，像微信）。
-            // 底部那条独立的说话条在开着文字框时就不画了（见 `CCRootView.bottomBar`）。
-            HStack(alignment: .bottom, spacing: 2 * .grid) {
-                modeButton()
-                if voiceMode {
-                    CCTalkBar()
-                } else {
-                    textRow()
-                }
-                #if os(macOS)
-                    // 常用短句：跟手机同一份列表（`cc.phrases`），点一句直接发（2026-12-09 同步到 Mac）。
-                    phrasesButton()
-                #endif
-            }
-            .frame(maxWidth: maxLineWidth)
-            #if os(macOS)
-            .sheet(isPresented: $phrasesPresented) {
-                CCPhrasesSheet()
-                    .frame(minWidth: 380, idealWidth: 420, minHeight: 440, idealHeight: 520)
-            }
-            #endif
-            .safeAreaPadding(.horizontal, 4 * .grid)
-            .safeAreaPadding(.bottom, 4 * .grid)
+            textRow()
+                .frame(maxWidth: maxLineWidth)
+                .safeAreaPadding(.horizontal, 4 * .grid)
+                .safeAreaPadding(.bottom, 4 * .grid)
         #endif
     }
 
@@ -111,7 +96,7 @@ struct ChatInputView: View {
             .clipShape(RoundedRectangle(cornerRadius: 6 * .grid))
     }
 
-    #if os(iOS) || os(macOS)
+    #if os(iOS)
         /// 常用短句（微信表情按钮那个位置）。Chris 2026-12-08 07:38。
         private func phrasesButton() -> some View {
             Button {

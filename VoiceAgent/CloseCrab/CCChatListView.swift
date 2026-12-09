@@ -254,7 +254,7 @@ struct CCChatListView: View {
     }
 #endif
 
-private struct CCChatListRow: View {
+struct CCChatListRow: View {
     let slot: CCRoomSlot
     let presence: CCPresenceDot
 
@@ -476,7 +476,7 @@ struct CCChatHeader: View {
 ///   本地在放这个房间的回复时柱子吃本地电平（`localRoom`）。
 /// - 不说话 → 原来的头像。
 /// - 尺寸照方块行那版的比例缩（54pt 方块配 4/3/24），柱子只在说话时存在，不说话不挂表头。
-private struct CCSpeakingAvatar: View {
+struct CCSpeakingAvatar: View {
     let slot: CCRoomSlot
     let side: CGFloat
     var offline: Bool = false
@@ -564,6 +564,10 @@ struct CCChatMenu: View {
     #if os(iOS)
         private var policy: CCAudioSessionPolicy { .shared }
     #endif
+    #if os(macOS)
+        /// Mac 没有标题栏工具按钮了，诊断窗口（⌘⌥D）的鼠标入口放这个菜单里。
+        @Environment(\.openWindow) private var openDiagWindow
+    #endif
 
     var body: some View {
         Menu {
@@ -589,6 +593,13 @@ struct CCChatMenu: View {
                 Label(slot.isMuted ? "取消静音 \(CCBotName.display(slot.name))" : "静音 \(CCBotName.display(slot.name))",
                       systemImage: slot.isMuted ? "speaker.wave.2" : "speaker.slash")
             }
+            #if os(macOS)
+            Button {
+                openDiagWindow(id: CCWindowID.diagnostics)
+            } label: {
+                Label("诊断", systemImage: "waveform.badge.magnifyingglass")
+            }
+            #endif
             Divider()
             Button(role: .destructive) {
                 Task { await rooms.endAll() }

@@ -1,0 +1,617 @@
+import AppKit
+import LiveKit
+import LiveKitComponents
+import SwiftUI
+
+// macOS 专用：**照微信 Mac 版截图逐项排**（Chris 2026-12-09 否掉 60f06ca 那版两栏后重做）。
+//
+// ```
+// ┌──────┬────────────────┬──────────────────────────────────┐
+// │●●●   │ [🔍 搜索    ] ⊕ │ bot 名                    📞  ⋯  │ ← 标题栏只有名字 ＋ 小图标
+// │ 头像 │ ▢ 名字   时间  │──────────────────────────────────│
+// │ 💬   │   预览      🔕 │  ▢ 气泡               气泡 ▢     │
+// │ 👥   │▓▓选中行（绿）▓▓│                                  │
+// │ ⚙︎   │ ▢ …            │ ┌──────────────────────────────┐ │
+// │      │                │ │ 大输入框                      │ │ ← 约占窗口 1/4
+// │ 📞   │                │ │ 😊 🎤                  [发送] │ │
+// └──────┴────────────────┴─┴──────────────────────────────┴─┘
+//  60pt     250pt            其余
+// ```
+//
+// 颜色是从截图上取的像素（浅色）：图标栏 #E3E3E3、列表 #EEEEF0、搜索框 #FAFAFA、选中行 #16AB71
+// （截图里选中行的名字和时间是**白字**）、聊天底 #FAFAFA、对方气泡 #EEEEF0、输入框描边 #DBDBDB、
+// 次要字 #9B9B9D。自己的气泡用微信 #95EC69（`CCChatLook.mine`）。
+//
+// iOS / iPadOS 完全不经过这个文件（整份 `#if os(macOS)`）。
+#if os(macOS)
+
+enum CCMacLook {
+    static let railWidth: CGFloat = 60
+    static let listWidth: CGFloat = 250
+    /// 标题栏 / 搜索那一行的高度：两边对齐成一条线（截图里搜索框和 bot 名同一条中线）。
+    static let headerHeight: CGFloat = 52
+    /// 红黄绿三颗窗口按钮占掉的高度（图标栏顶上空出来给它们）。
+    static let trafficLights: CGFloat = 40
+
+    private static func gray(_ v: Double) -> Color { Color(red: v / 255, green: v / 255, blue: v / 255) }
+
+    static let rail = Color.ccAdaptive(light: gray(227), dark: Color(white: 0.11))
+    static let list = Color.ccAdaptive(light: Color(red: 238 / 255, green: 238 / 255, blue: 240 / 255),
+                                       dark: Color(white: 0.14))
+    static let search = Color.ccAdaptive(light: gray(250), dark: Color(white: 0.21))
+    /// 选中行：截图取色 #16AB71（微信绿 #07C160 那一族，略暗）。
+    static let selected = Color(red: 22 / 255, green: 171 / 255, blue: 113 / 255)
+    static let separator = Color.ccAdaptive(light: gray(226), dark: Color(white: 0.2))
+    static let chat = Color.ccAdaptive(light: gray(250), dark: Color(white: 0.09))
+    static let theirs = Color.ccAdaptive(light: Color(red: 238 / 255, green: 238 / 255, blue: 240 / 255),
+                                         dark: Color(white: 0.19))
+    static let composer = Color.ccAdaptive(light: gray(253), dark: Color(white: 0.12))
+    static let composerBorder = Color.ccAdaptive(light: gray(219), dark: Color(white: 0.24))
+    static let headerLine = Color.ccAdaptive(light: gray(230), dark: Color(white: 0.18))
+    static let primary = Color.ccAdaptive(light: gray(20), dark: Color(white: 0.9))
+    static let secondary = Color.ccAdaptive(light: Color(red: 155 / 255, green: 155 / 255, blue: 157 / 255),
+                                            dark: Color(white: 0.5))
+    /// 图标栏 / 标题栏 / 输入框下面那排图标的灰。
+    static let icon = Color.ccAdaptive(light: gray(96), dark: Color(white: 0.72))
+    static let sendIdle = Color.ccAdaptive(light: gray(233), dark: Color(white: 0.2))
+}
+
+/// 拖动窗口：标题栏藏起来以后（`.windowStyle(.hiddenTitleBar)`），顶上那条空白要自己接住拖动。
+private struct CCWindowDragArea: View {
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .gesture(WindowDragGesture())
+    }
+}
+
+/// 我的头像。App 里没有用户头像，用一个默认的灰底人形方块（跟聊天里「我」的气泡旁边那个同款）。
+struct CCMacMyAvatar: View {
+    var side: CGFloat = 36
+
+    var body: some View {
+        Image(systemName: "person.fill")
+            .font(.system(size: side * 0.5))
+            .foregroundStyle(.white.opacity(0.9))
+            .frame(width: side, height: side)
+            .background(RoundedRectangle(cornerRadius: side / 8 + 2, style: .continuous).fill(Color(white: 0.3)))
+            .accessibilityLabel(Text(verbatim: "我"))
+    }
+}
+
+// MARK: - 最左边的图标栏
+
+/// 最左边一条窄图标栏：顶上让给红黄绿，下面是我的头像、聊天 / 房间 / 设置，最底部「挂断 / 连接」
+/// （＝ 手机底部四格栏，微信这里是通讯录、收藏那些）。
+///
+/// 「房间」弹管理房间那张 sheet（⌘K 同一个）、「设置」开 ⌘, 那个设置窗口 —— 都是 Mac 上已有的去处，
+/// 不在主窗口里另起一页，所以选中态只有「聊天」这一格。
+struct CCMacRail: View {
+    let rooms: CCRooms
+    let onRooms: () -> Void
+    let onSettings: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: CCMacLook.trafficLights)
+            CCMacMyAvatar(side: 36)
+                .padding(.bottom, 26)
+            VStack(spacing: 22) {
+                item("聊天", "message.fill", selected: true) {}
+                item("管理房间（⌘K）", "person.2", selected: false, action: onRooms)
+                item("设置（⌘,）", "gearshape", selected: false, action: onSettings)
+            }
+            Spacer(minLength: 16)
+            connectButton
+                .padding(.bottom, 18)
+        }
+        .frame(width: CCMacLook.railWidth)
+        .frame(maxHeight: .infinity)
+        .background {
+            CCMacLook.rail
+                .overlay { CCWindowDragArea() }
+        }
+    }
+
+    private func item(_ title: String, _ icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .regular))
+                .foregroundStyle(selected ? CCChatLook.brand : CCMacLook.icon)
+                .frame(width: 40, height: 34)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(Text(verbatim: title))
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// 手机标签栏第四格那颗：连着＝红色挂断（挂断全部），没连＝连接（把勾选的房间连上）。
+    private var connectButton: some View {
+        let on = rooms.wantConnected
+        return Button {
+            if on {
+                Task { await rooms.endAll() }
+            } else {
+                Task { await rooms.startAll() }
+            }
+        } label: {
+            Image(systemName: on ? "phone.down.fill" : "phone")
+                .font(.system(size: 19, weight: .regular))
+                .foregroundStyle(on ? Color.red : CCMacLook.icon)
+                .frame(width: 40, height: 34)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(Text(verbatim: on ? "挂断全部（⌘⇧H）" : "连接"))
+        .accessibilityLabel(Text(verbatim: on ? "挂断全部" : "连接"))
+    }
+}
+
+// MARK: - 会话列表栏
+
+/// 会话列表栏：浅灰底、行没有白底；顶上搜索框 ＋「⊕」；选中行整行绿底。
+///
+/// ⚠️ 读 `session.messages` 不触发重算（Session 是老式 ObservableObject，故意不订阅），
+/// 跟手机列表一样用 `TimelineView` 每秒采样一次。排序和预览口径跟手机一致（`CCChatListRow.lastMessage`）。
+struct CCMacChatList: View {
+    let rooms: CCRooms
+    let selected: String
+    let onOpen: (String) -> Void
+    let onRooms: () -> Void
+    let onSettings: () -> Void
+
+    @Environment(\.ccRendering) private var rendering
+    @State private var query = ""
+    @State private var iconEditing: CCRoomRef?
+
+    private var shown: [CCRoomSlot] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let base = q.isEmpty ? rooms.slots : rooms.slots.filter {
+            $0.name.lowercased().contains(q) || CCBotName.display($0.name).lowercased().contains(q)
+        }
+        return base.enumerated()
+            .map { (i: $0.offset, slot: $0.element, at: CCChatListRow.lastMessageDate($0.element)) }
+            .sorted { a, b in
+                switch (a.at, b.at) {
+                case let (x?, y?) where x != y: return x > y
+                case (.some, nil): return true
+                case (nil, .some): return false
+                default: return a.i < b.i
+                }
+            }
+            .map { $0.slot }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            searchRow
+            TimelineView(.periodic(from: .now, by: rendering ? 1 : 3600)) { _ in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(shown) { slot in
+                            row(slot)
+                        }
+                    }
+                }
+                .scrollIndicators(.automatic)
+            }
+        }
+        .frame(maxHeight: .infinity)
+        .background(CCMacLook.list)
+        .sheet(item: $iconEditing) { ref in
+            CCIconPickerSheet(room: ref.id)
+                .frame(minWidth: 420, minHeight: 420)
+        }
+    }
+
+    /// 搜索框（灰色圆角、放大镜 ＋「搜索」左对齐）＋ 右边一颗「⊕」。
+    private var searchRow: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 5) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(CCMacLook.secondary)
+                TextField(text: $query, prompt: Text(verbatim: "搜索")) { EmptyView() }
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .foregroundStyle(CCMacLook.primary)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(CCMacLook.search))
+
+            Menu {
+                Button { onRooms() } label: { Label("管理房间", systemImage: "person.2") }
+                Button { onSettings() } label: { Label("设置", systemImage: "gearshape") }
+            } label: {
+                Image(systemName: "plus.circle")
+                    .font(.system(size: 18, weight: .regular))
+                    .foregroundStyle(CCMacLook.icon)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help(Text(verbatim: "管理房间 / 设置"))
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 12)
+        .frame(height: CCMacLook.headerHeight)
+        .background { CCWindowDragArea() }
+    }
+
+    private func row(_ slot: CCRoomSlot) -> some View {
+        let isSelected = slot.name == selected
+        return Button { onOpen(slot.name) } label: {
+            CCMacChatRow(slot: slot, presence: rooms.presence(for: slot), selected: isSelected)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                rooms.toggleMute(slot.name)
+            } label: {
+                Label(slot.isMuted ? "取消静音" : "静音",
+                      systemImage: slot.isMuted ? "speaker.wave.2" : "speaker.slash")
+            }
+            Button {
+                iconEditing = CCRoomRef(id: slot.name)
+            } label: {
+                Label("换头像", systemImage: "photo")
+            }
+        }
+    }
+}
+
+/// 列表一行：36pt 圆角方块头像（截图实量）、名字 14pt 黑、右上角时间 11pt 浅灰、
+/// 第二行预览 12pt 灰单行截断、静音时右下角铃铛斜杠；行之间一条很淡的线（从文字处起）。
+/// 选中整行绿底、字变白（截图如此）。说话时头像换金属竖条 ＋ 绿框（`CCSpeakingAvatar`），跟手机同一套。
+private struct CCMacChatRow: View {
+    let slot: CCRoomSlot
+    let presence: CCPresenceDot
+    let selected: Bool
+
+    private static let side: CGFloat = 36
+    private static let hPad: CGFloat = 12
+    private static let gap: CGFloat = 10
+
+    var body: some View {
+        HStack(spacing: Self.gap) {
+            avatar
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(verbatim: CCBotName.display(slot.name))
+                        .font(.system(size: 14))
+                        .foregroundStyle(selected ? Color.white : CCMacLook.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if let d = preview.date {
+                        Text(verbatim: CCChatTime.label(d))
+                            .font(.system(size: 11))
+                            .foregroundStyle(selected ? Color.white.opacity(0.75) : CCMacLook.secondary)
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                    }
+                }
+                HStack(spacing: 6) {
+                    Text(verbatim: preview.text)
+                        .font(.system(size: 12))
+                        .foregroundStyle(previewColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    if slot.isMuted {
+                        Image(systemName: "bell.slash")
+                            .font(.system(size: 11))
+                            .foregroundStyle(selected ? Color.white.opacity(0.75) : CCMacLook.secondary)
+                            .accessibilityLabel(Text(verbatim: "已静音"))
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, Self.hPad)
+        .frame(height: 64)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(selected ? CCMacLook.selected : Color.clear)
+        .overlay(alignment: .bottom) {
+            if !selected {
+                Rectangle()
+                    .fill(CCMacLook.separator)
+                    .frame(height: 0.5)
+                    .padding(.leading, Self.hPad + Self.side + Self.gap)
+                    .padding(.trailing, Self.hPad)
+            }
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var previewColor: Color {
+        if selected { return Color.white.opacity(0.85) }
+        return preview.busy ? Color.orange : CCMacLook.secondary
+    }
+
+    private var avatar: some View {
+        CCSpeakingAvatar(slot: slot, side: Self.side,
+                         offline: presence.ccLooksOffline(botPresent: slot.botPresent))
+            .overlay(
+                RoundedRectangle(cornerRadius: CCSquareAvatar.cornerRadius(for: Self.side), style: .continuous)
+                    .strokeBorder(slot.speakingShown ? Color.ccSpeaking : .clear, lineWidth: 2)
+            )
+            .shadow(color: slot.speakingShown ? .ccSpeaking.opacity(0.6) : .clear, radius: 6)
+            .accessibilityLabel(Text(verbatim: presence.spoken))
+    }
+
+    /// 第二行写什么：等你回话 > 在忙 > 最后一句 > 没连上（同手机 `CCChatListRow.preview`）。
+    private var preview: (text: String, date: Date?, busy: Bool) {
+        let best = CCChatListRow.lastMessage(slot)
+        if let s = slot.botStatus.snap {
+            if !s.wait.isEmpty { return ("等你回话：\(s.wait)", best?.1, true) }
+            if s.on { return ("在忙 · \(s.act.isEmpty ? "处理中" : s.act)", best?.1, true) }
+        }
+        if let best { return (best.0, best.1, false) }
+        return (slot.isConnected ? "" : "没连上", nil, false)
+    }
+}
+
+// MARK: - 聊天页标题栏
+
+/// 聊天页顶上：左边只有 bot 名字，右边两颗小图标（语音通话、⋯）。分隔细线由聊天列表上沿画（`ChatTopEdge`）。
+struct CCMacChatHeader: View {
+    let rooms: CCRooms
+    let slot: CCRoomSlot
+    /// 要订阅：语音通话那颗跟着麦克风开没开换图标。
+    @ObservedObject var localMedia: LocalMedia
+
+    var body: some View {
+        HStack(spacing: 18) {
+            Text(verbatim: CCBotName.display(slot.name))
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(CCMacLook.primary)
+                .lineLimit(1)
+            Spacer(minLength: 12)
+            Button {
+                Task { await localMedia.toggleMicrophone() }
+            } label: {
+                Image(systemName: localMedia.isMicrophoneEnabled ? "phone.down.fill" : "phone")
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(localMedia.isMicrophoneEnabled ? Color.red : CCMacLook.icon)
+                    .frame(width: 26, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(Text(verbatim: localMedia.isMicrophoneEnabled ? "挂断语音通话" : "语音通话"))
+
+            CCChatMenu(rooms: rooms, slot: slot, localMedia: localMedia)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .fixedSize()
+        }
+        .padding(.leading, 20)
+        .padding(.trailing, 18)
+        .frame(height: CCMacLook.headerHeight)
+        .background { CCWindowDragArea() }
+    }
+}
+
+// MARK: - 底部输入区
+
+/// 底部一整块大的多行输入框（约占窗口高度 1/4），下面一排小图标：常用短句、按住说话的麦克风；
+/// 右下角「发送」（空着灰底，有字变绿）。回车发送、Shift+回车换行。
+///
+/// ⚠️ **不自动抢焦点**：文本框一拿到焦点，窗口内「按住空格说话」那条路（没给辅助功能授权时唯一的
+/// 按住说话方式，见 `CCRootView` 的 `onKeyPress(.space)`）就被打字吃掉了。要打字点一下框。
+///
+/// 文本框用 AppKit 的 `NSTextView`（`CCMacTextView`）不用 SwiftUI `TextEditor`：
+/// 回车发送要在**输入法没在拼字的时候**才算 —— 拼音输入时回车是「上屏英文」，
+/// `NSTextViewDelegate.doCommandBy(insertNewline:)` 只在输入法不吃这个键时才回调，正好是这条判断。
+struct CCMacComposer: View {
+    @Environment(CCRoomSlot.self) private var slot
+    @State private var text = ""
+    @State private var phrasesPresented = false
+
+    private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack(alignment: .topLeading) {
+                CCMacTextView(text: $text, fontSize: 14) { send() }
+                if text.isEmpty {
+                    Text(verbatim: "输入消息，按住 🎤 说话")
+                        .font(.system(size: 14))
+                        .foregroundStyle(CCMacLook.secondary)
+                        .padding(.leading, 5)
+                        .padding(.top, 2)
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+
+            HStack(spacing: 16) {
+                Button {
+                    phrasesPresented = true
+                } label: {
+                    Image(systemName: "face.smiling")
+                        .font(.system(size: 18, weight: .regular))
+                        .foregroundStyle(CCMacLook.icon)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(Text(verbatim: "常用短句"))
+                .accessibilityLabel(Text(verbatim: "常用短句"))
+
+                CCMacMicButton()
+
+                Spacer(minLength: 8)
+
+                Button {
+                    send()
+                } label: {
+                    Text(verbatim: "发送")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(canSend ? Color.white : CCMacLook.secondary)
+                        .frame(width: 72, height: 30)
+                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(canSend ? CCChatLook.brand : CCMacLook.sendIdle))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .help(Text(verbatim: "发送（回车）"))
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 6)
+            .padding(.bottom, 10)
+        }
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(CCMacLook.composer))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .strokeBorder(CCMacLook.composerBorder, lineWidth: 1))
+        .padding(.horizontal, 8)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        // 约占窗口高度的 1/4（截图里输入框从 68% 高处开始），窗口很矮时至少 140。
+        .containerRelativeFrame(.vertical) { h, _ in max(140, (h * 0.25).rounded()) }
+        .sheet(isPresented: $phrasesPresented) {
+            CCPhrasesSheet()
+                .frame(minWidth: 380, idealWidth: 420, minHeight: 440, idealHeight: 520)
+        }
+    }
+
+    private func send() {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        text = ""
+        Task { await slot.session.send(text: t) }
+    }
+}
+
+/// 按住说话的小麦克风（输入框下面那排）。录音逻辑跟手机 / 原来那条说话条完全同一套（`CCVoiceNote`）：
+/// 按下 `press`、拖动 `drag`（往上拖过 60pt 变「松开取消」）、松开 `release`。
+/// 待机只是一颗灰麦克风；按住以后染色并在右边写当前状态（「松开 发送」之类，文案来自 `CCVoiceNoteRules.look`）。
+private struct CCMacMicButton: View {
+    @EnvironmentObject private var localMedia: LocalMedia
+    @Environment(CCMicPolicy.self) private var mic
+    @Environment(CCRoomSlot.self) private var slot
+
+    private var note: CCVoiceNote { slot.voiceNote }
+
+    private var look: CCVoiceNoteRules.Look {
+        CCVoiceNoteRules.look(phase: note.phase,
+                              micAlwaysOn: localMedia.isMicrophoneEnabled && !mic.isHolding,
+                              micHeld: mic.isHolding, cancelArmed: note.cancelArmed, botName: slot.name)
+    }
+
+    private var tint: Color {
+        switch look.tone {
+        case .idle: CCMacLook.icon
+        case .warming: .yellow
+        case .live, .micOn, .ok: .ccSpeaking
+        case .busy: .blue
+        case .warn: .orange
+        case .cancel: .red
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: look.tone == .idle ? "mic" : look.icon)
+                .font(.system(size: 18, weight: .regular))
+                .foregroundStyle(tint)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 26, height: 26)
+            if look.tone != .idle {
+                Text(verbatim: look.label)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(tint)
+                    .lineLimit(1)
+                    .transition(.opacity)
+            }
+        }
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { v in
+                    note.press(micAlwaysOn: localMedia.isMicrophoneEnabled)
+                    note.drag(dy: Double(v.translation.height))
+                }
+                .onEnded { _ in note.release() }
+        )
+        .ccAnimation(CC.Motion.fade, value: look)
+        .help(Text(verbatim: "按住说话"))
+        .accessibilityLabel(Text(verbatim: look.label))
+        .accessibilityAddTraits(.isButton)
+        .onAppear {
+            // 下一台录音机先建好，按下只剩 record()（同 `CCTalkBar`）。
+            Task { @MainActor in note.prepareNext() }
+        }
+    }
+}
+
+/// 多行文本框（AppKit `NSTextView`）。回车 → `onSubmit`；Shift+回车 → 换行；输入法拼字时的回车归输入法。
+struct CCMacTextView: NSViewRepresentable {
+    @Binding var text: String
+    var fontSize: CGFloat
+    var onSubmit: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        if let tv = scroll.documentView as? NSTextView {
+            tv.delegate = context.coordinator
+            tv.drawsBackground = false
+            tv.isRichText = false
+            tv.importsGraphics = false
+            tv.allowsUndo = true
+            tv.isAutomaticQuoteSubstitutionEnabled = false
+            tv.isAutomaticDashSubstitutionEnabled = false
+            tv.font = NSFont.systemFont(ofSize: fontSize)
+            tv.textColor = NSColor.labelColor
+            tv.textContainerInset = NSSize(width: 0, height: 2)
+            tv.string = text
+        }
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let tv = scroll.documentView as? NSTextView else { return }
+        // 外面清空了（发出去了）才往回写；输入法拼字中不碰，免得把拼音打断。
+        if tv.string != text, !tv.hasMarkedText() {
+            tv.string = text
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: CCMacTextView
+
+        init(_ parent: CCMacTextView) { self.parent = parent }
+
+        func textDidChange(_ notification: Notification) {
+            guard let tv = notification.object as? NSTextView else { return }
+            parent.text = tv.string
+        }
+
+        func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard commandSelector == #selector(NSResponder.insertNewline(_:)) else { return false }
+            if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
+                textView.insertNewlineIgnoringFieldEditor(nil)
+                return true
+            }
+            parent.onSubmit()
+            return true
+        }
+    }
+}
+
+#endif

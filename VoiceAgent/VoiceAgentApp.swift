@@ -89,6 +89,9 @@ struct VoiceAgentApp: App {
         //    1100 × 720 大致是 3:2，跟 MacBook 屏幕一族同向，
         //    而且刚好放得下「侧栏 ＋ 内容」这个两栏结构。
         .defaultSize(width: 1100, height: 720)
+        // 照微信 Mac 版：不要系统标题栏，内容顶到最上沿，红黄绿浮在最左那条图标栏顶上
+        // （Chris 2026-12-09 截图）。拖窗口靠图标栏 / 搜索行 / 聊天标题栏上的 `WindowDragGesture`。
+        .windowStyle(.hiddenTitleBar)
         // 内容有最大宽度（`CC.Size.contentMax`），窗口拉太宽会变成
         // 中间一条、两边全是背景图。给个下限免得被压扁，上限交给用户。
         .windowResizability(.contentMinSize)

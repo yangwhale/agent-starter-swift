@@ -119,7 +119,7 @@ struct ChatView: View {
             // 直播时移的积压控制条：最底下、输入栏上方，有积压才出现（Chris 12-09 10:19，见 `CCLiveTimeshift`）。
             CCTimeshiftBar(room: slot.name)
         }
-        .padding(.horizontal, 3 * .grid)
+        .padding(.horizontal, Self.sideInset)
         .ccAnimation(.default, value: rows.count)
         // 干完那一下卡片淡出、原位冒出「用时 · 步数」那行（同一帧写进了聊天记录，见 `CCBotStatus.trackRound`）。
         .ccAnimation(.easeOut(duration: 0.3), value: working)
@@ -187,16 +187,30 @@ struct ChatView: View {
     private static let avatarSide: CGFloat = 36
     private static let mine = CCChatLook.mine
 
+    // 手机照微信 iOS；Mac 照微信 Mac 版截图（Chris 2026-12-09）：字 14、对方气泡浅灰（底是近白）、
+    // 头像和气泡隔 12、左右留 20。
+    #if os(macOS)
+        private static let theirs = CCMacLook.theirs
+        private static let textSize: CGFloat = 14
+        private static let avatarGap: CGFloat = 12
+        private static let sideInset: CGFloat = 20
+    #else
+        private static let theirs = CCChatLook.theirs
+        private static let textSize: CGFloat = 16
+        private static let avatarGap: CGFloat = 2 * .grid
+        private static let sideInset: CGFloat = 3 * .grid
+    #endif
+
     // MARK: - 气泡
 
     /// bot 在干活时最底下那张卡片：左边头像 ＋ 跟回复同一套灰气泡，里面是 `CCWorkingCard`。
     private var workingCard: some View {
-        HStack(alignment: .top, spacing: 2 * .grid) {
+        HStack(alignment: .top, spacing: Self.avatarGap) {
             botAvatar
             CCWorkingCard(status: slot.botStatus)
                 .padding(.horizontal, 3 * .grid)
                 .padding(.vertical, 2 * .grid)
-                .ccBubble(CCChatLook.theirs, tailLeft: true)
+                .ccBubble(Self.theirs, tailLeft: true)
             Spacer(minLength: 12 * .grid)
         }
     }
@@ -211,10 +225,10 @@ struct ChatView: View {
 
     /// 「我」打的字 / 语音助手转写的我的话。
     private func userBubble(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 2 * .grid) {
+        HStack(alignment: .top, spacing: Self.avatarGap) {
             Spacer(minLength: 12 * .grid)
             Text(text)
-                .font(.system(size: 16))
+                .font(.system(size: Self.textSize))
                 .foregroundStyle(CCChatLook.onMine)
                 .padding(.horizontal, 3 * .grid)
                 .padding(.vertical, 2 * .grid)
@@ -225,17 +239,17 @@ struct ChatView: View {
 
     /// bot 的回复：左边头像 ＋ 灰气泡。最后一条带播放控制（暂停 / 继续 / 重播）。
     private func agentBubble(_ l: CCChatHistory.Line, latest: Bool) -> some View {
-        HStack(alignment: .top, spacing: 2 * .grid) {
+        HStack(alignment: .top, spacing: Self.avatarGap) {
             botAvatar
             VStack(alignment: .leading, spacing: 2 * .grid) {
                 Text(l.text)
-                    .font(.system(size: 16))
+                    .font(.system(size: Self.textSize))
                     .foregroundStyle(.fg0)
                 CCReplyControls(slot: slot, fid: Self.fid(of: l), latest: latest)
             }
             .padding(.horizontal, 3 * .grid)
             .padding(.vertical, 2 * .grid)
-            .ccBubble(CCChatLook.theirs, tailLeft: true)
+            .ccBubble(Self.theirs, tailLeft: true)
             Spacer(minLength: 12 * .grid)
         }
     }
@@ -254,7 +268,7 @@ struct ChatView: View {
         let playing = slot.voiceNote.clips.playingID == clip.id
         // 服务端转写（cc.voice.transcript）还没回来就只显示播放那一行。
         let line = CCVoiceNoteRules.transcriptLine(clip.transcript)
-        return HStack(alignment: .top, spacing: 2 * .grid) {
+        return HStack(alignment: .top, spacing: Self.avatarGap) {
             Spacer(minLength: 12 * .grid)
             // 没发出去：气泡左边一个小三角，点一下按原 id 重发（跟微信那个红叹号一个位置）。
             if !clip.sent { retryButton(clip) }
@@ -272,7 +286,7 @@ struct ChatView: View {
                     .foregroundStyle(CCChatLook.onMine.opacity(0.7))
                     if let line {
                         Text(verbatim: line)
-                            .font(.system(size: 16))
+                            .font(.system(size: Self.textSize))
                             .foregroundStyle(clip.transcript?.status == .ok ? CCChatLook.onMine : CCChatLook.onMine.opacity(0.55))
                             .multilineTextAlignment(.leading)
                     }
@@ -355,7 +369,7 @@ private struct CCReplyControls: View {
         // 播放 / 暂停图标跟实际出声走：本地看 `local.isPlaying`，远程看 `isPaused`。
         let audible = isLocal ? local.isPlaying : (remoteLive && !p.isPaused)
         if fid != nil || (latest && (p.isActive || p.canReplay || s.isSpeaking)) {
-            HStack(spacing: 4 * .grid) {
+            HStack(spacing: Self.spacing) {
                 controlButton("gobackward.10", "后退") { Task { await local.routeSeek(s, fid: fid, sign: -1) } }
                     .disabled(!canSeek)
                 if audible {
@@ -385,16 +399,20 @@ private struct CCReplyControls: View {
                 }
             }
             .labelStyle(.iconOnly)
-            .font(.system(size: 15, weight: .medium))
+            .font(.system(size: Self.iconSize, weight: .medium))
             .foregroundStyle(.fg2)
         }
     }
 
-    /// 「切到本地」那颗的图标：本机长什么样画什么。
+    /// 「切到本地」那颗的图标：本机长什么样画什么。Mac 上整行小一号，别抢眼（Chris 2026-12-09）。
     #if os(macOS)
         private static let localSymbol = "laptopcomputer"
+        private static let iconSize: CGFloat = 12
+        private static let spacing: CGFloat = 3 * .grid
     #else
         private static let localSymbol = "iphone"
+        private static let iconSize: CGFloat = 15
+        private static let spacing: CGFloat = 4 * .grid
     #endif
 
     private func controlButton(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {

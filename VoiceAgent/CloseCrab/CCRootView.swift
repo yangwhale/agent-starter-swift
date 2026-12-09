@@ -475,7 +475,7 @@ private struct CCShell: View {
     }
 
     #if os(macOS)
-        /// 右上角那三颗：管理房间 / 诊断 / 设置。Mac 两种布局（现行 `macChatLayout`、留着的 `wideLayout`）共用。
+        /// 右上角那三颗：管理房间 / 诊断 / 设置。只剩留着的 `wideLayout` 用（Mac 现行 `macChatLayout` 没有标题栏，这三样挪到图标栏和 ⋯ 菜单）。
         @ViewBuilder
         private func macToolbarButtons() -> some View {
             Button {
@@ -500,55 +500,55 @@ private struct CCShell: View {
             .help(Text(verbatim: "设置（⌘,）"))
         }
 
-        /// Mac：**照微信 Mac 版两栏** —— 左边会话列表（手机首页那套 `CCChatListView`），
-        /// 右边选中 bot 的聊天页（手机全屏聊天那套：气泡、时间分隔、每条回复五颗播放键、
-        /// 处理中卡片 ＋「用时 · 步数」、时移积压条）。Chris 2026-12-09 11:10。
+        /// Mac：**照微信 Mac 版截图三栏**（Chris 2026-12-09 否掉上一版两栏后，指着截图逐项重做）：
         ///
-        /// - 点左边一行 ＝ `rooms.activate`（跟手机点进聊天页同一条路：麦克风、通知都跟「当前房间」走）；
-        ///   挂断着点进来顺手把勾选的房间连上。
-        /// - 手机聊天页顶上那排小头像（`CCChatHeader`）和「⋯」菜单（`CCChatMenu`）放进右边的标题栏。
-        /// - 原来底部的说话条 ＋ 控制栏不要了：说话条并进输入行（左边那颗切打字 / 按住说话），
-        ///   语音通话 / 静音 / 挂断全部在「⋯」里，连接 / 挂断全部也在左栏搜索框旁的「＋」里。
-        ///   全局热键（右 Option / 空格）不依赖底栏，照旧能用。
+        /// 最左一条 60pt 图标栏（红黄绿在它顶上；我的头像、聊天 / 房间 / 设置，底部挂断·连接）
+        /// ｜ 250pt 会话列表（浅灰底、选中行整行绿）｜ 聊天页（标题栏只有 bot 名 ＋ 两颗小图标，
+        /// 气泡、每条回复五颗播放键、处理中卡片、用时行、时移积压条，底部一整块大输入框）。
+        /// 各块的实现都在 `CCMacChatLayout.swift`。
+        ///
+        /// - 点左边一行 ＝ `rooms.activate`（跟手机点进聊天页同一条路）；挂断着点进来顺手把勾选的房间连上。
+        /// - 标题栏藏起来了（`VoiceAgentApp` 里 `.windowStyle(.hiddenTitleBar)`），所以这里不挂 toolbar；
+        ///   原来右上角那三颗：管理房间 → 图标栏「房间」/ ⌘K，设置 → 图标栏齿轮 / ⌘,，诊断 → ⋯ 菜单 / ⌘⌥D。
+        /// - 全局热键（右 Option / 空格）不依赖任何一栏，照旧能用。
         ///
         /// ⚠️ 只动 Mac：iPad 宽屏仍走 `wideLayout`（这里是 `#if os(macOS)`，不是 `isWide`）。
         private func macChatLayout() -> some View {
-            NavigationSplitView {
-                CCChatListView(
+            HStack(spacing: 0) {
+                CCMacRail(
                     rooms: rooms,
+                    onRooms: { roomsPresented = true },
+                    onSettings: { openSettingsWindow() }
+                )
+                CCMacChatList(
+                    rooms: rooms,
+                    selected: rooms.activeName,
                     onOpen: { name in
                         rooms.activate(name)
                         if !rooms.wantConnected { Task { await rooms.startAll() } }
                     },
-                    onSettings: { openSettingsWindow() },
                     onRooms: { roomsPresented = true },
-                    selected: rooms.activeName
+                    onSettings: { openSettingsWindow() }
                 )
-                .navigationSplitViewColumnWidth(min: 220, ideal: 270, max: 380)
-            } detail: {
+                .frame(width: CCMacLook.listWidth)
                 macChatPage(active)
             }
+            // 标题栏藏起来以后内容顶到窗口最上沿，红黄绿浮在图标栏顶上（截图那样）。
+            .ignoresSafeArea(.container, edges: .top)
+            // 窗口最小尺寸照微信，约 900 × 600（`windowResizability(.contentMinSize)` 读这个）。
+            .frame(minWidth: 900, minHeight: 600)
         }
 
         private func macChatPage(_ slot: CCRoomSlot) -> some View {
-            page(slot, chat: true, showStatusStrip: false,
-                 inlineQuickReply: rooms.presence(for: slot))
-                // 换 bot 时整页重建：`ChatView` 的进度轮询挂号（onAppear / onDisappear）、滚动位置都按房间来，
-                // 手机上每次推进聊天页本来就是新的一页，这里对齐那个行为。
-                .id(slot.name)
-                .background(CCChatLook.background)
-                .navigationTitle(CCBotName.display(slot.name))
-                .toolbar {
-                    ToolbarItem(placement: .principal) {
-                        CCChatHeader(rooms: rooms, active: slot) { name in
-                            rooms.activate(name)
-                        }
-                    }
-                    ToolbarItemGroup(placement: .primaryAction) {
-                        CCChatMenu(rooms: rooms, slot: slot, localMedia: slot.localMedia)
-                        macToolbarButtons()
-                    }
-                }
+            VStack(spacing: 0) {
+                CCMacChatHeader(rooms: rooms, slot: slot, localMedia: slot.localMedia)
+                page(slot, chat: true, showStatusStrip: false,
+                     inlineQuickReply: rooms.presence(for: slot))
+            }
+            // 换 bot 时整页重建：`ChatView` 的进度轮询挂号（onAppear / onDisappear）、滚动位置、输入框草稿都按房间来。
+            .id(slot.name)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(CCMacLook.chat)
         }
     #endif
 
