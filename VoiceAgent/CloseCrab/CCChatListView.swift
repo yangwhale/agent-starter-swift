@@ -28,11 +28,10 @@ struct CCChatListView: View {
     @State private var query = ""
     @FocusState private var searching: Bool
 
-    /// 列表底色：浅色纯白、深色用系统分组背景（行和空白处同一个色）。
-    /// Chris 12-09 09:17：白底要一直铺到底栏，不能最后一行下面露一大片灰。
-    private static let listBG = Color(uiColor: UIColor {
-        $0.userInterfaceStyle == .dark ? UIColor.secondarySystemGroupedBackground.resolvedColor(with: $0) : .white
-    })
+    /// 行是白的（`CCChatLook.row`），整页和顶部导航是同一个灰（`CCChatLook.page`），
+    /// 最后一行下面露出灰底 —— 照微信。
+    /// Chris 12-09 09:29 纠正：「为了三个 bot 下面不露出不一样的地方，其实就是要露出不一样的地方，
+    /// 不能把背景跟 bot 弄成一个颜色」。09:17 那版把空白处也刷白是错的。
 
     private var shown: [CCRoomSlot] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -116,9 +115,14 @@ struct CCChatListView: View {
                             Label("换头像", systemImage: "photo")
                         }
                     }
-                    .listRowBackground(Self.listBG)
+                    // 最后一行底下也要线（Chris 12-09 09:29：白行和灰底之间要有那条线）。
+                    // plain 列表最后一行的系统分隔线不一定画，所以最后一行自己在行背景底边画一条通栏细线。
+                    .listRowBackground(CCChatLook.row.overlay(alignment: .bottom) {
+                        if slot.name == lastName {
+                            Rectangle().fill(CCChatLook.separator).frame(height: 0.5)
+                        }
+                    })
                     .listRowSeparatorTint(CCChatLook.separator)
-                    // 最后一行底下不画线（微信那样，白底直接铺下去）。
                     .listRowSeparator(slot.name == lastName ? .hidden : .visible, edges: .bottom)
                     // 右边距不放在行插入里，放进行内容（`CCChatListRow` 自己 padding）——
                     // 分隔线的右端跟着行内容右缘走，插入留 16 的话线就在屏幕右边提前断了（Chris 12-09 09:17）。
@@ -133,8 +137,8 @@ struct CCChatListView: View {
             CCIconPickerSheet(room: ref.id)
                 .presentationDetents([.medium])
         }
-        // 整页白底（搜索那一条自己是灰底），空白处一直白到底栏。
-        .background(Self.listBG)
+        // 整页灰底，跟顶部导航同色；行自己是白的。
+        .background(CCChatLook.page)
         .navigationTitle(Text(verbatim: "CloseCrab"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(CCChatLook.page, for: .navigationBar)
