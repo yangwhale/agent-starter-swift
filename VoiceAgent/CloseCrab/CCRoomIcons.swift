@@ -109,6 +109,10 @@ final class CCRoomIcons {
                 if let d = try? Data(contentsOf: url), let ui = UIImage(data: d) {
                     next[room] = Image(uiImage: ui)
                 }
+            #elseif os(macOS)
+                if let d = try? Data(contentsOf: url), let ns = NSImage(data: d) {
+                    next[room] = Image(nsImage: ns)
+                }
             #endif
         }
         images = next
@@ -133,6 +137,13 @@ final class CCRoomIcons {
                 next[room] = Image(uiImage: small)
                 rooms.insert(room)
                 dropFaceSkin(room)       // 换成照片了，活脸让位（见 setFaceSkin）
+            #elseif os(macOS)
+                // Mac 以前这里是空的：选了图什么都不发生（Chris 12-09 11:41「点了换头像也没换」）。
+                guard let png = Self.macSquareThumbPNG(data, side: 256), let ns = NSImage(data: png) else { return }
+                try? png.write(to: url, options: .atomic)
+                next[room] = Image(nsImage: ns)
+                rooms.insert(room)
+                dropFaceSkin(room)
             #endif
         } else {
             try? FileManager.default.removeItem(at: url)
@@ -144,6 +155,24 @@ final class CCRoomIcons {
     }
 
     func image(for room: String) -> Image? { images[room] }
+
+    #if os(macOS)
+        /// 居中裁成正方形、缩到 `side` 像素、编成 PNG（对应 iOS 的 `ccSquareThumb`）。
+        static func macSquareThumbPNG(_ data: Data, side: Int) -> Data? {
+            guard let src = NSBitmapImageRep(data: data), let cg = src.cgImage else { return nil }
+            let w = cg.width, h = cg.height, edge = min(w, h)
+            guard edge > 0, let crop = cg.cropping(to: CGRect(x: (w - edge) / 2, y: (h - edge) / 2,
+                                                              width: edge, height: edge)),
+                let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return nil }
+            ctx.interpolationQuality = .high
+            ctx.draw(crop, in: CGRect(x: 0, y: 0, width: side, height: side))
+            guard let out = ctx.makeImage() else { return nil }
+            return NSBitmapImageRep(cgImage: out).representation(using: .png, properties: [:])
+        }
+    #endif
 
     #if os(iOS)
         /// 锁屏 / 控制中心那张「封面」用的图。**跟房间方块是同一张脸。**
