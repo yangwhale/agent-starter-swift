@@ -139,7 +139,8 @@ final class CCLocalReplyPlayer {
         played = p.currentTime
         isPlaying = !paused
         remoteFidAtStart = slot.playback.fid
-        slot.setSpeakerDucked(true)
+        // 只有真在出声才占住远程那路；暂停着装段不占（Chris 12-09 10:00：不播就别占着）。
+        slot.setSpeakerDucked(!paused)
         slot.playback.acquirePolling(Self.pollOwner)
         startTicker()
         return true
@@ -148,12 +149,16 @@ final class CCLocalReplyPlayer {
     /// 暂停 ⇄ 继续。播到头了再按就从头放。
     func toggle() {
         guard let p = player else { return }
+        // Chris 12-09 10:00：本地在放就不理远程那路；本地一暂停就别占着，远程那路原样放回去，
+        // 原来那套（飞书重播 / 继续等）不用我们管。继续播时再占回来。
         if isPlaying {
             p.pause()
             isPlaying = false
+            slot?.setSpeakerDucked(false)
         } else {
             if p.currentTime >= p.duration - 0.05 { p.currentTime = 0 }
             isPlaying = p.play()
+            if isPlaying { slot?.setSpeakerDucked(true) }
         }
         played = p.currentTime
         startTicker()                   // 在出声就起表头循环，停了就收（含「在说话」归零）
@@ -189,50 +194,18 @@ final class CCLocalReplyPlayer {
 
     // MARK: - 远程那边的进度（`CCPlaybackRemote.refresh` 回调）
 
-    /// 上一次看到的远程状态（只用来判断「远程被别处动过」）。
-    @ObservationIgnored private var lastRemote: (room: String, fid: String, sounding: Bool, played: Double)?
-
     func remoteDidRefresh(room: String, fid: String, active: Bool, paused: Bool = false, played: Double = 0) {
-        let sounding = active && !paused
-        let prev = lastRemote
-        lastRemote = (room, fid, sounding, played)
-        // 远程「被别处动过」：飞书那边点了重播（同一段位置往回跳）、或者点了继续（从不出声变成出声）。
-        // 本地这时没在出声（暂停 / 播完在等），就把控制权还给远程：停本地、还声音。
-        // 本地正在出声时不让 —— 本地是用户在手机上主动选的。
-        // Chris 12-09 09:56：「本地暂停或不播的时候，飞书点了重播，远程又推同一条，你得给飞书留一点控制力。」
-        let pokedElsewhere: Bool = {
-            guard let prev, prev.room == room, sounding, !fid.isEmpty else { return false }
-            if !prev.sounding { return true }                                  // 继续 / 重新开始
-            if prev.fid == fid, played + 2 < prev.played { return true }       // 同一段往回跳（重播）
-            return false
-        }()
-        if player != nil, self.room == room {
-            // 新的一段直播开始了：停本地、还声音（Chris 12-09 规则）。
-            if active, !fid.isEmpty, fid != remoteFidAtStart { stop(); return }
-            if pokedElsewhere, !isPlaying {
-                CCPTTTrace.mark("本地回放：远程被别处动了（fid \(fid) 位置 \(String(format: "%.1f", played)) s），本地没在放 → 交还远程")
-                stop()
-            }
-            return
-        }
-        if let h = holdDuckFor, h.room == room, !active || fid != h.fid || pokedElsewhere {
-            stop()
-        }
+        // 新的一段直播开始了：停本地、还声音（Chris 12-09 规则）。其余远程状态一概不看 ——
+        // 本地在放就不理远程，本地不放时远程那路本来就没被占着（见 `toggle` / `finished`）。
+        if player != nil, self.room == room, active, !fid.isEmpty, fid != remoteFidAtStart { stop() }
     }
 
     // MARK: - 内部
 
     private func finished() {
-        let endedFid = fid
-        let endedRoom = room
+        // 播完立刻把远程那路还回去，不再「等远程同一段播完」（Chris 12-09 10:00：播完了就别占着）。
         let s = slot
         teardownPlayer()
-        // 远程还在推同一段：先不还声音（不然尾巴再念一遍），等它播完 / 换段。
-        if let s, let endedFid, let endedRoom, s.playback.isActive, s.playback.fid == endedFid {
-            holdDuckFor = (endedRoom, endedFid)
-            holdSlot = s
-            return
-        }
         if let s { release(s) }
     }
 
