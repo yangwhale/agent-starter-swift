@@ -119,3 +119,48 @@ struct CCSquareAvatar: View {
         .opacity(offline ? 0.5 : 1)
     }
 }
+
+
+// MARK: - 我的头像
+
+/// 「我」的头像：设过图就用图，没设过是灰底人形方块。
+/// 存在 `CCRoomIcons` 里，键是 `CCMyAvatar.key` —— 它只把键当字符串用，房间方块的选图 / 存图整套复用，只存本机。
+struct CCMyAvatar: View {
+    static let key = "__me__"
+    let side: CGFloat
+
+    var body: some View {
+        Group {
+            if let img = CCRoomIcons.shared.image(for: Self.key) {
+                img.resizable().scaledToFill()
+            } else {
+                Image(systemName: "person.fill")
+                    .font(.system(size: side * 0.5))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(white: 0.3))
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: CCSquareAvatar.cornerRadius(for: side), style: .continuous))
+        .accessibilityLabel(Text(verbatim: "我"))
+    }
+}
+
+/// 点一下就弹换头像（Chris 12-09 11:37：「我点我自己的头像，你也不给我换照片」）。
+/// 自带弹窗状态，放在哪都能用：Mac 图标栏顶上、聊天里「我」的气泡旁边。
+struct CCMyAvatarButton: View {
+    let side: CGFloat
+    @State private var editing = false
+
+    var body: some View {
+        Button { editing = true } label: { CCMyAvatar(side: side) }
+            .buttonStyle(.plain)
+            .sheet(isPresented: $editing) {
+                CCIconPickerSheet(room: CCMyAvatar.key)
+                #if os(iOS)
+                    .presentationDetents([.medium])
+                #endif
+            }
+    }
+}

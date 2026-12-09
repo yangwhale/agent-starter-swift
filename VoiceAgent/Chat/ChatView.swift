@@ -166,13 +166,8 @@ struct ChatView: View {
         CCSquareAvatar(room: slot.name, side: Self.avatarSide)
     }
 
-    private var myAvatar: some View {
-        Image(systemName: "person.fill")
-            .font(.system(size: 18))
-            .foregroundStyle(.white.opacity(0.9))
-            .frame(width: Self.avatarSide, height: Self.avatarSide)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.3)))
-    }
+    /// 「我」的头像：点一下换图（手机和 Mac 同一套，存本机；Chris 12-09 11:37）。
+    private var myAvatar: some View { CCMyAvatarButton(side: Self.avatarSide) }
 
     private static let avatarSide: CGFloat = 36
     private static let mine = CCChatLook.mine

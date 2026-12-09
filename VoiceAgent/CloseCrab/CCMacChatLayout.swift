@@ -65,17 +65,15 @@ private struct CCWindowDragArea: View {
     }
 }
 
-/// 我的头像。App 里没有用户头像，用一个默认的灰底人形方块（跟聊天里「我」的气泡旁边那个同款）。
+/// 我的头像。点一下换图（Chris 12-09 11:37：「我点我自己的头像，你也不给我换照片」）。
+/// 存在 `CCRoomIcons` 里，键是 `CCMyAvatar.key`（它只把键当字符串用，房间方块那套选图 / 存图原样复用）；
+/// 没设过就是灰底人形方块。聊天里「我」的气泡旁边读的是同一张。
 struct CCMacMyAvatar: View {
     var side: CGFloat = 36
 
     var body: some View {
-        Image(systemName: "person.fill")
-            .font(.system(size: side * 0.5))
-            .foregroundStyle(.white.opacity(0.9))
-            .frame(width: side, height: side)
-            .background(RoundedRectangle(cornerRadius: side / 8 + 2, style: .continuous).fill(Color(white: 0.3)))
-            .accessibilityLabel(Text(verbatim: "我"))
+        CCMyAvatarButton(side: side)
+            .help(Text(verbatim: "点一下换头像"))
     }
 }
 
