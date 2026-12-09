@@ -41,7 +41,9 @@ struct ChatView: View {
         session.messages.map { m in
             switch m.content {
             case let .agentTranscript(t):
-                CCChatHistory.Line(id: m.id, date: m.timestamp, agent: true,
+                // 服务端发来的一律算 bot 一侧，只有 `ccu-` 例外：那是你在飞书私聊里说的话，
+                // 同步过来画在右边（Chris 12-09 20:55，见 CloseCrab `LiveKitChannel.show_user_message`）。
+                CCChatHistory.Line(id: m.id, date: m.timestamp, agent: !m.id.hasPrefix("ccu-"),
                                    text: t.trimmingCharacters(in: .whitespacesAndNewlines))
             case let .userTranscript(t), let .userInput(t):
                 CCChatHistory.Line(id: m.id, date: m.timestamp, agent: false,
