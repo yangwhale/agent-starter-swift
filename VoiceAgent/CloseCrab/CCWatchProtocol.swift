@@ -64,8 +64,39 @@ nonisolated enum CCWatchProtocol {
     /// 手表松手之后，最多等手机回结果这么久；过了就当失败，按钮别一直转。
     static let voiceResultTimeout: TimeInterval = 30
 
-    static func voiceMetadata(id: String) -> [String: Any] {
-        [Self.kind: Self.voice, Self.clipID: id]
+    static func voiceMetadata(id: String, room: String = "") -> [String: Any] {
+        [Self.kind: Self.voice, Self.clipID: id, Self.room: room]
+    }
+
+    /// 这段录音手表要发给哪个房间（`room` 键）。旧版手表不带 ⇒ ""（手机按自己的当前房间发）。
+    static func voiceRoom(_ m: [String: Any]?) -> String {
+        (m?[Self.room] as? String) ?? ""
+    }
+
+    // MARK: 手表左右滑选 bot（Chris 2026-12-09 21:15）
+    //
+    // 「大圆按钮左右滑，滑到谁就是谁，不用跟手机上的麦克风。」手机在 `state` 里推全部房间名（`rooms`），
+    // 手表自己选、自己记住，选了发 `pick` 告诉手机；语音、四角遥控、等你回话的选项都跟表上选的那个。
+    // 录音消息里也带上房间名（`room`），`pick` 万一丢了也不会发错人。
+
+    static let rooms = "rs"
+    static let pick = "pick"
+    /// 横着拖过这么多 pt（且明显比竖着拖得多）才算换人，免得按住说话时手指一晃就换掉。
+    static let swipeDistance: Double = 30
+
+    /// 这一下拖动算不算换人：0 不算，+1 下一个（往左滑，像翻页），−1 上一个。
+    static func swipeStep(dx: Double, dy: Double, threshold: Double = swipeDistance) -> Int {
+        guard abs(dx) >= threshold, abs(dx) > abs(dy) * 1.5 else { return 0 }
+        return dx < 0 ? 1 : -1
+    }
+
+    /// 从 `current` 往前 / 后挪一个，首尾相接。只有一个房间（或没有）返回 nil —— 没得换。
+    /// `current` 不在列表里（刚被删）就从第一个开始。
+    static func neighbor(of current: String, in rooms: [String], step: Int) -> String? {
+        guard rooms.count >= 2, step != 0 else { return nil }
+        guard let i = rooms.firstIndex(of: current) else { return rooms.first }
+        let n = rooms.count
+        return rooms[((i + step) % n + n) % n]
     }
 
     /// 从 metadata 里取出 clip id。不是录音、或没带 id 的返回 nil。

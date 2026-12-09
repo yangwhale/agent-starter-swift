@@ -103,5 +103,22 @@ check("原因里带冒号也无损", W.decodeNote(W.encodeNote(.failed("a:b"))) 
 check("遥控命令名不撞", Set([W.pttDown, W.pttUp, W.pttCancel, W.begin, W.end, W.ping, W.hello, W.state, W.voice, W.voiceResult]).count == 10)
 check("阶段键不跟别的键撞", ![W.kind, W.phase, W.room, W.seq, W.clipID, W.ok, W.why].contains(W.noteKey))
 
+// MARK: - ④ 左右滑选 bot（12-09 21:15）
+
+check("⭐ 往左滑 ⇒ 下一个", W.swipeStep(dx: -40, dy: 5) == 1)
+check("⭐ 往右滑 ⇒ 上一个", W.swipeStep(dx: 40, dy: -5) == -1)
+check("拖得不够远不算", W.swipeStep(dx: -20, dy: 0) == 0)
+check("斜着往上拖（取消手势）不算换人", W.swipeStep(dx: -40, dy: -40) == 0)
+let rs = ["jarvis", "tiemu", "hulk"]
+check("⭐ 下一个", W.neighbor(of: "jarvis", in: rs, step: 1) == "tiemu")
+check("⭐ 首尾相接（往后）", W.neighbor(of: "hulk", in: rs, step: 1) == "jarvis")
+check("⭐ 首尾相接（往前）", W.neighbor(of: "jarvis", in: rs, step: -1) == "hulk")
+check("只有一个房间没得换", W.neighbor(of: "jarvis", in: ["jarvis"], step: 1) == nil)
+check("当前不在列表 ⇒ 第一个", W.neighbor(of: "gone", in: rs, step: 1) == "jarvis")
+check("录音 metadata 带房间名", W.voiceRoom(W.voiceMetadata(id: "C9", room: "tiemu")) == "tiemu")
+check("旧版 metadata 不带房间 ⇒ 空", W.voiceRoom([W.kind: W.voice, W.clipID: "C9"]) == "")
+check("带房间的 metadata 仍 plist 安全且认 id",
+      plistSafe(W.voiceMetadata(id: "C9", room: "tiemu")) && W.voiceClipID(fromMetadata: W.voiceMetadata(id: "C9", room: "tiemu")) == "C9")
+
 print("通过 \(passed) 条，失败 \(failed) 条")
 exit(failed == 0 ? 0 : 1)

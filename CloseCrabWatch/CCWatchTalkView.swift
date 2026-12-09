@@ -142,7 +142,8 @@ struct CCWatchTalkView: View {
                             .monospacedDigit()
                     }
                 } else {
-                    Text(look.hint)
+                    // 不止一个 bot 时房间名两边加 ‹ ›，提示可以左右滑。
+                    Text(look.hint == model.room && model.rooms.count >= 2 ? "‹ \(model.room) ›" : look.hint)
                         .font(.system(size: 10, design: .rounded))
                         .opacity(0.8)
                         .lineLimit(1)
@@ -163,6 +164,8 @@ struct CCWatchTalkView: View {
             DragGesture(minimumDistance: 0)
                 .onChanged { v in
                     model.press()
+                    // 横着拖：换下一个 / 上一个 bot（Chris 12-09 21:15：滑到谁就是谁）。
+                    model.swipe(dx: Double(v.translation.width), dy: Double(v.translation.height))
                     // 上滑取消：往上拖过 1/4 屏高变红「松开取消」，拖回来恢复。
                     model.drag(dy: Double(v.translation.height))
                 }

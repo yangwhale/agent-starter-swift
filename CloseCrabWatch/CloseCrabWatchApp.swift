@@ -58,6 +58,13 @@ final class CCWatchModel {
     private(set) var cancelArmed = false
     /// 发出去之后手机回的房间名（「已发给 jarvis」）。
     private(set) var sentRoom = ""
+    /// 手机上的全部房间（左右滑在这里面挑），手机推过来。
+    private(set) var rooms: [String] = []
+    /// 表上选的房间，记在表上（重开 App 还是它）。空 ＝ 还没选过，跟手机当前房间。
+    @ObservationIgnored private var picked = UserDefaults.standard.string(forKey: CCWatchModel.pickedKey) ?? ""
+    private static let pickedKey = "cc.watch.room"
+    /// 这一次按下已经滑过、换了人：这次手指的剩余动作（继续拖、松手）全部不算。
+    @ObservationIgnored private var swiped = false
 
     /// 手指现在按着没有。
     var pressing: Bool { note.isHeld }
@@ -104,7 +111,32 @@ final class CCWatchModel {
     @ObservationIgnored private var meterTask: Task<Void, Never>?
     static let levelCount = 40
 
-    func hello() { send(CCWatchProtocol.hello) }
+    func hello() {
+        send(CCWatchProtocol.hello)
+        if !picked.isEmpty { sendPick(picked) }
+    }
+
+    private func sendPick(_ name: String) {
+        let s = WCSession.default
+        guard s.activationState == .activated, s.isReachable else { return }
+        s.sendMessage([CCWatchProtocol.kind: CCWatchProtocol.pick, CCWatchProtocol.room: name],
+                      replyHandler: nil, errorHandler: Self.logSendError)
+    }
+
+    /// 手指横着拖：换下一个 / 上一个 bot（Chris 12-09 21:15）。按下那一刻已经开始录了，换人就把这段丢掉。
+    func swipe(dx: Double, dy: Double) {
+        guard !swiped, note.isHeld, !cancelArmed else { return }
+        let step = CCWatchProtocol.swipeStep(dx: dx, dy: dy)
+        guard step != 0, let next = CCWatchProtocol.neighbor(of: room, in: rooms, step: step) else { return }
+        swiped = true
+        discardRecording()
+        note = .idle
+        room = next
+        picked = next
+        UserDefaults.standard.set(next, forKey: Self.pickedKey)
+        sendPick(next)
+        WKInterfaceDevice.current().play(.click)
+    }
 
     /// bot 在等你回话时的选项（完整答案 / 竖条上的短字）。手机每秒对一次，变了就推过来。
     private(set) var askTexts: [String] = []
@@ -140,7 +172,7 @@ final class CCWatchModel {
     // MARK: - 手指
 
     func press() {
-        guard canTalk, note.acceptsPress else { return }
+        guard !swiped, canTalk, note.acceptsPress else { return }
         flashTask?.cancel()
         releasedEarly = false
         cancelArmed = false
@@ -158,7 +190,7 @@ final class CCWatchModel {
     }
 
     func drag(dy: Double) {
-        guard note.isHeld else { return }
+        guard !swiped, note.isHeld else { return }
         let armed = CCVoiceNoteRules.cancelArmed(current: cancelArmed, dy: dy, threshold: cancelThreshold)
         if armed != cancelArmed {
             cancelArmed = armed
@@ -166,19 +198,28 @@ final class CCWatchModel {
         }
     }
 
+    /// 正在录的这段丢掉、不发（上滑取消、横滑换人共用）。
+    private func discardRecording() {
+        cancelArmed = false
+        maxTimer?.cancel()
+        maxTimer = nil
+        stopMeter()
+        recorder?.stop()
+        recorder = nil
+        if let url = fileURL { try? FileManager.default.removeItem(at: url) }
+        fileURL = nil
+        deactivate()
+        generation += 1
+    }
+
     func release() {
+        if swiped {
+            swiped = false
+            return
+        }
         if cancelArmed, note.isHeld {
             // 在取消区里松手：丢掉、不发。
-            cancelArmed = false
-            maxTimer?.cancel()
-            maxTimer = nil
-            stopMeter()
-            recorder?.stop()
-            recorder = nil
-            if let url = fileURL { try? FileManager.default.removeItem(at: url) }
-            fileURL = nil
-            deactivate()
-            generation += 1
+            discardRecording()
             WKInterfaceDevice.current().play(.retry)
             flash(.cancelled, for: CCVoiceNoteRules.flashOK)
             return
@@ -348,7 +389,7 @@ final class CCWatchModel {
         if let data = try? Data(contentsOf: url), data.count <= CCWatchProtocol.voiceDataMaxBytes {
             fastSend(id: id, data: data, url: url, attempt: 1)
         } else {
-            transfer = s.transferFile(url, metadata: CCWatchProtocol.voiceMetadata(id: id))
+            transfer = s.transferFile(url, metadata: CCWatchProtocol.voiceMetadata(id: id, room: room))
             print("[CCWatch] 太大，走 transferFile")
         }
         resultTimer?.cancel()
@@ -374,7 +415,8 @@ final class CCWatchModel {
     private func fastSend(id: String, data: Data, url: URL, attempt: Int) {
         guard pendingID == id else { return }               // 已经有结果 / 超时了
         let msg: [String: Any] = [CCWatchProtocol.kind: CCWatchProtocol.voiceData,
-                                  CCWatchProtocol.clipID: id, CCWatchProtocol.dataKey: data]
+                                  CCWatchProtocol.clipID: id, CCWatchProtocol.dataKey: data,
+                                  CCWatchProtocol.room: room]
         print("[CCWatch] 快通道第 \(attempt) 次发 \(data.count) 字节")
         WCSession.default.sendMessage(msg, replyHandler: nil, errorHandler: Self.fastFailed { [weak self] err in
             self?.fastFailed(id: id, data: data, url: url, attempt: attempt, why: err)
@@ -387,7 +429,7 @@ final class CCWatchModel {
         guard attempt < 3 else {
             retryPending = nil
             print("[CCWatch] 快通道 3 次都没成，退回 transferFile")
-            _ = WCSession.default.transferFile(url, metadata: CCWatchProtocol.voiceMetadata(id: id))
+            _ = WCSession.default.transferFile(url, metadata: CCWatchProtocol.voiceMetadata(id: id, room: room))
             return
         }
         retryPending = (id, data, url, attempt + 1)
@@ -456,10 +498,11 @@ final class CCWatchModel {
             if ok || reachable { lastReachable = .now }   // 从可达变不可达那一刻也记，宽限从这时算
             reachable = ok
             if ok { hello(); retryNowIfPending() }
-        case .state(let raw, let room, let texts, let shorts):
+        case .state(let raw, let room, let texts, let shorts, let rooms):
             guard let p = CCWatchProtocol.Phase(rawValue: raw) else { return }
             phase = p
             self.room = room
+            self.rooms = rooms
             askTexts = texts
             askShorts = shorts
         case let .voiceResult(r):
@@ -487,7 +530,7 @@ final class CCWatchModel {
 nonisolated final class CCWatchSideForwarder: NSObject, WCSessionDelegate, @unchecked Sendable {
     enum Event: Sendable {
         case reachable(Bool)
-        case state(phase: String, room: String, askTexts: [String], askShorts: [String])
+        case state(phase: String, room: String, askTexts: [String], askShorts: [String], rooms: [String])
         case voiceResult(CCWatchProtocol.VoiceResult)
         /// 录音没传到手机（`transferFile` 自己报的错）
         case transferFailed(id: String, why: String)
@@ -516,7 +559,8 @@ nonisolated final class CCWatchSideForwarder: NSObject, WCSessionDelegate, @unch
               let p = msg[CCWatchProtocol.phase] as? String else { return }
         forward(.state(phase: p, room: msg[CCWatchProtocol.room] as? String ?? "",
                        askTexts: msg[CCWatchProtocol.askTexts] as? [String] ?? [],
-                       askShorts: msg[CCWatchProtocol.askShorts] as? [String] ?? []))
+                       askShorts: msg[CCWatchProtocol.askShorts] as? [String] ?? [],
+                       rooms: msg[CCWatchProtocol.rooms] as? [String] ?? []))
     }
 
     func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: (any Error)?) {
