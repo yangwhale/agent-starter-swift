@@ -189,13 +189,33 @@ final class CCLocalReplyPlayer {
 
     // MARK: - 远程那边的进度（`CCPlaybackRemote.refresh` 回调）
 
-    func remoteDidRefresh(room: String, fid: String, active: Bool) {
+    /// 上一次看到的远程状态（只用来判断「远程被别处动过」）。
+    @ObservationIgnored private var lastRemote: (room: String, fid: String, sounding: Bool, played: Double)?
+
+    func remoteDidRefresh(room: String, fid: String, active: Bool, paused: Bool = false, played: Double = 0) {
+        let sounding = active && !paused
+        let prev = lastRemote
+        lastRemote = (room, fid, sounding, played)
+        // 远程「被别处动过」：飞书那边点了重播（同一段位置往回跳）、或者点了继续（从不出声变成出声）。
+        // 本地这时没在出声（暂停 / 播完在等），就把控制权还给远程：停本地、还声音。
+        // 本地正在出声时不让 —— 本地是用户在手机上主动选的。
+        // Chris 12-09 09:56：「本地暂停或不播的时候，飞书点了重播，远程又推同一条，你得给飞书留一点控制力。」
+        let pokedElsewhere: Bool = {
+            guard let prev, prev.room == room, sounding, !fid.isEmpty else { return false }
+            if !prev.sounding { return true }                                  // 继续 / 重新开始
+            if prev.fid == fid, played + 2 < prev.played { return true }       // 同一段往回跳（重播）
+            return false
+        }()
         if player != nil, self.room == room {
             // 新的一段直播开始了：停本地、还声音（Chris 12-09 规则）。
-            if active, !fid.isEmpty, fid != remoteFidAtStart { stop() }
+            if active, !fid.isEmpty, fid != remoteFidAtStart { stop(); return }
+            if pokedElsewhere, !isPlaying {
+                CCPTTTrace.mark("本地回放：远程被别处动了（fid \(fid) 位置 \(String(format: "%.1f", played)) s），本地没在放 → 交还远程")
+                stop()
+            }
             return
         }
-        if let h = holdDuckFor, h.room == room, !active || fid != h.fid {
+        if let h = holdDuckFor, h.room == room, !active || fid != h.fid || pokedElsewhere {
             stop()
         }
     }

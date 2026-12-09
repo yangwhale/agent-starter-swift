@@ -179,13 +179,14 @@ final class CCRoomSlot: Identifiable {
     private(set) var isSpeaking: Bool = false
     /// 最近一次「停止出声」的时刻。活脸的说话宽限用（`CCFaceMood.speakingHold`）。
     private(set) var speechEndedAt: Date?
-    /// 界面「在说话」样子（绿框、头像位置的金属柱子）用这个：`isSpeaking` 加 0.3 秒保持。
+    /// 界面「在说话」样子（绿框、头像位置的金属柱子）用这个：`isSpeaking` 加 1 秒保持。
+    /// （Chris 12-09 09:56：0.3 秒太短，短句之间常隔 0.5 秒，头像和柱子还是来回闪，改 1 秒。）
     ///
     /// Chris 12-09 09:43：bot 一直在说、句子之间短停顿时，柱子和头像来回闪。
     /// 变真立刻变真；变假要连续 `speakingShownHold` 没声音才变假，期间又出声就接着亮。
     private(set) var speakingShown: Bool = false
     @ObservationIgnored private var speakingShownOff: Task<Void, Never>?
-    static let speakingShownHold = Duration.milliseconds(300)
+    static let speakingShownHold = Duration.milliseconds(1000)
 
     /// 给波形用的**全部** bot 音轨 —— 语音助手的 ＋ 旁路的。
     ///
