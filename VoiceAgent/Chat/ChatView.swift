@@ -201,25 +201,51 @@ struct ChatView: View {
     /// - 正在放的就是这条：四颗都作用在它上面，外加一条进度。
     /// - 放的不是这条：点「播放」或「重播」都是从头放这条；前进 / 后退变灰（没在放的东西没法拖）。
     /// - 认不出是哪一段（老记录）：只在最后一条上给，作用于当前段，跟原来一样。
+    ///
+    /// ## 2026-12-09 起：本地有这段的完整音频就本地放（Chris 12-09 08:10）
+    ///
+    /// 服务端每段回复整段生成完会把 m4a 推过来（`cc.reply-audio` → `CCReplyAudioStore`）。
+    /// 本地有 → 四颗都控本地播放器（`CCLocalReplyPlayer`）；没有 → 照旧 RPC 遥控服务端。
+    /// 正在直播的那段文件到了以后，点它的任何一颗都会**从远程当前位置切到本地**、远程在本端静音
+    /// （不给服务器发 pause / stop）。判断全在 `CCLocalReplyPlayer.route*`，手表共用同一份。
+    ///
+    /// 第五颗「切到本地」（Chris 12-09 08:13）：直播信号断断续续时手动切。只在
+    /// **文件到了 ＋ 这段正在直播 ＋ 还没切过来** 时出现（`canHandoff`）。
+    /// ⛔ 文件到了**不自动切**（Chris 08:16：怕时间轴对不准，切的那一下卡、回闪或跳一段）—— 只在人点了才切。
     @ViewBuilder
     private func playbackControls(fid: String?, latest: Bool) -> some View {
-        let p = slot.playback
+        let s = slot
+        let p = s.playback
+        let local = CCLocalReplyPlayer.shared
+        let isLocal = local.isLoaded(room: s.name, fid: fid)
         let isCurrent = fid != nil ? (fid == p.fid) : latest
-        if fid != nil || (latest && (p.isActive || p.canReplay || slot.isSpeaking)) {
+        // 远程那边：这条正在放（暂停也算）。本地装着这条时远程那套状态不看。
+        let remoteLive = !isLocal && isCurrent && p.isActive
+        let canSeek = isLocal || remoteLive
+        if fid != nil || (latest && (p.isActive || p.canReplay || s.isSpeaking)) {
             HStack(spacing: 4 * .grid) {
-                controlButton("gobackward.10", "后退") { Task { await Self.seek(p, -1) } }
-                    .disabled(!(isCurrent && p.isActive))
-                if isCurrent && p.isActive && !p.isPaused {
-                    controlButton("pause.fill", "暂停") { Task { await p.pause() } }
-                } else if isCurrent && p.isActive {
-                    controlButton("play.fill", "继续") { Task { await p.resume() } }
+                controlButton("gobackward.10", "后退") { Task { await local.routeSeek(s, fid: fid, sign: -1) } }
+                    .disabled(!canSeek)
+                if isLocal ? local.isPlaying : (remoteLive && !p.isPaused) {
+                    controlButton("pause.fill", "暂停") { Task { await local.routeToggle(s, fid: fid) } }
+                } else if isLocal || remoteLive {
+                    controlButton("play.fill", "继续") { Task { await local.routeToggle(s, fid: fid) } }
                 } else {
-                    controlButton("play.fill", "播放") { Task { await Self.replay(p, fid) } }
+                    controlButton("play.fill", "播放") { Task { await local.routeToggle(s, fid: fid) } }
                 }
-                controlButton("arrow.counterclockwise", "重播") { Task { await Self.replay(p, fid) } }
-                controlButton("goforward.10", "前进") { Task { await Self.seek(p, 1) } }
-                    .disabled(!(isCurrent && p.isActive))
-                if isCurrent, p.isActive, let total = p.total, total > 0 {
+                controlButton("arrow.counterclockwise", "重播") { Task { await local.routeReplay(s, fid: fid) } }
+                controlButton("goforward.10", "前进") { Task { await local.routeSeek(s, fid: fid, sign: 1) } }
+                    .disabled(!canSeek)
+                if let fid, local.canHandoff(s, fid: fid) {
+                    controlButton("iphone", "切到本地播放") {
+                        Task { await local.handoffIfLive(s, fid: fid, mode: .play) }
+                    }
+                }
+                if isLocal, local.duration > 0 {
+                    ProgressView(value: min(local.played, local.duration), total: local.duration)
+                        .tint(.fg2)
+                        .frame(maxWidth: 60)
+                } else if remoteLive, let total = p.total, total > 0 {
                     ProgressView(value: min(p.played, total), total: total)
                         .tint(.fg2)
                         .frame(maxWidth: 60)
@@ -229,16 +255,6 @@ struct ChatView: View {
             .font(.system(size: 15, weight: .medium))
             .foregroundStyle(.fg2)
         }
-    }
-
-    private static func replay(_ p: CCPlaybackRemote, _ fid: String?) async {
-        if let fid { await p.replay(fid: fid) } else { await p.replay() }
-    }
-
-    /// 前进 / 后退 10 秒（服务端收比例：长度未知时退回 15%，同耳机遥控）。
-    private static func seek(_ p: CCPlaybackRemote, _ sign: Double) async {
-        let ratio: Double = if let total = p.total, total > 0 { min(10 / total, 1) } else { 0.15 }
-        await p.seek(sign * ratio)
     }
 
     private func controlButton(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {

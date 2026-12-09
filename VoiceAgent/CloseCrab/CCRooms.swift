@@ -110,6 +110,9 @@ final class CCRoomSlot: Identifiable {
         playback = CCPlaybackRemote(room: session.room, roomName: name)
         quickReply = CCQuickReplySender(session: session)
         voiceNote = CCVoiceNote(session: session, roomName: name)
+        // 每段回复的完整音频（`cc.reply-audio`）→ 本地缓存，气泡上的播放控制优先用它（Chris 12-09）。
+        // 跟上面几样一样：一个 Room 挂一次，此后不换。
+        CCReplyAudioStore.shared.register(on: session.room, roomName: name)
 
         // 把连接的变化转发出去，方块才会自己刷新。
         // 包 `Task { @MainActor }`：sink 的闭包是 nonisolated 的，
@@ -369,6 +372,22 @@ final class CCRoomSlot: Identifiable {
     /// 不用取消订阅：那要重新协商，切回来有一两秒空白。音量是本地的，瞬间生效。
     /// ⚠️ SDK 明说读写 `volume` 会**阻塞调用线程**直到 WebRTC 信令线程应用完，
     /// 所以丢进 detached task（`RemoteAudioTrack` 是 `@unchecked Sendable`）。
+    /// 本地在放这个房间某段回复的完整音频（`CCLocalReplyPlayer`）时，把 bot 那张嘴
+    /// （`<房间名>-speaker`）的远程音轨在**本端**拧到 0。
+    ///
+    /// Chris 2026-12-09 08:10：切本地时「远程推过来的声音在 App 这边静音不播，**不要去干预服务器推不推**」。
+    /// 所以跟上面的 `isMuted` 不一样：**只动本地音量，不 `set(enabled:)`** —— 那一步会让 SFU
+    /// 停止往这台手机下发，恢复时还要等它重新发；音量是本地的，瞬时生效、瞬时还原。
+    /// 语音助手（`agent-*`）那条不动：本地放的只是 bot 本体的回复。
+    private(set) var speakerDucked = false
+
+    func setSpeakerDucked(_ on: Bool) {
+        guard on != speakerDucked else { return }
+        speakerDucked = on
+        handledTracks.removeAll()         // 目标变了，所有轨道都要重新处理一遍
+        enforceMute()
+    }
+
     func applyMute(_ muted: Bool) {
         isMuted = muted
         CCStore.setMuted(muted, room: name)
@@ -408,12 +427,16 @@ final class CCRoomSlot: Identifiable {
         //
         // 所以这里配对取出，**只保留轨道已经在的**；轨道还没到的自然落在
         // pending 之外，下一次事件来了会重新看一遍。
+        //
+        // 第三项：这条是不是 bot 那张嘴（`<房间名>-speaker`）—— 本地放回复时只压它（`speakerDucked`）。
+        let speakerID = "\(name)-speaker"
         let pairs = session.room.remoteParticipants.values
-            .flatMap(\.audioTracks)
-            .compactMap { pub -> (RemoteTrackPublication, RemoteAudioTrack)? in
-                guard let p = pub as? RemoteTrackPublication,
-                      let t = pub.track as? RemoteAudioTrack else { return nil }
-                return (p, t)
+            .flatMap { part in
+                part.audioTracks.compactMap { pub -> (RemoteTrackPublication, RemoteAudioTrack, Bool)? in
+                    guard let p = pub as? RemoteTrackPublication,
+                          let t = pub.track as? RemoteAudioTrack else { return nil }
+                    return (p, t, part.identity?.stringValue == speakerID)
+                }
             }
 
         // ⚠️ 记账**按轨道记，不按发布项记**。发布项的生命周期比轨道长
@@ -426,11 +449,13 @@ final class CCRoomSlot: Identifiable {
         handledTracks.formUnion(pending.map { ObjectIdentifier($0.1) })
 
         let muted = isMuted
-        let volume: Double = muted ? 0 : 1
+        let ducked = speakerDucked
         Task.detached {
-            for (pub, track) in pending {
+            for (pub, track, isSpeaker) in pending {
                 // 本地先静音 —— 瞬时，不受网络影响，而且**这一步才是真正静音的**。
-                track.volume = volume
+                // 本地在放回复（`speakerDucked`）时 bot 那张嘴也是 0，但**不**走下面那步 ——
+                // 不干预服务器推不推（Chris 12-09）。
+                track.volume = (muted || (ducked && isSpeaker)) ? 0 : 1
                 // 再让服务端别发了（省一整套解码）。失败不致命：音量已经是 0。
                 try? await pub.set(enabled: !muted)
             }

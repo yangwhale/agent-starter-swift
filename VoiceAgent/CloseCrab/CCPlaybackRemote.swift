@@ -81,12 +81,15 @@ final class CCPlaybackRemote {
 
     private let room: Room
     private let target: Participant.Identity
+    /// 房间名。本地播放器（`CCLocalReplyPlayer`）靠它认出进度是哪个房间的。
+    private let roomName: String
     @ObservationIgnored private var poller: Task<Void, Never>?
 
     /// - Parameter roomName: 房间名 ＝ bot 名。服务端那个参与者的 identity
     ///   是 `<bot>-speaker`（`livekit_out.py:690`，`f"{bot_name}-speaker"`）。
     init(room: Room, roomName: String) {
         self.room = room
+        self.roomName = roomName
         target = Participant.Identity(from: "\(roomName)-speaker")
     }
 
@@ -145,6 +148,11 @@ final class CCPlaybackRemote {
         // `total` 可能是 JSON null ⇒ `as? Double` 自然得到 nil，正是我们要的。
         total = json["total"] as? Double
         fid = json["fid"] as? String ?? ""
+
+        // 本地在放回复的完整音频时，远程换段了（新的一段直播开始）就停本地、把远程声音还回来；
+        // 本地播完了在等远程同一段播完的，远程播完了也在这儿还（Chris 12-09，见 `CCLocalReplyPlayer`）。
+        // 同样挂在这里而不是按钮上：远程自己往前走（换段、播完）只有这一处看得到。
+        CCLocalReplyPlayer.shared.remoteDidRefresh(room: roomName, fid: fid, active: isActive)
 
         #if os(iOS)
             // ⭐ 顺手把锁屏那张卡片和耳机按键同步上。

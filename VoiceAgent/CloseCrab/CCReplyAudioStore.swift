@@ -1,0 +1,141 @@
+import Foundation
+import LiveKit
+import Observation
+
+/// bot 每段语音回复的**完整音频**，落一份到手机本地，气泡上的播放控制优先用它。
+///
+/// Chris 2026-12-09 08:10：「本地有这段的音频文件 → 控制本地播放；没有 → 照旧发 RPC 控制远程。
+/// 两条路互不影响。」「App 只保留最近 20 段音频文件。」
+///
+/// ## 从哪来
+///
+/// 服务端（CloseCrab `livekit_out.publish_reply_audio`）在一段回复的 PCM 整段落盘写完后，
+/// 编码成 m4a（24 kHz 单声道 AAC 32 kbps，moov 前置），用 LiveKit **字节流**发过来：
+/// topic `cc.reply-audio`，名字 `<fid>.m4a`，attributes `fid` / `duration`。
+/// `fid` 跟回复文字那条 `lk.transcription` 的 `lk.segment_id = "ccr-<fid>"` 去掉前缀是同一个
+/// （`ChatView.fid(of:)`），气泡靠它对上自己的音频。
+///
+/// - 一个房间一个目录：Application Support/CCReplyAudio/<房间>/<fid>.m4a，**只留最新 `keep` 段**
+/// - 被 barge-in 打断的那段服务端不发（只写了半截）—— 那段就一直走远程 RPC
+/// - 收流、写盘都在 SDK 的后台任务里做（`makeHandler`），只把「哪些 fid 在」回主线程更新
+///
+/// ## 为什么要 `@Observable`
+///
+/// 文件是在直播途中（整段生成完）才到的：到了那一刻，气泡上第五颗「切到本地」才该出现，
+/// 暂停 / 重播也从那一刻起改走本地。`ChatView` 读 `has(room:fid:)`，`index` 一变它就重画。
+@MainActor
+@Observable
+final class CCReplyAudioStore {
+    static let shared = CCReplyAudioStore()
+
+    nonisolated static let topic = "cc.reply-audio"
+    /// Chris 12-09：只留最近 20 段。
+    nonisolated static let keep = 20
+
+    /// 每个房间本地有哪些段。**只在 `register` 和收到新文件时写** ——
+    /// 不在 `has()` 里懒加载：那是界面 body 里调的，body 里改被观察的状态会循环重画。
+    private var index: [String: Set<String>] = [:]
+
+    /// 这段本地有没有完整音频。
+    func has(room: String, fid: String?) -> Bool {
+        guard let fid else { return false }
+        return index[room]?.contains(fid) ?? false
+    }
+
+    /// 本地文件地址；没有（或被删了）返回 nil。
+    func url(room: String, fid: String) -> URL? {
+        guard has(room: room, fid: fid) else { return nil }
+        let u = Self.dir(room).appendingPathComponent("\(fid).m4a")
+        guard FileManager.default.fileExists(atPath: u.path) else {
+            index[room]?.remove(fid)
+            return nil
+        }
+        return u
+    }
+
+    /// 在这个房间上挂 `cc.reply-audio` 的接收。**一个 `Room` 只挂一次**（`CCRoomSlot.init` 里调）。
+    ///
+    /// 挂一次就够：SDK 的 handler 表跨断线重连保留（2.17.0 `Room.cleanUp` 只 `reset()` 掉
+    /// 正在收的流，不清 handler）；同一 topic 重复注册会抛 `handlerAlreadyRegistered`。
+    func register(on room: Room, roomName: String) {
+        index[roomName] = Self.scan(Self.dir(roomName))
+        let handler = Self.makeHandler(roomName)
+        Task {
+            do {
+                try await room.registerByteStreamHandler(for: Self.topic, onNewStream: handler)
+            } catch {
+                print("[CCReplyAudioStore] \(roomName) 挂 \(Self.topic) 失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func didStore(room: String, kept: Set<String>) {
+        index[room] = kept
+    }
+
+    // MARK: - 后台那一半（nonisolated）
+
+    /// ⚠️ **必须 nonisolated 构造**（同 `CCBackgroundMic.makeTap` / `CCNowPlaying.makeArtwork`）。
+    /// SDK 在自己的后台任务里调这个闭包；写在 MainActor 方法里的话，Swift 6 可能把它推断成
+    /// MainActor 隔离，后台一调就是隔离断言崩溃。
+    nonisolated private static func makeHandler(_ roomName: String) -> ByteStreamHandler {
+        { reader, sender in
+            let info = reader.info
+            // 只认 bot 那张嘴（`<房间名>-speaker`，`livekit_out` 用的 identity）。
+            guard sender.stringValue == "\(roomName)-speaker" else {
+                _ = try? await reader.readAll()      // 把流读完，别让它挂在 SDK 里
+                return
+            }
+            let fid = info.attributes["fid"] ?? ""
+            guard validFID(fid) else {
+                _ = try? await reader.readAll()
+                print("[CCReplyAudioStore] fid 不合法，丢掉：\(fid)")
+                return
+            }
+            let data = try await reader.readAll()
+            guard data.count > 512 else {
+                print("[CCReplyAudioStore] \(fid) 只有 \(data.count) 字节，丢掉")
+                return
+            }
+            let folder = dir(roomName)
+            try data.write(to: folder.appendingPathComponent("\(fid).m4a"), options: .atomic)
+            let kept = prune(folder)
+            print("[CCReplyAudioStore] 收到 \(roomName)/\(fid).m4a \(data.count / 1024) KB（\(info.attributes["duration"] ?? "?") 秒）")
+            await MainActor.run { CCReplyAudioStore.shared.didStore(room: roomName, kept: kept) }
+        }
+    }
+
+    /// fid 只许字母数字下划线连字符（跟服务端 `_FID_RE` 同一条），顺带防路径穿越。
+    nonisolated static func validFID(_ fid: String) -> Bool {
+        !fid.isEmpty && fid.count <= 64
+            && fid.unicodeScalars.allSatisfy { ($0.isASCII && CharacterSet.alphanumerics.contains($0)) || $0 == "_" || $0 == "-" }
+    }
+
+    nonisolated static func dir(_ room: String) -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let d = base.appendingPathComponent("CCReplyAudio/\(room)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+
+    /// 目录里现有的 fid。
+    nonisolated private static func scan(_ dir: URL) -> Set<String> {
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        return Set(files.filter { $0.pathExtension == "m4a" }.map { $0.deletingPathExtension().lastPathComponent })
+    }
+
+    /// 只留最新 `keep` 段（按修改时间），返回留下来的 fid。
+    ///
+    /// 删的那段要是本地正在放也不要紧：`CCLocalReplyPlayer` 是整段读进内存再放的（`AVAudioPlayer(data:)`）。
+    nonisolated private static func prune(_ dir: URL) -> Set<String> {
+        let key = URLResourceKey.contentModificationDateKey
+        let files = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [key])) ?? [])
+            .filter { $0.pathExtension == "m4a" }
+        let dated = files.map { u -> (URL, Date) in
+            (u, (try? u.resourceValues(forKeys: [key]).contentModificationDate) ?? .distantPast)
+        }.sorted { $0.1 > $1.1 }
+        for (u, _) in dated.dropFirst(keep) { try? FileManager.default.removeItem(at: u) }
+        return Set(dated.prefix(keep).map { $0.0.deletingPathExtension().lastPathComponent })
+    }
+}
