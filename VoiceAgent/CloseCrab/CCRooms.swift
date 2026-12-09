@@ -370,7 +370,7 @@ final class CCRoomSlot: Identifiable {
         updateSpeakingShown()
     }
 
-    /// `speakingShown` 的 0.3 秒保持：真 → 立刻；假 → 等满保持时间还没出声才落。
+    /// `speakingShown` 的保持（`speakingShownHold`，现为 1 秒）：真 → 立刻；假 → 等满保持时间还没出声才落。
     private func updateSpeakingShown() {
         if isSpeaking {
             speakingShownOff?.cancel()
