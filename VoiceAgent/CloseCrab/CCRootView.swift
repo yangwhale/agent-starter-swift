@@ -38,11 +38,6 @@ import SwiftUI
 struct CCRootView: View {
     let rooms: CCRooms
 
-    #if os(macOS)
-        /// Mac 的按住说话。**单例** —— 全局事件监听只该有一个，
-        /// 每次视图重建都新建一个的话会挂出一堆重复监听器。
-        private var hotkey: CCMacHotkey { .shared }
-    #endif
 
     /// 放在最外层而不是每页一个：`matchedGeometryEffect` 的两端如果落在
     /// 不同 namespace 里会直接崩（`namespace!` 强解包）。
@@ -84,33 +79,14 @@ struct CCRootView: View {
             }
         }
         #if os(macOS)
-            .onAppear {
-                // 单例先于房间层存在，所以是启动时把房间接上，不是构造时
-                hotkey.bind(
-                    micPolicy: { [weak rooms] in rooms?.active?.micPolicy },
-                    isMicOn: { [weak rooms] in
-                        rooms?.active?.localMedia.isMicrophoneEnabled ?? false
-                    }
-                )
-                hotkey.setKey(CloseCrabConfig.shared.pushToTalkKey)
-                hotkey.start()
-            }
-            // 设置页里一拨就生效，不用重启
-            .onChange(of: CloseCrabConfig.shared.pushToTalkKey) { _, new in
-                hotkey.setKey(new)
-            }
+            // 全局热键 / 窗口内空格的按住说话已拿掉（Chris 2026-12-10）：空格要打字；而且它开的是实时麦克风推流，
+            // 手机在同一个房间里会把这路声音当成别人说话放出来。按住说话只走聊天框里的麦克风按钮（录一段发给 bot）。
             // 说完了发个通知 —— Mac 上你问完就切去干别的了，
             // 答案说完散在空气里没人知道。只在不在前台时发，见 CCMacNotify。
             .onChange(of: rooms.active?.isSpeaking ?? false) { was, now in
                 if was, !now, let name = rooms.active?.name {
                     CCMacNotify.spoke(room: name)
                 }
-            }
-            // 窗口聚焦时的空格路径。全局热键要辅助功能授权，**这条不需要** ——
-            // 没授权时它是唯一能用的按住说话方式，所以两条都得有。
-            .onKeyPress(keys: [.space], phases: [.down, .up]) { press in
-                hotkey.space(down: press.phase == .down, isTextInputActive: false)
-                return .handled
             }
         #endif
     }
