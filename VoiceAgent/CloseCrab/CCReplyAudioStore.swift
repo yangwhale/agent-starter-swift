@@ -74,6 +74,18 @@ final class CCReplyAudioStore {
         index[room] = kept
     }
 
+    /// 别的路（`CCHistoryAudio` 用 `cc.audio` 取回历史回复）已经把 `<fid>.m4a` 写进这个目录了：记进索引、照样只留 20 段。
+    func adopt(room: String, fid: String) {
+        guard Self.validFID(fid) else { return }
+        index[room] = Self.prune(Self.dir(room))
+    }
+
+    /// 本地放了一次：把这段的修改时间改成现在 —— 20 段上限按「最后取回 / 播放时间」排（Chris 12-10）。
+    func touch(room: String, fid: String) {
+        guard let u = url(room: room, fid: fid) else { return }
+        CCHistoryAudio.touch(u)
+    }
+
     // MARK: - 后台那一半（nonisolated）
 
     /// ⚠️ **必须 nonisolated 构造**（同 `CCBackgroundMic.makeTap` / `CCNowPlaying.makeArtwork`）。
@@ -126,17 +138,19 @@ final class CCReplyAudioStore {
         return Set(files.filter { $0.pathExtension == "m4a" }.map { $0.deletingPathExtension().lastPathComponent })
     }
 
-    /// 只留最新 `keep` 段（按修改时间），返回留下来的 fid。
+    /// 只留最新 `keep` 段（按修改时间 ＝ 最后收到 / 取回 / 本地播放的时间），返回留下来的 fid。
+    /// 删哪些跟历史语音缓存同一条规则（`CCHistoryAudioRules.evict`）。
     ///
     /// 删的那段要是本地正在放也不要紧：`CCLocalReplyPlayer` 是整段读进内存再放的（`AVAudioPlayer(data:)`）。
     nonisolated private static func prune(_ dir: URL) -> Set<String> {
         let key = URLResourceKey.contentModificationDateKey
         let files = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [key])) ?? [])
             .filter { $0.pathExtension == "m4a" }
-        let dated = files.map { u -> (URL, Date) in
-            (u, (try? u.resourceValues(forKeys: [key]).contentModificationDate) ?? .distantPast)
-        }.sorted { $0.1 > $1.1 }
-        for (u, _) in dated.dropFirst(keep) { try? FileManager.default.removeItem(at: u) }
-        return Set(dated.prefix(keep).map { $0.0.deletingPathExtension().lastPathComponent })
+        let entries = files.map { u in
+            (name: u.lastPathComponent, lastUsed: (try? u.resourceValues(forKeys: [key]).contentModificationDate) ?? .distantPast)
+        }
+        let drop = Set(CCHistoryAudioRules.evict(entries, keep: keep))
+        for name in drop { try? FileManager.default.removeItem(at: dir.appendingPathComponent(name)) }
+        return Set(entries.filter { !drop.contains($0.name) }.map { ($0.name as NSString).deletingPathExtension })
     }
 }

@@ -116,6 +116,8 @@ final class CCRoomSlot: Identifiable {
         // 每段回复的完整音频（`cc.reply-audio`）→ 本地缓存，气泡上的播放控制优先用它（Chris 12-09）。
         // 跟上面几样一样：一个 Room 挂一次，此后不换。
         CCReplyAudioStore.shared.register(on: session.room, roomName: name)
+        // 历史行的音频按需取回（`cc.audio` 字节流，2026-12-10）。同样一个 Room 只挂一次。
+        CCHistoryAudio.shared.register(on: session.room, roomName: name)
 
         // 把连接的变化转发出去，方块才会自己刷新。
         // 包 `Task { @MainActor }`：sink 的闭包是 nonisolated 的，

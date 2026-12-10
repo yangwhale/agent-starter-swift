@@ -84,7 +84,7 @@ enum CCChatSyncRules {
 
     /// 影子行 → 聊天记录行。跳过本地已经有的「我」说的话：
     /// - 语音（`source == voice` 且带 `voice_ref`）：本地有这个 clip 就跳过 —— 语音气泡里已经写着转写了；
-    ///   没有（另一台设备录的、重装前录的）就画成「🎤 文字」的一行；
+    ///   没有（另一台设备录的、重装前录的）就记成「🎤 文字」并带上 `voiceRef`，聊天页画成语音气泡、点了去服务端取音频；
     /// - App 打字（`source == app` 的 user 行）：本地 `appEchoWindow` 内有同一句「我」说的话（id 不同）就跳过。
     /// 其余按 side 画：bot 左边、user 右边、notice / tally 居中灰字。截短过的行末尾加省略号。
     static func lines(from rows: [Row], local: [CCChatHistory.Line],
@@ -99,7 +99,8 @@ enum CCChatSyncRules {
             case "user":
                 if r.source == "voice" && !r.voiceRef.isEmpty {
                     if clipIDs.contains(r.voiceRef) { continue }
-                    out.append(.init(id: r.id, date: date, agent: false, text: "🎤 " + text))
+                    // 带上 clip id：聊天页画成语音气泡（播放键 ＋ 转写），点了才用 `cc.audio` 取音频（`CCHistoryAudio`）。
+                    out.append(.init(id: r.id, date: date, agent: false, text: "🎤 " + text, voiceRef: r.voiceRef))
                     continue
                 }
                 if r.source == "app" && local.contains(where: { l in

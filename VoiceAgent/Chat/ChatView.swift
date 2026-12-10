@@ -45,9 +45,11 @@ struct ChatView: View {
                 // `ccu-` 飞书私聊里说的（Chris 12-09 20:55）；`cca-` / `ccv-` 是你在另一台设备（手机 / Mac）上
                 // 打的字 / 说的语音，服务端同步过来（Chris 12-10 21:22：手机和 Mac 要跟飞书两端一样同步）。
                 // `ccn-` 是别的 bot 经 inbox 发来的指令 / 回执 / 进度：左侧收件箱气泡。
+                // `ccv-<clip id>`（另一台设备上按住说话）带上 clip id：画成语音气泡，点了去服务端取音频（12-10）。
                 CCChatHistory.Line(id: m.id, date: m.timestamp, agent: !Self.isOwnerLine(m.id),
                                    text: t.trimmingCharacters(in: .whitespacesAndNewlines),
-                                   kind: m.id.hasPrefix("ccn-") ? CCChatHistory.Line.noticeKind : nil)
+                                   kind: m.id.hasPrefix("ccn-") ? CCChatHistory.Line.noticeKind : nil,
+                                   voiceRef: CCHistoryAudioRules.voiceRef(lineID: m.id))
             case let .userTranscript(t), let .userInput(t):
                 CCChatHistory.Line(id: m.id, date: m.timestamp, agent: false,
                                    text: t.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -62,8 +64,20 @@ struct ChatView: View {
         var byID: [String: CCChatHistory.Line] = [:]
         for l in CCChatHistory.shared.lines(room: slot.name) { byID[l.id] = l }
         for l in liveLines where !l.text.isEmpty { byID[l.id] = l }
-        return (byID.values.map(Row.line) + slot.voiceNote.clips.clips.map(Row.clip))
+        // 本机录过的那段（`CCVoiceClips` 里有）已经画成本机的语音气泡了，同一段的转写行不再画一遍。
+        let clipIDs = Set(slot.voiceNote.clips.clips.map(\.id))
+        let lines = byID.values.filter { l in
+            guard let ref = Self.voiceRef(of: l) else { return true }
+            return CCHistoryAudioRules.isRemoteVoice(voiceRef: ref, localClipIDs: clipIDs)
+        }
+        return (lines.map(Row.line) + slot.voiceNote.clips.clips.map(Row.clip))
             .sorted { $0.date < $1.date }
+    }
+
+    /// 这一行是不是另一台设备上按住说话的那段：补拉来的带 `voiceRef`；老记录 / 实时那条从段 id `ccv-<clip id>` 认。
+    static func voiceRef(of l: CCChatHistory.Line) -> String? {
+        guard !l.agent else { return nil }
+        return l.voiceRef ?? CCHistoryAudioRules.voiceRef(lineID: l.id)
     }
 
     /// 最后一条 bot 回复的 id —— 播放控制挂在它的气泡上（不再单独浮一条播放栏）。
@@ -148,6 +162,9 @@ struct ChatView: View {
                 noticeLine(l.text)
             } else if l.agent {
                 agentBubble(l, latest: l.id == lastAgent)
+            } else if let ref = Self.voiceRef(of: l) {
+                CCRemoteVoiceBubble(slot: slot, ref: ref, text: CCHistoryAudioRules.transcript(l.text),
+                                    avatarGap: Self.avatarGap, textSize: Self.textSize, mine: Self.mine) { myAvatar }
             } else {
                 userBubble(l.text)
             }
@@ -364,6 +381,59 @@ struct ChatView: View {
 
 }
 
+/// 另一台设备上按住说话的那段（补拉来的 / 实时同步来的 `ccv-<clip id>`）：跟本机语音气泡一个样子 ——
+/// 播放键 ＋ 波形 ＋ 转写。点了才去服务端取音频（`cc.audio`，`CCHistoryAudio`），取回存本地、之后离线也能播；
+/// 取的时候转圈，服务端也没了写「音频已过期」（Chris 2026-12-10：音频也要能在新设备上播）。
+///
+/// 单独成一个 View：自己的 `body` 只观察 `CCHistoryAudio` 里跟这一条有关的状态（同 `CCReplyControls` 的理由）。
+private struct CCRemoteVoiceBubble<Avatar: View>: View {
+    let slot: CCRoomSlot
+    let ref: String
+    let text: String
+    let avatarGap: CGFloat
+    let textSize: CGFloat
+    let mine: Color
+    @ViewBuilder let avatar: () -> Avatar
+
+    var body: some View {
+        let audio = CCHistoryAudio.shared
+        let playing = audio.isPlaying(room: slot.name, ref: ref)
+        let status = audio.status(room: slot.name, kind: .voice, ref: ref)
+        return HStack(alignment: .top, spacing: avatarGap) {
+            Spacer(minLength: 12 * .grid)
+            Button {
+                Task { await audio.toggleVoice(slot, ref: ref) }
+            } label: {
+                VStack(alignment: .leading, spacing: .grid) {
+                    HStack(spacing: 2 * .grid) {
+                        if status == .fetching {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: playing ? "stop.fill" : "play.fill")
+                        }
+                        Image(systemName: "waveform")
+                        if let note = CCHistoryAudioRules.label(status) {
+                            Text(verbatim: note).font(.system(size: 12))
+                        }
+                    }
+                    .font(.system(size: 14))
+                    .foregroundStyle(CCChatLook.onMine.opacity(0.7))
+                    Text(verbatim: text)
+                        .font(.system(size: textSize))
+                        .foregroundStyle(CCChatLook.onMine)
+                        .multilineTextAlignment(.leading)
+                }
+                .padding(.horizontal, 3 * .grid)
+                .padding(.vertical, 2 * .grid)
+                .ccBubble(mine, tailLeft: false)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: playing ? "停止回放" : "回放这段语音"))
+            avatar()
+        }
+    }
+}
+
 /// 气泡里那行播放控制：**每条回复都有**（Chris 12-08 22:29：「前面发过的那些按钮别消失，
 /// 点哪句重播哪句」），四颗齐全：后退 10 秒、暂停 / 继续、重播、前进 10 秒。
 ///
@@ -426,6 +496,12 @@ private struct CCReplyControls: View {
                     controlButton(Self.localSymbol, "切到本地播放") {
                         Task { await local.handoffIfLive(s, fid: fid, mode: .play) }
                     }
+                }
+                // 服务端重播不了、`cc.audio` 也取不到（历史回复，服务端重播缓存 7 天）：如实写出来（12-10）。
+                if let fid, !isLocal,
+                   let note = CCHistoryAudioRules.label(CCHistoryAudio.shared.status(room: s.name, kind: .reply, ref: fid)) {
+                    Text(verbatim: note)
+                        .font(.system(size: 12))
                 }
                 // 同一条进度：本地播时吃本地播放器的 played / duration（出声时 0.2 秒刷一次），远程吃 progress 轮询。
                 if isLocal, local.duration > 0 {

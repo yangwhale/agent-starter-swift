@@ -140,6 +140,8 @@ final class CCLocalReplyPlayer {
         slot.setSpeakerDucked(!paused)
         slot.playback.acquirePolling(Self.pollOwner)
         startTicker()
+        // 本地只留 20 段，按「最后取回 / 播放时间」排（Chris 12-10）：放了一次就算新用过。
+        CCReplyAudioStore.shared.touch(room: slot.name, fid: fid)
         return true
     }
 
@@ -424,7 +426,7 @@ extension CCLocalReplyPlayer {
         // 远程本来就在推这段、只是本端静音着：把声音还回来就是「播放」，别再发 pause。
         if wasDucked, p.isActive, !p.isPaused, fid == nil || p.fid == fid { return }
         if let fid, !(p.fid == fid && p.isActive) {
-            await p.replay(fid: fid)
+            await replayOrFetch(slot, fid: fid)
         } else if p.isActive {
             if p.isPaused { await p.resume() } else { await p.pause() }
         } else {
@@ -438,7 +440,17 @@ extension CCLocalReplyPlayer {
             if play(slot: slot, fid: fid) { return }
         }
         stopIfLoaded(slot)
-        if let fid { await slot.playback.replay(fid: fid) } else { await slot.playback.replay() }
+        if let fid { await replayOrFetch(slot, fid: fid) } else { await slot.playback.replay() }
+    }
+
+    /// 本地没有这段：先让服务端重播（原来那条路）；服务端重播不了（重播缓存没了、播放器不在 —— 新设备上翻很早的
+    /// 补拉记录就是这样）再用 `cc.audio` 把这段取回来本地放（`CCHistoryAudio`，Chris 2026-12-10）。
+    /// 都不行，气泡上写「音频已过期」/「没取到」（`CCReplyControls` 读 `CCHistoryAudio.status`）。
+    private func replayOrFetch(_ slot: CCRoomSlot, fid: String) async {
+        if await slot.playback.replayChecked(fid: fid) { return }
+        if await CCHistoryAudio.shared.fetch(slot, kind: .reply, ref: fid) != nil {
+            play(slot: slot, fid: fid)
+        }
     }
 
     /// ±10 秒那两颗。`sign` 是 ±1。

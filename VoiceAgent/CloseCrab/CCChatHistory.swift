@@ -32,6 +32,10 @@ final class CCChatHistory {
         /// 多阶段任务的进度 / 完成汇总。跟 tally 一样画成居中小灰字，不画头像气泡、不挂播放控制。
         static let noticeKind = "notice"
         var isNotice: Bool { kind == Self.noticeKind }
+
+        /// 另一台设备上按住说话的那段的 clip id（影子行的 `voice_ref`，2026-12-10）。有它就画成语音气泡、
+        /// 点了用 `cc.audio` 取音频（`CCHistoryAudio`）。nil ＝ 不是语音（老数据没有这个键，照样能读）。
+        var voiceRef: String? = nil
     }
 
     private static let keep = 200
@@ -65,7 +69,11 @@ final class CCChatHistory {
         var changed = false
         for l in new where !l.text.isEmpty {
             if let i = index[l.id] {
-                if all[i].text != l.text { all[i] = l; changed = true }
+                // 文字变了覆盖；同一行后来知道了 clip id（实时那条和补拉那条）也覆盖，好画成语音气泡。
+                if all[i].text != l.text || (l.voiceRef != nil && all[i].voiceRef != l.voiceRef) {
+                    all[i] = l
+                    changed = true
+                }
             } else {
                 index[l.id] = all.count
                 all.append(l)

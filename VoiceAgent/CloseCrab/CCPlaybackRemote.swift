@@ -107,6 +107,14 @@ final class CCPlaybackRemote {
     /// 服务端 replay RPC 认 payload 里的 fid（`livekit_out._replay`）。
     func replay(fid: String) async { await call("replay", payload: ["fid": fid]) }
 
+    /// 同 `replay(fid:)`，但告诉你服务端认不认（回执 `ok`）。服务端重播缓存没了（7 天）或播放器不在时是 false ——
+    /// 历史回复行这时改走 `cc.audio` 取音频（`CCLocalReplyPlayer.replayOrFetch`，2026-12-10）。
+    func replayChecked(fid: String) async -> Bool {
+        guard let json = await invoke("replay", payload: ["fid": fid]) else { return false }
+        await refresh()
+        return json["ok"] as? Bool == true
+    }
+
     /// 「一颗键」的判定：在播就停，停着就继续，**播完了就重播**。
     /// 返回 refresh 之后、动手之前的状态和做了什么（给诊断日志看 —— 2026-09-24 查
     /// 「耳机 resume 不好使」就是靠「之前什么状态」那一栏）。
