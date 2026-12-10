@@ -408,10 +408,9 @@ struct CCChatHeader: View {
                 statusText(withName: false)
             }
         #else
-            VStack(spacing: 2) {
-                tiles
-                statusText(withName: true)
-            }
+            // 手机上不再要那行状态小字（Chris 2026-12-10）：在忙 / 等你回话已经有聊天里的工作卡片和快捷回复，
+            // 腾出来的高度给头像，方块放大。
+            tiles
         #endif
     }
 
@@ -520,7 +519,8 @@ private struct CCMiniTile: View {
         // Mac 标题栏矮（约 52pt），小一号才放得下、不被裁。
         private var side: CGFloat { isActive ? 28 : 22 }
     #else
-        private var side: CGFloat { isActive ? 34 : 26 }
+        // 状态小字去掉后整格高度都给头像（Chris 2026-12-10）：34 / 26 → 40 / 32，外框加 4 正好 44pt 导航栏高。
+        private var side: CGFloat { isActive ? 40 : 32 }
     #endif
 
     var body: some View {
