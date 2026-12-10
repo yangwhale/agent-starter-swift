@@ -27,6 +27,11 @@ final class CCChatHistory {
 
         static let tallyKind = "tally"
         var isTally: Bool { kind == Self.tallyKind }
+
+        /// `"notice"`：服务端发来的提示行（段 id `ccn-`，2026-12-10）—— 别的 bot 经 inbox 发来的指令、回执、
+        /// 多阶段任务的进度 / 完成汇总。跟 tally 一样画成居中小灰字，不画头像气泡、不挂播放控制。
+        static let noticeKind = "notice"
+        var isNotice: Bool { kind == Self.noticeKind }
     }
 
     private static let keep = 200

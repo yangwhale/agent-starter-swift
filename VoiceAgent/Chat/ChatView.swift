@@ -43,8 +43,10 @@ struct ChatView: View {
             case let .agentTranscript(t):
                 // 服务端发来的一律算 bot 一侧，只有 `ccu-` 例外：那是你在飞书私聊里说的话，
                 // 同步过来画在右边（Chris 12-09 20:55，见 CloseCrab `LiveKitChannel.show_user_message`）。
+                // `ccn-` 是提示行（别的 bot 经 inbox 发来的指令 / 回执 / 进度，12-10）：居中小灰字。
                 CCChatHistory.Line(id: m.id, date: m.timestamp, agent: !m.id.hasPrefix("ccu-"),
-                                   text: t.trimmingCharacters(in: .whitespacesAndNewlines))
+                                   text: t.trimmingCharacters(in: .whitespacesAndNewlines),
+                                   kind: m.id.hasPrefix("ccn-") ? CCChatHistory.Line.noticeKind : nil)
             case let .userTranscript(t), let .userInput(t):
                 CCChatHistory.Line(id: m.id, date: m.timestamp, agent: false,
                                    text: t.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -53,6 +55,8 @@ struct ChatView: View {
     }
 
     private var rows: [Row] {
+        // 补拉（`cc.history`）并进了新行就重算 —— `CCChatHistory` 不是 Observable，靠这个计数挂依赖。
+        _ = slot.chatSync.revision
         // 本地记录打底，当前会话同 id 的覆盖它（流式转写可能比存下的那版更全）。
         var byID: [String: CCChatHistory.Line] = [:]
         for l in CCChatHistory.shared.lines(room: slot.name) { byID[l.id] = l }
@@ -64,7 +68,7 @@ struct ChatView: View {
     /// 最后一条 bot 回复的 id —— 播放控制挂在它的气泡上（不再单独浮一条播放栏）。
     /// 「用时 · 步数」那行（`isTally`）也记在 bot 一侧，但它不是回复，跳过。
     private func lastAgentID(_ rows: [Row]) -> String? {
-        for r in rows.reversed() { if case let .line(l) = r, l.agent, !l.isTally { return l.id } }
+        for r in rows.reversed() { if case let .line(l) = r, l.agent, !l.isTally, !l.isNotice { return l.id } }
         return nil
     }
 
@@ -139,6 +143,8 @@ struct ChatView: View {
         case let .line(l):
             if l.isTally {
                 tallyLine(l.text)
+            } else if l.isNotice {
+                noticeLine(l.text)
             } else if l.agent {
                 agentBubble(l, latest: l.id == lastAgent)
             } else {
@@ -210,6 +216,18 @@ struct ChatView: View {
         Text(verbatim: text)
             .font(.system(size: 12))
             .foregroundStyle(CCChatLook.timestamp)
+            .frame(maxWidth: .infinity)
+    }
+
+    /// 服务端的提示行（`ccn-`）：别的 bot 经 inbox 发来的指令、回执、多阶段进度。跟「用时」那行一个样子，
+    /// 只是可能有好几行，所以居中折行、两边留白；可以选中复制。
+    private func noticeLine(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.system(size: 12))
+            .foregroundStyle(CCChatLook.timestamp)
+            .multilineTextAlignment(.center)
+            .textSelection(.enabled)
+            .padding(.horizontal, 6 * .grid)
             .frame(maxWidth: .infinity)
     }
 

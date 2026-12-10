@@ -28,6 +28,8 @@ final class CCRoomSlot: Identifiable {
     /// 「按住说话」：按住录一段、松手发给这个房间的 bot（2026-12-07 起，见 `CCVoiceNoteRules`）。
     /// **一个槽位一份**：发给谁由房间名决定。
     let voiceNote: CCVoiceNote
+    /// 断线回来补拉聊天记录（服务端 `cc.history`，2026-12-10）。**一个槽位一份**：按房间记 seq。
+    let chatSync: CCChatSync
 
     /// 手指正按着说话 —— 不管走的是哪条路：说话条录一段（`voiceNote`），
     /// 还是 Mac 热键（以及旧版手表）那条开麦（`micPolicy`）。脸摆「在听」、快捷回复收起、
@@ -110,6 +112,7 @@ final class CCRoomSlot: Identifiable {
         playback = CCPlaybackRemote(room: session.room, roomName: name)
         quickReply = CCQuickReplySender(session: session)
         voiceNote = CCVoiceNote(session: session, roomName: name)
+        chatSync = CCChatSync(room: session.room, roomName: name, voiceNote: voiceNote)
         // 每段回复的完整音频（`cc.reply-audio`）→ 本地缓存，气泡上的播放控制优先用它（Chris 12-09）。
         // 跟上面几样一样：一个 Room 挂一次，此后不换。
         CCReplyAudioStore.shared.register(on: session.room, roomName: name)
@@ -325,6 +328,8 @@ final class CCRoomSlot: Identifiable {
         if q != presenceQuality { presenceQuality = q }
         let bp = !botParticipants.isEmpty
         if bp != botPresent { botPresent = bp }
+        // bot 那张嘴刚进房间（连上 / 重连 / 服务端重启回来）→ 补拉断线期间的聊天记录。
+        chatSync.observe()
 
         let ac = session.agent.isConnected
         if ac != agentConnected { agentConnected = ac }
