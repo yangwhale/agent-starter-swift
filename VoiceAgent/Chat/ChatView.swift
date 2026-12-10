@@ -41,10 +41,11 @@ struct ChatView: View {
         session.messages.map { m in
             switch m.content {
             case let .agentTranscript(t):
-                // 服务端发来的一律算 bot 一侧，只有 `ccu-` 例外：那是你在飞书私聊里说的话，
-                // 同步过来画在右边（Chris 12-09 20:55，见 CloseCrab `LiveKitChannel.show_user_message`）。
-                // `ccn-` 是提示行（别的 bot 经 inbox 发来的指令 / 回执 / 进度，12-10）：居中小灰字。
-                CCChatHistory.Line(id: m.id, date: m.timestamp, agent: !m.id.hasPrefix("ccu-"),
+                // 服务端发来的一律算 bot 一侧，主人自己说的话例外、画在右边：
+                // `ccu-` 飞书私聊里说的（Chris 12-09 20:55）；`cca-` / `ccv-` 是你在另一台设备（手机 / Mac）上
+                // 打的字 / 说的语音，服务端同步过来（Chris 12-10 21:22：手机和 Mac 要跟飞书两端一样同步）。
+                // `ccn-` 是别的 bot 经 inbox 发来的指令 / 回执 / 进度：左侧收件箱气泡。
+                CCChatHistory.Line(id: m.id, date: m.timestamp, agent: !Self.isOwnerLine(m.id),
                                    text: t.trimmingCharacters(in: .whitespacesAndNewlines),
                                    kind: m.id.hasPrefix("ccn-") ? CCChatHistory.Line.noticeKind : nil)
             case let .userTranscript(t), let .userInput(t):
@@ -285,6 +286,11 @@ struct ChatView: View {
     static func rendered(_ s: String) -> AttributedString {
         (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(s)
+    }
+
+    /// 服务端发来、但其实是主人自己说的话（画右边）：飞书同步过来的 `ccu-`，另一台设备的打字 `cca-` / 语音转写 `ccv-`。
+    static func isOwnerLine(_ id: String) -> Bool {
+        id.hasPrefix("ccu-") || id.hasPrefix("cca-") || id.hasPrefix("ccv-")
     }
 
     /// 这条回复对应服务端播放器里的哪一段。服务端发回复文字时把段 id 设成 `ccr-<fid>`
