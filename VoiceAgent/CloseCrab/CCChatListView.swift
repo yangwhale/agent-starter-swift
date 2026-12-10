@@ -45,7 +45,12 @@ struct CCChatListView: View {
     private var shown: [CCRoomSlot] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         let base = q.isEmpty ? rooms.slots : rooms.slots.filter { $0.name.lowercased().contains(q) }
-        return base.enumerated()
+        return Self.byLastMessage(base)
+    }
+
+    /// 列表的排序规则单独拿出来，聊天页头顶那排头像也用它 —— 两处顺序一致（Chris 2026-12-10）。
+    static func byLastMessage(_ base: [CCRoomSlot]) -> [CCRoomSlot] {
+        base.enumerated()
             .map { (i: $0.offset, slot: $0.element, at: CCChatListRow.lastMessageDate($0.element)) }
             .sorted { a, b in
                 switch (a.at, b.at) {
@@ -391,13 +396,12 @@ struct CCChatHeader: View {
     let active: CCRoomSlot
     let onSwitch: (String) -> Void
 
-    /// 最多放 4 个（Chris 2026-12-08）。当前这个一定在里面，其余按原顺序补满，顺序不打乱。
+    /// 最多放 4 个（Chris 2026-12-08）。**当前这个排第一**，其余跟外面会话列表同一个顺序
+    /// （最后有消息的在前，`CCChatListView.byLastMessage`）补满 —— Chris 2026-12-10：
+    /// 「外面那个列表的顺序就是里边头顶的顺序，你进了谁，他自己肯定排在最前面」。
     private var shown: [CCRoomSlot] {
-        let all = rooms.slots
-        guard all.count > 4 else { return all }
-        let others = all.filter { $0.name != active.name }.prefix(3).map(\.name)
-        let keep = Set(others + [active.name])
-        return all.filter { keep.contains($0.name) }
+        let others = CCChatListView.byLastMessage(rooms.slots.filter { $0.name != active.name })
+        return [active] + others.prefix(3)
     }
 
     var body: some View {
