@@ -405,15 +405,14 @@ struct CCMacChatHeader: View {
 /// 底部一整块大的多行输入框（约占窗口高度 1/4），下面一排小图标：常用短句、按住说话的麦克风；
 /// 右下角「发送」（空着灰底，有字变绿）。回车发送、Shift+回车换行。
 ///
-/// ⚠️ **不自动抢焦点**：文本框一拿到焦点，窗口内「按住空格说话」那条路（没给辅助功能授权时唯一的
-/// 按住说话方式，见 `CCRootView` 的 `onKeyPress(.space)`）就被打字吃掉了。要打字点一下框。
-///
 /// 文本框用 AppKit 的 `NSTextView`（`CCMacTextView`）不用 SwiftUI `TextEditor`：
 /// 回车发送要在**输入法没在拼字的时候**才算 —— 拼音输入时回车是「上屏英文」，
 /// `NSTextViewDelegate.doCommandBy(insertNewline:)` 只在输入法不吃这个键时才回调，正好是这条判断。
 struct CCMacComposer: View {
     @Environment(CCRoomSlot.self) private var slot
     @State private var text = ""
+    /// 输入法正在拼字（有未上屏的 marked text）。
+    @State private var composing = false
     @State private var phrasesPresented = false
 
     private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -421,8 +420,10 @@ struct CCMacComposer: View {
     var body: some View {
         VStack(spacing: 0) {
             ZStack(alignment: .topLeading) {
-                CCMacTextView(text: $text, fontSize: 14) { send() }
-                if text.isEmpty {
+                CCMacTextView(text: $text, composing: $composing, fontSize: 14) { send() }
+                // 输入法还在拼字（候选没上屏）时 `text` 仍是空的，占位字要跟着藏起来，
+                // 不然会和输入法的拼音叠在一起（Chris 2026-12-10 截图）。
+                if text.isEmpty, !composing {
                     Text(verbatim: "输入消息，按住 🎤 说话")
                         .font(.system(size: 14))
                         .foregroundStyle(CCMacLook.secondary)
@@ -556,20 +557,51 @@ private struct CCMacMicButton: View {
 }
 
 /// 多行文本框（AppKit `NSTextView`）。回车 → `onSubmit`；Shift+回车 → 换行；输入法拼字时的回车归输入法。
+/// 拼字状态要单独报出来：输入法的 marked text 不触发 `textDidChange`，外面的 `text` 拼字期间一直是空的。
+final class CCComposingTextView: NSTextView {
+    var onComposingChange: ((Bool) -> Void)?
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        onComposingChange?(hasMarkedText())
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        onComposingChange?(hasMarkedText())
+    }
+}
+
 struct CCMacTextView: NSViewRepresentable {
     @Binding var text: String
+    @Binding var composing: Bool
     var fontSize: CGFloat
     var onSubmit: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
+        // 自己搭 scrollView + 子类文本框（`scrollableTextView()` 只给原生 NSTextView，拿不到拼字回调）。
+        let tv = CCComposingTextView(frame: .zero)
+        tv.minSize = .zero
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.widthTracksTextView = true
+        tv.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        let scroll = NSScrollView()
+        scroll.documentView = tv
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        if let tv = scroll.documentView as? NSTextView {
+        do {
+            let coordinator = context.coordinator
+            tv.onComposingChange = { [weak coordinator] on in
+                guard let coordinator, coordinator.parent.composing != on else { return }
+                coordinator.parent.composing = on
+            }
             tv.delegate = context.coordinator
             tv.drawsBackground = false
             tv.isRichText = false
