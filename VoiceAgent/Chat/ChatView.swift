@@ -379,9 +379,10 @@ private struct CCReplyControls: View {
                 } else {
                     controlButton("play.fill", "播放") { Task { await local.routeToggle(s, fid: fid) } }
                 }
-                controlButton("arrow.counterclockwise", "重播") { Task { await local.routeReplay(s, fid: fid) } }
                 controlButton("goforward.10", "前进") { Task { await local.routeSeek(s, fid: fid, sign: 1) } }
                     .disabled(!canSeek)
+                // 重播放在前进后面：后退 · 播放 · 前进 三颗一组，播放夹在中间（Chris 2026-12-10）
+                controlButton("arrow.counterclockwise", "重播") { Task { await local.routeReplay(s, fid: fid) } }
                 if let fid, local.canHandoff(s, fid: fid) {
                     controlButton(Self.localSymbol, "切到本地播放") {
                         Task { await local.handoffIfLive(s, fid: fid, mode: .play) }
@@ -409,16 +410,21 @@ private struct CCReplyControls: View {
         private static let localSymbol = "laptopcomputer"
         private static let iconSize: CGFloat = 12
         private static let spacing: CGFloat = 3 * .grid
+        private static let hitSize = CGSize(width: 0, height: 0)
     #else
         private static let localSymbol = "iphone"
-        private static let iconSize: CGFloat = 15
-        private static let spacing: CGFloat = 4 * .grid
+        /// 手机上按钮放大、点击区域撑到 40×36：15 号图标总按不到（Chris 2026-12-10），进度条右边本来就有空。
+        private static let iconSize: CGFloat = 21
+        private static let spacing: CGFloat = 1 * .grid
+        private static let hitSize = CGSize(width: 40, height: 36)
     #endif
 
     private func controlButton(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: symbol)
                 .labelStyle(.iconOnly)   // 四颗齐了放不下字，只留图标（读屏仍念标题）
+                .frame(minWidth: Self.hitSize.width, minHeight: Self.hitSize.height)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
