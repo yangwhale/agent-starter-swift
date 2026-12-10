@@ -321,13 +321,13 @@ struct CCIconPickerSheet: View {
                         icons.setFaceSkin(nil, for: room)
                         dismiss()
                     } label: {
-                        Text(verbatim: "恢复默认（显示首字母 \(String(room.prefix(1)).uppercased())）")
+                        Text(verbatim: room == CCMyAvatar.key ? "恢复默认" : "恢复默认（显示首字母 \(String(room.prefix(1)).uppercased())）")
                             .font(.system(size: 14))
                     }
                     .padding(.bottom)
                 }
             }
-            .navigationTitle(Text(verbatim: "\(room) 的图标"))
+            .navigationTitle(Text(verbatim: room == CCMyAvatar.key ? "我的头像" : "\(room) 的图标"))
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif

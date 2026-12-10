@@ -133,6 +133,12 @@ struct CCMyAvatar: View {
         Group {
             if let img = CCRoomIcons.shared.image(for: Self.key) {
                 img.resizable().scaledToFill()
+            } else if let emoji = CCRoomIcons.shared.map[Self.key], !emoji.isEmpty {
+                // 选的是 emoji 时以前这里不画，方块一直是灰的（Chris 2026-12-10「怎么换都没换过来」）。
+                Text(verbatim: emoji)
+                    .font(.system(size: side * 0.62))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(white: 0.92))
             } else {
                 Image(systemName: "person.fill")
                     .font(.system(size: side * 0.5))
