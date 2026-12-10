@@ -219,16 +219,31 @@ struct ChatView: View {
             .frame(maxWidth: .infinity)
     }
 
-    /// 服务端的提示行（`ccn-`）：别的 bot 经 inbox 发来的指令、回执、多阶段进度。跟「用时」那行一个样子，
-    /// 只是可能有好几行，所以居中折行、两边留白；可以选中复制。
+    /// 服务端的提示行（`ccn-`）：别的 bot 经 inbox 发来的指令、回执、多阶段进度。
+    ///
+    /// 放进左边一个气泡、按 markdown 渲染（Chris 2026-12-10：飞书里它在一张卡片里，App 里原来是居中灰字，
+    /// 长回报铺满屏、`**` 原样露出来）。头像位放一个收件箱图标 —— 这不是当前 bot 说的话，不挂它的头像，
+    /// 也不挂播放控制。
     private func noticeLine(_ text: String) -> some View {
-        Text(verbatim: text)
-            .font(.system(size: 12))
-            .foregroundStyle(CCChatLook.timestamp)
-            .multilineTextAlignment(.center)
-            .textSelection(.enabled)
-            .padding(.horizontal, 6 * .grid)
-            .frame(maxWidth: .infinity)
+        HStack(alignment: .top, spacing: Self.avatarGap) {
+            Image(systemName: "tray.and.arrow.down.fill")
+                .font(.system(size: Self.avatarSide * 0.42))
+                .foregroundStyle(.white.opacity(0.9))
+                .frame(width: Self.avatarSide, height: Self.avatarSide)
+                .background(RoundedRectangle(cornerRadius: CCSquareAvatar.cornerRadius(for: Self.avatarSide),
+                                             style: .continuous).fill(Color(white: 0.45)))
+                .accessibilityLabel(Text(verbatim: "收件箱"))
+            CCMaxWidth(max: Self.bubbleMax) {
+                Text(Self.rendered(text))
+                    .font(.system(size: Self.textSize - 1))
+                    .foregroundStyle(.fg1)
+                    .textSelection(.enabled)
+            }
+            .padding(.horizontal, 3 * .grid)
+            .padding(.vertical, 2 * .grid)
+            .ccBubble(Self.theirs, tailLeft: true)
+            Spacer(minLength: 12 * .grid)
+        }
     }
 
     /// 「我」打的字 / 语音助手转写的我的话。
