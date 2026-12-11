@@ -209,6 +209,15 @@ struct ChatView: View {
         #endif
     }
     private static let mine = CCChatLook.mine
+    /// 对方气泡。iPad 两栏跟 Mac 一样是近白底上的浅灰气泡 —— 用手机那套「浅灰底 ＋ 白气泡」的话，
+    /// 聊天区底色跟左边会话列表一样灰，两栏糊成一片（Chris 2026-12-11 iPad 实机照片）。
+    private var theirs: Color {
+        #if os(iOS)
+            wide ? CCMacLook.theirs : Self.theirs
+        #else
+            Self.theirs
+        #endif
+    }
 
     // 手机照微信 iOS；Mac 照微信 Mac 版截图（Chris 2026-12-09）：字 14、对方气泡浅灰（底是近白）、
     // 头像和气泡隔 12、左右留 20。
@@ -239,7 +248,7 @@ struct ChatView: View {
             CCWorkingCard(status: slot.botStatus)
                 .padding(.horizontal, 3 * .grid)
                 .padding(.vertical, 2 * .grid)
-                .ccBubble(Self.theirs, tailLeft: true)
+                .ccBubble(theirs, tailLeft: true)
             Spacer(minLength: 12 * .grid)
         }
     }
@@ -274,7 +283,7 @@ struct ChatView: View {
             }
             .padding(.horizontal, 3 * .grid)
             .padding(.vertical, 2 * .grid)
-            .ccBubble(Self.theirs, tailLeft: true)
+            .ccBubble(theirs, tailLeft: true)
             Spacer(minLength: 12 * .grid)
         }
     }
@@ -308,7 +317,7 @@ struct ChatView: View {
             }
             .padding(.horizontal, 3 * .grid)
             .padding(.vertical, 2 * .grid)
-            .ccBubble(Self.theirs, tailLeft: true)
+            .ccBubble(theirs, tailLeft: true)
             Spacer(minLength: 12 * .grid)
         }
     }

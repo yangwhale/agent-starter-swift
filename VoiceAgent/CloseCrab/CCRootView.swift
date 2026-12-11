@@ -562,9 +562,9 @@ private struct CCShell: View {
             #if os(macOS)
             .background(CCMacLook.chat)
             #else
-            // iPad 聊天页用的是手机那套气泡（对方气泡纯白、`CCChatLook.theirs`）和输入行，
-            // 底色也得跟手机一样是浅灰 —— Mac 的近白底 #FAFAFA 上白气泡就看不见了。
-            .background(CCChatLook.background)
+            // iPad 跟 Mac 同一个近白底，对方气泡也换成 Mac 的浅灰（`ChatView.theirs`）。
+            // 原来用手机的浅灰底，跟左边会话列表一个颜色，两栏分不开（Chris 2026-12-11）。
+            .background(CCMacLook.chat)
             #endif
         }
     #endif
