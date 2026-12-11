@@ -82,6 +82,10 @@ struct VoiceAgentApp: App {
                 // 进后台不等于立刻不可见 —— 去抖在 `CCVisibilityPolicy` 里，
                 // 「关要慢、开要快」。这里只负责把原始相位喂进去。
                 .onChange(of: scenePhase) { _, phase in avatar.note(phase: phase) }
+                #if os(macOS)
+                // 红黄绿挤紧收进图标栏（`CCMacWindowControls.swift`）。
+                .ccCompactWindowControls()
+                #endif
         }
         #if os(macOS)
         // ⛔ 原来是 `900 × 900`。**正方形窗口在 Mac 上是个信号** ——
