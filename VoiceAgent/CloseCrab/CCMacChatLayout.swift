@@ -127,6 +127,12 @@ struct CCMacRail: View {
             connectButton
                 .padding(.bottom, 18)
         }
+        #if os(iOS)
+        // iPadOS 26 窗口化时左上角有系统的红黄绿，正压在头像上（Chris 2026-12-11）。
+        // 让整条栏从顶边的圆角区域让开：有红黄绿时往下挪出它的高度、剩下的高度重新排，
+        // 全屏没有红黄绿时这句不起作用。
+        .containerCornerOffset(.top, sizeToFit: true)
+        #endif
         .frame(width: CCMacLook.railWidth)
         .frame(maxHeight: .infinity)
         .background {
