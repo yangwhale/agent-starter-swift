@@ -33,7 +33,13 @@ import SwiftUI
 #if os(macOS) || os(iOS)
 
 enum CCMacLook {
-    static let railWidth: CGFloat = 60
+    #if os(macOS)
+        static let railWidth: CGFloat = 60
+    #else
+        /// iPad 加宽到 72：iPadOS 26 系统红黄绿那颗胶囊从窗口左沿算到右端约 64pt，60 的栏会露出一截在会话列表上
+        /// （Chris 2026-12-11 实机照片）。
+        static let railWidth: CGFloat = 72
+    #endif
     static let listWidth: CGFloat = 250
     /// 标题栏 / 搜索那一行的高度：两边对齐成一条线（截图里搜索框和 bot 名同一条中线）。
     static let headerHeight: CGFloat = 52
