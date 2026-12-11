@@ -322,6 +322,7 @@ private struct CCShell: View {
             #if os(macOS)
                 // Mac 2026-12-09 起走微信 Mac 版两栏（`macChatLayout`）。iPad 宽屏仍是下面的 `wideLayout`。
                 macChatLayout()
+                    .ccCompactWindowControls()
             #else
                 if isWide {
                     wideLayout()
