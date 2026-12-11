@@ -334,6 +334,10 @@ private struct CCShell: View {
                 // 老的 `wideLayout`（侧栏 ＋ 分页）iOS 上不再用，visionOS 也不走它（`isWide` 恒假），先留着。
                 if isWide {
                     macChatLayout()
+                        // 两栏不要状态栏：留着的话 iPadOS 26 把时间 / 日期那一行画进我们窗口的顶上，
+                        // 系统红黄绿就排到它下面，离窗口上沿一大截；把窗口挪开时钟也一样（Chris 12-11 实机照片）。
+                        // 飞书 iPad 版窗口里没有这一行，红黄绿贴着上沿。
+                        .statusBarHidden(true)
                 } else {
                     touchLayout()
                 }
