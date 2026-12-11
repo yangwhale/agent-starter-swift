@@ -15,15 +15,14 @@
     private let ccLightsGap: CGFloat = 6
 
     private final class CCWindowControlsProbe: NSView {
-        private var observers: [NSObjectProtocol] = []
-
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            observers.forEach(NotificationCenter.default.removeObserver)
-            observers = []
+            // 用 selector 版观察者：回调落在本对象上（主线程发出的窗口通知），
+            // 不用写闭包、不碰 Sendable；对象释放时系统自动摘掉，不用 deinit。
+            let center = NotificationCenter.default
+            center.removeObserver(self)
             guard let window else { return }
 
-            let center = NotificationCenter.default
             let names: [Notification.Name] = [
                 NSWindow.didResizeNotification,
                 NSWindow.didBecomeKeyNotification,
@@ -31,23 +30,19 @@
                 NSWindow.didExitFullScreenNotification,
             ]
             for name in names {
-                observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                    self?.compact()
-                })
+                center.addObserver(self, selector: #selector(relayout), name: name, object: window)
             }
             if let close = window.standardWindowButton(.closeButton) {
                 close.postsFrameChangedNotifications = true
-                observers.append(center.addObserver(forName: NSView.frameDidChangeNotification, object: close,
-                                                    queue: .main) { [weak self] _ in
-                    self?.compact()
-                })
+                center.addObserver(self, selector: #selector(relayout), name: NSView.frameDidChangeNotification,
+                                   object: close)
             }
             compact()
             // SwiftUI 首帧之后系统还会再排一次标题栏。
             DispatchQueue.main.async { [weak self] in self?.compact() }
         }
 
-        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+        @objc private func relayout(_: Notification) { compact() }
 
         private func compact() {
             guard let window, !window.styleMask.contains(.fullScreen) else { return }
