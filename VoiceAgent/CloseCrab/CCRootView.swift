@@ -44,12 +44,11 @@ struct CCRootView: View {
     @Namespace private var namespace
     @Environment(\.horizontalSizeClass) private var rootSizeClass
 
-    /// 手机竖屏（微信式两级界面）/ Mac（微信 Mac 版两栏，2026-12-09 起）。
-    /// 那里每一页都是实色底，背景图根本露不出来。
+    /// 手机竖屏（微信式两级界面）/ Mac 和 iPad 宽屏（微信 Mac 版两栏，Mac 2026-12-09、iPad 2026-12-11 起）。
+    /// 那里每一页都是实色底，背景图根本露不出来。iOS 上已经没有哪种形态还露背景图（开屏选 bot 页也不出了），
+    /// 所以整个 iOS 都换实色底。
     private var compactPhone: Bool {
-        #if os(iOS)
-            return rootSizeClass != .regular
-        #elseif os(macOS)
+        #if os(iOS) || os(macOS)
             return true
         #else
             return false
@@ -133,6 +132,8 @@ private struct CCShell: View {
     @State private var openRoom: String?
     /// 手机聊天页右上角 ⋯ 弹出的控制面板。
     @State private var controlsPresented = false
+    /// iPad 两栏里点齿轮弹的设置页。Mac 开的是 ⌘, 那个设置窗口、手机是底部「设置」那一格，都不用它。
+    @State private var settingsPresented = false
     /// 手机底部标签当前选中哪个。「挂断」那一格不会被选中，点它只是挂断。
     @State private var phoneTab = "chat"
     @FocusState private var keyboardFocus: Bool
@@ -167,13 +168,17 @@ private struct CCShell: View {
     }
 
     /// 走「会话列表 ＋ 聊天」那套微信式界面：手机竖屏，以及 Mac（Chris 2026-12-09 11:10：
-    /// 「手机 App 上的改动都同步到 MacBook 上去」）。这两种都不要开屏选 bot 页，启动自动连一次。
-    /// iPad 宽屏、visionOS 不在内，照旧。
+    /// 「手机 App 上的改动都同步到 MacBook 上去」）。这些都不要开屏选 bot 页，启动自动连一次。
+    ///
+    /// iPad 2026-12-11 起也在内（宽屏走 Mac 那套两栏，分屏变窄走手机那套）。
+    /// 不按 `isWide` 判：iPad 拖窄拖宽只换布局，不该在两种之间冒出开屏页、也不该重新触发自动连。
+    /// iPhone 整机锁竖屏（工程里 `UISupportedInterfaceOrientations` 只有 Portrait），所以 iOS 一律为真。
+    /// visionOS 不在内，照旧。
     private var usesChatList: Bool {
-        #if os(macOS)
+        #if os(macOS) || os(iOS)
             return true
         #else
-            return isPhone
+            return false
         #endif
     }
 
@@ -260,6 +265,8 @@ private struct CCShell: View {
         }
         .onAppear { CCHaptics.warmUp() }
         #if os(iOS)
+        // iPad 两栏的设置入口（图标栏齿轮 / 列表「⊕」菜单）。挂在 body 上，理由同上面那张房间 sheet。
+        .ccSettingsSheet(isPresented: $settingsPresented)
         .sensoryFeedback(.impact, trigger: active.isConnected)
         // ⭐ **系统那张 Now Playing 卡片只有一张，得指定它属于谁。**
         //
@@ -320,8 +327,16 @@ private struct CCShell: View {
     private func connected() -> some View {
         Group {
             #if os(macOS)
-                // Mac 2026-12-09 起走微信 Mac 版两栏（`macChatLayout`）。iPad 宽屏仍是下面的 `wideLayout`。
+                // Mac 2026-12-09 起走微信 Mac 版两栏（`macChatLayout`）。
                 macChatLayout()
+            #elseif os(iOS)
+                // iPad 宽屏 2026-12-11 起也走这套两栏；分屏 / 侧拉变窄（compact）仍走手机那套。
+                // 老的 `wideLayout`（侧栏 ＋ 分页）iOS 上不再用，visionOS 也不走它（`isWide` 恒假），先留着。
+                if isWide {
+                    macChatLayout()
+                } else {
+                    touchLayout()
+                }
             #else
                 if isWide {
                     wideLayout()
@@ -362,7 +377,8 @@ private struct CCShell: View {
         }
     }
 
-    /// 宽屏：左边房间侧栏，右边这个房间的全部。**Mac 和 iPad 共用。**
+    /// 宽屏：左边房间侧栏，右边这个房间的全部。原来 Mac 和 iPad 共用；
+    /// Mac 2026-12-09、iPad 2026-12-11 起都改走 `macChatLayout`，这里眼下没人走，留着备查。
     ///
     /// ## 横竖屏不用我们管
     ///
@@ -475,6 +491,18 @@ private struct CCShell: View {
             }
             .help(Text(verbatim: "设置（⌘,）"))
         }
+    #endif
+
+    #if os(macOS) || os(iOS)
+        /// 两栏里的「设置」：Mac 开 ⌘, 那个设置窗口（`Settings {}` 场景）；iPad 没有 `openSettings`，
+        /// 弹设置 sheet（`settingsPresented` → body 上的 `ccSettingsSheet`）。
+        private func openChatSettings() {
+            #if os(macOS)
+                openSettingsWindow()
+            #else
+                settingsPresented = true
+            #endif
+        }
 
         /// Mac：**照微信 Mac 版截图三栏**（Chris 2026-12-09 否掉上一版两栏后，指着截图逐项重做）：
         ///
@@ -488,13 +516,18 @@ private struct CCShell: View {
         ///   原来右上角那三颗：管理房间 → 图标栏「房间」/ ⌘K，设置 → 图标栏齿轮 / ⌘,，诊断 → ⋯ 菜单 / ⌘⌥D。
         /// - 全局热键（右 Option / 空格）不依赖任何一栏，照旧能用。
         ///
-        /// ⚠️ 只动 Mac：iPad 宽屏仍走 `wideLayout`（这里是 `#if os(macOS)`，不是 `isWide`）。
+        /// ## iPad（2026-12-11 起，宽屏才走这里）
+        ///
+        /// - 不 `ignoresSafeArea`：顶上是状态栏不是红黄绿，内容留在安全区里，三栏底色自己伸进状态栏底下。
+        /// - 不设最小尺寸：iPad 窗口多宽由系统给，窄到 compact 时外面已经换成手机布局了。
+        /// - 设置走 sheet（`openChatSettings`）；管理房间跟 Mac 同一张 sheet。
+        /// - 聊天页底部是手机那条输入行，不是 Mac 的大输入框（理由见 `CCMacChatLayout.swift` 顶部）。
         private func macChatLayout() -> some View {
             HStack(spacing: 0) {
                 CCMacRail(
                     rooms: rooms,
                     onRooms: { roomsPresented = true },
-                    onSettings: { openSettingsWindow() }
+                    onSettings: { openChatSettings() }
                 )
                 CCMacChatList(
                     rooms: rooms,
@@ -504,15 +537,17 @@ private struct CCShell: View {
                         if !rooms.wantConnected { Task { await rooms.startAll() } }
                     },
                     onRooms: { roomsPresented = true },
-                    onSettings: { openSettingsWindow() }
+                    onSettings: { openChatSettings() }
                 )
                 .frame(width: CCMacLook.listWidth)
                 macChatPage(active)
             }
+            #if os(macOS)
             // 标题栏藏起来以后内容顶到窗口最上沿，红黄绿浮在图标栏顶上（截图那样）。
             .ignoresSafeArea(.container, edges: .top)
             // 窗口最小尺寸照微信，约 900 × 600（`windowResizability(.contentMinSize)` 读这个）。
             .frame(minWidth: 900, minHeight: 600)
+            #endif
         }
 
         private func macChatPage(_ slot: CCRoomSlot) -> some View {
@@ -524,7 +559,13 @@ private struct CCShell: View {
             // 换 bot 时整页重建：`ChatView` 的进度轮询挂号（onAppear / onDisappear）、滚动位置、输入框草稿都按房间来。
             .id(slot.name)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            #if os(macOS)
             .background(CCMacLook.chat)
+            #else
+            // iPad 聊天页用的是手机那套气泡（对方气泡纯白、`CCChatLook.theirs`）和输入行，
+            // 底色也得跟手机一样是浅灰 —— Mac 的近白底 #FAFAFA 上白气泡就看不见了。
+            .background(CCChatLook.background)
+            #endif
         }
     #endif
 

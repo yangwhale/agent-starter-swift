@@ -5,7 +5,7 @@ import LiveKit
 import LiveKitComponents
 import SwiftUI
 
-// macOS 专用：**照微信 Mac 版截图逐项排**（Chris 2026-12-09 否掉 60f06ca 那版两栏后重做）。
+// Mac 和 iPad 宽屏共用：**照微信 Mac 版截图逐项排**（Chris 2026-12-09 否掉 60f06ca 那版两栏后重做）。
 //
 // ```
 // ┌──────┬────────────────┬──────────────────────────────────┐
@@ -24,16 +24,27 @@ import SwiftUI
 // （截图里选中行的名字和时间是**白字**）、聊天底 #FAFAFA、对方气泡 #EEEEF0、输入框描边 #DBDBDB、
 // 次要字 #9B9B9D。自己的气泡用微信 #95EC69（`CCChatLook.mine`）。
 //
-// iOS / iPadOS 完全不经过这个文件（整份 `#if os(macOS)`）。
-#if os(macOS)
+// iPad 宽屏（horizontalSizeClass == .regular）2026-12-11 起也走这套（Chris：「iPad 也用 Mac 那套两栏」）。
+// 原来整份 `#if os(macOS)`，现在只把真正跟 AppKit / Mac 窗口绑死的留在 macOS 分支：
+// 窗口拖动（`WindowDragGesture`）、底部大输入框（`NSTextView`，见 `CCMacComposer`）。
+// iPad 聊天页底部用手机那条输入行（`ChatInputView` 的 iOS 分支：按住说话 ／ 打字切换）——
+// 触屏上「按住说话」要一整条大按钮，Mac 那颗 26pt 小麦克风手指按不准；输入法拼字也交给 UIKit 自己处理。
+// iPhone 竖屏仍是 `CCChatListView` 那套两级界面，不经过这里。
+#if os(macOS) || os(iOS)
 
 enum CCMacLook {
     static let railWidth: CGFloat = 60
     static let listWidth: CGFloat = 250
     /// 标题栏 / 搜索那一行的高度：两边对齐成一条线（截图里搜索框和 bot 名同一条中线）。
     static let headerHeight: CGFloat = 52
-    /// 红黄绿三颗窗口按钮占掉的高度（图标栏顶上空出来给它们）。
-    static let trafficLights: CGFloat = 40
+    #if os(macOS)
+        /// 红黄绿三颗窗口按钮占掉的高度（图标栏顶上空出来给它们）。
+        static let trafficLights: CGFloat = 40
+    #else
+        /// iPad 没有红黄绿：顶上的状态栏由安全区让开（iPad 版不 `ignoresSafeArea`），这里只留一点呼吸，
+        /// 不然头像贴着状态栏底边。
+        static let trafficLights: CGFloat = 10
+    #endif
 
     private static func gray(_ v: Double) -> Color { Color(red: v / 255, green: v / 255, blue: v / 255) }
 
@@ -59,11 +70,16 @@ enum CCMacLook {
 }
 
 /// 拖动窗口：标题栏藏起来以后（`.windowStyle(.hiddenTitleBar)`），顶上那条空白要自己接住拖动。
+/// iPad 没有可拖的窗口（`WindowDragGesture` 也只有 macOS 有），给个透明占位，调用处不用分平台。
 private struct CCWindowDragArea: View {
     var body: some View {
-        Color.clear
-            .contentShape(Rectangle())
-            .gesture(WindowDragGesture())
+        #if os(macOS)
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(WindowDragGesture())
+        #else
+            Color.clear
+        #endif
     }
 }
 
@@ -98,8 +114,14 @@ struct CCMacRail: View {
                 .padding(.bottom, 26)
             VStack(spacing: 22) {
                 item("聊天", "message.fill", selected: true) {}
-                item("管理房间（⌘K）", "person.2", selected: false, action: onRooms)
-                item("设置（⌘,）", "gearshape", selected: false, action: onSettings)
+                // 快捷键只有 Mac 有（`CCMacCommands`）；iPad 上写出来读屏会念一个按不出来的键。
+                #if os(macOS)
+                    item("管理房间（⌘K）", "person.2", selected: false, action: onRooms)
+                    item("设置（⌘,）", "gearshape", selected: false, action: onSettings)
+                #else
+                    item("管理房间", "person.2", selected: false, action: onRooms)
+                    item("设置", "gearshape", selected: false, action: onSettings)
+                #endif
             }
             Spacer(minLength: 16)
             connectButton
@@ -109,6 +131,11 @@ struct CCMacRail: View {
         .frame(maxHeight: .infinity)
         .background {
             CCMacLook.rail
+                // iPad 版内容留在安全区里，灰底要自己伸到状态栏底下，不然顶上露一截别的颜色。
+                // （Mac 那边整块已经 `ignoresSafeArea(.top)`，不用这句。）
+                #if os(iOS)
+                .ignoresSafeArea()
+                #endif
                 .overlay { CCWindowDragArea() }
         }
     }
@@ -400,7 +427,9 @@ struct CCMacChatHeader: View {
     }
 }
 
-// MARK: - 底部输入区
+// MARK: - 底部输入区（只有 Mac：iPad 用 `ChatInputView` 的 iOS 那条输入行）
+
+#if os(macOS)
 
 /// 底部一整块大的多行输入框（约占窗口高度 1/4），下面一排小图标：常用短句、按住说话的麦克风；
 /// 右下角「发送」（空着灰底，有字变绿）。回车发送、Shift+回车换行。
@@ -647,5 +676,7 @@ struct CCMacTextView: NSViewRepresentable {
         }
     }
 }
+
+#endif
 
 #endif

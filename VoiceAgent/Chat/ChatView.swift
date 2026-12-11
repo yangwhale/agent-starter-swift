@@ -196,6 +196,18 @@ struct ChatView: View {
     private var myAvatar: some View { CCMyAvatarButton(side: Self.avatarSide) }
 
     private static let avatarSide: CGFloat = 36
+
+    /// 宽屏标记（`CCShell` 算好往下发）。只拿来给 iPad 的气泡封顶，见 `bubbleLimit`。
+    @Environment(\.ccWide) private var wide
+
+    /// 气泡最宽多少：Mac 固定 560；iOS 宽屏（iPad 两栏）封 560，手机不封。
+    private var bubbleLimit: CGFloat {
+        #if os(iOS)
+            wide ? Self.bubbleMaxWide : Self.bubbleMax
+        #else
+            Self.bubbleMax
+        #endif
+    }
     private static let mine = CCChatLook.mine
 
     // 手机照微信 iOS；Mac 照微信 Mac 版截图（Chris 2026-12-09）：字 14、对方气泡浅灰（底是近白）、
@@ -213,6 +225,9 @@ struct ChatView: View {
         private static let avatarGap: CGFloat = 2 * .grid
         private static let sideInset: CGFloat = 3 * .grid
         private static let bubbleMax: CGFloat = .infinity
+        /// iPad 两栏（宽屏）的聊天区有一千来 pt 宽，不封顶的话一条长回复横贯整屏、一行几十个字，
+        /// 照 Mac 封到 560（2026-12-11）。iPhone 竖屏比这窄，等于没封。
+        private static let bubbleMaxWide: CGFloat = 560
     #endif
 
     // MARK: - 气泡
@@ -251,7 +266,7 @@ struct ChatView: View {
                 .background(RoundedRectangle(cornerRadius: CCSquareAvatar.cornerRadius(for: Self.avatarSide),
                                              style: .continuous).fill(Color(white: 0.45)))
                 .accessibilityLabel(Text(verbatim: "收件箱"))
-            CCMaxWidth(max: Self.bubbleMax) {
+            CCMaxWidth(max: bubbleLimit) {
                 Text(Self.rendered(text))
                     .font(.system(size: Self.textSize - 1))
                     .foregroundStyle(.fg1)
@@ -282,7 +297,7 @@ struct ChatView: View {
     private func agentBubble(_ l: CCChatHistory.Line, latest: Bool) -> some View {
         HStack(alignment: .top, spacing: Self.avatarGap) {
             botAvatar
-            CCMaxWidth(max: Self.bubbleMax) {
+            CCMaxWidth(max: bubbleLimit) {
             VStack(alignment: .leading, spacing: 2 * .grid) {
                 Text(Self.rendered(l.text))
                     .font(.system(size: Self.textSize))
