@@ -67,33 +67,6 @@ private struct CCWindowDragArea: View {
     }
 }
 
-/// 把窗口上的 NSToolbar 摘掉，让红黄绿回到普通标题栏的尺寸。
-///
-/// macOS 26 上窗口只要挂着 toolbar（哪怕是空的、标题栏藏起来了），红黄绿就按「工具栏窗口」画：
-/// 圆点更大、间距更宽、整体往下挪。微信 Mac 版没有 toolbar，三颗按钮小而紧凑
-/// （Chris 2026-12-11 两张截图对比：我们的三颗冒出了 60pt 图标栏，微信的收在栏内）。
-private struct CCDropWindowToolbar: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { Probe() }
-    func updateNSView(_ nsView: NSView, context: Context) {}
-
-    private final class Probe: NSView {
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard let window else { return }
-            // SwiftUI 可能在首帧之后才装 toolbar，下一轮 runloop 再摘一次。
-            window.toolbar = nil
-            DispatchQueue.main.async { [weak window] in window?.toolbar = nil }
-        }
-    }
-}
-
-extension View {
-    /// 见 `CCDropWindowToolbar`。
-    func ccCompactWindowControls() -> some View {
-        background(CCDropWindowToolbar().frame(width: 0, height: 0))
-    }
-}
-
 /// 我的头像。点一下换图（Chris 12-09 11:37：「我点我自己的头像，你也不给我换照片」）。
 /// 存在 `CCRoomIcons` 里，键是 `CCMyAvatar.key`（它只把键当字符串用，房间方块那套选图 / 存图原样复用）；
 /// 没设过就是灰底人形方块。聊天里「我」的气泡旁边读的是同一张。
