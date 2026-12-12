@@ -68,6 +68,11 @@ final class CCRoomSlot: Identifiable {
     /// 注意 `session.isConnected` 在 SDK 自己重连（`.reconnecting`）时仍是 true，
     /// 所以这里叫的时候，SDK 那 10 次已经试完、彻底放弃了。
     var onConnectionLost: (() -> Void)?
+    /// SDK 卡在 `.reconnecting` 太久（`CCReconnectPolicy.stuckReconnectingSeconds`）时调。
+    /// 这时 `isConnected` 仍是 true，`onConnectionLost` 永远不会来，得单独一条路。
+    var onStuckReconnecting: (() -> Void)?
+    private var reconnectingSince: Date?
+    private var stuckCheck: Task<Void, Never>?
 
     init(name: String) {
         self.name = name
@@ -299,6 +304,32 @@ final class CCRoomSlot: Identifiable {
         }
     }
 
+    /// 盯 `.reconnecting` 待了多久；超时就喊 `onStuckReconnecting`。
+    ///
+    /// 用一个睡到点的 Task 而不是在 `refresh()` 里比时间：真卡住的时候 SDK
+    /// 往往不再发事件，`refresh()` 根本不会被调到。
+    private func trackReconnecting(_ ph: CCPresencePhase) {
+        guard ph == .reconnecting else {
+            reconnectingSince = nil
+            stuckCheck?.cancel()
+            stuckCheck = nil
+            return
+        }
+        guard reconnectingSince == nil else { return }
+        let since = Date()
+        reconnectingSince = since
+        stuckCheck?.cancel()
+        stuckCheck = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(CCReconnectPolicy.stuckReconnectingSeconds))
+            guard let self, !Task.isCancelled, self.reconnectingSince == since,
+                  self.session.room.connectionState == .reconnecting,
+                  CCReconnectPolicy.isStuckReconnecting(seconds: Date().timeIntervalSince(since))
+            else { return }
+            print("[CCReconnect] \(self.name) 卡在重连 \(Int(Date().timeIntervalSince(since))) 秒，强制重进")
+            self.onStuckReconnecting?()
+        }
+    }
+
     /// 算一份快照，逐项比对，**只有变了才写**。
     ///
     /// 这个「只有变了才写」是整件事的关键：`@Observable` 在赋值时通知，
@@ -320,6 +351,7 @@ final class CCRoomSlot: Identifiable {
         case .disconnected, .disconnecting: .disconnected
         }
         if ph != presencePhase { presencePhase = ph }
+        trackReconnecting(ph)
         let q: CCPresenceQuality = switch session.room.localParticipant.connectionQuality {
         case .unknown: .unknown
         case .lost: .lost
@@ -709,6 +741,17 @@ final class CCRooms {
                 guard let self, let slot else { return }
                 print("[CCReconnect] \(slot.name) 断线（SDK 已放弃自带重连）")
                 self.scheduleReconnect(slot)
+            }
+            slot.onStuckReconnecting = { [weak self, weak slot] in
+                guard let self, let slot, self.wantConnected,
+                      self.slots.contains(where: { $0 === slot }) else { return }
+                // 丢掉卡住的旧会话，全新进房。end() 会让 isConnected 落到 false，
+                // `onConnectionLost` 随之起重连循环；这里再补一次 immediate，
+                // 循环已在就被 `scheduleReconnect` 自己挡掉，不会重复。
+                Task { @MainActor in
+                    await slot.session.end()
+                    self.scheduleReconnect(slot, immediate: true)
+                }
             }
             // 活脸的「叮」：**只接这一处**。只在当前房间响 —— 隔壁房间的 bot 等你，
             // 方块上的脸会瞪大＋问号，但不该打断你正在听的这一个。

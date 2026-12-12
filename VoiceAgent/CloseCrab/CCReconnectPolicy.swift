@@ -52,4 +52,21 @@ public enum CCReconnectPolicy {
     public static func shouldRetry(wantConnected: Bool, isConnected: Bool, inFlight: Bool) -> Bool {
         wantConnected && !isConnected && !inFlight
     }
+
+    /// SDK 卡在 `.reconnecting` 超过这么久，就当它死了：app 主动 `end()` 再全新进房。
+    ///
+    /// 2026-12-12：服务端 hk-jmp 停机三分钟后回来，SDK 一直拿旧会话做「恢复」
+    /// （服务端日志 `could not restart participant`，一小时里 28 次），房间卡在
+    /// `.reconnecting` 不前进也不落到 `.disconnected`。上面那套重连只在
+    /// `isConnected` 变 false 后接手，而 `.reconnecting` 时它一直是 true ——
+    /// 于是 app 一直显示黄点，bot 明明就在房间里却连不上，只能划掉 app 重开。
+    ///
+    /// 45 秒 ＞ SDK 自己一整轮重试（约 40 秒）：正常的短抖动 SDK 自己就扛过去了，
+    /// 不会被这条误伤。
+    public static let stuckReconnectingSeconds: Double = 45
+
+    /// 已经在 `.reconnecting` 待了 `seconds` 秒，该不该强制重进。
+    public static func isStuckReconnecting(seconds: Double) -> Bool {
+        seconds >= stuckReconnectingSeconds
+    }
 }

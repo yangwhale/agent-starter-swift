@@ -71,5 +71,16 @@ check("⭐ 安静期不超过 1 分钟（真坏了要让人知道）",
 check("安静期边界：第 quietAttempts 次失败起亮红条", P.showsError(failures: P.quietAttempts))
 check("安静期边界：前一次不亮", !P.showsError(failures: P.quietAttempts - 1))
 
+// MARK: - 卡在 .reconnecting 多久强制重进（2026-12-12）
+
+check("⭐ 卡住阈值要长过 SDK 自己一整轮重试（约 40 秒），否则短抖动会被误杀",
+      P.stuckReconnectingSeconds > 40, "实际 \(P.stuckReconnectingSeconds)")
+check("⭐ 阈值也不能太长（超过 2 分钟用户早就划掉 app 了）",
+      P.stuckReconnectingSeconds <= 120, "实际 \(P.stuckReconnectingSeconds)")
+check("刚进 .reconnecting 不算卡住", !P.isStuckReconnecting(seconds: 5))
+check("差一点不算", !P.isStuckReconnecting(seconds: P.stuckReconnectingSeconds - 0.1))
+check("到点就算卡住", P.isStuckReconnecting(seconds: P.stuckReconnectingSeconds))
+check("卡了很久当然算", P.isStuckReconnecting(seconds: 3600))
+
 print(failed == 0 ? "✓ \(passed) 条全过" : "✗ \(failed) 条失败 / \(passed) 条通过")
 exit(failed == 0 ? 0 : 1)
