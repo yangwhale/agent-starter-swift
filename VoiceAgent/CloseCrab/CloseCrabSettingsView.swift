@@ -219,7 +219,13 @@ struct CloseCrabSettingsView: View {
                 } header: {
                     Text(verbatim: "共享密钥")
                 } footer: {
-                    Text(verbatim: "存在 Keychain 里，不上网。每次请求只发一个 HMAC 签名和时间戳。不填的话 /native 那条路会回 401。签名带秒级时间戳，服务端只收 ±300 秒，所以设备时钟得是准的。")
+                    VStack(alignment: .leading, spacing: 4) {
+                        // 存失败要让人看见，不然只会在下次重启后变成莫名其妙的 401。
+                        if let error = CCStore.sharedSecretSaveError, !config.sharedSecret.isEmpty {
+                            Text(verbatim: error).foregroundStyle(.red)
+                        }
+                        Text(verbatim: "存在 Keychain 里，不上网。每次请求只发一个 HMAC 签名和时间戳。不填的话 /native 那条路会回 401。签名带秒级时间戳，服务端只收 ±300 秒，所以设备时钟得是准的。")
+                    }
                 }
 
                 // 语音处理放在设置里而不是通话界面：它描述的是「这台设备的麦克风

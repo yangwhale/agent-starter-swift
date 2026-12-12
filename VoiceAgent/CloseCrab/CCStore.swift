@@ -372,20 +372,19 @@ nonisolated enum CCStore {
     /// 后续请求还在用旧的，表现是「改了密钥还是 401」。
     private nonisolated(unsafe) static var secretCache: String?
 
+    /// 最近一次保存密钥的结果。nil＝成功或还没存过；非 nil 是给设置页显示的出错原因。
+    ///
+    /// 以前 `SecItemDelete` / `SecItemAdd` 的返回值一律不看：存失败了，新密钥只活在
+    /// 内存缓存里，本次能用，重启后读回 Keychain 里的旧值 —— Chris 2026-12-12 在 Mac 上
+    /// 撞到的就是这个（「新填的密钥只本次能用，一重启就换回原来那个」）。
+    nonisolated(unsafe) static var sharedSecretSaveError: String?
+
     static var sharedSecret: String {
         get {
             if let secretCache { return secretCache }
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: keychainService,
-                kSecAttrAccount as String: keychainAccount,
-                kSecReturnData as String: true,
-                kSecMatchLimit as String: kSecMatchLimitOne,
-            ]
-            var item: CFTypeRef?
-            guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-                  let data = item as? Data,
-                  let value = String(data: data, encoding: .utf8)
+            // 取最近改过的那条。正常只有一条；Mac 上旧条目删不掉时会多出带后缀的新条目（见 set）。
+            guard let account = newestSecretAccount(),
+                  let value = readSecret(account: account)
             else {
                 // ⚠️ **取不到也要缓存空串。** 不缓存的话「没设过密钥」
                 //    这种情况每次请求都会再去敲一次 Keychain ——
@@ -397,25 +396,92 @@ nonisolated enum CCStore {
             return value
         }
         set {
-            let base: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: keychainService,
-                kSecAttrAccount as String: keychainAccount,
-            ]
-            // 先删再加。SecItemUpdate 在「本来就没有」的时候会失败，
-            // 而我们这里既要能设也要能清空，删+加一条路走到底最省事。
-            SecItemDelete(base as CFDictionary)
-
             let value = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             // 先更新缓存再落盘：这两步之间要是有人读，读到的必须是新值。
             secretCache = value
-            guard !value.isEmpty else { return }
+            sharedSecretSaveError = nil
 
-            var add = base
-            add[kSecValueData as String] = Data(value.utf8)
+            guard !value.isEmpty else {
+                for account in secretAccounts() { SecItemDelete(secretQuery(account: account) as CFDictionary) }
+                return
+            }
+
+            // 1) 先原地改最新那条。改不动再新加。
+            //
+            //    为什么 Mac 上会改不动：条目的访问控制绑在**写入它的那个 app 的代码签名**上，
+            //    而 Mac 版是 ad-hoc 签名、每次重编都不一样。旧版写的条目，新版删不掉也改不了，
+            //    原来的「先删再加」于是删失败、加的时候又撞上同名条目（errSecDuplicateItem），
+            //    两步都静默失败。
+            let data = Data(value.utf8)
+            if let account = newestSecretAccount() {
+                let status = SecItemUpdate(secretQuery(account: account) as CFDictionary,
+                                           [kSecValueData as String: data] as CFDictionary)
+                if status == errSecSuccess { return }
+            }
+            // 2) 新加一条。基础名被旧条目占着、删不掉时，换一个带时间戳后缀的账户名，
+            //    读的时候按修改时间取最新的那条，旧条目就自然作废。
+            var account = keychainAccount
+            if !secretAccounts().isEmpty {
+                SecItemDelete(secretQuery(account: keychainAccount) as CFDictionary)
+                if readSecret(account: keychainAccount) != nil {
+                    account = "\(keychainAccount).\(Int(Date().timeIntervalSince1970))"
+                }
+            }
+            var add = secretQuery(account: account)
+            add[kSecValueData as String] = data
             add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-            SecItemAdd(add as CFDictionary, nil)
+            let status = SecItemAdd(add as CFDictionary, nil)
+            if status != errSecSuccess {
+                let reason = (SecCopyErrorMessageString(status, nil) as String?) ?? "OSStatus \(status)"
+                sharedSecretSaveError = "密钥没存进 Keychain（\(reason)），重启 App 后会丢。"
+            }
         }
+    }
+
+    private static func secretQuery(account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: account,
+        ]
+    }
+
+    private static func readSecret(account: String) -> String? {
+        var query = secretQuery(account: account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data
+        else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// 本服务下所有密钥条目（基础名和带后缀的）及修改时间。
+    /// 只取属性不取数据 —— macOS 的文件钥匙串不支持一次取多条的数据。
+    private static func secretEntries() -> [(account: String, modified: Date)] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var items: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &items) == errSecSuccess,
+              let list = items as? [[String: Any]]
+        else { return [] }
+        return list.compactMap { attrs in
+            guard let account = attrs[kSecAttrAccount as String] as? String,
+                  account == keychainAccount || account.hasPrefix(keychainAccount + ".")
+            else { return nil }
+            return (account, attrs[kSecAttrModificationDate as String] as? Date ?? .distantPast)
+        }
+    }
+
+    private static func secretAccounts() -> [String] { secretEntries().map(\.account) }
+
+    private static func newestSecretAccount() -> String? {
+        secretEntries().max { $0.modified < $1.modified }?.account
     }
 
     // MARK: -
