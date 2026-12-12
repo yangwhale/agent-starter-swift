@@ -114,9 +114,9 @@ struct ChatView: View {
                             VStack(spacing: 3 * .grid) {
                                 // 跟上一条隔了 5 分钟以上，先插一行时间（微信那样）。
                                 if i == 0 || row.date.timeIntervalSince(rows[i - 1].date) > 300 {
-                                    Text(verbatim: Self.stamp(row.date))
+                                    Text(verbatim: Self.stamp(row.date, twentyFourHour: wide))
                                         .font(.system(size: 12))
-                                        .foregroundStyle(CCChatLook.timestamp)
+                                        .foregroundStyle(timestampColor)
                                         .frame(maxWidth: .infinity)
                                 }
                                 view(for: row, lastAgent: lastAgent)
@@ -164,7 +164,7 @@ struct ChatView: View {
                 agentBubble(l, latest: l.id == lastAgent)
             } else if let ref = Self.voiceRef(of: l) {
                 CCRemoteVoiceBubble(slot: slot, ref: ref, text: CCHistoryAudioRules.transcript(l.text),
-                                    avatarGap: Self.avatarGap, textSize: Self.textSize, mine: Self.mine) { myAvatar }
+                                    avatarGap: Self.avatarGap, textSize: Self.textSize, mine: mine) { myAvatar }
             } else {
                 userBubble(l.text)
             }
@@ -173,8 +173,15 @@ struct ChatView: View {
     }
 
     /// 时间行：今天「晚上 7:20」，昨天「昨天 晚上 7:20」，更早「11月24日 下午1:27」。
-    private static func stamp(_ d: Date) -> String {
+    /// 宽屏（Mac / iPad 两栏）用 24 小时制「昨天 11:42」—— 微信 Mac 版聊天里的时间行就是这样（2026-12-09 截图）。
+    private static func stamp(_ d: Date, twentyFourHour: Bool = false) -> String {
         let cal = Calendar.current
+        if twentyFourHour {
+            let hm = CCChatTime.clock24(d, cal)
+            if cal.isDateInToday(d) { return hm }
+            if cal.isDateInYesterday(d) { return "昨天 " + hm }
+            return "\(cal.component(.month, from: d))月\(cal.component(.day, from: d))日 " + hm
+        }
         let h = cal.component(.hour, from: d)
         let part = h < 6 ? "凌晨" : h < 12 ? "上午" : h < 13 ? "中午" : h < 18 ? "下午" : "晚上"
         let h12 = h % 12 == 0 ? 12 : h % 12
@@ -208,7 +215,31 @@ struct ChatView: View {
             Self.bubbleMax
         #endif
     }
-    private static let mine = CCChatLook.mine
+    /// 自己的气泡。宽屏用微信 Mac 版实测的 #9DF29F（`CCMacLook.mine`），手机照旧 #95EC69。
+    private var mine: Color {
+        #if os(macOS) || os(iOS)
+            wide ? CCMacLook.mine : CCChatLook.mine
+        #else
+            CCChatLook.mine
+        #endif
+    }
+    /// bot 回复 / 提示行的正文字色。宽屏用微信那种中性近黑 #1A1A1A（`CCMacLook.primary`）：
+    /// `.fg0` 是带紫调的 #14152B，跟微信并排看又黑又偏色（2026-12-12 截图取色）。手机照旧。
+    private var bodyColor: Color {
+        #if os(macOS) || os(iOS)
+            wide ? CCMacLook.primary : .fg0
+        #else
+            .fg0
+        #endif
+    }
+    /// 时间行 / 「用时 · 步数」那行的灰。宽屏跟会话列表的次要字同一个灰（微信时间行取色约 #9D9DA0）。
+    private var timestampColor: Color {
+        #if os(macOS) || os(iOS)
+            wide ? CCMacLook.secondary : CCChatLook.timestamp
+        #else
+            CCChatLook.timestamp
+        #endif
+    }
     /// 对方气泡。iPad 两栏跟 Mac 一样是近白底上的浅灰气泡 —— 用手机那套「浅灰底 ＋ 白气泡」的话，
     /// 聊天区底色跟左边会话列表一样灰，两栏糊成一片（Chris 2026-12-11 iPad 实机照片）。
     private var theirs: Color {
@@ -219,13 +250,18 @@ struct ChatView: View {
         #endif
     }
 
-    // 手机照微信 iOS；Mac 照微信 Mac 版截图（Chris 2026-12-09）：字 14、对方气泡浅灰（底是近白）、
-    // 头像和气泡隔 12、左右留 20。
+    // 手机照微信 iOS；Mac 照微信 Mac 版截图（Chris 2026-12-09）：字 14、对方气泡浅灰（底是近白）、左右留 20。
+    // 2026-12-12 复量（`docs/mac-wechat-polish.md`）：字号、气泡底色、圆角、内边距都跟微信对得上，
+    // 改的是头像到气泡 12 → 14（两张截图都是 28px@2x）和行距（见 `lineSpacing`）。
     #if os(macOS)
         private static let theirs = CCMacLook.theirs
         private static let textSize: CGFloat = 14
-        private static let avatarGap: CGFloat = 12
+        private static let avatarGap: CGFloat = 14
         private static let sideInset: CGFloat = 20
+        /// 多行正文的额外行距。SwiftUI 的系统字 14pt 中文行距实测只有 17pt（34px@2x，约 1.2 倍），
+        /// 长回复一大段挤成一块 —— 「看起来更黑更密」主要是这个。加 3 → 20pt（约 1.43 倍）。
+        /// ⚠️ 微信两张截图里都没有多行气泡，它的行距没量到；3 是按中文正文常用的 1.4 倍定的，要实机看。
+        private static let lineSpacing: CGFloat = 3
         /// 气泡最宽多少（微信 Mac 版气泡大约占聊天区六成多，不会横贯整屏）。
         private static let bubbleMax: CGFloat = 560
     #else
@@ -233,6 +269,7 @@ struct ChatView: View {
         private static let textSize: CGFloat = 16
         private static let avatarGap: CGFloat = 2 * .grid
         private static let sideInset: CGFloat = 3 * .grid
+        private static let lineSpacing: CGFloat = 0
         private static let bubbleMax: CGFloat = .infinity
         /// iPad 两栏（宽屏）的聊天区有一千来 pt 宽，不封顶的话一条长回复横贯整屏、一行几十个字，
         /// 照 Mac 封到 560（2026-12-11）。iPhone 竖屏比这窄，等于没封。
@@ -257,7 +294,7 @@ struct ChatView: View {
     private func tallyLine(_ text: String) -> some View {
         Text(verbatim: text)
             .font(.system(size: 12))
-            .foregroundStyle(CCChatLook.timestamp)
+            .foregroundStyle(timestampColor)
             .frame(maxWidth: .infinity)
     }
 
@@ -278,7 +315,8 @@ struct ChatView: View {
             CCMaxWidth(max: bubbleLimit) {
                 Text(Self.rendered(text))
                     .font(.system(size: Self.textSize - 1))
-                    .foregroundStyle(.fg1)
+                    .lineSpacing(Self.lineSpacing)
+                    .foregroundStyle(wide ? bodyColor : .fg1)
                     .textSelection(.enabled)
             }
             .padding(.horizontal, 3 * .grid)
@@ -294,31 +332,36 @@ struct ChatView: View {
             Spacer(minLength: 12 * .grid)
             Text(text)
                 .font(.system(size: Self.textSize))
+                .lineSpacing(Self.lineSpacing)
                 .foregroundStyle(CCChatLook.onMine)
                 .padding(.horizontal, 3 * .grid)
                 .padding(.vertical, 2 * .grid)
-                .ccBubble(Self.mine, tailLeft: false)
+                .ccBubble(mine, tailLeft: false)
             myAvatar
         }
     }
 
-    /// bot 的回复：左边头像 ＋ 灰气泡。最后一条带播放控制（暂停 / 继续 / 重播）。
+    /// bot 的回复：左边头像 ＋ 灰气泡。每条带播放控制（暂停 / 继续 / 重播）。
+    /// 外面包一层 `CCHoverReader`：Mac 上那排按钮平时压淡，鼠标移到这条上才亮（见 `CCReplyControls`）。
     private func agentBubble(_ l: CCChatHistory.Line, latest: Bool) -> some View {
-        HStack(alignment: .top, spacing: Self.avatarGap) {
-            botAvatar
-            CCMaxWidth(max: bubbleLimit) {
-            VStack(alignment: .leading, spacing: 2 * .grid) {
-                Text(Self.rendered(l.text))
-                    .font(.system(size: Self.textSize))
-                    .foregroundStyle(.fg0)
-                    .textSelection(.enabled)
-                CCReplyControls(slot: slot, fid: Self.fid(of: l), latest: latest)
+        CCHoverReader { hovering in
+            HStack(alignment: .top, spacing: Self.avatarGap) {
+                botAvatar
+                CCMaxWidth(max: bubbleLimit) {
+                    VStack(alignment: .leading, spacing: 2 * .grid) {
+                        Text(Self.rendered(l.text))
+                            .font(.system(size: Self.textSize))
+                            .lineSpacing(Self.lineSpacing)
+                            .foregroundStyle(bodyColor)
+                            .textSelection(.enabled)
+                        CCReplyControls(slot: slot, fid: Self.fid(of: l), latest: latest, hovering: hovering)
+                    }
+                }
+                .padding(.horizontal, 3 * .grid)
+                .padding(.vertical, 2 * .grid)
+                .ccBubble(theirs, tailLeft: true)
+                Spacer(minLength: 12 * .grid)
             }
-            }
-            .padding(.horizontal, 3 * .grid)
-            .padding(.vertical, 2 * .grid)
-            .ccBubble(theirs, tailLeft: true)
-            Spacer(minLength: 12 * .grid)
         }
     }
 
@@ -367,13 +410,14 @@ struct ChatView: View {
                     if let line {
                         Text(verbatim: line)
                             .font(.system(size: Self.textSize))
+                            .lineSpacing(Self.lineSpacing)
                             .foregroundStyle(clip.transcript?.status == .ok ? CCChatLook.onMine : CCChatLook.onMine.opacity(0.55))
                             .multilineTextAlignment(.leading)
                     }
                 }
                 .padding(.horizontal, 3 * .grid)
                 .padding(.vertical, 2 * .grid)
-                .ccBubble(Self.mine, tailLeft: false)
+                .ccBubble(mine, tailLeft: false)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: playing ? "停止回放" : "回放这段语音"))
@@ -458,6 +502,18 @@ private struct CCRemoteVoiceBubble<Avatar: View>: View {
     }
 }
 
+/// 把「鼠标停在上面没有」交给内容。`ChatView.agentBubble` 是方法不是 View，自己存不了每一行的悬停状态，
+/// 包一层这个就各行各管各的。iOS 上也包着（iPad 指针也会报），但只有 Mac 拿它来用（`CCReplyControls.dimsWhenIdle`）。
+private struct CCHoverReader<Content: View>: View {
+    @ViewBuilder let content: (Bool) -> Content
+    @State private var hovering = false
+
+    var body: some View {
+        content(hovering)
+            .onHover { hovering = $0 }
+    }
+}
+
 /// 气泡里那行播放控制：**每条回复都有**（Chris 12-08 22:29：「前面发过的那些按钮别消失，
 /// 点哪句重播哪句」），四颗齐全：后退 10 秒、暂停 / 继续、重播、前进 10 秒。
 ///
@@ -489,6 +545,8 @@ private struct CCReplyControls: View {
     let slot: CCRoomSlot
     let fid: String?
     let latest: Bool
+    /// 鼠标是不是停在这条回复上（`CCHoverReader` 给的）。只有 Mac 拿它来决定亮不亮。
+    var hovering = false
 
     var body: some View {
         let s = slot
@@ -501,6 +559,10 @@ private struct CCReplyControls: View {
         let canSeek = isLocal || remoteLive
         // 播放 / 暂停图标跟实际出声走：本地看 `local.isPlaying`，远程看 `isPaused`。
         let audible = isLocal ? local.isPlaying : (remoteLive && !p.isPaused)
+        // Mac：平时压淡到 0.3，鼠标移到这条回复上、或者正在放的就是这条（本地装着 / 远程在放）才全亮。
+        // 微信气泡里没有这种常驻按钮，每条回复底下一排四颗深色图标是并排看最抢眼的一处（2026-12-12）。
+        // 不整个藏掉：藏了每个气泡底下留一截空白，而且第一次用的人不知道那里有东西。
+        let dim = Self.dimsWhenIdle && !(hovering || isLocal || remoteLive)
         if fid != nil || (latest && (p.isActive || p.canReplay || s.isSpeaking)) {
             HStack(spacing: Self.spacing) {
                 controlButton("gobackward.10", "后退") { Task { await local.routeSeek(s, fid: fid, sign: -1) } }
@@ -539,8 +601,10 @@ private struct CCReplyControls: View {
                 }
             }
             .labelStyle(.iconOnly)
-            .font(.system(size: Self.iconSize, weight: .medium))
-            .foregroundStyle(.fg2)
+            .font(.system(size: Self.iconSize, weight: Self.iconWeight))
+            .foregroundStyle(Self.tint)
+            .opacity(dim ? 0.3 : 1)
+            .ccAnimation(.easeOut(duration: 0.15), value: dim)
         }
     }
 
@@ -550,12 +614,21 @@ private struct CCReplyControls: View {
         private static let iconSize: CGFloat = 12
         private static let spacing: CGFloat = 3 * .grid
         private static let hitSize = CGSize(width: 0, height: 0)
+        /// Mac：笔画 medium → regular、颜色从带紫调的 `.fg2`（#5A5E7A）换成图标栏那个中性灰，
+        /// 跟微信图标一个粗细一个灰（2026-12-12）。
+        private static let iconWeight: Font.Weight = .regular
+        private static let tint: Color = CCMacLook.icon
+        private static let dimsWhenIdle = true
     #else
         private static let localSymbol = "iphone"
         /// 手机上按钮放大、点击区域撑到 40×36：15 号图标总按不到（Chris 2026-12-10），进度条右边本来就有空。
         private static let iconSize: CGFloat = 21
         private static let spacing: CGFloat = 1 * .grid
         private static let hitSize = CGSize(width: 40, height: 36)
+        private static let iconWeight: Font.Weight = .medium
+        private static let tint: Color = .fg2
+        /// 触屏没有悬停（iPad 两栏也一样），压淡了就再也亮不起来 —— iOS 一律不压。
+        private static let dimsWhenIdle = false
     #endif
 
     private func controlButton(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {

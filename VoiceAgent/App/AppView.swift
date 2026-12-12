@@ -272,6 +272,17 @@ struct AppView: View {
 /// 其余（宽屏 / 叠在波形下面时）照旧顶部渐隐。
 private struct ChatTopEdge: ViewModifier {
     let crisp: Bool
+    /// 宽屏（Mac / iPad 两栏）标题栏下沿照微信 Mac 版：1pt 的 #F2F2F2，近白底上若有若无。
+    /// 手机那根 0.5pt #D9D9D9 放在 Mac 的近白底上是一道明显的灰线（2026-12-12 对比截图）。
+    @Environment(\.ccWide) private var wide
+    /// `CCMacLook` 只在 macOS / iOS 编（visionOS 不走两栏），这里跟着分。
+    private var lineColor: Color {
+        #if os(macOS) || os(iOS)
+            wide ? CCMacLook.headerLine : CCChatLook.hairline
+        #else
+            CCChatLook.hairline
+        #endif
+    }
     func body(content: Content) -> some View {
         if crisp {
             content
@@ -279,7 +290,9 @@ private struct ChatTopEdge: ViewModifier {
                 .scrollEdgeEffectHidden(true, for: .top)
                 #endif
                 .overlay(alignment: .top) {
-                    Rectangle().fill(CCChatLook.hairline).frame(height: 0.5)
+                    Rectangle()
+                        .fill(lineColor)
+                        .frame(height: wide ? 1 : 0.5)
                 }
         } else {
             content.blurredTop()

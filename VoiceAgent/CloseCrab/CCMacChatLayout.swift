@@ -22,7 +22,12 @@ import SwiftUI
 //
 // 颜色是从截图上取的像素（浅色）：图标栏 #E3E3E3、列表 #EEEEF0、搜索框 #FAFAFA、选中行 #16AB71
 // （截图里选中行的名字和时间是**白字**）、聊天底 #FAFAFA、对方气泡 #EEEEF0、输入框描边 #DBDBDB、
-// 次要字 #9B9B9D。自己的气泡用微信 #95EC69（`CCChatLook.mine`）。
+// 次要字 #9B9B9D。
+//
+// 2026-12-12 第二轮（Chris：跟微信 Mac 版并排放「显得很 low」）：两张微信截图逐项量过一遍，
+// 对比表和量法在 `docs/mac-wechat-polish.md`。改动：自己的气泡 #95EC69 → #9DF29F（微信 Mac 版实际取色，
+// #95EC69 是微信手机版的老绿）、正文 / 名字 #141414 → #1A1A1A、图标灰 #606060 → #676767、
+// 标题 16 medium → 14 medium、图标栏间距 56 → 48、预览里的状态只染前缀且换微信的橙。
 //
 // iPad 宽屏（horizontalSizeClass == .regular）2026-12-11 起也走这套（Chris：「iPad 也用 Mac 那套两栏」）。
 // 原来整份 `#if os(macOS)`，现在只把真正跟 AppKit / Mac 窗口绑死的留在 macOS 分支：
@@ -45,7 +50,9 @@ enum CCMacLook {
     static let headerHeight: CGFloat = 52
     #if os(macOS)
         /// 红黄绿三颗窗口按钮占掉的高度（图标栏顶上空出来给它们）。
-        static let trafficLights: CGFloat = 40
+        /// 52：微信头像顶边在红黄绿圆心下方约 36–38pt（两张截图量的），原来 40 只有 24pt，头像挤着红黄绿；
+        /// 改成跟 `headerHeight` 一样，头像顶边正好对齐会话列表第一行的顶边（微信也是这样）。
+        static let trafficLights: CGFloat = 52
     #else
         /// iPad 没有红黄绿：顶上的状态栏由安全区让开（iPad 版不 `ignoresSafeArea`），这里只留一点呼吸，
         /// 不然头像贴着状态栏底边。
@@ -66,12 +73,23 @@ enum CCMacLook {
                                          dark: Color(white: 0.19))
     static let composer = Color.ccAdaptive(light: gray(253), dark: Color(white: 0.12))
     static let composerBorder = Color.ccAdaptive(light: gray(219), dark: Color(white: 0.24))
-    static let headerLine = Color.ccAdaptive(light: gray(230), dark: Color(white: 0.18))
-    static let primary = Color.ccAdaptive(light: gray(20), dark: Color(white: 0.9))
+    /// 聊天页标题栏下沿那根线（`ChatTopEdge` 宽屏时用）：微信是 1pt 的 #F2F2F2，几乎看不出来；
+    /// 原来用手机那根 #D9D9D9，在近白底上是一道明显的灰线。
+    static let headerLine = Color.ccAdaptive(light: gray(242), dark: Color(white: 0.18))
+    /// 正文 / 名字 / 标题的字色：微信量出来是中性的 #1A1A1A。原来 #141414 偏黑，
+    /// bot 回复用的 `.fg0` 更是带紫调的 #14152B —— 并排看「我们的字更黑」主要是这个。
+    static let primary = Color.ccAdaptive(light: gray(26), dark: Color(white: 0.9))
     static let secondary = Color.ccAdaptive(light: Color(red: 155 / 255, green: 155 / 255, blue: 157 / 255),
                                             dark: Color(white: 0.5))
-    /// 图标栏 / 标题栏 / 输入框下面那排图标的灰。
-    static let icon = Color.ccAdaptive(light: gray(96), dark: Color(white: 0.72))
+    /// 图标栏 / 标题栏 / 输入框下面那排图标的灰。微信图标栏取色约 #676767（原来 #606060，略黑一档）。
+    static let icon = Color.ccAdaptive(light: gray(103), dark: Color(white: 0.72))
+    /// 自己的气泡：微信 Mac 版两张截图取色都是 #9DF29F（偏冷的薄荷绿）。
+    /// 原来用的 #95EC69 是微信手机版的绿，并排一看偏黄。深色沿用手机那档暗绿。
+    static let mine = Color.ccAdaptive(light: Color(red: 157 / 255, green: 242 / 255, blue: 159 / 255),
+                                       dark: Color(red: 0.24, green: 0.71, blue: 0.41))
+    /// 预览里「等你回话：」「在忙 · 」那段前缀的橙。微信列表里「@某某」那种标记取色约 #E69D50（抗锯齿后），
+    /// 跟 WeUI 色板的橙 #FA9D3B 对得上；原来是系统橙 #FF9500，又整行都染，在列表里最跳。
+    static let notice = Color(red: 250 / 255, green: 157 / 255, blue: 59 / 255)
     static let sendIdle = Color.ccAdaptive(light: gray(233), dark: Color(white: 0.2))
 }
 
@@ -116,9 +134,11 @@ struct CCMacRail: View {
     var body: some View {
         VStack(spacing: 0) {
             Color.clear.frame(height: CCMacLook.trafficLights)
+            // 头像到第一颗图标、图标之间的间距照微信量的：头像底到聊天图标顶约 25.5pt、图标中心距 48pt
+            // （原来 33.5 / 56，竖着拉得太散）。图标框 34 高，所以间距 14、头像下 18。
             CCMacMyAvatar(side: 36)
-                .padding(.bottom, 26)
-            VStack(spacing: 22) {
+                .padding(.bottom, 18)
+            VStack(spacing: 14) {
                 item("聊天", "message.fill", selected: true) {}
                 // 快捷键只有 Mac 有（`CCMacCommands`）；iPad 上写出来读屏会念一个按不出来的键。
                 #if os(macOS)
@@ -328,7 +348,8 @@ private struct CCMacChatRow: View {
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     if let d = preview.date {
-                        Text(verbatim: CCChatTime.label(d))
+                        // 24 小时制「21:27」「昨天 15:46」：微信 Mac 版就这么写，比「晚上 10:33」短一截、不抢名字的位置。
+                        Text(verbatim: CCChatTime.label(d, twentyFourHour: true))
                             .font(.system(size: 11))
                             .foregroundStyle(selected ? Color.white.opacity(0.75) : CCMacLook.secondary)
                             .lineLimit(1)
@@ -336,9 +357,8 @@ private struct CCMacChatRow: View {
                     }
                 }
                 HStack(spacing: 6) {
-                    Text(verbatim: preview.text)
+                    previewText
                         .font(.system(size: 12))
-                        .foregroundStyle(previewColor)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 0)
@@ -352,7 +372,8 @@ private struct CCMacChatRow: View {
             }
         }
         .padding(.horizontal, Self.hPad)
-        .frame(height: 64)
+        // 65：两张微信截图选中行都是 130px（2x）。
+        .frame(height: 65)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(selected ? CCMacLook.selected : Color.clear)
         .overlay(alignment: .bottom) {
@@ -369,9 +390,34 @@ private struct CCMacChatRow: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private var previewColor: Color {
-        if selected { return Color.white.opacity(0.85) }
-        return preview.busy ? Color.orange : CCMacLook.secondary
+    /// 第二行。状态那段（「等你回话：」「在忙 · 」）只把**前缀**染橙，后面的内容跟普通预览一样灰 ——
+    /// 微信列表里也只有「@某某」「[草稿]」那几个字带色。原来整行系统橙，一列里就它最跳。
+    /// 选中行（绿底）一律白字。
+    private var previewText: Text {
+        let p = preview
+        let rest = Self.withoutEmoji(p.text)
+        // 一个 Text 里两段颜色：用 AttributedString 拼（颜色写在属性上，外面不再套 foregroundStyle）。
+        typealias Fg = AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute
+        var head = AttributedString(p.prefix)
+        var tail = AttributedString(rest)
+        head[Fg.self] = selected ? Color.white.opacity(0.85) : CCMacLook.notice
+        tail[Fg.self] = selected ? Color.white.opacity(0.85) : CCMacLook.secondary
+        return Text(head + tail)
+    }
+
+    /// 预览里去掉 emoji：bot 的回报常以 📫 ✅ 这类状态符号打头，挤在 12pt 的灰字里是一颗颗彩色方块，
+    /// 选中行绿底上的 ✅ 更是糊成一团（Chris 2026-12-12 截图）。整条只有 emoji（发了个表情）时原样留着，
+    /// 跟微信列表里显示 👌 一样。只动列表预览，聊天里的原文不变。
+    static func withoutEmoji(_ s: String) -> String {
+        let kept = s.filter { ch in
+            guard let first = ch.unicodeScalars.first else { return true }
+            // 数字、#、* 也带 isEmoji 属性，单独出现时不算 emoji；要么自带彩色呈现、要么后面跟了变体选择符才算。
+            let emoji = first.properties.isEmojiPresentation
+                || (first.properties.isEmoji && ch.unicodeScalars.count > 1)
+            return !emoji
+        }
+        let squeezed = kept.split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
+        return squeezed.isEmpty ? s : squeezed
     }
 
     private var avatar: some View {
@@ -386,14 +432,15 @@ private struct CCMacChatRow: View {
     }
 
     /// 第二行写什么：等你回话 > 在忙 > 最后一句 > 没连上（同手机 `CCChatListRow.preview`）。
-    private var preview: (text: String, date: Date?, busy: Bool) {
+    /// 状态那两种把前缀单独拆出来（`prefix`），好只给前缀染色。
+    private var preview: (prefix: String, text: String, date: Date?) {
         let best = CCChatListRow.lastMessage(slot)
         if let s = slot.botStatus.snap {
-            if !s.wait.isEmpty { return ("等你回话：\(s.wait)", best?.1, true) }
-            if s.on { return ("在忙 · \(s.act.isEmpty ? "处理中" : s.act)", best?.1, true) }
+            if !s.wait.isEmpty { return ("等你回话：", s.wait, best?.1) }
+            if s.on { return ("在忙 · ", s.act.isEmpty ? "处理中" : s.act, best?.1) }
         }
-        if let best { return (best.0, best.1, false) }
-        return (slot.isConnected ? "" : "没连上", nil, false)
+        if let best { return ("", best.0, best.1) }
+        return ("", slot.isConnected ? "" : "没连上", nil)
     }
 }
 
@@ -408,8 +455,10 @@ struct CCMacChatHeader: View {
 
     var body: some View {
         HStack(spacing: 18) {
+            // 14 medium：微信标题「X」「L」大写高约 10pt（20px@2x），跟列表里的名字一样大，只是笔画粗一档；
+            // 原来 16 medium，比微信大两号。
             Text(verbatim: CCBotName.display(slot.name))
-                .font(.system(size: 16, weight: .medium))
+                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(CCMacLook.primary)
                 .lineLimit(1)
             Spacer(minLength: 12)
@@ -432,7 +481,8 @@ struct CCMacChatHeader: View {
                 .buttonStyle(.plain)
                 .fixedSize()
         }
-        .padding(.leading, 20)
+        // 16：微信标题字左沿离聊天区左边约 16.5–17pt（两张截图），原来 20。
+        .padding(.leading, 16)
         .padding(.trailing, 18)
         .frame(height: CCMacLook.headerHeight)
         .background { CCWindowDragArea() }
