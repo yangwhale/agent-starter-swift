@@ -461,7 +461,18 @@ struct CCMacChatHeader: View {
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(CCMacLook.primary)
                 .lineLimit(1)
+                // 窗口窄、放不下时先截右边的状态行，名字不让。
+                .layoutPriority(1)
             Spacer(minLength: 12)
+            // 状态行（`⏱ 45s · 📊 ctx 74% · 🔄 T40 · 👷 CC · 🧠 Opus 5.5`，Chris 2026-12-13）放标题栏右侧、
+            // 两颗小图标左边。手机放输入栏下面的安全区（`ChatInputView`），宽屏这两处都不合适：
+            //   · Mac 底部是一整块大输入框（`CCMacComposer`），微信 Mac 版输入框下面什么都没有，
+            //     再垫一行等于把输入框往上顶、聊天区变矮；
+            //   · iPad 底部安全区只有约 20pt，上半截放不下 11pt 的字（判据见 `CCStatusLine.minSafeAreaInset`）。
+            // 标题栏这一行本来就有大段空白（名字靠左、图标靠右），放进去不占任何高度；灰字小号、靠右，
+            // 跟名字隔开，读起来是「这个会话的附注」而不是标题的一部分。
+            // Mac 和 iPad 宽屏共用这个标题栏，所以两边位置一样。老服务端没有 `cc.status` 就不画，标题栏照旧。
+            CCHeaderStatusLine(status: slot.botStatus)
             if CCFeatures.voiceCall {
                 Button {
                     Task { await localMedia.toggleMicrophone() }
@@ -486,6 +497,17 @@ struct CCMacChatHeader: View {
         .padding(.trailing, 18)
         .frame(height: CCMacLook.headerHeight)
         .background { CCWindowDragArea() }
+    }
+}
+
+/// 标题栏右侧那行状态字。单独一个 View：读 `status.line` 的只有它，状态变了只重算这一行。
+private struct CCHeaderStatusLine: View {
+    let status: CCBotStatus
+
+    var body: some View {
+        if let line = status.line {
+            CCStatusFootnote(line: line, color: CCMacLook.secondary)
+        }
     }
 }
 

@@ -1,10 +1,15 @@
 import LiveKitComponents
 import SwiftUI
+#if os(iOS)
+    import UIKit
+#endif
 
 /// A multiplatform view that shows the chat input text field and send button.
 struct ChatInputView: View {
     /// 只用来**发一条消息**（一个动作，不读任何状态），所以不订阅 ——
     /// `@EnvironmentObject` 会让这个输入框跟着 Session 的每条变化重算。
+    /// 底部状态行只把 `slot.botStatus`（`let`，读它不算订阅）递给 `CCPhoneStatusFootnote`，
+    /// 由那个小 View 自己读 `line` —— 状态变了只重算那一行。
     @Environment(CCRoomSlot.self) private var slot
 
     @FocusState.Binding var keyboardFocus: Bool
@@ -13,6 +18,14 @@ struct ChatInputView: View {
     @AppStorage("cc.chatInputVoice") private var voiceMode = true
     @State private var plusPresented = false
     @State private var phrasesPresented = false
+    /// 宽屏（iPad 两栏）也用这条 iOS 输入行，但那边底部状态行在标题栏右侧（`CCMacChatHeader`），这里不画。
+    @Environment(\.ccWide) private var wide
+    #if os(iOS)
+        /// 软键盘在不在屏幕上。**看系统键盘通知，不看 `keyboardFocus`**：
+        /// 文字模式下点了别处、输入法自己收起、外接键盘时只剩一条候选栏 —— 这几种情况焦点和键盘对不上，
+        /// 而底部状态行要躲的是「键盘这块东西」，不是「焦点」。
+        @State private var keyboardUp = false
+    #endif
 
     /// 输入框最宽多少。**一行文字超过约 512pt 就开始难读**，
     /// 眼睛回扫找下一行起点的距离太长 —— 这是个排版上限，不是设备上限。
@@ -60,6 +73,26 @@ struct ChatInputView: View {
             .background(CCChatLook.inputBar.ignoresSafeArea(edges: .bottom))
             .overlay(alignment: .top) {
                 Rectangle().fill(CCChatLook.hairline).frame(height: 0.5)
+            }
+            // 底部状态行（`⏱ 45s · 📊 ctx 74% · …`，Chris 2026-12-13）：输入栏下面、home 指示条上面那块
+            // 安全区空白的上半截。挂成 overlay 往下错开，**不占布局**：
+            //   · 语音模式（「按住 说话」一条大按钮）：键盘不出来，底下一直是安全区空白，行就在那儿；
+            //   · 文字模式：输入框长到三行时输入栏变高，overlay 贴着输入栏底边走，照样在安全区上半截；
+            //     软键盘弹出时键盘直接贴着输入栏（第三方输入法底部那排地球 / 麦克风还占掉了 home 指示条那块），
+            //     安全区空白没了 ⇒ **隐藏**，不插进输入框和键盘之间（那会把输入框顶高），也不盖在键盘上；
+            //     键盘收起回到安全区上半截。
+            // 两种模式切换、键盘弹收都只改透明度、不改任何尺寸，所以输入栏和聊天区不会跳。
+            // 实现和「放不下就不画」的判据见 `CCPhoneStatusFootnote`。
+            .overlay(alignment: .bottom) {
+                if !wide {
+                    CCPhoneStatusFootnote(status: slot.botStatus, keyboardUp: keyboardUp)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                keyboardUp = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                keyboardUp = false
             }
             .sheet(isPresented: $plusPresented) {
                 CCPlusPanel()
@@ -216,3 +249,50 @@ struct ChatInputView: View {
         await slot.session.send(text: text)
     }
 }
+
+#if os(iOS)
+    /// 手机聊天页底部那行状态字，挂在输入栏的 `.overlay(alignment: .bottom)` 上（为什么放这儿见 `ChatInputView`）。
+    ///
+    /// 单独一个 View：读 `status.line` 的只有它，状态变了只重算这一行，不连带整条输入栏
+    /// （`ChatInputView` 故意不订阅任何状态，见它顶上 `slot` 那段注释）。
+    ///
+    /// ## 怎么落到安全区上半截
+    ///
+    /// overlay 跟输入栏一样大、底边对齐；这行字的框高 = 安全区的一半，再往下错开同样的距离 ——
+    /// 正好落在「输入栏底边 → 安全区中线」那一截。overlay 不占布局、也不被裁，画到输入栏外面没关系。
+    ///
+    /// 安全区高度读**窗口**的 `safeAreaInsets.bottom`，不用 GeometryReader：SwiftUI 那边的安全区
+    /// 在键盘弹出时会把键盘也算进去，而这里要的只是 home 指示条那一块（键盘出来时本来就隐藏）。
+    /// iPhone 只支持竖屏（pbxproj 里 `UISupportedInterfaceOrientations` 只有 Portrait），这个值不会中途变。
+    ///
+    /// 放不下就不画（Home 键机型安全区 0、iPad 窄窗口约 20pt），判据和理由在 `CCStatusLine.minSafeAreaInset`。
+    /// 老服务端没有 `cc.status` ⇒ `line` 一直是 nil ⇒ 不画。
+    struct CCPhoneStatusFootnote: View {
+        let status: CCBotStatus
+        let keyboardUp: Bool
+
+        private static var homeIndicatorInset: CGFloat {
+            let windows = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap(\.windows)
+            return (windows.first(where: \.isKeyWindow) ?? windows.first)?.safeAreaInsets.bottom ?? 0
+        }
+
+        var body: some View {
+            let inset = Self.homeIndicatorInset
+            if let line = status.line, CCStatusLine.fitsInSafeArea(bottomInset: Double(inset)) {
+                CCStatusFootnote(line: line, color: CCChatLook.timestamp)
+                    .padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: inset / 2)
+                    .offset(y: inset / 2)
+                    // 键盘弹出：立刻藏（不做淡出 —— 淡出那 0.15 秒里字会跟着输入栏一起压在升起的键盘上）。
+                    // 键盘收起：等键盘落下去（系统动画约 0.25 秒）再淡入，不然字会先出现在还没收完的键盘上。
+                    .opacity(keyboardUp ? 0 : 1)
+                    .animation(keyboardUp ? nil : Animation.easeIn(duration: 0.2).delay(0.25), value: keyboardUp)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+#endif
+

@@ -25,6 +25,7 @@
 | `CCWatchProtocol.swift`（＋`CCVoiceNoteRules`） | `CCWatchVoiceTests.swift` | 44 | 手表按住录音、松手发送（2026-12-07）：transferFile metadata 往返（只认 kind=voice 且非空 id）、手机回的结果往返（失败带原因、空原因兜底、缺字段 / 类型错不认、跟 state 消息互不误认、plist 安全）；手表按钮：手机没连上 / 没房间压过待机和录音中、**压不过发送中和结果**，失败按钮只写「没发出去」原因放下一行截 14 字；5 条变异 4 杀 1 等价（`okv == 1` ↔ `okv != 0`，值域只有 0/1） |
 | `CCChatSyncRules.swift`（＋`CCChatHistory`） | `CCChatSyncRulesTests.swift` | 42 | 断线补拉聊天记录（2026-12-10，服务端 `cc.history`）：RPC 名 / 入参键 / 回包字段跟 CloseCrab `app_chat_shadow` 逐字对齐（样本照服务端紧凑 JSON 抄）；缺字段的行跳过不作废整页、ok=false 照实报；**本地空就从 0 起不信存下的 seq**、seq 只往前走；**本地有这个 clip 的语音不画**、App 自己打的字 10 分钟闭区间内有同句不画（id 对不上）、飞书同步的 user 行不做文字去重；notice / tally 居中灰字、截短加省略号、notice 存盘往返不丢；5 条变异 5 杀 |
 | `CCHistoryAudioRules.swift`（＋`CCChatSyncRules` `CCChatHistory`） | `CCHistoryAudioRulesTests.swift` | 51 | 历史行音频按需取回（2026-12-10，服务端 `cc.audio`）：RPC 名 / 字节流 topic / 入参键 / 回执字段 / `expired` 跟 CloseCrab `app_audio` 逐字对齐；ref 规则同服务端（防路径穿越）；回执→状态（过期≠失败）与气泡小字「音频已过期」；`ccv-<clip id>` 认、老版服务端编的 `x-` / 纯数字号不认、本机有的 clip 不画远端气泡；**本地只留最近 20 段、按最后取回 / 播放时间**（刚播放过的老段不删、入参顺序无关、同时刻按名字稳定）；补拉行带上 voiceRef、存盘往返、老数据照读；nonisolated 编译期断言；8 条变异 8 杀 |
+| `CCStatusLine.swift` | `CCStatusLineTests.swift` | 26 | 聊天页底部状态行（2026-12-13，服务端 `cc.status`）：键名逐字对齐 CloseCrab `core/app_status.py`（样本照服务端紧凑 JSON 抄）；缺字段 / 小数 / 类型不对不作废整份、不是 JSON 对象才 nil；整行字同飞书卡片底部（忙带「⏱ 45s」、不足 1 秒「刚开始」、不忙不带耗时、worker / 模型空不写）；手机时钟慢不出负数；安全区 28pt 左闭（34 放、20 / 0 不放）；nonisolated 编译期断言；5 条变异 5 杀 |
 
 > `CCVisibilityPolicy` 那条不对称最值得留意：**两个方向的代价完全不一样。**
 > 误判成「看不见」会让正在看的人画面断掉并重起（首帧 1.26 秒 + 重抢槽位），

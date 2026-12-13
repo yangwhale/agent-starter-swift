@@ -100,6 +100,15 @@ final class CCBotStatus {
     /// 总结行写进哪个房间的聊天记录（`CCChatHistory` 按房间名分文件）。
     private let roomName: String
 
+    /// 聊天页底部那行小灰字（`cc.status`：ctx · 轮次 · worker · 模型，忙时带开始时刻）。
+    /// nil ＝ 还没收到 / 老服务端没有这个键 ⇒ 界面整行不画。字怎么拼见 `CCStatusLine`。
+    ///
+    /// 放这里而不是另起一个 delegate：跟 `cc.bot.state` 同一个参与者、同一个回调、同一次 `rescan`，
+    /// 生命周期也一样跟着槽位走（理由见类注释那条 ⛔）。
+    private(set) var line: CCStatusLine?
+    /// 上一次解析过的 `cc.status` 原文，`rescan()` 靠它跳过重复解码（同 `lastRaw`）。
+    private var lastLineRaw: String?
+
     /// 「等你回话」「刚干完」那一下叫一声 —— `CCRooms` 接到叮声上。
     ///
     /// 放在这里检测，是因为这是**唯一一处同时看得到新旧两份状态**的地方；
@@ -125,6 +134,9 @@ final class CCBotStatus {
             },
             onStep: { [weak self] data in
                 Task { @MainActor in self?.ingestStep(data) }
+            },
+            onLine: { [weak self] raw in
+                Task { @MainActor in self?.ingestLine(raw) }
             })
         delegate = fwd
         room.add(delegate: fwd)
@@ -145,6 +157,9 @@ final class CCBotStatus {
             if let raw = p.attributes[CCBotAttr.state], raw != lastRaw {
                 ingest(raw)
             }
+            if let raw = p.attributes[CCStatusLine.attr], raw != lastLineRaw {
+                ingestLine(raw)
+            }
         }
     }
 
@@ -155,10 +170,14 @@ final class CCBotStatus {
     /// ⚠️ 已经是空的就**什么都不做**。调用它的那条订阅每秒会过很多次，
     /// 无脑写 `@Published` 等于每次都发一轮变更通知，白让界面重算。
     func clear() {
-        guard snap != nil || !steps.isEmpty || lastRaw != nil || busySince != nil else { return }
+        guard snap != nil || !steps.isEmpty || lastRaw != nil || busySince != nil
+            || line != nil || lastLineRaw != nil else { return }
         snap = nil
         steps.removeAll()
         lastRaw = nil
+        // 断线了底部那行也收起来：停在「⏱ 还在计时」上是一条确定的假信息。
+        line = nil
+        lastLineRaw = nil
         // 断线时这一轮的「干完」边沿收不到了，总结行就不写 —— 编一个时长出来比没有更糟。
         busySince = nil
     }
@@ -195,6 +214,20 @@ final class CCBotStatus {
             if ev == .finished { finishedAt = Date() }
             onFaceEvent?(ev)
         }
+    }
+
+    /// `cc.status` 原文 → `line`。解不出来**保持上一份**并留一声（理由同 `ingest`）。
+    ///
+    /// 跟 `ingest` 有一处不同：解不出来也记下原文。`rescan()` 一秒过很多次，
+    /// 不记的话同一份坏原文每次都重解、每次都打一行日志。
+    private func ingestLine(_ raw: String?) {
+        guard let raw else { return }
+        lastLineRaw = raw
+        guard let l = CCStatusLine.parse(raw) else {
+            print("⚠️ [CCBotStatus] cc.status 解析失败，保持上一份: \(raw.prefix(120))")
+            return
+        }
+        if l != line { line = l }
     }
 
     private func ingestStep(_ data: Data) {
@@ -326,19 +359,23 @@ final class CCBotStatus {
     private final class Delegate: NSObject, RoomDelegate, @unchecked Sendable {
         private let onState: @Sendable (String?) -> Void
         private let onStep: @Sendable (Data) -> Void
+        private let onLine: @Sendable (String?) -> Void
 
         init(onState: @escaping @Sendable (String?) -> Void,
-             onStep: @escaping @Sendable (Data) -> Void) {
+             onStep: @escaping @Sendable (Data) -> Void,
+             onLine: @escaping @Sendable (String?) -> Void) {
             self.onState = onState
             self.onStep = onStep
+            self.onLine = onLine
             super.init()
         }
 
         // 参数是**变化的那几个键**，不是全量。取不到就是别的键变了，跟我们无关。
+        // 两个键各看各的：一次回调里可能只有其中一个变了，也可能两个都变了。
         nonisolated func room(_ room: Room, participant: Participant,
                               didUpdateAttributes attributes: [String: String]) {
-            guard let raw = attributes[CCBotAttr.state] else { return }
-            onState(raw)
+            if let raw = attributes[CCBotAttr.state] { onState(raw) }
+            if let raw = attributes[CCStatusLine.attr] { onLine(raw) }
         }
 
         nonisolated func room(_ room: Room, participant: RemoteParticipant?,
