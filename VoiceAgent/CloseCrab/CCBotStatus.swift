@@ -247,9 +247,7 @@ final class CCBotStatus {
     ///
     /// - 忙开始（之前不忙，或刚连上第一份就是忙）：步数清零、旧流水清掉（上一轮的不该出现在新卡片里）
     /// - 忙中：按最新的 `sec` 重新对一次起点
-    /// - 忙 → 不忙：写一行「用时 X 秒 · N 步」。秒数用这份收尾快照的 `sec`（协议：结束后冻住，
-    ///   就是这一轮总时长）；万一是 0（老服务端）再用本地起点兜底。
-    ///   `prev == nil`（刚连上就是不忙）不算结束 —— 那一轮我们没看见开头，没法说用时多少。
+    /// - 忙 → 不忙：清掉本地起点。（12-13 前这里会写一行「用时 X 秒 · N 步」，12-13 起耗时改由底部状态行显示，不再写。）
     private func trackRound(prev: Snapshot?, next s: Snapshot) {
         let now = Date()
         if s.on {
@@ -260,14 +258,9 @@ final class CCBotStatus {
             busySince = now.addingTimeInterval(-max(0, s.sec))
             return
         }
-        guard prev?.on == true else { busySince = nil; return }
-        let total = s.sec > 0 ? s.sec : busySince.map { now.timeIntervalSince($0) } ?? 0
+        // 2026-12-13 起不再写「用时 · 步数」总结行：本轮耗时改由底部状态行（`cc.status`）实时显示，
+        // 聊天页也不再画这类行（见 `ChatView.rows`）。`tallyText` 留着给老记录 / 测试用。
         busySince = nil
-        let text = Self.tallyText(seconds: total, steps: roundSteps)
-        CCChatHistory.shared.record(room: roomName, [
-            CCChatHistory.Line(id: "cct-\(Int(now.timeIntervalSince1970 * 1000))", date: now,
-                               agent: true, text: text, kind: CCChatHistory.Line.tallyKind),
-        ])
     }
 
     /// 「用时 45 秒 · 12 步」。没收到过程记录就只写用时（写「0 步」像是出了错）。

@@ -67,6 +67,9 @@ struct ChatView: View {
         // 本机录过的那段（`CCVoiceClips` 里有）已经画成本机的语音气泡了，同一段的转写行不再画一遍。
         let clipIDs = Set(slot.voiceNote.clips.clips.map(\.id))
         let lines = byID.values.filter { l in
+            // 「用时 X 秒 · N 步」总结行不再画：本轮耗时已经在底部状态行（`cc.status`）里实时显示，
+            // 每轮再留一行纯属占地方（Chris 2026-12-13）。老记录里存着的也一并跳过。
+            if l.isTally { return false }
             guard let ref = Self.voiceRef(of: l) else { return true }
             return CCHistoryAudioRules.isRemoteVoice(voiceRef: ref, localClipIDs: clipIDs)
         }
