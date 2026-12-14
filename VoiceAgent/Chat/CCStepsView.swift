@@ -682,15 +682,27 @@ private struct CCStepsTerminal: View {
     private func entryView(_ e: CCTermLines.Entry) -> some View {
         switch e {
         case let .tool(row, name, args, note, state, result):
+            // 点一下原地展开完整命令和结果（`cc.turn.step.detail`，12-15），再点收起；没展开时照旧是 CLI 那种截断显示。
+            let open = status.stepDetails.isOpen(log: log, n: row.idx)
             VStack(alignment: .leading, spacing: 0) {
                 dotRow(color: CCTermLook.dotColor(state), blink: state == .pending && running) {
                     toolHead(name: name, args: args, note: note)
                 }
-                if let result { resultRow(result) }
+                if open {
+                    detailBlock(n: row.idx)
+                } else if let result {
+                    resultRow(result)
+                }
             }
             .contentShape(Rectangle())
-            .onTapGesture { if let result { toggle(result.idx) } }
-            .contextMenu { copyMenu(row.text, result: result?.text) }
+            .onTapGesture { status.toggleStepDetail(log: log, n: row.idx, r: result?.idx) }
+            // 展开着、手上那份还是「没结果」，工具跑完了 ⇒ 重拉一次补上结果
+            .onChange(of: result?.idx) { _, _ in
+                if CCStepDetail.needsRefresh(status.stepDetails, log: log, n: row.idx, hasResult: result != nil) {
+                    Task { await status.fetchStepDetail(log: log, n: row.idx, r: result?.idx) }
+                }
+            }
+            .contextMenu { copyMenu(row.text, result: result?.text, detail: status.stepDetails.detail(log: log, n: row.idx)) }
         case let .say(row, text):
             let f: (shown: String, hidden: Int) = expanded.contains(row.idx)
                 ? (text, 0) : CCTermLines.fold(text, columns: termColumns - 2, keep: 6)
@@ -707,10 +719,17 @@ private struct CCStepsTerminal: View {
         case let .card(s):
             card(s)
         case let .orphan(r):
-            resultRow(r)
-                .contentShape(Rectangle())
-                .onTapGesture { toggle(r.idx) }
-                .contextMenu { copyMenu(r.text, result: nil) }
+            // 配不上工具的结果：点开也能拿完整结果（服务端按 tool_use id 还能找回它的命令）
+            Group {
+                if status.stepDetails.isOpen(log: log, n: r.idx) {
+                    detailBlock(n: r.idx)
+                } else {
+                    resultRow(r)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { status.toggleStepDetail(log: log, n: r.idx, r: nil) }
+            .contextMenu { copyMenu(r.text, result: nil, detail: status.stepDetails.detail(log: log, n: r.idx)) }
         case let .omitted(_, n):
             // CLI 里系统提示那种灰字（「✻ Conversation compacted」同款：`✻ ` ＋ dimColor）
             Text(verbatim: "✻ 中间 \(n) 行没存下来").foregroundStyle(CCTermLook.dim)
@@ -718,6 +737,66 @@ private struct CCStepsTerminal: View {
             Text(verbatim: row.text)
                 .contextMenu { copyMenu(row.text, result: nil) }
         }
+    }
+
+    // MARK: 展开的一行（完整命令 ＋ 完整结果，12-15）
+
+    /// 展开后的那块：完整命令（等宽、不折行、能横向滑）、`⎿` 完整结果（头 40 ＋ 尾 20 行，中间服务端写了省略行）；
+    /// 还没拿到时「加载中…」，拉不到写原因；只剩截断版时底下一行黄字说明（服务端的 `note`）。
+    @ViewBuilder
+    private func detailBlock(n: Int) -> some View {
+        let book = status.stepDetails
+        if let d = book.detail(log: log, n: n) {
+            VStack(alignment: .leading, spacing: 4) {
+                if !d.cmd.isEmpty { codeBox(d.cmd, color: CCTermLook.bright) }
+                if d.hasOut {
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        Text(verbatim: "⎿")
+                            .foregroundStyle(CCTermLook.dim)
+                            .frame(width: CCTermLook.advance * 3, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 2) {
+                            let sum = CCStepDetail.outSummary(d)
+                            if !sum.isEmpty { Text(verbatim: sum).foregroundStyle(CCTermLook.dim) }
+                            if d.out.isEmpty {
+                                Text(verbatim: "（没有输出）").foregroundStyle(CCTermLook.dim)
+                            } else {
+                                codeBox(d.out, color: d.err ? CCTermLook.error : CCTermLook.text)
+                            }
+                        }
+                    }
+                } else if d.pending {
+                    Text(verbatim: "⎿  还没有结果…").foregroundStyle(CCTermLook.dim)
+                }
+                if !d.full {
+                    Text(verbatim: d.note.isEmpty ? "完整内容已不可用，下面是截断版" : d.note)
+                        .foregroundStyle(CCTermLook.warning)
+                }
+            }
+            .padding(.leading, CCTermLook.advance * 2)
+            .padding(.top, 2)
+        } else if let why = book.failure(log: log, n: n) {
+            Text(verbatim: CCStepDetail.failureText(why))
+                .foregroundStyle(CCTermLook.error)
+                .padding(.leading, CCTermLook.advance * 2)
+        } else {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini).tint(CCTermLook.dim)
+                Text(verbatim: "加载中…").foregroundStyle(CCTermLook.dim)
+            }
+            .padding(.leading, CCTermLook.advance * 2)
+        }
+    }
+
+    /// 一块等宽字：不折行，长了横向滑（终端里看命令和输出就是这样，折行会把缩进和对齐打乱）。
+    private func codeBox(_ s: String, color: Color) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            Text(verbatim: s)
+                .foregroundStyle(color)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+        }
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(CCTermLook.pill))
     }
 
     private func toggle(_ idx: Int) {
@@ -776,8 +855,10 @@ private struct CCStepsTerminal: View {
     /// `  ⎿  结果`：⎿ 那截灰、占五格；结果正文常规色（CLI `UE`：只有出错红、警告黄，平常不上色），出错红；
     /// 超过 3 行折成「… +N lines」（灰），点一下展开。
     private func resultRow(_ r: CCTermLines.Result) -> some View {
+        // 摘要行是结果的第一行原文，可能带 ANSI 颜色码（`ls --color`、pytest）—— 剥掉再画
+        let text = CCStepDetail.stripANSI(r.text)
         let f: (shown: String, hidden: Int) = expanded.contains(r.idx)
-            ? (r.text, 0) : CCTermLines.fold(r.text, columns: termColumns - 5)
+            ? (text, 0) : CCTermLines.fold(text, columns: termColumns - 5)
         return HStack(alignment: .firstTextBaseline, spacing: 0) {
             Text(verbatim: "  ⎿")
                 .foregroundStyle(CCTermLook.dim)
@@ -821,7 +902,17 @@ private struct CCStepsTerminal: View {
     }
 
     @ViewBuilder
-    private func copyMenu(_ line: String, result: String?) -> some View {
+    private func copyMenu(_ line: String, result: String?, detail: CCStepDetail.Detail? = nil) -> some View {
+        if let detail, !detail.cmd.isEmpty {
+            Button { CCStepsLook.copy(detail.cmd) } label: {
+                Label { Text(verbatim: "复制完整命令") } icon: { Image(systemName: "terminal.fill") }
+            }
+        }
+        if let detail, !detail.out.isEmpty {
+            Button { CCStepsLook.copy(detail.out) } label: {
+                Label { Text(verbatim: "复制完整结果") } icon: { Image(systemName: "doc.plaintext") }
+            }
+        }
         Button { CCStepsLook.copy(line) } label: { Label { Text(verbatim: "复制这行") } icon: { Image(systemName: "doc.on.doc") } }
         if case let .tool(_, name, body) = CCTurnSteps.kind(line), let q = CCTurnSteps.quoted(body) {
             Button { CCStepsLook.copy(q) } label: {

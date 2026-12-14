@@ -154,6 +154,10 @@ final class CCBotStatus {
     /// 服务端说「声音还在排队」的回复 fid → 收到那一刻（只在内存里；气泡上画「待播」，规则 `CCReplyMeta.isPending`）。
     private(set) var queuedAt: [String: Date] = [:]
 
+    /// 步骤页里点开过的工具行（展开状态 ＋ 拿到的完整命令和结果，`cc.turn.step.detail`）。每行单独记，离开页面再回来还在。
+    /// 规则在纯 Foundation 的 `CCStepDetail.Book`（离线测过）。
+    private(set) var stepDetails = CCStepDetail.Book()
+
     private static let maxRecords = 30
     private var refsKey: String { "cc.turnRefs.\(roomName)" }
     private var replyBookKey: String { "cc.replyMeta.\(roomName)" }
@@ -422,6 +426,51 @@ final class CCBotStatus {
         guard (seenFailed[log] ?? 0) < n else { return }
         seenFailed[log] = n
         seenTick &+= 1
+    }
+
+    /// 点一行工具调用：展开 ⇄ 收起；刚展开、本地没有详情就去拉（`r`：App 配到它底下的那行结果的下标）。
+    func toggleStepDetail(log: String, n: Int, r: Int?) {
+        if stepDetails.toggle(log: log, n: n) {
+            Task { await fetchStepDetail(log: log, n: n, r: r) }
+        }
+    }
+
+    /// 拉一行的完整版（按字分页拼好，规则见 `CCStepDetail.Assembler`）。同一行正在拉就不重复拉。
+    func fetchStepDetail(log: String, n: Int, r: Int?) async {
+        guard stepDetails.begin(log: log, n: n) else { return }
+        let target = Participant.Identity(from: "\(roomName)-speaker")
+        guard let room, room.remoteParticipants[target] != nil else {
+            stepDetails.fail(log: log, n: n, "offline")
+            return
+        }
+        var asm = CCStepDetail.Assembler()
+        var off = 0
+        while true {
+            let reply: String
+            do {
+                reply = try await room.localParticipant.performRpc(
+                    destinationIdentity: target,
+                    method: CCStepDetail.rpcMethod,
+                    payload: CCStepDetail.request(log: log, n: n, r: r, off: off),
+                    responseTimeout: 8
+                )
+            } catch {
+                print("[CCBotStatus] \(roomName) 拉步骤详情失败 \(log)#\(n)：\(error.localizedDescription)")
+                stepDetails.fail(log: log, n: n, "rpc")
+                return
+            }
+            switch asm.add(CCStepDetail.Page.parse(reply)) {
+            case let .fetch(next):
+                off = next
+            case let .done(d):
+                stepDetails.finish(log: log, n: n, d)
+                return
+            case let .failed(why):
+                print("[CCBotStatus] \(roomName) 步骤详情拉不到 \(log)#\(n)：\(why)")
+                stepDetails.fail(log: log, n: n, why)
+                return
+            }
+        }
     }
 
     /// 按日志 id 拉完整版（`cc.turn.steps`，翻页拼好）换掉本地那份。拉不到只记一笔、本地那份不动。
