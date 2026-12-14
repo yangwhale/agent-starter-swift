@@ -10,6 +10,9 @@ import SwiftUI
 ///
 /// Chris 2026-12-08 01:04：「聊天框右下角那个加号 …… 应该是微信的功能，挺好用的。」
 /// 2026-12-14 附件第一期：「照片」「拍摄」点亮，加「文件」；剪贴板里有图时多一格「粘贴图片」。
+/// 2026-12-14 22:57 去掉原来第一排的「重播」「静音」「独占音频」「换头像」（Chris：「都没有用，都不要了」）。
+/// 这几样别处都还有入口：重播在气泡上；静音在会话列表左滑 / 长按、聊天页右上角「⋯」；
+/// 独占音频在「⋯」；换头像在会话列表左滑 / 长按。
 /// 点了只把选择交回去（`onPick`）并关掉面板 —— 系统相册 / 相机 / 文件界面由输入行在面板关完以后弹
 /// （`ChatInputView` 的 `onDismiss`），两个 sheet 不能叠着弹。
 struct CCPlusPanel: View {
@@ -17,23 +20,19 @@ struct CCPlusPanel: View {
     /// 点了「常用短句」：面板先关，输入行在面板关完以后弹短句 sheet（同 `onPick`）。
     var onPhrases: () -> Void
 
-    /// 显式写出来：下面有 `private` 的 `@State`，自动生成的逐成员构造器出不了本文件。
+    /// 显式写出来：下面有 `private` 的环境属性，自动生成的逐成员构造器出不了本文件。
     init(onPick: @escaping (CCAttachPick) -> Void = { _ in }, onPhrases: @escaping () -> Void = {}) {
         self.onPick = onPick
         self.onPhrases = onPhrases
     }
 
-    /// 三行格子的高度（原来两行 260，多了三格附件入口；12-14 晚加「常用短句」一格，最多 10 格仍是三行）。
-    static let height: CGFloat = 360
+    /// 两行格子的高度。12-14 22:57 去掉第一排四格后最多 6 格（语音通话开关打开时 ＋ 照片 / 拍摄 / 文件 /
+    /// 常用短句 / 粘贴图片），平时 4–5 格，一律两行以内；两行一直是 260（三行时是 360）。
+    static let height: CGFloat = 260
 
     @Environment(CCRoomSlot.self) private var slot
-    @Environment(CCRooms.self) private var rooms
     @EnvironmentObject private var localMedia: LocalMedia
     @Environment(\.dismiss) private var dismiss
-
-    @State private var iconEditing: CCRoomRef?
-    /// 读一次当前值画开关；点了以后自己翻（策略对象本身不是给界面订阅的）。
-    @State private var exclusive = CCAudioSessionPolicy.shared.headsetControl
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 4)
 
@@ -46,22 +45,6 @@ struct CCPlusPanel: View {
                      on: localMedia.isMicrophoneEnabled) {
                     Task { await localMedia.toggleMicrophone() }
                 }
-            }
-            item("重播", "arrow.counterclockwise", enabled: slot.playback.canReplay) {
-                Task { await slot.playback.replay() }
-                dismiss()
-            }
-            item(slot.isMuted ? "取消静音" : "静音", slot.isMuted ? "speaker.wave.2.fill" : "speaker.slash.fill",
-                 on: slot.isMuted) {
-                CCHaptics.toggleMute()
-                rooms.toggleMute(slot.name)
-            }
-            item("独占音频", exclusive ? "play.circle.fill" : "play.circle", on: exclusive) {
-                exclusive.toggle()
-                CCAudioSessionPolicy.shared.setHeadsetControl(exclusive)
-            }
-            item("换头像", "photo.on.rectangle") {
-                iconEditing = CCRoomRef(id: slot.name)
             }
             item("照片", "photo") {
                 onPick(.photos)
@@ -94,10 +77,6 @@ struct CCPlusPanel: View {
         .padding(.top, 24)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(CCChatLook.background)
-        .sheet(item: $iconEditing) { ref in
-            CCIconPickerSheet(room: ref.id)
-                .presentationDetents([.medium])
-        }
     }
 
     private func item(_ title: String, _ symbol: String, on: Bool = false, enabled: Bool = true,
