@@ -20,6 +20,9 @@ import SwiftUI
 /// 其余四颗是偶尔用一次。按频率给尺寸，不给一样大。
 struct CCPlaybackBar: View {
     let remote: CCPlaybackRemote
+    /// 同一个房间的槽位。有它就走 `CCLocalReplyPlayer.perform`（跟气泡、耳机同一条）：这段已经切到本地放时，
+    /// 暂停 / 继续 / 拖动作用在本地播放器上并同步服务端（2026-12-14 晚，Chris 21:51 之后）。没有就只遥控服务端。
+    var slot: CCRoomSlot? = nil
 
     /// 看不见就别轮询 —— 见 `CCRenderGate`。
     @Environment(\.ccRendering) private var rendering
@@ -79,7 +82,7 @@ struct CCPlaybackBar: View {
     /// 播完之后那一颗。带上时长 —— 光一个图标看不出「重播多久的东西」。
     private var replayOnly: some View {
         Button {
-            Task { await remote.replay() }
+            Task { await act(.replay) { await remote.replay() } }
         } label: {
             HStack(spacing: CC.Space.tight) {
                 Image(systemName: "arrow.counterclockwise")
@@ -133,8 +136,8 @@ struct CCPlaybackBar: View {
             //    三个都是圆弧箭头，在 13pt 下几乎分不出来
             //    —— Chris 那张截图里前两颗看着就是同一个东西。
             //    现在拖动用双三角（所有播放器的通用语汇），只有重播是圆弧。
-            key("arrow.counterclockwise", "重播") { await remote.replay() }
-            key("backward.fill", "后退") { await remote.seek(-step) }
+            key("arrow.counterclockwise", "重播") { await act(.replay) { await remote.replay() } }
+            key("backward.fill", "后退") { await act(.seek(-stepSeconds)) { await remote.seek(-step) } }
 
             // 中间这颗大一号，见类型注释。
             //
@@ -144,12 +147,28 @@ struct CCPlaybackBar: View {
             key(remote.isPaused ? "play.fill" : "pause.fill",
                 remote.isPaused ? "继续" : "暂停",
                 size: 18) {
-                if remote.isPaused { await remote.resume() } else { await remote.pause() }
+                if remote.isPaused {
+                    await act(.resume) { await remote.resume() }
+                } else {
+                    await act(.pause) { await remote.pause() }
+                }
             }
 
-            key("forward.fill", "前进") { await remote.seek(step) }
-            key("xmark", "停止") { await remote.stop() }
+            key("forward.fill", "前进") { await act(.seek(stepSeconds)) { await remote.seek(step) } }
+            key("xmark", "停止") { await act(.stop) { await remote.stop() } }
         }
+    }
+
+    /// `step` 换成秒（规则那边收秒数、发给服务端时再换回比例）。总长未知按 10 秒。
+    private var stepSeconds: Double {
+        if let t = remote.total, t > 0 { step * t } else { 10 }
+    }
+
+    /// 有槽位走统一的播放控制（点名当前这段），没有就照旧只遥控服务端。
+    private func act(_ intent: CCPlaybackRules.Intent, fallback: () async -> Void) async {
+        guard let slot else { await fallback(); return }
+        let fid = remote.fid.isEmpty ? nil : remote.fid
+        await CCLocalReplyPlayer.shared.perform(intent, slot: slot, fid: intent == .stop ? nil : fid)
     }
 
     private func key(_ symbol: String, _ label: String, size: CGFloat = 13,

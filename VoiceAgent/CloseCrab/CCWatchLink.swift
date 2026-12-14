@@ -98,8 +98,10 @@ final class CCWatchLink {
         case .command(CCWatchProtocol.ping): lastPing = .now
         case .command(CCWatchProtocol.hello): push(force: true); startAskPoller()
         // 四角遥控跟气泡同一套判断（Chris 12-09）：本地有当前那段的完整音频就控本地，没有照旧 RPC。
-        case .command(CCWatchProtocol.playToggle): playback { await CCLocalReplyPlayer.shared.watchToggle($0) }
-        case .command(CCWatchProtocol.replay): playback { await CCLocalReplyPlayer.shared.watchReplay($0) }
+        case .command(CCWatchProtocol.playToggle):
+            playback { await CCLocalReplyPlayer.shared.perform(.toggle, slot: $0, fid: nil, refreshFirst: true) }
+        case .command(CCWatchProtocol.replay):
+            playback { await CCLocalReplyPlayer.shared.perform(.replay, slot: $0, fid: nil, refreshFirst: true) }
         case .command(CCWatchProtocol.seekBack): seek(-1)
         case .command(CCWatchProtocol.seekFwd): seek(1)
         case .command: break
@@ -138,7 +140,7 @@ final class CCWatchLink {
     /// 手表角上的播放遥控：交给当前房间。
     ///
     /// 2026-12-09 起不再直接打服务端播放器：本地有当前那段的完整音频（`CCReplyAudioStore`）就控
-    /// 本地播放器，没有才照旧 RPC（同锁屏 / 耳机那一套）—— 判断在 `CCLocalReplyPlayer.watch*`，
+    /// 本地播放器，没有才照旧 RPC（同锁屏 / 耳机那一套）—— 判断在 `CCPlaybackRules`、执行在 `CCLocalReplyPlayer.perform`，
     /// 跟聊天气泡上的按钮共用（Chris 12-09 08:10）。手表上不加第五颗「切到本地」（Chris 08:13）。
     private func playback(_ op: @escaping @MainActor (CCRoomSlot) async -> Void) {
         guard let slot = target else { return }
@@ -146,10 +148,11 @@ final class CCWatchLink {
     }
 
     /// 前进 / 倒退 10 秒。走远程时服务端收的是比例：长度未知时退回 15%（同 CCNowPlaying），
-    /// 换算在 `CCLocalReplyPlayer.routeSeek` 里。
+    /// 换算在 `CCPlaybackRules.ratio` 里。
     private func seek(_ sign: Double) {
         playback { slot in
-            await CCLocalReplyPlayer.shared.watchSeek(slot, sign: sign, seconds: CCWatchProtocol.seekSeconds)
+            await CCLocalReplyPlayer.shared.perform(.seek(sign * CCWatchProtocol.seekSeconds), slot: slot, fid: nil,
+                                                    refreshFirst: true)
         }
     }
 

@@ -37,6 +37,9 @@ final class CCReplyQueue {
         slot.session.room.add(delegate: d)
     }
 
+    /// 服务端说轮到 App 本地播、此刻在放（含暂停）的那段。播放控制据此知道「服务端也在等这段」（`CCPlaybackRules.serverTracks`）。
+    func currentFid(room: String) -> String? { queues[room]?.current?.fid }
+
     /// 完整音频写完盘了（`CCReplyAudioStore` 调）。提前推来的（`pre`）回 got，再看能不能接着放。
     func didStore(room: String, fid: String, pre: Bool) {
         if pre { rpc(room: room, method: CCReplyQueueRules.rpcGot, fid: fid) }
@@ -94,7 +97,8 @@ final class CCReplyQueue {
         for a in acts {
             switch a {
             case let .play(fid):
-                guard let slot = slots[room]?.slot, CCLocalReplyPlayer.shared.play(slot: slot, fid: fid) else {
+                // 暂停刚按在两段之间时，这段装好先停住（`startQueued`，Chris 12-14 21:51 之后）。
+                guard let slot = slots[room]?.slot, CCLocalReplyPlayer.shared.startQueued(slot: slot, fid: fid) else {
                     var q = queues[room] ?? CCReplyQueueRules.Queue()
                     let more = q.playFailed(fid)
                     queues[room] = q

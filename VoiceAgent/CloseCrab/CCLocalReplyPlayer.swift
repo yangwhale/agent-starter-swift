@@ -9,9 +9,11 @@ import Observation
 /// - **本地有这段的文件 → 控制本地播放；没有 → 照旧发 RPC 控制远程。两条路互不影响。**
 /// - 正在直播的那段一旦收到完整文件，用户点这段的控制按钮时**从当前播放位置切成本地播放**，
 ///   远程推过来的声音在 App 这边静音不播。
-/// - **不要去干预服务器推不推**：切本地时不发 pause / stop，服务器那边照常往下推，
-///   只是这台手机把 `<房间>-speaker` 那条音轨的本地音量拧到 0（`CCRoomSlot.setSpeakerDucked`）。
-///   飞书卡片、别的设备听到的完全不受影响。
+/// - 切本地本身不干预服务器推不推：服务器那边照常往下推，只是这台手机把 `<房间>-speaker` 那条音轨的
+///   本地音量拧到 0（`CCRoomSlot.setSpeakerDucked`）。
+/// - ⚠️ **但暂停 / 继续 / ±10 秒要同步给服务端**（2026-12-14 晚改，Chris 21:51：切到本地以后暂停不住）：
+///   远程还推着同一段时只停本地、把远程那路还回来，等于没停。规则在 `CCPlaybackRules`，执行在下面的 `perform`；
+///   气泡、播放条、手表、锁屏 / 耳机、实时活动全走 `perform`。
 ///
 /// Chris 12-09 08:13 追加：气泡上第五颗「切到本地」—— 直播信号断断续续时手动切过来（`handoffIfLive`）。
 ///
@@ -72,6 +74,13 @@ final class CCLocalReplyPlayer {
     /// 表头循环的计数：每 4 拍（400 ms）判一次在不在说话，期间超过门槛的拍数。
     @ObservationIgnored private var gateTicks = 0
     @ObservationIgnored private var gateActive = 0
+    /// 在途的「切到本地」（`handoffIfLive` 还在拉进度）：切完按 `wantPaused` 停 / 放。
+    /// 切换途中按的暂停 / 继续当场改这里（`CCPlaybackRules.fold`），切完不会自己又放起来。
+    @ObservationIgnored private var pendingHandoff: (room: String, fid: String, wantPaused: Bool)?
+    /// 暂停按在两段之间（什么都没在出声）：这个时刻之前自动开播的那段先停住（`CCPlaybackRules.holdNext`）。
+    @ObservationIgnored private var holdUntil: [String: Date] = [:]
+    /// 每个房间的播放操作排成一串依次做（`perform`）：后按的看到的是前一下做完以后的状态。
+    @ObservationIgnored private var chains: [String: Task<Void, Never>] = [:]
 
     private static let pollOwner = "local-reply"
 
@@ -145,22 +154,27 @@ final class CCLocalReplyPlayer {
         return true
     }
 
-    /// 暂停 ⇄ 继续。播到头了再按就从头放。
-    func toggle() {
-        guard let p = player else { return }
-        // Chris 12-09 10:00：本地在放就不理远程那路；本地一暂停就别占着，远程那路原样放回去，
-        // 原来那套（飞书重播 / 继续等）不用我们管。继续播时再占回来。
-        if isPlaying {
-            p.pause()
-            isPlaying = false
-            slot?.setSpeakerDucked(false)
-        } else {
-            if p.currentTime >= p.duration - 0.05 { p.currentTime = 0 }
-            isPlaying = p.play()
-            if isPlaying { slot?.setSpeakerDucked(true) }
-        }
+    /// 本地暂停。`keepDuck` ＝ 远程那路先别还回来（远程还推着同一段，等服务端停了再由 `releaseDuck` 还）。
+    ///
+    /// Chris 12-09 10:00：本地一暂停就别占着，远程那路原样放回去 —— 远程推的是**别的段**时仍然如此；
+    /// 推的是**同一段**时立刻还回来就是 12-14 21:51 那个「暂停不住」，见 `CCPlaybackRules`。
+    func pauseLocal(keepDuck: Bool = false) {
+        guard let p = player, isPlaying else { return }
+        p.pause()
+        isPlaying = false
         played = p.currentTime
-        startTicker()                   // 在出声就起表头循环，停了就收（含「在说话」归零）
+        if !keepDuck { slot?.setSpeakerDucked(false) }
+        startTicker()                   // 收表头循环、「在说话」归零
+    }
+
+    /// 本地继续。播到头了再按就从头放。
+    func resumeLocal() {
+        guard let p = player, !isPlaying else { return }
+        if p.currentTime >= p.duration - 0.05 { p.currentTime = 0 }
+        isPlaying = p.play()
+        if isPlaying { slot?.setSpeakerDucked(true) }
+        played = p.currentTime
+        startTicker()
     }
 
     /// 前后拖 `seconds` 秒（负数往回）。拖过结尾 ＝ 播完。
@@ -206,7 +220,11 @@ final class CCLocalReplyPlayer {
 
     private func finished() {
         // 播完立刻把远程那路还回去，不再「等远程同一段播完」（Chris 12-09 10:00：播完了就别占着）。
+        // 远程还推着同一段（切到本地的直播段）：时移里攒着的是重复的那份，先丢掉，别播完又念一遍尾巴。
         let s = slot
+        if let s, let f = fid, s.playback.isActive, s.playback.fid == f {
+            CCLiveTimeshift.shared.dropDuplicate(room: s.name)
+        }
         teardownPlayer()
         if let s { release(s) }
     }
@@ -334,14 +352,9 @@ final class CCLocalReplyPlayer {
     }
 }
 
-// MARK: - 按钮该走本地还是远程（气泡、手表共用这一份判断）
+// MARK: - 播放控制：气泡、播放条、手表、锁屏 / 耳机、实时活动全走这一条（2026-12-14 晚）
 
 extension CCLocalReplyPlayer {
-    /// 本地秒数换成服务端 seek 的比例：长度未知时退回 15%（同耳机遥控）。
-    private static func remoteRatio(_ p: CCPlaybackRemote, seconds: Double) -> Double {
-        if let total = p.total, total > 0 { min(seconds / total, 1) } else { 0.15 }
-    }
-
     /// 这段此刻是不是远程正在直播的那段（暂停中也算）。判据是最近一次 `progress`：
     /// `fid` 对得上、`active` 为真。
     static func isRemoteLive(_ slot: CCRoomSlot, fid: String?) -> Bool {
@@ -356,91 +369,157 @@ extension CCLocalReplyPlayer {
             && !isLoaded(room: slot.name, fid: fid)
     }
 
-    /// 切本地之后先出不出声。
-    enum HandoffMode {
-        /// 接着放（第五颗按钮、远程本来就停着时按「继续」）
-        case play
-        /// 停在当前位置先不出声（远程在出声时按「暂停」）
-        case pause
-        /// 看远程：在出声 → `.pause`，停着 → `.play`
-        case toggle
+    /// 这个房间此刻的播放状态，**唯一的读法**（`CCPlaybackRules.Snapshot`）：本地播放器 ＋ 远程进度 ＋
+    /// 远程在本端压没压 ＋ 服务端说轮到 App 本地播的那段。
+    func snapshot(_ slot: CCRoomSlot) -> CCPlaybackRules.Snapshot {
+        let p = slot.playback
+        let mine = room == slot.name
+        return CCPlaybackRules.Snapshot(
+            localFid: mine ? fid : nil, localPlaying: mine && isPlaying,
+            remoteActive: p.isActive, remotePaused: p.isPaused, remoteFid: p.fid, remoteTotal: p.total,
+            ducked: slot.speakerDucked, turnFid: CCReplyQueue.shared.currentFid(room: slot.name))
+    }
+
+    /// 用户按了一颗播放控制。`fid` ＝ 气泡点名的那段；nil ＝ 一颗键不点名（耳机、锁屏、手表、实时活动），作用于当前段。
+    ///
+    /// - 同一个房间的操作**排成一串依次做**：后按的看到的是前一下做完以后的状态，不会两下同时去切本地、互相踩。
+    /// - 正在切到本地时按的暂停 / 继续当场记进那次切换（`CCPlaybackRules.fold`），切完按最后一次的意思停 / 放。
+    /// - 决定在 `CCPlaybackRules.decide`（离线可测），这里只执行。
+    ///
+    /// - Parameter refreshFirst: 先拉一次远程进度再判断。一颗键（锁屏时轮询可能停着、本地状态是旧的）必须给 true，
+    ///   理由见 `CCNowPlaying.toggle(via:)`；气泡上点的、本地没装着这段时也会自动先拉。
+    func perform(_ intent: CCPlaybackRules.Intent, slot: CCRoomSlot, fid: String?, refreshFirst: Bool = false) async {
+        var intent = intent
+        let name = slot.name
+        if let h = pendingHandoff, h.room == name, let want = CCPlaybackRules.fold(intent, wantPaused: h.wantPaused) {
+            if intent == .toggle { intent = want ? .pause : .resume }   // 已经折进切换里了，排队的那次别再翻一遍
+            pendingHandoff?.wantPaused = want
+            CCPTTTrace.mark("切本地途中按了 \(intent)：切完\(want ? "先停住" : "接着放")")
+        }
+        let prev = chains[name]
+        let op = intent
+        let task = Task { @MainActor [weak slot] in
+            await prev?.value
+            guard let slot else { return }
+            await self.run(op, slot: slot, fid: fid, refreshFirst: refreshFirst)
+        }
+        chains[name] = task
+        await task.value
+        if chains[name] == task { chains[name] = nil }
+    }
+
+    private func run(_ intent: CCPlaybackRules.Intent, slot: CCRoomSlot, fid: String?, refreshFirst: Bool) async {
+        // 本地装着点名的那段：全在本机，不用等网络。其余情况要看远程，先拉一次（轮询最多差 1 秒）。
+        if refreshFirst || fid == nil || snapshot(slot).localFid != fid {
+            await slot.playback.refresh()
+        }
+        let s = snapshot(slot)
+        let acts = CCPlaybackRules.decide(intent, fid: fid,
+                                          hasFile: { CCReplyAudioStore.shared.has(room: slot.name, fid: $0) }, s)
+        CCPTTTrace.mark("播放控制 \(intent) \(fid ?? "当前段")：本地 \(s.localFid ?? "-")\(s.localPlaying ? "在放" : "停")"
+            + " 远程 \(s.remoteFid.isEmpty ? "-" : s.remoteFid)\(s.remoteActive ? (s.remotePaused ? "暂停" : "在推") : "空")"
+            + "\(s.ducked ? "（本端压着）" : "") 轮到 \(s.turnFid ?? "-") → \(acts)")
+        for a in acts {
+            guard await execute(a, slot: slot) else { break }
+        }
+    }
+
+    /// 做一个动作。返回 false ＝ 后面的别做了（切换途中用户改了主意，交给排在后面的那次操作）。
+    private func execute(_ a: CCPlaybackRules.Action, slot: CCRoomSlot) async -> Bool {
+        let p = slot.playback
+        switch a {
+        case let .localPause(keepDuck):
+            pauseLocal(keepDuck: keepDuck)
+        case .localResume:
+            resumeLocal()
+        case let .localSeek(d):
+            seek(by: d)
+        case .localStop:
+            stop()
+        case let .localPlay(f):
+            if !play(slot: slot, fid: f) { await replayOrFetch(slot, fid: f) }
+        case let .handoff(f, delta, paused):
+            let ok = await handoffIfLive(slot, fid: f, delta: delta, paused: paused)
+            if !ok {
+                // 远程已经不在推这段了：要出声的从头本地放；要停住的什么都不用做。
+                if !paused, delta == 0 { play(slot: slot, fid: f) }
+                return true
+            }
+            // 切换途中用户改了主意（暂停 ⇄ 继续）：后面那些是按原来的意思排的。
+            if isLoaded(room: slot.name, fid: f), isPlaying == paused { return false }
+        case .releaseDuck:
+            CCLiveTimeshift.shared.dropDuplicate(room: slot.name)
+            if !(isLoaded(room: slot.name) && isPlaying) { slot.setSpeakerDucked(false) }
+        case let .remotePause(f):
+            await p.pause(fid: f)
+        case let .remoteResume(f):
+            await p.resume(fid: f)
+        case .remoteStop:
+            await p.stop()
+        case let .remoteSeek(r):
+            await p.seek(r)
+        case let .remoteReplay(f):
+            if let f { await replayOrFetch(slot, fid: f) } else { await p.replay() }
+        case .holdNext:
+            holdUntil[slot.name] = Date().addingTimeInterval(CCPlaybackRules.holdWindow)
+            CCPTTTrace.mark("暂停按在两段之间：\(Int(CCPlaybackRules.holdWindow)) 秒内自动开播的那段先停住")
+            // 远程可能刚开始推新的一段（轮询还没看到）：拉一次，在出声就停掉。
+            await p.refresh()
+            let s = snapshot(slot)
+            if CCPlaybackRules.remoteAudible(s) { await p.pause(fid: s.remoteFid) }
+        case .clearHold:
+            holdUntil[slot.name] = nil
+        }
+        return true
+    }
+
+    /// `CCReplyQueue` 轮到一段本地播。暂停刚按在两段之间（`holdNext` 有效期内）就装好先停住，并告诉服务端这段停着。
+    func startQueued(slot: CCRoomSlot, fid: String) -> Bool {
+        let hold = CCPlaybackRules.startsPaused(now: Date(), holdUntil: holdUntil[slot.name])
+        if hold { holdUntil[slot.name] = nil }
+        guard play(slot: slot, fid: fid, paused: hold) else { return false }
+        if hold {
+            CCPTTTrace.mark("回复语音 \(fid) 轮到了，但刚按过暂停：先停住")
+            Task { await slot.playback.pause(fid: fid) }
+        }
+        return true
     }
 
     /// 这段正在直播的话，从远程当前位置切到本地；不在直播返回 false、什么都不做。
     ///
-    /// **只在人点了按钮时调**（第五颗「切到本地」，或者直播段上的其他控制）。
-    /// Chris 12-09 08:16：文件到了以后**绝对不要自动切** —— 时间轴对不准的话切的那一下会卡、
-    /// 回闪或跳一段；先手动用，觉得效果可以再改自动。
+    /// **只在人点了按钮时调**（经 `perform`）。Chris 12-09 08:16：文件到了以后**绝对不要自动切** ——
+    /// 时间轴对不准的话切的那一下会卡、回闪或跳一段。
     ///
     /// 位置怎么对：**先 RPC 拉一次进度**拿 `played`（不信轮询缓存，那个最多差 1 秒），
-    /// 远程在出声的话再加 **RPC 往返时间的一半**做补偿 —— `played` 是服务端回包那一刻的位置，
-    /// 回包路上的这半程远程还在往前播。补偿量和切换前后的位置记进 `CCPTTTrace`，
-    /// 以后靠它评估能不能自动切。只读进度，不发任何控制给服务器。
+    /// 远程在出声的话再加 **RPC 往返时间的一半**做补偿 —— `played` 是服务端回包那一刻的位置。
+    /// 远程停着（暂停时先停服务端再切，见 `CCPlaybackRules`）就不补偿。
     ///
-    /// - Parameter delta: 在远程位置上再挪几秒（直播段上点 ±10 秒时用）。
+    /// 拉进度的这段时间里用户按的暂停 / 继续记在 `pendingHandoff.wantPaused`，装段时用最后那次的。
+    ///
+    /// - Parameters:
+    ///   - delta: 在远程位置上再挪几秒（直播段上点 ±10 秒时用）。
+    ///   - paused: 切完先不出声。
     @discardableResult
-    func handoffIfLive(_ slot: CCRoomSlot, fid: String, delta: Double = 0, mode: HandoffMode) async -> Bool {
+    func handoffIfLive(_ slot: CCRoomSlot, fid: String, delta: Double = 0, paused: Bool) async -> Bool {
+        let name = slot.name
+        pendingHandoff = (name, fid, paused)
+        defer { if pendingHandoff?.room == name { pendingHandoff = nil } }
         let p = slot.playback
         let clock = ContinuousClock()
         let t0 = clock.now
         await p.refresh()
         let rtt = clock.now - t0
         guard Self.isRemoteLive(slot, fid: fid) else { return false }
+        let want = pendingHandoff?.wantPaused ?? paused
         let rttSec = Double(rtt.components.seconds) + Double(rtt.components.attoseconds) / 1e18
         let comp = p.isPaused ? 0 : rttSec / 2
         let remoteAt = p.played
         let start = max(0, remoteAt + comp + delta)
-        let paused: Bool = switch mode {
-        case .play: false
-        case .pause: true
-        case .toggle: !p.isPaused
-        }
-        let ok = play(slot: slot, fid: fid, at: start, paused: paused)
+        let ok = play(slot: slot, fid: fid, at: start, paused: want)
         CCPTTTrace.mark(String(format: "切本地 %@：远程 %.2fs%@ RTT %.0fms 补偿 %.2fs 挪 %+.0fs → 本地起点 %.2fs（%@）%@",
                                fid, remoteAt, p.isPaused ? "（远程暂停中）" : "", rttSec * 1000, comp, delta,
-                               played, paused ? "先停住" : "接着放", ok ? "" : " ⚠️ 本地没起来"))
+                               played, want ? "先停住" : "接着放", ok ? "" : " ⚠️ 本地没起来"))
         return ok
-    }
-
-    /// 暂停 / 播放那一颗。
-    func routeToggle(_ slot: CCRoomSlot, fid: String?) async {
-        if isLoaded(room: slot.name, fid: fid) { toggle(); return }
-        // 本地刚播完、远程还在本端静音地推同一段：界面上这段是「播放」，按了就本地从头放
-        // （同 `toggle` 的「播到头了再按就从头放」），别去接远程的位置。
-        if let fid, isHolding(room: slot.name, fid: fid), play(slot: slot, fid: fid) { return }
-        if let fid, CCReplyAudioStore.shared.has(room: slot.name, fid: fid) {
-            // 正在直播：远程在出声 → 这一下是「暂停」：切到本地、停在当前位置、远程静音；
-            //          远程本来就停着 → 这一下是「继续」：从远程停住的位置本地接着放。
-            // 不在直播：本地从头放。
-            // 远程在本端静音着（本地正装着别的段）：远程「在出声」用户也听不见，界面显示的是「播放」，
-            // 按了就该出声 —— 切过来接着放，别按 `.toggle` 当成「暂停」停住。
-            let mode: HandoffMode = slot.speakerDucked ? .play : .toggle
-            if await handoffIfLive(slot, fid: fid, mode: mode) { return }
-            play(slot: slot, fid: fid)
-            return
-        }
-        // 本地没有 → 照旧远程（跟原来气泡上那颗的三档一样）。
-        let wasDucked = slot.speakerDucked
-        stopIfLoaded(slot)
-        let p = slot.playback
-        // 远程本来就在推这段、只是本端静音着：把声音还回来就是「播放」，别再发 pause。
-        if wasDucked, p.isActive, !p.isPaused, fid == nil || p.fid == fid { return }
-        if let fid, !(p.fid == fid && p.isActive) {
-            await replayOrFetch(slot, fid: fid)
-        } else if p.isActive {
-            if p.isPaused { await p.resume() } else { await p.pause() }
-        } else {
-            await p.replay()
-        }
-    }
-
-    /// 重播那一颗：本地有就本地从头放，没有就远程重播。
-    func routeReplay(_ slot: CCRoomSlot, fid: String?) async {
-        if let fid, CCReplyAudioStore.shared.has(room: slot.name, fid: fid) {
-            if play(slot: slot, fid: fid) { return }
-        }
-        stopIfLoaded(slot)
-        if let fid { await replayOrFetch(slot, fid: fid) } else { await slot.playback.replay() }
     }
 
     /// 本地没有这段：先让服务端重播（原来那条路）；服务端重播不了（重播缓存没了、播放器不在 —— 新设备上翻很早的
@@ -451,51 +530,5 @@ extension CCLocalReplyPlayer {
         if await CCHistoryAudio.shared.fetch(slot, kind: .reply, ref: fid) != nil {
             play(slot: slot, fid: fid)
         }
-    }
-
-    /// ±10 秒那两颗。`sign` 是 ±1。
-    func routeSeek(_ slot: CCRoomSlot, fid: String?, sign: Double, seconds: Double = 10) async {
-        if isLoaded(room: slot.name, fid: fid) { seek(by: sign * seconds); return }
-        if let fid, CCReplyAudioStore.shared.has(room: slot.name, fid: fid),
-           await handoffIfLive(slot, fid: fid, delta: sign * seconds, mode: .play) {
-            return
-        }
-        stopIfLoaded(slot)
-        let p = slot.playback
-        await p.seek(sign * Self.remoteRatio(p, seconds: seconds))
-    }
-
-    /// 要走远程了：这个房间本地若装着别的段，先停掉、把远程声音还回来 —— 不然远程那边动了也听不见。
-    private func stopIfLoaded(_ slot: CCRoomSlot) {
-        if isLoaded(room: slot.name) || holdDuckFor?.room == slot.name { stop() }
-    }
-
-    // MARK: 手表四角遥控（作用于「当前那段」，不点名 fid）
-
-    /// 手表上的暂停 / 播放：本地装着这个房间的段就控本地；没有就看远程当前段本地有没有文件。
-    func watchToggle(_ slot: CCRoomSlot) async {
-        if isLoaded(room: slot.name) { toggle(); return }
-        await slot.playback.refresh()
-        let fid = slot.playback.fid
-        if !fid.isEmpty, CCReplyAudioStore.shared.has(room: slot.name, fid: fid) {
-            await routeToggle(slot, fid: fid)
-        } else {
-            stopIfLoaded(slot)
-            _ = await slot.playback.smartToggle()
-        }
-    }
-
-    func watchReplay(_ slot: CCRoomSlot) async {
-        if isLoaded(room: slot.name), let fid { play(slot: slot, fid: fid); return }
-        await slot.playback.refresh()
-        let fid = slot.playback.fid
-        await routeReplay(slot, fid: fid.isEmpty ? nil : fid)
-    }
-
-    func watchSeek(_ slot: CCRoomSlot, sign: Double, seconds: Double) async {
-        if isLoaded(room: slot.name) { seek(by: sign * seconds); return }
-        await slot.playback.refresh()
-        let fid = slot.playback.fid
-        await routeSeek(slot, fid: fid.isEmpty ? nil : fid, sign: sign, seconds: seconds)
     }
 }

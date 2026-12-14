@@ -97,6 +97,13 @@ final class CCPlaybackRemote {
 
     func pause() async { await call("pause") }
     func resume() async { await call("resume") }
+
+    /// 点名暂停 / 继续某一段（2026-12-14 晚）。服务端只在它的播放器正放着**这一段**时才动播放器，
+    /// 另外记下「App 把这段停了」—— 这段要是轮到 App 本地播（`cc.reply.turn local`），服务端据此
+    /// 不把它当成「等超时、播完了」、不往下轮（CloseCrab `livekit_out.note_local_pause`）。
+    /// 老服务端不认 fid，照旧停 / 放当前段 —— 所以调用方只在「服务端也在管这段」时才调（`CCPlaybackRules.serverTracks`）。
+    func pause(fid: String) async { await call("pause", payload: ["fid": fid]) }
+    func resume(fid: String) async { await call("resume", payload: ["fid": fid]) }
     func stop() async { await call("stop") }
 
     /// 重播当前这一段。**不传 fid** —— 服务端会自己查当前段，

@@ -99,6 +99,9 @@
 
         /// 命令该转给谁。**弱引用** —— 房间销毁时这里不该把它吊着。
         private weak var target: CCPlaybackRemote?
+        /// 同一个房间的槽位：有它就走 `CCLocalReplyPlayer.perform`（本地在放就停本地并同步服务端），
+        /// 没有才退回只遥控服务端（2026-12-14 晚，Chris 21:51 之后 —— 本地放着时锁屏 / 耳机原来按了没用）。
+        private weak var slot: CCRoomSlot?
         /// 卡片上显示哪个房间。
         private var room = ""
         /// 处理器只注册一次。`MPRemoteCommandCenter` 是全进程单例，
@@ -116,8 +119,9 @@
         /// 系统只有一张 Now Playing 卡片，**必须有人决定它属于谁**。
         /// 选「当前房间」而不是「正在说话的房间」：后者会在两个 bot
         /// 交替说话时来回跳，而你捏耳机想控制的永远是你正在听的那个。
-        func attach(_ remote: CCPlaybackRemote?, room: String) {
+        func attach(_ remote: CCPlaybackRemote?, room: String, slot: CCRoomSlot? = nil) {
             wireIfNeeded()
+            self.slot = slot
             // 2026-12-08：耳机捏一下 20:20 以后一条命令都到不了，而 attach / publish / clear 原来
             // 都不写 console，「卡片建没建起来」从日志里看不出。这几处一律打进 CCPTTTrace（只在状态变了时）。
             CCPTTTrace.mark("NowPlaying attach 房间=\(room) remote=\(remote != nil) 耳机控制=\(CCAudioSessionPolicy.shared.headsetControl)")
@@ -287,7 +291,7 @@
             }
             center.stopCommand.isEnabled = true
             center.stopCommand.addTarget { [weak self] _ in
-                self?.run("stop") { await $0.stop() } ?? .noActionableNowPlayingItem
+                self?.route("stop", .stop) ?? .noActionableNowPlayingItem
             }
 
             // 前后拖。系统给的是**秒数**，而服务端收的是**比例** ——
@@ -302,6 +306,7 @@
                         return .noActionableNowPlayingItem
                     }
                     let seconds = (event as? MPSkipIntervalCommandEvent)?.interval ?? 15
+                    if slot != nil { return route(sign > 0 ? "skipForward" : "skipBackward", .seek(sign * seconds)) }
                     let ratio: Double = if let total = remote.total, total > 0 {
                         min(seconds / total, 1)
                     } else {
@@ -378,7 +383,7 @@
             case .togglePlayback:
                 return toggle(via: name)
             case .replay:
-                return run("\(name)→重播") { await $0.replay() }
+                return route("\(name)→重播", .replay)
             }
         }
 
@@ -405,12 +410,13 @@
         /// 换掉一整类「按了反而更糟」。**比让轮询一直开着便宜得多** ——
         /// 后者是每秒一次，前者是一天几次。
         private func toggle(via name: String) -> MPRemoteCommandHandlerStatus {
+            if slot != nil { return route(name, .toggle) }
             guard let remote = target else {
                 log("\(name) → 没有挂接的房间")
                 return .noActionableNowPlayingItem
             }
             Task {
-                // 判定（含先 refresh）在 `CCPlaybackRemote.smartToggle` —— 锁屏实时活动那颗键也走它。
+                // 判定（含先 refresh）在 `CCPlaybackRemote.smartToggle`。
                 let r = await remote.smartToggle()
                 log("\(name) [\(r.before)] → \(r.action)：\(remote.lastError ?? "ok")")
             }
@@ -437,6 +443,25 @@
                     action = "已经在播，不动"
                 }
                 log("play [\(before)] → \(action)：\(remote.lastError ?? "ok")")
+            }
+            return .success
+        }
+
+        /// 走跟气泡同一条路（`CCLocalReplyPlayer.perform`，不点名 ＝ 当前段，先拉一次进度再判断 —— 理由同 `toggle`）。
+        /// 没挂槽位时退回只遥控服务端。
+        private func route(_ name: String, _ intent: CCPlaybackRules.Intent) -> MPRemoteCommandHandlerStatus {
+            guard let slot else {
+                switch intent {
+                case .stop: return run(name) { await $0.stop() }
+                case .replay: return run(name) { await $0.replay() }
+                default:
+                    log("\(name) → 没有挂接的房间")
+                    return .noActionableNowPlayingItem
+                }
+            }
+            Task {
+                await CCLocalReplyPlayer.shared.perform(intent, slot: slot, fid: nil, refreshFirst: true)
+                log("\(name) → \(slot.playback.lastError ?? "ok")")
             }
             return .success
         }

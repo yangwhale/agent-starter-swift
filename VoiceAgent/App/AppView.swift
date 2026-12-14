@@ -95,7 +95,7 @@ struct AppView: View {
     @ViewBuilder
     private var playbackBar: some View {
         if slot.isSpeaking || slot.playback.isActive || slot.playback.canReplay {
-            CCPlaybackBar(remote: slot.playback)
+            CCPlaybackBar(remote: slot.playback, slot: slot)
                 .padding(.bottom, CC.Space.snug)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
         }

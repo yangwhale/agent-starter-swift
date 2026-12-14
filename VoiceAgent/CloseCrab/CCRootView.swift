@@ -302,7 +302,7 @@ private struct CCShell: View {
         //    不赖在用户的锁屏上（我们占着它，他的音乐 app 就消失了）。
         .onChange(of: "\(active.name)|\(active.isConnected)", initial: true) { _, _ in
             CCNowPlaying.shared.attach(active.isConnected ? active.playback : nil,
-                                       room: active.name)
+                                       room: active.name, slot: active.isConnected ? active : nil)
             // 耳机捏一下 = 按住说话的开关（耳机控制开着时）
             let slot = active
             CCNowPlaying.shared.attachVoice(active.isConnected ? active.voiceNote : nil,

@@ -607,11 +607,13 @@
                 return
             }
             switch action {
+            // 跟气泡 / 耳机同一条（`CCLocalReplyPlayer.perform`）：本地在放就停本地并同步服务端，不再只遥控服务端
+            // —— 原来本地放着时按这颗，服务端那边是「播完了」，smartToggle 会去重播（Chris 12-14 21:51 之后）。
             case .toggle:
-                let r = await slot.playback.smartToggle()
-                CCLiveActivityLog.shared.log("按钮 toggle \(room) [\(r.before)] → \(r.action)：\(slot.playback.lastError ?? "ok")")
+                await CCLocalReplyPlayer.shared.perform(.toggle, slot: slot, fid: nil, refreshFirst: true)
+                CCLiveActivityLog.shared.log("按钮 toggle \(room) → \(slot.playback.lastError ?? "ok")")
             case .replay:
-                await slot.playback.replay()
+                await CCLocalReplyPlayer.shared.perform(.replay, slot: slot, fid: nil, refreshFirst: true)
                 CCLiveActivityLog.shared.log("按钮 replay \(room) → \(slot.playback.lastError ?? "ok")")
             case .activate:
                 // 卡片的重算靠观察 activeName（readInputs 读了 rooms.active），不用手动 sync。

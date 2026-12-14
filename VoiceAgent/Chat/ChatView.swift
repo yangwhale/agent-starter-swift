@@ -723,8 +723,12 @@ private struct CCHoverReader<Content: View>: View {
 ///
 /// 服务端每段回复整段生成完会把音频推过来（`cc.reply-audio` → `CCReplyAudioStore`）。
 /// 本地有 → 四颗都控本地播放器（`CCLocalReplyPlayer`）；没有 → 照旧 RPC 遥控服务端。
-/// 正在直播的那段文件到了以后，点它的任何一颗都会**从远程当前位置切到本地**、远程在本端静音
-/// （不给服务器发 pause / stop）。判断全在 `CCLocalReplyPlayer.route*`，手表共用同一份。
+/// 正在直播的那段文件到了以后，点它的任何一颗都会**从远程当前位置切到本地**、远程在本端静音。
+/// 判断全在 `CCPlaybackRules`（离线可测），执行在 `CCLocalReplyPlayer.perform`，手表 / 锁屏 / 耳机共用同一条。
+///
+/// ⚠️ 按钮带的是**画出来的那个意思**（画的是「暂停」就传 `.pause`，不传「翻一下」）：按下去那一刻本地刚好
+/// 播完、自动接到下一段时，按的仍然是暂停，不会变成「从头再放一遍」（Chris 12-14 21:51 之后）。
+/// 暂停 / 继续同步给服务端（远程还推着这段、或者服务端在等 App 本地播完这段时），两边状态一致。
 ///
 /// 第五颗「切到本地」（Chris 12-09 08:13）：直播信号断断续续时手动切。只在
 /// **文件到了 ＋ 这段正在直播 ＋ 还没切过来** 时出现（`canHandoff`）。
@@ -778,22 +782,22 @@ private struct CCReplyControls: View {
             .accessibilityLabel(Text(verbatim: "语音排队中，轮到了会自动播放"))
         } else if fid != nil || (latest && (p.isActive || p.canReplay || s.isSpeaking)) {
             HStack(spacing: Self.spacing) {
-                controlButton("gobackward.10", "后退") { Task { await local.routeSeek(s, fid: fid, sign: -1) } }
+                controlButton("gobackward.10", "后退") { Task { await local.perform(.seek(-10), slot: s, fid: fid) } }
                     .disabled(!canSeek)
                 if audible {
-                    controlButton("pause.fill", "暂停") { Task { await local.routeToggle(s, fid: fid) } }
+                    controlButton("pause.fill", "暂停") { Task { await local.perform(.pause, slot: s, fid: fid) } }
                 } else if isLocal || remoteLive {
-                    controlButton("play.fill", "继续") { Task { await local.routeToggle(s, fid: fid) } }
+                    controlButton("play.fill", "继续") { Task { await local.perform(.resume, slot: s, fid: fid) } }
                 } else {
-                    controlButton("play.fill", "播放") { Task { await local.routeToggle(s, fid: fid) } }
+                    controlButton("play.fill", "播放") { Task { await local.perform(.resume, slot: s, fid: fid) } }
                 }
-                controlButton("goforward.10", "前进") { Task { await local.routeSeek(s, fid: fid, sign: 1) } }
+                controlButton("goforward.10", "前进") { Task { await local.perform(.seek(10), slot: s, fid: fid) } }
                     .disabled(!canSeek)
                 // 重播放在前进后面：后退 · 播放 · 前进 三颗一组，播放夹在中间（Chris 2026-12-10）
-                controlButton("arrow.counterclockwise", "重播") { Task { await local.routeReplay(s, fid: fid) } }
+                controlButton("arrow.counterclockwise", "重播") { Task { await local.perform(.replay, slot: s, fid: fid) } }
                 if let fid, local.canHandoff(s, fid: fid) {
                     controlButton(Self.localSymbol, "切到本地播放") {
-                        Task { await local.handoffIfLive(s, fid: fid, mode: .play) }
+                        Task { await local.perform(.takeOver, slot: s, fid: fid) }
                     }
                 }
                 // 服务端重播不了、`cc.audio` 也取不到（历史回复，服务端重播缓存 7 天）：如实写出来（12-10）。
