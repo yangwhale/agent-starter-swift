@@ -486,6 +486,23 @@ App 第一期按本文 §2 的协议原样实现（提交 4bc6e60 / 712e170）�
    原件的文件名取字节流的 `name`（App 会去掉路径分隔符），请填原始文件名。
 8. **`cc.line.atts` 没赶上**：实时那条 `lk.transcription` 到了但没有对应的 `cc.line.atts` 时，App 先按文字画（占位），之后补拉带 `atts` 再换成图。
 
+## 9. 协议变更记录（服务端实现时，2026-12-14）
+
+服务端第一期（CloseCrab d4927b2 / 3b751df / 13ee8fd）按 §2 实现。下面是**在 §2 之外多出来的**几处，都是加法，
+没有改动已有键名、topic、取值；App 按 §8 的处理（未知错误一律当失败）不用改：
+
+1. **`cc.post` 多一个错误值 `"bad_request"`**：参数不对（cid / att id 不满足 `REF_RE`、`atts` 不是数组、text 超 2000 字、
+   text 和 atts 都空）或调用方不是 App identity。§2.1 只列了 `missing` / `too_many` / `not_ready`。
+2. **`cc.post` 遇到已知失败的附件不等满 30 秒**：某个 att id 的 `cc.file.ack` 已经回过 `too_big` / `failed` / `bad_sender`，
+   立刻回 `missing`（`ids` 里就是它）。语义不变，只是快。
+3. **`cc.file.get` 的失败回包带上 `id` / `variant`**：`{"ok":false,"id","variant","error"}`；对**文件**要 `variant:"thumb"`
+   回 `"bad_request"`（第一期只有图片有缩略图）。
+4. **`kind` 可能被服务端从 `image` 改成 `file`**：App 说是图、但 Pillow 打不开（坏图、没装 HEIC 解码的 HEIC）时，
+   附件元数据（`cc.line.atts` / 影子 `atts`）里写 `file`，交给模型的是 `[Attached file: …]`，也没有缩略图。
+5. **bot 发的 `ccf-` 行**的兜底文字：每个附件一行「[图片] 名」/「[文件] 名」，有 caption 另起一行写在它下面
+   （去掉「[图片] 名」之后剩下的就是说明，符合 §8 第 6 条）。
+6. **`cca-<cid>` 的 `cc.line.atts` / `lk.transcription` / 缩略图不回给发送方**（§8 第 5 条说两种都行）。
+
 ## 来源
 
 - LiveKit 字节流：<https://docs.livekit.io/transport/data/byte-streams/>
