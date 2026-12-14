@@ -83,7 +83,7 @@ App 提交 7941f27（`CCChatText.attachments`）只是**显示**时把它换成�
 | reliable 数据包 | ≤ 15 KiB；只是尽力而为，服务端不缓存 | [packets](https://docs.livekit.io/transport/data/packets/) |
 | RPC 请求和回包 | ≤ 15 KiB，默认超时 10 秒 | [rpc](https://docs.livekit.io/transport/data/rpc/) |
 
-**没查到的**：自建 SFU 上字节流的实际吞吐。我们的 SFU 自建在 lk-hk（`docs/stack-overview.md:69`），bot 跑在 cc-tw（asia-east1-a，metadata 实测），数据走 App → GCLB → lk-hk → 公网 wss → cc-tw。**吞吐没有实测数**，所以第一期开工第一件事是量一下（§5 第 0 步），文件上限 50 MB 是先定的保守值。
+**没查到的**：自建 SFU 上字节流的实际吞吐。我们的 SFU 自建在 lk-hk（`docs/stack-overview.md:69`），bot 跑在 cc-tw（asia-east1-a，metadata 实测），数据走 App → GCLB → lk-hk → 公网 wss → cc-tw。~~吞吐没有实测数~~ → **2026-12-14 已实测**：50 MB 单程 11–17 s（约 3–5 MB/s），瓶颈是客户端 SDK 的网络线程单核，50 MB 上限维持。详见 §5 第 0 步。
 
 ### 0.7 存储现状
 
@@ -321,6 +321,61 @@ App 缓存（待拍板）：缩略图 LRU 200 MB，原件 LRU 1 GB。原件存�
 - 50 MB 能在 1 分钟内传完，就维持 50 MB。
 - 太慢就降到 20 MB，GCS 方案提前到第二期。
 
+#### 实测结果（2026-12-14，Python 基线）
+
+脚本和原始数据在 `tools/bench-bytestream/`（README 里写了怎么复跑）。链路和线上一致：参与者 → `wss://live.higcp.com/native/lk`（lk-hk）→ 参与者，数据走 WebRTC 数据通道。每次一个独立房间 `cc-bytestream-bench-<时间>`，随机字节（压不动），每种 3 次，**18 / 18 次 sha256 全对**。总耗时是发送方从 `stream_bytes()` 开始到收到接收方「读完＋sha 算完」回执为止。MB＝10^6 字节。
+
+**① 基线：cc-tw ↔ SFU ↔ cc-tw**（两个参与者都在 cc-tw，Python SDK 1.1.8，RPC 往返中位 32 ms）
+
+| 方向 | 大小 | 总耗时 均值（最快–最慢） | 吞吐 MB/s 均值（范围） | 发送端 CPU / RSS 峰值 | 接收端 CPU / RSS 峰值 |
+|---|---|---|---|---|---|
+| A→B | 1 MB | 0.37 s（0.31–0.44） | 2.75（2.26–3.24） | 159% / 127 MB | 130% / 69 MB |
+| B→A | 1 MB | 0.25 s（0.23–0.27） | 4.08（3.77–4.43） | 154% / 71 MB | 155% / 128 MB |
+| A→B | 10 MB | 2.59 s（2.38–2.85） | 3.88（3.51–4.21） | 194% / 141 MB | 195% / 101 MB |
+| B→A | 10 MB | 2.33 s（2.04–2.51） | 4.33（3.98–4.90） | 197% / 114 MB | 199% / 169 MB |
+| A→B | **50 MB** | **11.3 s**（10.1–12.7） | 4.48（3.95–4.96） | 198% / 222 MB | 204% / 263 MB |
+| B→A | **50 MB** | **11.5 s**（10.8–12.4） | 4.37（4.03–4.62） | 199% / 316 MB | 204% / 371 MB |
+| A→B / B→A | 100 MB（各 1 次） | 23.2 s / 23.0 s | 4.31 / 4.34 | 198% / 227 MB | 200% / 330 MB |
+
+**② 跨机器：cc-tw ↔ SFU ↔ glinux**（香港 gLinux cloudtop，B 端同样装 1.1.8，RPC 往返中位 36 ms）
+
+| 方向 | 大小 | 总耗时 均值（范围） | 吞吐 MB/s 均值（范围） | 发送端 CPU / RSS | 接收端 CPU / RSS |
+|---|---|---|---|---|---|
+| cc-tw→glinux | 1 MB | 0.35 s（0.31–0.42） | 2.92 | 145% / 127 MB | 219% / 79 MB |
+| glinux→cc-tw | 1 MB | 0.36 s（0.35–0.36） | 2.79 | 178% / 81 MB | 90% / 128 MB |
+| cc-tw→glinux | 10 MB | 2.45 s（2.38–2.58） | 4.08 | 195% / 141 MB | 283% / 110 MB |
+| glinux→cc-tw | 10 MB | 3.18 s（3.14–3.21） | 3.14 | 183% / 123 MB | 105% / 170 MB |
+| cc-tw→glinux | **50 MB** | **14.0 s**（12.4–17.1） | 3.65（2.92–4.04） | 200% / 223 MB | 292% / 273 MB |
+| glinux→cc-tw | **50 MB** | **16.1 s**（15.5–17.0） | 3.12（2.94–3.23） | 188% / 325 MB | 119% / 373 MB |
+
+RSS 含测试自己放在内存里的随机负载（发送端每种大小一份），且是同一进程连续几次累加的，只能看量级。CPU 可以超过 100%（SDK 的 Rust 内核是多线程）。glinux 出口也是 Google 网络（AS396982），**不算真正的手机网络**，只是多了一跳不同的机器和 CPU。
+
+**瓶颈在哪（诊断，都是 50 MB A→B）**：
+
+| 试了什么 | 结果 | 说明 |
+|---|---|---|
+| 同一对参与者拆成 4 条并发流 | 4.0 / 4.3 MB/s，没变快 | 不是单流串行等回执 |
+| 分块 5000 / 15000（默认）/ 30000 / 60000 字节 | 3.1–3.5 / ~4.5 / 3.5–3.8 / 4.6–5.2 MB/s | 分块大小基本不影响，不是逐块开销 |
+| 两对参与者同时跑（两个房间） | 各 4.2–5.1 MB/s，合计约 9 MB/s | SFU 和 cc-tw 网卡都没到顶 |
+| 传输中按线程看 CPU（`top -H`） | 两端各有一个 libwebrtc **`network` 线程 91% 左右**，其余线程个位数 | 单个连接被这一个线程的单核吃满 |
+| B 端换 glinux（CPU 主频更低） | glinux 发出方向 3.1 MB/s，明显慢于 cc-tw 发出的 4.0 | 吞吐跟着发送端单核走，不跟网络走 |
+
+结论：**限速的是客户端 SDK 那个 libwebrtc 网络线程的单核处理能力**（DTLS/SCTP 逐包处理），不是分块、不是 SFU、也不是网络带宽。官方文档没写字节流有限速，只说「Chunks are generally smaller than 15kB」、多条流可以并发（[byte-streams](https://docs.livekit.io/transport/data/byte-streams/)）。SDK 源码里的背压：Python 1.1.8 每块 15000 字节、每块都等 FFI 回调才发下一块（`livekit/rtc/data_stream.py:34,191-213`）；Rust 内核可靠通道按 `buffered_amount` 低水位排队发送（[rust-sdks rtc_session.rs](https://github.com/livekit/rust-sdks/blob/main/livekit/src/rtc_engine/rtc_session.rs) `_send_until_threshold`）；Swift 2.17 每块 `15 * 1024` 字节（[OutgoingStreamManager.swift@2.17.0](https://github.com/livekit/client-sdk-swift/blob/2.17.0/Sources/LiveKit/DataStream/Outgoing/OutgoingStreamManager.swift)），可靠通道低水位 2 MB、超了就排队等（[DataChannelPair.swift@2.17.0](https://github.com/livekit/client-sdk-swift/blob/2.17.0/Sources/LiveKit/Core/DataChannelPair.swift) `reliableLowThreshold`）。
+
+**顺带发现一个服务端要先处理的问题：Python SDK 1.1.8 收字节流有原生内存泄漏。**
+
+- 同一个进程连收 6 次 50 MB，RSS 117 → 170 → 220 → 271 → 322 → 371 MB，**每收 50 MB 涨 50 MB，不回落**（`results/leak.jsonl`）。
+- Python 堆一直是 0.6 MB（tracemalloc），`malloc_trim(0)` 之后 RSS 也降不下来 —— 不是 Python 对象没释放，也不是 glibc 高水位，是原生层留住了收到的字节。
+- **同样的测法换 1.3.0（2026-11-16）就没有**：glinux 上连收 4 次 50 MB，RSS 稳在 80 MB（`results/glinux-sdk130.jsonl`）；而且 1.3.0 从 glinux 发出也快了（4.7 MB/s，1.1.8 是 3.1）。哪一版修的没定位到，releases 里没写明。
+- 影响：bot 是长驻进程，收一个 50 MB 附件就永久多占 50 MB。现在的 `cc.voice`（≤ 5 MB）理论上也在漏，只是量小没被注意到 —— **这条是推断，没在线上 bot 上测**。
+
+#### 结论
+
+- **50 MB 维持。** 实测最慢一次 17.1 s，均值 11–16 s，远在 1 分钟门槛内；100 MB 也只要 23 s。第一期不用降到 20 MB，GCS 也不用提前。
+- **App 侧的真实时间还没测**。按「吞吐跟着发送端单核走」这个规律推，再加上 iPhone 的单核性能通常不比云服务器差（这一句是推断，没测），SDK 大概率不是瓶颈，真正决定时间的会是手机上行带宽 —— 例如上行 20 Mbit/s（约 2.5 MB/s）时 50 MB 约 20 s（**推算，不是实测**）。第二步写个 Swift 命令行程序在 Mac 上跑一遍再确认。
+- **对第一期设计的影响只有一条**：服务端开工前先把 `livekit` Python SDK 从 1.1.8 升到 ≥ 1.3.0（用本脚本 `--trace-heap` 复测泄漏），并回归现有三条字节流（`cc.voice` / `cc.reply-audio` / `cc.audio`）。工作量约 0.5 天，记进第一期服务端小计。
+- 进度提示仍按拍板第 11 条走「转圈＋已发出」：50 MB 要十几秒，没有百分比会有点难熬，但第二期升 Swift SDK 拿 `onProgress` 再补。
+
 ### 第一期（MVP）
 
 范围就是 §1 里标 ✅ 的那些：
@@ -339,7 +394,8 @@ App 缓存（待拍板）：缩略图 LRU 200 MB，原件 LRU 1 GB。原件存�
 | | 缩略图、`cc.file` 推送、`cc.file.get` RPC | 1 天 |
 | | 影子 `atts`、`cc.line.atts`、其他设备转发、飞书图登记 | 1 天 |
 | | pytest（照 `test_app_audio.py` / `test_livekit_channel.py` 的写法）、契约文档 | 1 天 |
-| | **小计** | **约 5.5 天** |
+| | `livekit` Python SDK 1.1.8 → ≥ 1.3.0（修收字节流的内存泄漏，见第 0 步）＋回归三条现有字节流 | 0.5 天 |
+| | **小计** | **约 6 天** |
 | App | 规则文件 `CCAttachRules`（纯 Foundation：限额、id、协议键名、托盘状态机、缓存 LRU、影子 `atts` 解析）＋ docker 测试 | 1.5 天 |
 | | 选取：PhotosPicker / 相机 / fileImporter / 粘贴 / 拖拽（iOS + Mac）、JPEG 压缩、EXIF | 2 天 |
 | | 托盘 UI、上传队列、重试 | 1.5 天 |
@@ -350,7 +406,7 @@ App 缓存（待拍板）：缩略图 LRU 200 MB，原件 LRU 1 GB。原件存�
 
 **风险**：
 
-1. 自建 SFU 的字节流吞吐未知（第 0 步兜底）。
+1. ~~自建 SFU 的字节流吞吐未知~~ 已实测，50 MB 约 11–17 s（§5 第 0 步）；App 真机上行时间还没测。服务端 Python SDK 1.1.8 收字节流有原生内存泄漏，要先升到 ≥ 1.3.0。
 2. Mac 加 sandbox entitlement 会改签名。按 memory「ad-hoc 不是绕过 Santa」那条，签名或 entitlement 变了，二进制哈希可能变、需要重新批，这**没验证过**，要 Chris 在 Mac 上先装一版试。
 3. 托盘「先传后发」会多传一些被删掉的图，有流量浪费但不影响正确性。
 4. 另一个助手正在改聊天气泡（`ChatView`），附件气泡要在它合入以后接，避免冲突。

@@ -1,0 +1,3 @@
+{"meta": {"room": "cc-bytestream-bench-20261214-085741", "url": "wss://live.higcp.com/native/lk", "peer": "local", "rpc_rtt_ms_median": 31.3, "parallel": 1, "chunk": 60000}}
+{"sid": "AB-50m-0-1797238663363", "size": 50000000, "total_s": 9.618, "write_s": 6.743, "mbps": 5.2, "ok": true, "err": null, "send": {"cpu_peak": 192.1, "rss_peak_mb": 180.0}, "recv": {"cpu_peak": 188.7, "rss_peak_mb": 118.0, "recv_s": 9.585, "first_chunk_s": 0.059}, "dir": "A->B"}
+{"sid": "AB-50m-1-1797238673130", "size": 50000000, "total_s": 10.878, "write_s": 6.941, "mbps": 4.6, "ok": true, "err": null, "send": {"cpu_peak": 189.6, "rss_peak_mb": 179.9}, "recv": {"cpu_peak": 184.7, "rss_peak_mb": 167.7, "recv_s": 10.846, "first_chunk_s": 0.052}, "dir": "A->B"}
