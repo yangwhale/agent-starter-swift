@@ -382,14 +382,20 @@ nonisolated enum CCAttachRules {
         switch ext {
         case "pdf", "doc", "docx", "pages", "rtf", "ppt", "pptx", "key", "odt": return "doc.richtext"
         case "xls", "xlsx", "csv", "tsv", "numbers", "ods": return "tablecells"
-        case "txt", "md", "log", "json", "yaml", "yml", "xml", "html", "py", "swift", "js", "ts", "sh",
-             "c", "cc", "cpp", "h", "go", "rs", "java", "toml", "ini", "sql": return "doc.text"
+        // Markdown / 代码 / 纯文本分开画（2026-12-14，查看页上线时一起分的）：一眼知道点开是排版页还是等宽页。
+        case "md", "markdown", "mdown", "mkd", "mkdn": return "text.alignleft"
+        case "json", "jsonl", "ndjson", "yaml", "yml", "xml", "html", "htm", "py", "swift", "js", "ts", "tsx", "jsx",
+             "c", "cc", "cpp", "h", "hpp", "go", "rs", "java", "kt", "rb", "toml", "ini", "sql", "css", "proto":
+            return "chevron.left.forwardslash.chevron.right"
+        case "sh", "bash", "zsh": return "terminal"
+        case "txt", "log", "out", "err": return "doc.plaintext"
         case "mp4", "mov", "m4v", "webm", "avi", "mkv": return "film"
         case "mp3", "m4a", "wav", "ogg", "opus", "flac", "aac": return "waveform"
         case "zip", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz": return "archivebox"
         case "jpg", "jpeg", "png", "gif", "heic", "heif", "webp", "tif", "tiff", "bmp": return "photo"
         default: break
         }
+        if mime == "text/markdown" || mime == "text/x-markdown" { return "text.alignleft" }
         if mime.hasPrefix("text/") { return "doc.text" }
         if mime.hasPrefix("video/") { return "film" }
         if mime.hasPrefix("audio/") { return "waveform" }

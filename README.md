@@ -125,6 +125,7 @@ bot「活脸」（`VoiceAgent/CloseCrab/CCFace*.swift`）的眼睛轮廓、眼�
 |---|---|---|---|
 | [AgentTouch](https://github.com/wentong2022-arch/agenttouch)（`firmware/src/face.cpp` 等） | `CCFaceMotion.swift`、`CCFaceView.swift`、`CCFaceGlyph.swift`、`CCFaceGrokEyes.swift` | PolyForm Noncommercial 1.0.0 —— **仅限非商业用途**。Required Notice: Copyright (c) 2026 yuwentong (https://github.com/wentong2022-arch/agenttouch) | [`THIRD_PARTY_LICENSES/AgentTouch-PolyForm-Noncommercial-1.0.0.txt`](THIRD_PARTY_LICENSES/AgentTouch-PolyForm-Noncommercial-1.0.0.txt) |
 | [GrokBot](https://github.com/nasawz/GrokBot)（grok 皮肤的 25 组眼睛坐标，经 AgentTouch 转录） | `CCFaceGrokEyes.swift` | BSD-3-Clause，Copyright (c) 2026, nasawz | [`THIRD_PARTY_LICENSES/GrokBot-BSD-3-Clause.txt`](THIRD_PARTY_LICENSES/GrokBot-BSD-3-Clause.txt) |
+| [marked](https://github.com/markedjs/marked) v18.4.1（Markdown → HTML，npm 包 lib/marked.umd.js 原样内嵌） | `CCMarkedJS.swift` | MIT，Copyright (c) 2018+ MarkedJS、(c) 2011-2018 Christopher Jeffrey；含 Markdown 原作 BSD 声明 (c) 2004 John Gruber | [`THIRD_PARTY_LICENSES/marked-MIT.txt`](THIRD_PARTY_LICENSES/marked-MIT.txt) |
 
 分发包含这几个文件的构建时，许可条款和上面那行 Required Notice 要一起带上。
 

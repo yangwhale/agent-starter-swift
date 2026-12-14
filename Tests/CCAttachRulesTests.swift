@@ -358,7 +358,12 @@ check("负数当 0", R.byteLabel(-5) == "0 B")
 // 图标
 check("PDF → doc.richtext", R.fileSymbol(name: "a.PDF") == "doc.richtext")
 check("CSV → tablecells", R.fileSymbol(name: "a.csv") == "tablecells")
-check("日志 → doc.text", R.fileSymbol(name: "train.log") == "doc.text")
+check("日志 → doc.plaintext", R.fileSymbol(name: "train.log") == "doc.plaintext")
+check("Markdown → text.alignleft（跟纯文本、代码分开）", R.fileSymbol(name: "hk-quiz.MD") == "text.alignleft")
+check("Markdown 没扩展名看 mime", R.fileSymbol(name: "x", mime: "text/markdown") == "text.alignleft")
+check("代码 → </>", R.fileSymbol(name: "a.py") == "chevron.left.forwardslash.chevron.right"
+      && R.fileSymbol(name: "a.json") == "chevron.left.forwardslash.chevron.right")
+check("脚本 → terminal", R.fileSymbol(name: "run.sh") == "terminal")
 check("视频 → film", R.fileSymbol(name: "a.mov") == "film")
 check("压缩包 → archivebox", R.fileSymbol(name: "a.tar.gz") == "archivebox")
 check("没扩展名看 mime", R.fileSymbol(name: "x", mime: "text/plain") == "doc.text")

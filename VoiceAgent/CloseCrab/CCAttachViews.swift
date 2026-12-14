@@ -309,11 +309,14 @@ struct CCAttachImageBubble: View {
     }
 }
 
-/// 文件卡片：左边按类型选的图标，文件名两行截断，下面一行大小。点开 Quick Look（本地没有先取）。
+/// 文件卡片：左边按类型选的图标，文件名两行截断，下面一行大小。点开（本地没有先取）：
+/// Markdown / JSON / 代码日志纯文本 / HTML 走 App 自己的查看页（`CCFileViewer`，系统 Quick Look 把 md 当纯文本、
+/// JSON 不缩进、代码折行）；其余（PDF、Office、CSV 表格、音视频……）仍走 Quick Look。分法见 `CCFileViewerRules.kind`。
 struct CCAttachFileCard: View {
     let slot: CCRoomSlot
     let meta: CCAttachMeta
     @State private var preview: URL?
+    @State private var viewer: CCFileViewerItem?
 
     var body: some View {
         let status = CCFileStore.shared.status(room: slot.name, id: meta.id, variant: .full)
@@ -366,17 +369,34 @@ struct CCAttachFileCard: View {
         #if os(iOS) || os(macOS)
         .quickLookPreview($preview)
         #endif
+        .sheet(item: $viewer) { item in
+            #if os(macOS)
+                CCFileViewer(item: item)
+            #else
+                CCFileViewer(item: item).presentationSizing(.page)
+            #endif
+        }
     }
 
     private func open() {
         let store = CCFileStore.shared
         if let u = slot.attach.localFile(meta.id) ?? store.fullURL(room: slot.name, id: meta.id) {
             store.touch(u)
-            preview = u
+            show(u)
             return
         }
         Task {
-            if let u = await store.fetch(slot, id: meta.id, variant: .full, sizeHint: meta.size) { preview = u }
+            if let u = await store.fetch(slot, id: meta.id, variant: .full, sizeHint: meta.size) { show(u) }
+        }
+    }
+
+    /// 按类型分流：自己的查看页 / 系统 Quick Look。按卡片上的原文件名判（缓存里的名字可能被 safeFileName 改过）。
+    private func show(_ u: URL) {
+        let kind = CCFileViewerRules.kind(name: meta.name, mime: meta.mime)
+        if kind == .quickLook {
+            preview = u
+        } else {
+            viewer = CCFileViewerItem(url: u, name: meta.name, kind: kind)
         }
     }
 }
