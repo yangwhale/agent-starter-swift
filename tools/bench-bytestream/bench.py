@@ -85,6 +85,10 @@ class Node:
         self.done = asyncio.Event()
         room.register_byte_stream_handler(TOPIC, self._on_stream)
         room.on("data_received", self._on_data)
+        # 对方走了也退出：只靠 "bye" 包不保险（远端 SDK 1.3.0 那次 B 没收到 bye，
+        # ssh 断了它还留在 glinux 上）
+        room.on("participant_disconnected",
+                lambda p: self.done.set() if p.identity == self.other else None)
 
     def payload(self, size: int) -> tuple[bytes, str]:
         if size not in self.payloads:
@@ -205,7 +209,7 @@ async def peer_main():
     # RTT 探针
     room.local_participant.register_rpc_method("bench.ping", lambda d: d.payload)
     try:
-        await asyncio.wait_for(node.done.wait(), cfg.get("max_s", 3600))
+        await asyncio.wait_for(node.done.wait(), cfg.get("max_s", 1800))
     finally:
         await room.disconnect()
         print(json.dumps({"peer": "bye"}), flush=True)
