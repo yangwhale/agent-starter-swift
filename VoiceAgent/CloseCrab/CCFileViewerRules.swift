@@ -28,7 +28,10 @@ nonisolated enum CCFileViewerRules {
         case text(wrap: Bool)
         /// HTML：渲染（禁脚本、禁一切外部加载），可切源码。
         case html
-        /// 交给系统 Quick Look（PDF、Office、图片、音视频、CSV 表格……）。
+        /// CSV / TSV：表格（表头吸顶、数字列右对齐），可切原文。`tsv` 决定分隔符（csv 还会看第一行猜分号）。
+        /// 2026-12-14 晚从 Quick Look 挪过来：iOS 的 Quick Look 只能弹全屏，嵌不进 sidebar 的文件 tab。
+        case table(tsv: Bool)
+        /// 交给系统 Quick Look（PDF、Office、图片、音视频……）。
         case quickLook
     }
 
@@ -37,8 +40,8 @@ nonisolated enum CCFileViewerRules {
     static let markdownExts: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn", "mdwn"]
     static let jsonExts: Set<String> = ["json", "geojson", "webmanifest"]
     static let htmlExts: Set<String> = ["html", "htm", "xhtml"]
-    /// Quick Look 自己能画成表格的，保留。
-    static let quickLookExts: Set<String> = ["csv", "tsv"]
+    /// 表格。
+    static let tableExts: Set<String> = ["csv", "tsv", "tab"]
     /// 折行显示的纯文本。
     static let proseExts: Set<String> = ["txt", "text"]
     /// 等宽、不折行（可横向滚）的代码 / 配置 / 日志。
@@ -62,7 +65,7 @@ nonisolated enum CCFileViewerRules {
         if markdownExts.contains(ext) { return .markdown }
         if jsonExts.contains(ext) { return .json }
         if htmlExts.contains(ext) { return .html }
-        if quickLookExts.contains(ext) { return .quickLook }
+        if tableExts.contains(ext) { return .table(tsv: ext != "csv") }
         if proseExts.contains(ext) { return .text(wrap: true) }
         if codeExts.contains(ext) { return .text(wrap: false) }
         if ext.isEmpty, codeNames.contains(name.lowercased()) { return .text(wrap: false) }
@@ -72,7 +75,8 @@ nonisolated enum CCFileViewerRules {
         case "text/markdown", "text/x-markdown": return .markdown
         case "application/json", "text/json": return .json
         case "text/html", "application/xhtml+xml": return .html
-        case "text/csv", "text/tab-separated-values": return .quickLook
+        case "text/csv": return .table(tsv: false)
+        case "text/tab-separated-values": return .table(tsv: true)
         case "text/plain": return .text(wrap: true)
         default: break
         }
@@ -83,7 +87,8 @@ nonisolated enum CCFileViewerRules {
         if u.contains(markdownUTI) { return .markdown }
         if u.contains("public.json") { return .json }
         if u.contains("public.html") { return .html }
-        if u.contains("public.comma-separated-values-text") || u.contains("public.delimited-values-text") { return .quickLook }
+        if u.contains("public.tab-separated-values-text") { return .table(tsv: true) }
+        if u.contains("public.comma-separated-values-text") || u.contains("public.delimited-values-text") { return .table(tsv: false) }
         if u.contains("public.source-code") || u.contains("public.script") || u.contains("public.log") { return .text(wrap: false) }
         if u.contains("public.plain-text") { return .text(wrap: true) }
         return .quickLook
@@ -270,6 +275,7 @@ nonisolated enum CCFileViewerRules {
         body.src{padding:12px 14px 40px}
         body.src pre{background:none;border-radius:0;padding:0;margin:0;overflow:visible;white-space:pre;line-height:1.55}
         body.src.wrap pre{white-space:pre-wrap;word-break:break-word}
+        \(syntaxCSS)
         @media (prefers-color-scheme:dark){
         body{color:#E6E8EB;background:#1C1C1E}
         .cc-note{color:#A6ABB3;background:#2A2B2F}
@@ -281,9 +287,88 @@ nonisolated enum CCFileViewerRules {
         hr{border-top-color:#3A3D42}
         th,td{border-color:#3A3D42}
         th{background:#26272B}
+        \(syntaxDarkCSS)
         }
         """
     }
+
+    /// 代码配色（highlight.js 的 class）：浅色照 highlight.js 自带的 GitHub 主题、深色照 GitHub Dark（BSD-3，
+    /// 颜色值从 `styles/github.css` / `github-dark.css` 抄来）。深色代码页的底色和正文字色用步骤页「终端」那块的
+    /// （`CCTermLook.bg` 27,30,36 ／ `text` 220,223,227），日志的错 / 警告 / 信息色也用终端那套，两边看着是一家。
+    /// 另外：行号（CSS 计数器，`::before` 里的字选不中、拷不走）、日志级别、表格、JSON 折叠树。
+    static let syntaxCSS = """
+    .hljs-doctag,.hljs-keyword,.hljs-meta .hljs-keyword,.hljs-template-tag,.hljs-template-variable,.hljs-type,\
+    .hljs-variable.language_{color:#d73a49}
+    .hljs-title,.hljs-title.class_,.hljs-title.class_.inherited__,.hljs-title.function_{color:#6f42c1}
+    .hljs-attr,.hljs-attribute,.hljs-literal,.hljs-meta,.hljs-number,.hljs-operator,.hljs-selector-attr,\
+    .hljs-selector-class,.hljs-selector-id,.hljs-variable{color:#005cc5}
+    .hljs-meta .hljs-string,.hljs-regexp,.hljs-string{color:#032f62}
+    .hljs-built_in,.hljs-symbol{color:#e36209}
+    .hljs-code,.hljs-comment,.hljs-formula{color:#6a737d}
+    .hljs-name,.hljs-quote,.hljs-selector-pseudo,.hljs-selector-tag{color:#22863a}
+    .hljs-section{color:#005cc5;font-weight:700}
+    .hljs-bullet{color:#735c0f}
+    .hljs-emphasis{font-style:italic}
+    .hljs-strong{font-weight:700}
+    .hljs-literal .hljs-keyword{color:inherit}
+    .hljs-addition{color:#22863a;background-color:#f0fff4}
+    .hljs-deletion{color:#b31d28;background-color:#ffeef0}
+    body.code pre{counter-reset:ln}
+    body.code .l{display:block;min-height:1lh}
+    body.code.nums .l{padding-left:calc(var(--gw) + 2ch)}
+    body.code.nums .l::before{counter-increment:ln;content:counter(ln);display:inline-block;width:var(--gw);\
+    margin-left:calc(-1 * (var(--gw) + 2ch));margin-right:2ch;text-align:right;color:#8C959F;-webkit-user-select:none;user-select:none}
+    .lg-error{color:#CF222E}
+    .lg-warn{color:#9A6700}
+    .lg-debug{color:#8C959F}
+    .lg-error .lg-k,.lg-warn .lg-k{font-weight:700}
+    .lg-info .lg-k{color:#0969DA;font-weight:600}
+    .cc-json{font-family:ui-monospace,"SF Mono",Menlo,monospace;line-height:1.55;padding-left:1.6ch}
+    .cc-json .cc-r,.cc-json summary{white-space:pre-wrap;word-break:break-word}
+    .cc-json .cc-in{padding-left:2ch}
+    .cc-json summary{list-style:none;cursor:pointer;position:relative}
+    .cc-json summary::-webkit-details-marker{display:none}
+    .cc-json summary::before{content:"\\25BE";position:absolute;left:-1.6ch;color:#8C959F;-webkit-user-select:none;user-select:none}
+    .cc-json details:not([open])>summary::before{content:"\\25B8"}
+    .cc-json details[open]>summary .cc-f{display:none}
+    .cc-json .cc-f{color:#8C959F}
+    body.tbl{padding:0 0 40px}
+    body.tbl .cc-note{margin:12px 14px}
+    table.cc-t{display:table;overflow:visible;max-width:none;margin:0;border-collapse:separate;border-spacing:0;\
+    font-variant-numeric:tabular-nums}
+    .cc-t th,.cc-t td{border:0;border-right:1px solid #DEE0E3;border-bottom:1px solid #DEE0E3;padding:5px 10px;\
+    white-space:nowrap;max-width:24em;overflow:hidden;text-overflow:ellipsis;text-align:left;background:#FFFFFF}
+    body.tbl.wrap .cc-t td{white-space:normal;word-break:break-word}
+    .cc-t th{position:sticky;top:0;z-index:2;background:#F5F6F7;font-weight:600}
+    .cc-t .num{text-align:right}
+    .cc-t .rn{position:sticky;left:0;z-index:1;text-align:right;color:#8C959F;background:#F5F6F7;font-weight:400;min-width:2ch}
+    .cc-t th.rn{z-index:3}
+    """
+
+    static let syntaxDarkCSS = """
+    body.src{color:#DCDFE3;background:#1B1E24}
+    .hljs-doctag,.hljs-keyword,.hljs-meta .hljs-keyword,.hljs-template-tag,.hljs-template-variable,.hljs-type,\
+    .hljs-variable.language_{color:#ff7b72}
+    .hljs-title,.hljs-title.class_,.hljs-title.class_.inherited__,.hljs-title.function_{color:#d2a8ff}
+    .hljs-attr,.hljs-attribute,.hljs-literal,.hljs-meta,.hljs-number,.hljs-operator,.hljs-selector-attr,\
+    .hljs-selector-class,.hljs-selector-id,.hljs-variable{color:#79c0ff}
+    .hljs-meta .hljs-string,.hljs-regexp,.hljs-string{color:#a5d6ff}
+    .hljs-built_in,.hljs-symbol{color:#ffa657}
+    .hljs-code,.hljs-comment,.hljs-formula{color:#8b949e}
+    .hljs-name,.hljs-quote,.hljs-selector-pseudo,.hljs-selector-tag{color:#7ee787}
+    .hljs-section{color:#1f6feb}
+    .hljs-bullet{color:#f2cc60}
+    .hljs-addition{color:#aff5b4;background-color:#033a16}
+    .hljs-deletion{color:#ffdcd7;background-color:#67060c}
+    body.code.nums .l::before{color:#6B7079}
+    .lg-error{color:#F08C98}
+    .lg-warn{color:#E8C27C}
+    .lg-debug{color:#96989D}
+    .lg-info .lg-k{color:#B5D4F0}
+    .cc-json summary::before,.cc-json .cc-f{color:#96989D}
+    .cc-t th,.cc-t td{border-color:#3A3D42;background:#1C1C1E}
+    .cc-t th,.cc-t .rn{background:#26272B}
+    """
 
     private static func noteHTML(_ note: String?) -> String {
         guard let note, !note.isEmpty else { return "" }

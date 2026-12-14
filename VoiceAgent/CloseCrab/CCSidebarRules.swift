@@ -316,7 +316,7 @@ nonisolated extension CCSidebarRules {
     }
 
     /// 附件分类。`isImage` 是卡片的 kind 说是图（`CCAttachMeta.isImage` 且 mime 是图）；
-    /// `viewerKind` 是 `CCFileViewerRules.kind` 判出来不走 Quick Look（md / json / 代码 / html）。
+    /// `viewerKind` 是 `CCFileViewerRules.kind` 判出来不走 Quick Look（md / json / 代码 / html / csv）。
     static func fileClass(name: String, mime: String, isImage: Bool, viewerKind: Bool) -> FileClass {
         if isImage { return .image }
         if viewerKind { return .viewer }

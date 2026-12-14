@@ -313,8 +313,8 @@ struct CCAttachImageBubble: View {
 }
 
 /// 文件卡片：左边按类型选的图标，文件名两行截断，下面一行大小。点开（本地没有先取）：
-/// Markdown / JSON / 代码日志纯文本 / HTML 走 App 自己的查看页（`CCFileViewer`，系统 Quick Look 把 md 当纯文本、
-/// JSON 不缩进、代码折行）；其余（PDF、Office、CSV 表格、音视频……）仍走 Quick Look。分法见 `CCFileViewerRules.kind`。
+/// Markdown / JSON / 代码日志纯文本 / HTML / CSV 表格走 App 自己的查看页（`CCFileViewer`，系统 Quick Look 把 md 当纯文本、
+/// JSON 不缩进、代码折行，iOS 上也嵌不进 sidebar）；其余（PDF、Office、音视频……）仍走 Quick Look。分法见 `CCFileViewerRules.kind`。
 struct CCAttachFileCard: View {
     let slot: CCRoomSlot
     let meta: CCAttachMeta

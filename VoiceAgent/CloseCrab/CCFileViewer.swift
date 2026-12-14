@@ -12,6 +12,8 @@ import WebKit
 
 // 文件卡片点开后的「自己的」查看页（2026-12-14）：Markdown 排版、JSON 格式化、代码 / 日志等宽可横滚、
 // HTML 渲染（禁脚本禁外连）。其余类型仍走系统 Quick Look。选哪个、怎么拼页全在 `CCFileViewerRules`。
+// 2026-12-14 晚：代码按语言配色（highlight.js，行号可开关）、Markdown 代码块配色、日志按级别上色、
+// JSON 可折叠树、CSV / TSV 表格 —— 纯逻辑在 `CCFileViewerSyntax.swift`。
 //
 // 系统 API 的版本要求（部署目标 iOS / macOS 26，全部满足）：
 //   WKWebpagePreferences.allowsContentJavaScript   iOS 14 / macOS 11
@@ -44,67 +46,203 @@ extension CCFileViewerRules {
     }
 }
 
-// MARK: - 读文件 ＋ Markdown → HTML（后台线程）
+// MARK: - 读文件 ＋ 排版 / 配色（后台线程）
 
 nonisolated enum CCFileViewerLoader {
     struct Loaded: Sendable {
-        /// 解码后的原文（超过 2 MB 的只留前 2 MB）。
+        /// 解码后的原文（超过 2 MB 的只留前 2 MB；`\r\n` 已换成 `\n`）。
         var text: String
-        /// Markdown：marked 产出的 HTML 片段；JSON：格式化后的文本。没有 / 失败为 nil。
+        /// Markdown：marked 产出的 HTML 片段；JSON：可折叠树的 HTML 片段。没有 / 失败为 nil。
         var rendered: String?
+        /// JSON 太大不建树时：格式化后的文本（不配色）。
+        var pretty: String?
+        /// 等宽页的行（代码 / 日志 / txt 是正文；md、html、json、表格是「源文件 / 原文」那页）。
+        var lines: [CCFileViewerRules.CodeLine] = []
+        /// CSV / TSV 解析出的行（第一行是表头）。
+        var table: [[String]]?
+        var tableClipped = false
         var truncated: Bool
         var totalBytes: Int
-        /// 打不开 / 排版失败的说明（显示在页顶）。
+        /// 打不开 / 排版失败 / 太大没配色的说明（显示在页顶）。
         var problem: String?
     }
 
-    static func load(_ url: URL, kind: CCFileViewerRules.Kind) -> Loaded {
+    static func load(_ url: URL, name: String, kind: CCFileViewerRules.Kind) -> Loaded {
+        typealias R = CCFileViewerRules
         let total = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         let data: Data
         do {
             let h = try FileHandle(forReadingFrom: url)
             defer { try? h.close() }
             // 多读几个字节：恰好在 2 MB 处切开的那个字由 clip 往前退。
-            data = try h.read(upToCount: CCFileViewerRules.maxBytes + 4) ?? Data()
+            data = try h.read(upToCount: R.maxBytes + 4) ?? Data()
         } catch {
             return Loaded(text: "", rendered: nil, truncated: false, totalBytes: total,
                           problem: "读不出这个文件：\(error.localizedDescription)")
         }
-        let (clipped, cut) = CCFileViewerRules.clip(data)
-        let text = CCFileViewerRules.decodeText(clipped)
+        let (clipped, cut) = R.clip(data)
+        var text = R.decodeText(clipped)
+        if text.contains("\r\n") { text = text.replacingOccurrences(of: "\r\n", with: "\n") }
+        let bytes = clipped.count
         var out = Loaded(text: text, rendered: nil, truncated: cut, totalBytes: max(total, data.count), problem: nil)
+        var notes: [String] = []
+        let js = CCJSRunner()
+
+        // 等宽那一页（正文或「源文件」）
+        switch R.plan(R.syntax(name: name, kind: kind), bytes: bytes) {
+        case let .highlight(lang):
+            if let h = js.highlight(text, language: lang) { out.lines = R.splitHighlightedLines(h).map { .init(html: $0) } }
+        case .auto:
+            if let (h, _) = js.highlightAuto(text, subset: R.autoSubset, minRelevance: R.autoMinRelevance) {
+                out.lines = R.splitHighlightedLines(h).map { .init(html: $0) }
+            }
+        case .log:
+            out.lines = R.logLines(text)
+        case let .plain(note):
+            if let note, kind != .json { notes.append(note) }
+        }
+        if out.lines.isEmpty { out.lines = R.plainLines(text) }
+
         switch kind {
         case .markdown:
-            out.rendered = markdownHTML(text)
-            if out.rendered == nil { out.problem = "排版失败，下面显示的是源文件。" }
-        case .json:
-            out.rendered = cut ? nil : CCFileViewerRules.prettyJSON(text)
-            if out.rendered == nil, !cut { out.problem = "不是合法的 JSON，下面按原文显示。" }
+            out.rendered = js.markdownHTML(text)
+            if out.rendered == nil { notes.append("排版失败，下面显示的是源文件。") }
+        case .json where !cut:
+            if bytes <= R.highlightMaxBytes, let tree = R.jsonTreeHTML(text) {
+                out.rendered = tree
+            } else if let p = R.prettyJSON(text) {
+                out.pretty = p
+                if bytes > R.highlightMaxBytes { notes.append("文件超过 512 KB，为了不卡没有配色、不能折叠。") }
+            } else {
+                notes.append("不是合法的 JSON，下面按原文显示。")
+            }
+        case let .table(tsv):
+            let sep = R.sniffSeparator(text, tsv: tsv)
+            let (rows, more) = R.parseDelimited(text, separator: sep)
+            out.table = rows.isEmpty ? nil : rows
+            out.tableClipped = more || cut
+            if out.tableClipped {
+                notes.append("表格只显示前 \(max(0, rows.count - 1)) 行。完整内容请「存储」或「分享」后用其他应用打开。")
+            }
         default:
             break
         }
+        out.problem = notes.isEmpty ? nil : notes.joined(separator: " ")
         return out
     }
+}
 
-    /// 打包进 App 的 marked 在 JavaScriptCore 里跑（每次新开一个上下文，互不影响；不碰网络、不碰网页视图）。
-    static func markdownHTML(_ md: String) -> String? {
-        #if canImport(JavaScriptCore)
-            guard let ctx = JSContext() else { return nil }
-            var failure: String?
-            ctx.exceptionHandler = { _, e in failure = e?.toString() ?? "unknown" }
-            ctx.evaluateScript(CCMarkedJS.source)
-            ctx.setObject(md, forKeyedSubscript: "__ccSrc" as NSString)
-            let v = ctx.evaluateScript("marked.parse(__ccSrc, {gfm: true, breaks: false, async: false})")
+/// 打包进 App 的 marked / highlight.js 在 JavaScriptCore 里跑：每次打开文件新开一个上下文（互不影响），
+/// 用到哪个才 evaluate 哪个。不碰网络、不碰网页视图 —— 网页视图里脚本是关着的，这里产出的只是带 class 的 HTML。
+nonisolated final class CCJSRunner {
+    #if canImport(JavaScriptCore)
+        private var ctx: JSContext?
+        private var hasMarked = false
+        private var hasHL = false
+        private var failure: String?
+
+        private func context() -> JSContext? {
+            if ctx == nil {
+                ctx = JSContext()
+                ctx?.exceptionHandler = { [weak self] _, e in self?.failure = e?.toString() ?? "unknown" }
+            }
+            return ctx
+        }
+
+        private func ensureHL() -> JSContext? {
+            guard let c = context() else { return nil }
+            if !hasHL {
+                c.evaluateScript(CCHighlightJS.source)
+                c.evaluateScript(Self.glue)
+                hasHL = failure == nil
+            }
+            return hasHL ? c : nil
+        }
+
+        private func call(_ fn: String, _ args: [Any]) -> JSValue? {
+            guard let c = ensureHL(), let f = c.objectForKeyedSubscript(fn) else { return nil }
+            failure = nil
+            let v = f.call(withArguments: args)
             if let failure {
-                print("[CCFileViewer] marked 失败：\(failure)")
+                print("[CCFileViewer] \(fn) 失败：\(failure)")
                 return nil
             }
-            guard let v, v.isString else { return nil }
+            return v
+        }
+    #endif
+
+    /// 指定语言配色 → 带 `hljs-*` class 的 HTML（已转义）。
+    func highlight(_ text: String, language: String) -> String? {
+        #if canImport(JavaScriptCore)
+            guard let v = call("__ccHighlight", [text, language]), v.isString else { return nil }
             return v.toString()
         #else
             return nil
         #endif
     }
+
+    /// 自动检测：只在 `subset` 里挑，把握低于 `minRelevance` 当认不出（返回 nil，按纯文本显示）。
+    func highlightAuto(_ text: String, subset: [String], minRelevance: Int) -> (String, String)? {
+        #if canImport(JavaScriptCore)
+            guard let v = call("__ccAuto", [text, subset]), v.isObject,
+                  let html = v.objectForKeyedSubscript("value")?.toString(),
+                  let lang = v.objectForKeyedSubscript("language")?.toString(),
+                  let rel = v.objectForKeyedSubscript("relevance")?.toInt32(),
+                  Int(rel) >= minRelevance, !lang.isEmpty, lang != "undefined" else { return nil }
+            return (html, lang)
+        #else
+            return nil
+        #endif
+    }
+
+    /// Markdown → HTML 片段，``` 代码块按标记的语言配色（没标 / 认不出的只转义不配色）。
+    func markdownHTML(_ md: String) -> String? {
+        #if canImport(JavaScriptCore)
+            guard let c = ensureHL() else { return nil }
+            if !hasMarked {
+                c.evaluateScript(CCMarkedJS.source)
+                hasMarked = failure == nil
+                if !hasMarked { print("[CCFileViewer] marked 加载失败：\(failure ?? "")"); return nil }
+            }
+            guard let v = call("__ccMarkdown", [md]), v.isString else { return nil }
+            return v.toString()
+        #else
+            return nil
+        #endif
+    }
+
+    /// 胶水：跟 node 里验证过的同一份（见提交说明）。`ignoreIllegals` 让语法不完整的片段也照样出结果。
+    static let glue = #"""
+    var __ccHL = (function () {
+      function esc(s) {
+        return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+      }
+      function block(text, lang) {
+        var l = (lang || "").trim().split(/\s+/)[0].toLowerCase();
+        if (l && hljs.getLanguage(l)) {
+          try {
+            return '<pre><code class="hljs language-' + esc(l) + '">' +
+              hljs.highlight(text, { language: l, ignoreIllegals: true }).value + "</code></pre>\n";
+          } catch (e) {}
+        }
+        return "<pre><code>" + esc(text) + "</code></pre>\n";
+      }
+      return { esc: esc, block: block };
+    })();
+    function __ccMarkdown(src) {
+      var m = new marked.Marked({ gfm: true, breaks: false, async: false });
+      m.use({ renderer: { code: function (t) { return __ccHL.block(t.text, t.lang); } } });
+      return m.parse(src);
+    }
+    function __ccHighlight(src, lang) {
+      return hljs.highlight(src, { language: lang, ignoreIllegals: true }).value;
+    }
+    function __ccAuto(src, subset) {
+      var r = hljs.highlightAuto(src, subset);
+      return { value: r.value, language: r.language || "", relevance: r.relevance || 0 };
+    }
+    """#
 }
 
 // MARK: - 查看页
@@ -122,6 +260,8 @@ struct CCFileViewer: View {
     @State private var loaded: CCFileViewerLoader.Loaded?
     @State private var showSource = false
     @State private var wrap: Bool
+    /// 代码页显示行号（全局记住，默认开）。
+    @AppStorage("ccFileViewer.lineNumbers") private var lineNumbers = true
     #if !os(macOS)
         @State private var exporting = false
     #endif
@@ -144,24 +284,42 @@ struct CCFileViewer: View {
     private var canToggleSource: Bool {
         guard let loaded else { return false }
         switch item.kind {
-        case .markdown, .json: return loaded.rendered != nil
+        case .markdown: return loaded.rendered != nil
+        case .json: return loaded.rendered != nil || loaded.pretty != nil
+        case .table: return loaded.table != nil
         case .html: return true
         default: return false
         }
     }
 
-    /// 当前显示的是等宽原文页（才有「自动换行」可切）。
-    private var isMonoPage: Bool {
+    /// 当前显示的是一行一块的等宽页（才有「行号」可切）。
+    private var isLinePage: Bool {
+        guard let loaded else { return false }
         switch item.kind {
-        case .text, .json, .quickLook: return true
-        case .markdown: return showSource || loaded?.rendered == nil
+        case .text, .quickLook: return true
+        case .markdown: return showSource || loaded.rendered == nil
         case .html: return showSource
+        case .json: return showSource || (loaded.rendered == nil && loaded.pretty == nil)
+        case .table: return showSource || loaded.table == nil
+        }
+    }
+
+    /// 「自动换行」可切：等宽页、JSON 格式化文本页、表格（格子里折不折行）。JSON 折叠树本来就折行。
+    private var canWrap: Bool {
+        if isLinePage { return true }
+        switch item.kind {
+        case .json: return loaded?.rendered == nil
+        case .table: return true
+        default: return false
         }
     }
 
     private var sourceLabel: String {
-        if item.kind == .json { return showSource ? "格式化" : "原文" }
-        return showSource ? "查看排版" : "查看源文件"
+        switch item.kind {
+        case .json: return showSource ? "格式化" : "原文"
+        case .table: return showSource ? "表格" : "原文"
+        default: return showSource ? "查看排版" : "查看源文件"
+        }
     }
 
     private var note: String? {
@@ -178,18 +336,23 @@ struct CCFileViewer: View {
     private var html: String? {
         guard let l = loaded else { return nil }
         typealias R = CCFileViewerRules
+        var lines: String { R.codePage(l.lines, lineNumbers: lineNumbers, wrap: wrap, style: style, note: note) }
         switch item.kind {
         case .markdown:
             if !showSource, let body = l.rendered { return R.page(body: body, style: style, note: note) }
-            return R.sourcePage(l.text, wrap: wrap, style: style, note: note)
+            return lines
         case .html:
-            if showSource { return R.sourcePage(l.text, wrap: wrap, style: style, note: note) }
+            if showSource { return lines }
             return R.sandboxHTML(l.text)
         case .json:
-            let t = (!showSource ? l.rendered : nil) ?? l.text
-            return R.sourcePage(t, wrap: wrap, style: style, note: note)
+            if !showSource, let tree = l.rendered { return R.jsonTreePage(tree, style: style, note: note) }
+            if !showSource, let p = l.pretty { return R.sourcePage(p, wrap: wrap, style: style, note: note) }
+            return lines
+        case .table:
+            if !showSource, let rows = l.table { return R.tablePage(rows, wrap: wrap, style: style, note: note) }
+            return lines
         case .text, .quickLook:
-            return R.sourcePage(l.text, wrap: wrap, style: style, note: note)
+            return lines
         }
     }
 
@@ -270,9 +433,9 @@ struct CCFileViewer: View {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .task(id: item.url) {
-                    let url = item.url, kind = item.kind
+                    let url = item.url, kind = item.kind, name = item.name
                     loaded = await Task.detached(priority: .userInitiated) {
-                        CCFileViewerLoader.load(url, kind: kind)
+                        CCFileViewerLoader.load(url, name: name, kind: kind)
                     }.value
                 }
         }
@@ -287,7 +450,15 @@ struct CCFileViewer: View {
             }
             .help(Text(verbatim: sourceLabel))
         }
-        if isMonoPage {
+        if isLinePage {
+            Button { lineNumbers.toggle() } label: {
+                Label { Text(verbatim: lineNumbers ? "隐藏行号" : "显示行号") } icon: {
+                    Image(systemName: "list.number")
+                }
+            }
+            .help(Text(verbatim: lineNumbers ? "隐藏行号" : "显示行号"))
+        }
+        if canWrap {
             Button { wrap.toggle() } label: {
                 Label { Text(verbatim: wrap ? "不换行" : "自动换行") } icon: {
                     Image(systemName: wrap ? "arrow.left.and.right" : "text.justify.left")

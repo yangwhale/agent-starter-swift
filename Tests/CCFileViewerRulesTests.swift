@@ -2,7 +2,7 @@
 //
 // Chris 18:17：「你的 MD 文件就当纯文本打开了。」要钉住的：
 //   ① 选查看器：扩展名（大小写不敏感）→ mime（带参数也认）→ UTType（标识符连同父类型）；
-//      md 不再落到 Quick Look；CSV 保留 Quick Look；PDF / 图片 / 认不出的仍走 Quick Look；
+//      md 不再落到 Quick Look；CSV / TSV 走自己的表格（12-14 晚）；PDF / 图片 / 认不出的仍走 Quick Look；
 //   ② JSON 格式化：保留键顺序、数字原样（1.0 / 大整数 / 科学计数）、字符串里的括号逗号冒号和转义不动、
 //      空容器紧凑、BOM、不合法 → nil、格式化后语义不变（JSONSerialization 解出来相等）；
 //   ③ 解码（BOM / UTF-16 / 坏字节容错）、按 UTF-8 字边界截断（中文 / emoji 不切半个）；
@@ -57,9 +57,12 @@ check("JSON Lines 不是一个 JSON：等宽不折行", R.kind(name: "a.jsonl") 
 check("⭐ .html → html（渲染，禁脚本）", R.kind(name: "report.html") == .html && R.kind(name: "a.HTM") == .html)
 check("mime text/html", R.kind(name: "x", mime: "text/html") == .html)
 
-check("⭐ .csv 保留 Quick Look（它能画成表格）", R.kind(name: "a.csv") == .quickLook && R.kind(name: "a.tsv") == .quickLook)
-check("⭐ .csv 但服务端给 text/plain：扩展名优先，仍是 Quick Look 表格", R.kind(name: "a.csv", mime: "text/plain") == .quickLook)
-check("mime text/csv 也保留 Quick Look（不能被 text/ 前缀兜成等宽）", R.kind(name: "x", mime: "text/csv") == .quickLook)
+check("⭐ .csv / .tsv → 自己的表格（12-14 晚起不再走 Quick Look：iOS 上嵌不进 sidebar）",
+      R.kind(name: "a.csv") == .table(tsv: false) && R.kind(name: "a.TSV") == .table(tsv: true))
+check("⭐ .csv 但服务端给 text/plain：扩展名优先，仍是表格", R.kind(name: "a.csv", mime: "text/plain") == .table(tsv: false))
+check("mime text/csv → 表格（不能被 text/ 前缀兜成等宽）", R.kind(name: "x", mime: "text/csv") == .table(tsv: false))
+check("mime text/tab-separated-values → TSV 表格", R.kind(name: "x", mime: "text/tab-separated-values") == .table(tsv: true))
+check("UTType 逗号分隔 → 表格", R.kind(name: "x.weird", utis: ["public.comma-separated-values-text"]) == .table(tsv: false))
 
 for e in ["log", "py", "sh", "swift", "yaml", "toml", "go", "rs", "diff", "xml", "ts"] {
     check("代码 / 日志 .\(e) → 等宽不折行", R.kind(name: "f.\(e)") == .text(wrap: false))
