@@ -1,3 +1,6 @@
+#if os(macOS)
+    import AppKit
+#endif
 import LiveKit
 import SwiftUI
 
@@ -136,6 +139,15 @@ private struct CCShell: View {
     @State private var settingsPresented = false
     /// 手机底部标签当前选中哪个。「挂断」那一格不会被选中，点它只是挂断。
     @State private var phoneTab = "chat"
+    /// Mac / iPad 两栏：整块（图标栏 ＋ 列表 ＋ 聊天）现在多宽。三栏怎么排按它算（`CCMacColumns`）。0 ＝ 还没量到。
+    @State private var macLayoutWidth: CGFloat = 0
+    /// 会话列表拖出来的宽度，存本机（窗口窄时实际画的可能比它窄，见 `CCMacColumns.layout`）。
+    @AppStorage("cc.mac.listWidth") private var macListWidth: Double = CCMacColumns.listDefault
+    /// 拖列表右沿时，按下那一刻的宽度。
+    @State private var macListDragBase: Double?
+    /// 单栏（窗口太窄、列表收起）时：正在看会话列表（点了聊天标题左边的「‹」）。
+    @State private var macSingleShowsList = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var keyboardFocus: Bool
 
     /// 屏幕亮着吗。**两端都要** —— 省电闸门（`CCRenderGate`）读它决定要不要画。
@@ -511,7 +523,7 @@ private struct CCShell: View {
         /// Mac：**照微信 Mac 版截图三栏**（Chris 2026-12-09 否掉上一版两栏后，指着截图逐项重做）：
         ///
         /// 最左一条 60pt 图标栏（红黄绿在它顶上；我的头像、聊天 / 房间 / 设置，底部挂断·连接）
-        /// ｜ 250pt 会话列表（浅灰底、选中行整行绿）｜ 聊天页（标题栏只有 bot 名 ＋ 两颗小图标，
+        /// ｜ 会话列表（默认 250pt、右沿可拖 180–380，浅灰底、选中行整行绿；窗口窄时先变窄、再窄收起）｜ 聊天页（标题栏只有 bot 名 ＋ 两颗小图标，
         /// 气泡、每条回复五颗播放键、处理中卡片、用时行、时移积压条，底部一整块大输入框）。
         /// 各块的实现都在 `CCMacChatLayout.swift`。
         ///
@@ -523,43 +535,107 @@ private struct CCShell: View {
         /// ## iPad（2026-12-11 起，宽屏才走这里）
         ///
         /// - 不 `ignoresSafeArea`：顶上是状态栏不是红黄绿，内容留在安全区里，三栏底色自己伸进状态栏底下。
-        /// - 不设最小尺寸：iPad 窗口多宽由系统给，窄到 compact 时外面已经换成手机布局了。
+        /// - 不设最小尺寸：iPad 窗口多宽由系统给，窄到 compact 时外面已经换成手机布局了（`isWide` 判的）；
+        ///   还是 regular 但不到 612 宽时，这里先走单栏（图标栏 ＋ 聊天，「‹」回列表），再窄才换手机布局。
         /// - 设置走 sheet（`openChatSettings`）；管理房间跟 Mac 同一张 sheet。
         /// - 聊天页底部是手机那条输入行，不是 Mac 的大输入框（理由见 `CCMacChatLayout.swift` 顶部）。
         private func macChatLayout() -> some View {
-            HStack(spacing: 0) {
+            // 三栏随窗口宽度怎么排（Chris 2026-12-14 下午：照微信 Mac 版，窗口能缩很小、布局动态切换），规则在 `CCMacColumns`：
+            // 宽 ⇒ 列表照拖出来的宽度；中 ⇒ 先保聊天区 ≥ 360、再压列表（到 180 为止）；
+            // 窄（Mac < 600、iPad < 612）⇒ 单栏：列表收起，聊天标题左边出「‹」，点了列表盖满聊天区，选一个会话再回聊天。
+            let rail = CCMacLook.railWidth
+            let cols = CCMacColumns.layout(total: Double(macLayoutWidth), rail: Double(rail), preferredList: macListWidth)
+            let pageWidth = max(0, macLayoutWidth - rail - (cols.single ? 0 : CGFloat(cols.list)))
+            return HStack(spacing: 0) {
                 CCMacRail(
                     rooms: rooms,
                     onRooms: { roomsPresented = true },
                     onSettings: { openChatSettings() }
                 )
-                CCMacChatList(
-                    rooms: rooms,
-                    selected: rooms.activeName,
-                    onOpen: { name in
-                        rooms.activate(name)
-                        if !rooms.wantConnected { Task { await rooms.startAll() } }
-                    },
-                    onRooms: { roomsPresented = true },
-                    onSettings: { openChatSettings() }
-                )
-                .frame(width: CCMacLook.listWidth)
-                macChatPage(active)
+                if !cols.single {
+                    macChatList()
+                        .frame(width: CGFloat(cols.list))
+                        .overlay(alignment: .trailing) { macListResizeHandle(current: cols.list) }
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                }
+                // ⚠️ 聊天页在两种模式下是**同一个位置上的同一个视图**（上面的列表是条件分支，不改它的结构身份）：
+                //    单栏 ↔ 两栏切换时聊天页不重建，滚动位置、输入框草稿都在。单栏看列表时列表盖在它上面。
+                macChatPage(active, pageWidth: pageWidth,
+                            onBack: cols.single ? { setMacSingleShowsList(true) } : nil)
+                    .overlay {
+                        if cols.single && macSingleShowsList {
+                            macChatList(onPicked: { setMacSingleShowsList(false) })
+                                .transition(.opacity)
+                        }
+                    }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { macLayoutWidth = $0 }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: cols.single)
+            .onChange(of: cols.single) { _, single in
+                // 回到两栏：列表又常驻了，下次再窄下来先给聊天页
+                if !single { macSingleShowsList = false }
             }
             #if os(macOS)
             // 标题栏藏起来以后内容顶到窗口最上沿，红黄绿浮在图标栏顶上（截图那样）。
             .ignoresSafeArea(.container, edges: .top)
-            // 窗口最小尺寸照微信，约 900 × 600（`windowResizability(.contentMinSize)` 读这个）。
-            .frame(minWidth: 900, minHeight: 600)
+            // 窗口最小尺寸：原来照微信写死 900 × 600；12-14 下午起能缩到「图标栏 ＋ 最窄聊天」420 宽、500 高
+            // （`windowResizability(.contentMinSize)` 读这个）。500 高：标题栏 52 ＋ 底部大输入框约 1/4 ＋ 至少几条气泡。
+            .frame(minWidth: CGFloat(CCMacColumns.minWindowWidth(rail: Double(rail))), minHeight: 500)
             #endif
         }
 
-        private func macChatPage(_ slot: CCRoomSlot) -> some View {
-            // 步骤详情页：聊天页右侧抽屉（Chris 2026-12-14 拍板：宽 ≥1200 并排、窄时浮层），见 `CCStepsDrawer`。
-            // 包在标题栏 ＋ 聊天外面：抽屉占聊天区右侧整高（含标题栏那一行），聊天区连同标题栏一起让位。
-            CCStepsDrawer(slot: slot, leading: CCMacLook.railWidth + CCMacLook.listWidth) {
+        private func setMacSingleShowsList(_ v: Bool) {
+            if reduceMotion {
+                macSingleShowsList = v
+            } else {
+                withAnimation(.easeInOut(duration: 0.18)) { macSingleShowsList = v }
+            }
+        }
+
+        /// 会话列表。`onPicked`：单栏时选了一个会话 ⇒ 收起列表回聊天。
+        private func macChatList(onPicked: (() -> Void)? = nil) -> some View {
+            CCMacChatList(
+                rooms: rooms,
+                selected: rooms.activeName,
+                onOpen: { name in
+                    rooms.activate(name)
+                    if !rooms.wantConnected { Task { await rooms.startAll() } }
+                    onPicked?()
+                },
+                onRooms: { roomsPresented = true },
+                onSettings: { openChatSettings() }
+            )
+        }
+
+        /// 列表右沿一条 6pt 宽的拖把，拖列表宽度（180–380，存本机）。
+        /// 用全局坐标算位移：拖把跟着列表右沿一起动，用自己的坐标会抖。
+        private func macListResizeHandle(current: Double) -> some View {
+            Color.clear
+                .frame(width: 6)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged { v in
+                            let base = macListDragBase ?? current
+                            if macListDragBase == nil { macListDragBase = current }
+                            macListWidth = CCMacColumns.clampList(base + Double(v.translation.width))
+                        }
+                        .onEnded { _ in macListDragBase = nil }
+                )
+                #if os(macOS)
+                .onHover { inside in
+                    if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                }
+                #endif
+                .offset(x: 3)
+        }
+
+        private func macChatPage(_ slot: CCRoomSlot, pageWidth: CGFloat, onBack: (() -> Void)?) -> some View {
+            // 步骤详情页：聊天页够宽时系统 inspector 并排、窄时盖在聊天页上（12-14 下午起，原来是自己画的抽屉），
+            // 见 `CCStepsInspectorHost`。包在标题栏 ＋ 聊天外面：inspector 占聊天区右侧整高（含标题栏那一行）。
+            CCStepsInspectorHost(slot: slot, pageWidth: pageWidth) {
                 VStack(spacing: 0) {
-                    CCMacChatHeader(rooms: rooms, slot: slot, localMedia: slot.localMedia)
+                    CCMacChatHeader(rooms: rooms, slot: slot, localMedia: slot.localMedia, onBack: onBack)
                     page(slot, chat: true, showStatusStrip: false,
                          inlineQuickReply: rooms.presence(for: slot))
                 }

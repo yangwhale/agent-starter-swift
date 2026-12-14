@@ -4,7 +4,7 @@ import Foundation
 /// **只依赖 Foundation，离线可测**（`Tests/CCTurnStepsTests.swift`）。
 ///
 /// Chris 2026-12-14 批的设计稿「CloseCrab App · 步骤详情页设计」MVP：点「处理中」卡片（或回复下面的
-/// 「N 步 · 耗时 ›」）→ iPhone 推进一页步骤详情、Mac 右侧抽屉；顶上信息条，下面深色代码风步骤面板；
+/// 列表图标）→ iPhone 推进一页步骤详情、Mac / iPad 原生 inspector；顶上信息条，下面浅色分组的步骤列表（12-14 下午改，原来是深色代码面板）；
 /// 主 agent 页在派活的位置放子 agent 卡片，点进去是子 agent 自己的页（§8 分层导航）。
 ///
 /// ## 数据三路（服务端字段表在 CloseCrab `docs/bot-state-protocol.md`）
@@ -98,6 +98,14 @@ nonisolated enum CCTurnSteps {
         let after = body.index(after: a)
         guard let b = body[after...].firstIndex(of: "`"), b > after else { return nil }
         return String(body[after ..< b])
+    }
+
+    /// 工具那行后半截拆成「行内代码块」和后面的说明：`` `a.swift` (3→5 行) `` → ("a.swift", "(3→5 行)")。
+    /// 详情页把前一截画成浅灰底等宽小字，后一截画次要字。不是反引号开头的（`/pat/ in p`、`query=x`）整截当代码。
+    static func codeSplit(_ body: String) -> (code: String, rest: String) {
+        guard body.hasPrefix("`"), let q = quoted(body) else { return (body, "") }
+        let rest = body.dropFirst(q.count + 2).trimmingCharacters(in: .whitespaces)
+        return (q, rest)
     }
 
     /// 默认折不折：说的话超过 3 行（或超长）、命令超过约 2 行宽就折，点一下展开（设计稿 §2）。
@@ -299,6 +307,25 @@ nonisolated enum CCTurnSteps {
             self.startedAt = startedAt
         }
 
+        /// 一轮开始建记录。`stateLog` / `stateTask`：手上那份 `cc.bot.state` 说的是哪一轮、任务是什么。
+        ///
+        /// ⚠️ **只有快照说的就是这一轮时才拿它的任务。** 一轮结束后服务端那份快照的 `task` 不清，
+        /// 下一轮开始那一刻 App 手上还是上一轮的快照（新快照还没到、或者步骤包比属性先到）——
+        /// 原来不看 log 直接抄，详情页「任务：」就挂上了上一句话（Chris 2026-12-14 11:34 截图：
+        /// 这一轮是「启动两个 sub agent 试试」，显示的是 11:32 那句「多这一行有必要吗…」）。
+        static func begin(log: String, startedAt: Date?, stateLog: String?, stateTask: String) -> Record {
+            var r = Record(log: log, startedAt: startedAt)
+            if stateLog == log { r.task = CCTurnSteps.pureTask(stateTask) }
+            return r
+        }
+
+        /// 收到一份 `cc.bot.state`：说的是这一轮、而且带了任务 ⇒ 以它为准（服务端一轮开始就定死，不会中途变）。
+        mutating func noteState(log stateLog: String?, task t: String) {
+            guard stateLog == log else { return }
+            let clean = CCTurnSteps.pureTask(t)
+            if !clean.isEmpty { task = clean }
+        }
+
         /// 收一包实时步骤。返回这一包是不是带来了新行。
         @discardableResult
         mutating func ingest(_ p: Packet) -> Bool {
@@ -371,7 +398,11 @@ nonisolated enum CCTurnSteps {
             if let t = meta.turnNo { turnNo = t }
             if let w = meta.worker, !w.isEmpty { worker = w }
             if let m = meta.model, !m.isEmpty { model = m }
-            if let t = meta.task, !t.isEmpty, task.isEmpty { task = t }
+            // 服务端那份是按日志 id 认的，最准：有就用它（不再只在本地为空时才填 —— 本地那份可能是错抄的上一轮）。
+            if let t = meta.task {
+                let clean = CCTurnSteps.pureTask(t)
+                if !clean.isEmpty { task = clean }
+            }
             if startedAt == nil, let s = meta.started { startedAt = Date(timeIntervalSince1970: s) }
         }
 
@@ -475,6 +506,20 @@ nonisolated enum CCTurnSteps {
     }
 
     // MARK: - 字
+
+    /// 「任务」去掉通道标记：`[channel: voice]` `[当前时间: …]` `[from: 飞书私聊]` `[来自 …]`。
+    /// 跟 CloseCrab `core/step_format.py` 的 `pure_user_text` 同一条规则。新服务端发来的已经去过了，
+    /// 这里兜没重启的老服务端 —— 它从 Firestore 读历史轮次时给的是带标记的原文。
+    static func pureTask(_ s: String) -> String {
+        s.replacing(#/\[(?:channel|当前时间|from|来自)[^\]]*\]\s*/#, with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 「💬 说的话」显示前去掉语音的语气标签（`[casually]` `[thinking]` `[friendly]`…）：
+    /// 那是给 TTS 念的，详情页上看着像乱码。只认方括号里全是小写英文字母和空格的那种，别的方括号不动。
+    static func sayText(_ s: String) -> String {
+        s.replacing(#/\[[a-z][a-z ]{2,23}\]\s*/#, with: "")
+    }
 
     /// 「41秒」「1分12秒」「1时05分」—— 入口小字和信息条共用。
     static func durationText(_ seconds: Double) -> String {

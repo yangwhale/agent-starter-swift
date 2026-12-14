@@ -452,9 +452,25 @@ struct CCMacChatHeader: View {
     let slot: CCRoomSlot
     /// 要订阅：语音通话那颗跟着麦克风开没开换图标。
     @ObservedObject var localMedia: LocalMedia
+    /// 单栏（窗口窄、会话列表收起）时名字左边的「‹」：点了回会话列表（12-14 下午，照微信 Mac 版窄窗口）。nil ＝ 不画。
+    var onBack: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 18) {
+            if let onBack {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(CCMacLook.icon)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(Text(verbatim: "返回会话列表"))
+                .accessibilityLabel(Text(verbatim: "返回会话列表"))
+                // 跟名字挨着（HStack 的 18 太开），用负间距收回来
+                .padding(.trailing, -10)
+            }
             // 14 medium：微信标题「X」「L」大写高约 10pt（20px@2x），跟列表里的名字一样大，只是笔画粗一档；
             // 原来 16 medium，比微信大两号。
             Text(verbatim: CCBotName.display(slot.name))
@@ -492,8 +508,8 @@ struct CCMacChatHeader: View {
                 .buttonStyle(.plain)
                 .fixedSize()
         }
-        // 16：微信标题字左沿离聊天区左边约 16.5–17pt（两张截图），原来 20。
-        .padding(.leading, 16)
+        // 16：微信标题字左沿离聊天区左边约 16.5–17pt（两张截图），原来 20。有「‹」时往左让一点，箭头贴近边。
+        .padding(.leading, onBack == nil ? 16 : 8)
         .padding(.trailing, 18)
         .frame(height: CCMacLook.headerHeight)
         .background { CCWindowDragArea() }

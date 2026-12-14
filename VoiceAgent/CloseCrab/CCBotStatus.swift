@@ -296,9 +296,11 @@ final class CCBotStatus {
             if records[log] == nil {
                 beginRecord(log, startedAt: Date().addingTimeInterval(-max(0, s.sec)))
             }
-            if records[log]?.task.isEmpty == true { records[log]?.task = s.task }
+            // 任务以「说的是这一轮」的快照为准（规则和 12-14 那次串轮的来龙去脉见 `Record.begin`）。
+            records[log]?.noteState(log: log, task: s.task)
             return
         }
+        if let log { records[log]?.noteState(log: log, task: s.task) }
         // 忙 → 不忙：这一轮结束
         if prev?.on == true, let log = log ?? currentLog, records[log]?.endedAt == nil {
             finishRecord(log, seconds: s.sec)
@@ -306,8 +308,9 @@ final class CCBotStatus {
     }
 
     private func beginRecord(_ log: String, startedAt: Date) {
-        var r = CCTurnSteps.Record(log: log, startedAt: startedAt)
-        r.task = snap?.task ?? ""
+        // `snap` 此刻还是**旧的**那份（调用点都在 `snap = s` 之前，或者是步骤包先到）——
+        // 多半是上一轮的，任务只在它说的就是这一轮时才抄（`Record.begin`）。
+        let r = CCTurnSteps.Record.begin(log: log, startedAt: startedAt, stateLog: snap?.log, stateTask: snap?.task ?? "")
         records[log] = r
         recordOrder.removeAll { $0 == log }
         recordOrder.append(log)

@@ -7,20 +7,34 @@ import SwiftUI
 
 // 步骤详情页（Chris 2026-12-14 批的设计稿「CloseCrab App · 步骤详情页设计」MVP）。
 //
+// 12-14 下午第二版（Chris：深色代码风抽屉「土」、跟左边微信式浅色聊天页不搭、点开时左边有黑影飘过）：
+// 整页改成浅色分组列表的样子，Mac / iPad 改用系统 inspector。
+//
 // ```
-//  ‹ jarvis            9 步      复制        ← iPhone：同一个 NavigationStack 再推一层，边缘右滑回聊天
-//  聊天 › 本轮 › 子助手 3                     ← 面包屑（只在子 agent 页）
-//  ┌ 在跑命令                     ⏱ 0:31 ┐   ← 信息条：状态 · 耗时 · ctx · 轮次 · worker · 模型 · 步数 · 任务
-//  └ 📊 ctx 74%  🔄 T40  👷 CC  🧠 Opus 5.5 ┘
-//  ▓ ⚡ Bash: grep -n "steps" bot.py      ▓   ← 深色代码面板（#1E1E2E，跟 Control Board 那块同色）
-//  ▓    ↳ 608:  steps: list[str] = []     ▓
-//  ▓ 🤖 1 · 查导航结构        ● 在跑   ›  ▓   ← 子 agent 卡片代替「🤖 Agent: …」那一行，点进去是它自己的页
-//  ▓              ( ↓ 3 条新步骤 )         ▓   ← 往上翻就停止跟随，点胶囊回到底部
+//  ‹  本轮 · 9 步                 ⧉  ✕      ← Mac / iPad：inspector 顶上一行（返回 / 标题 / 复制 / 关闭）
+//                                            iPhone：同一个 NavigationStack 再推一层，导航栏同底色
+//  聊天 › 本轮 › 子助手 3                   ← 面包屑（只在子 agent 页）
+//  ╭─────────────────────────────────────╮
+//  │ ◷ 31秒 · ctx 83% · T4 · CC · Opus 5.5 · 2 步 │  ← 信息条：一行次要字（跑着时前面是系统转圈）
+//  │ 任务  启动两个 sub agent 试试          │
+//  ╰─────────────────────────────────────╯
+//  2 个子助手 · 0 在跑 · 2 完成
+//  (✓ 1 数代码行数) (✓ 2 看提交历史)         ← 系统胶囊按钮
+//  ╭─────────────────────────────────────╮
+//  │ ⌨ Bash  [ls ~/CloseCrab]             │  ← SF Symbol ＋ 工具名 ＋ 浅灰底等宽小字的行内块
+//  │         ↳ __init__.py                │
+//  │ ┌ ✓ 1 · 数代码行数                 › ┐│  ← 子 agent：一行列表行（状态图标 / 标题 / 「5 步 · 12秒 · 最新一步」/ ›）
+//  │ └ 5 步 · 12秒 · livekit.py 680 行    ┘│
+//  │ 💬 两个子助手都跑完了…               │
+//  ╰─────────────────────────────────────╯
+//               ( ↓ 3 条新步骤 )              ← 往上翻就停止跟随，点胶囊回到底部
 // ```
 //
+// - 配色跟聊天页一家：页底浅灰、分组白底、正文中性近黑 #1A1A1A、次要灰；深色模式跟系统走（`CCStepsLook`）。
 // - 数据和规则：`CCBotStatus`（存 / 收 / 拉）＋ `CCTurnSteps`（纯逻辑，离线测过）。
-// - 入口两个：「处理中」卡片整张（`ChatView.workingCard`）、回复气泡播放控制那排最右「N 步 · 耗时 ›」（`CCStepsEntry`）。
-//   谁来打开由环境里的 `ccOpenSteps` 决定：手机是 `CCStepsPhoneHost`（push）、Mac / iPad 宽屏是 `CCStepsDrawer`（右侧抽屉）。
+// - 入口两个：「处理中」卡片整张（`ChatView.workingCard`）、回复气泡播放控制那排最右的列表图标（`CCStepsEntry`）。
+//   谁来打开由环境里的 `ccOpenSteps` 决定：手机是 `CCStepsPhoneHost`（push）、Mac / iPad 宽屏是 `CCStepsInspectorHost`
+//   （聊天页够宽时系统 inspector 并排，窄时盖在聊天页上面）。
 //   环境里没有（visionOS 那套老布局）⇒ 入口不出现、卡片不可点，跟原来一样。
 // - MVP 不做（第二步）：后台子 agent 在派它那一轮结束后的步骤（卡片标「后台继续中 · 详情待第二步」）、
 //   停止按钮、每步时间、出错标红、历史回复跨设备（现在按先后顺序在本机推断最近 20 轮）。
@@ -38,29 +52,45 @@ extension EnvironmentValues {
     @Entry var ccOpenSteps: ((CCStepsRoute) -> Void)? = nil
 }
 
-/// 配色（设计稿 §6）。面板两种模式都用深色代码底，把「过程」和「回复」分开。
+/// 配色。跟聊天页一家（Mac 那套取色见 `CCMacLook`，手机见 `CCChatLook`）：页底浅灰、分组白底、
+/// 正文 #1A1A1A、次要灰。**不再有深色面板** —— 原来 #1E1E2E 的代码底在近白的聊天页旁边像另一个 App。
+/// 这里自己写一份不直接引 `CCMacLook`：那个文件不编进 visionOS。
 enum CCStepsLook {
-    static let panel = Color(red: 0x1E / 255, green: 0x1E / 255, blue: 0x2E / 255)
-    static let tool = Color(red: 0xF9 / 255, green: 0xE2 / 255, blue: 0xAF / 255)
-    /// Control Board 原本想用 #6C7086，在这个底色上对比度太低，提一档
-    static let result = Color(red: 0x93 / 255, green: 0x99 / 255, blue: 0xB2 / 255)
-    static let say = Color(red: 0xCD / 255, green: 0xD6 / 255, blue: 0xF4 / 255)
-    static let dim = Color(red: 0x6C / 255, green: 0x70 / 255, blue: 0x86 / 255)
-    static let blue = Color(red: 0x89 / 255, green: 0xB4 / 255, blue: 0xFA / 255)
-    static let green = Color(red: 0xA6 / 255, green: 0xE3 / 255, blue: 0xA1 / 255)
-    static let red = Color(red: 0xF3 / 255, green: 0x8B / 255, blue: 0xA8 / 255)
-    static let card = Color.white.opacity(0.06)
-    static let infoBar = Color.ccAdaptive(light: Color(red: 0xF8 / 255, green: 0xF9 / 255, blue: 0xFA / 255),
-                                          dark: Color(white: 0.11))
-    static let infoText = Color.ccAdaptive(light: Color(white: 0.35), dark: Color(white: 0.7))
-    static let infoStrong = Color.ccAdaptive(light: Color(white: 0.1), dark: Color(white: 0.92))
+    private static func gray(_ v: Double) -> Color { Color(red: v / 255, green: v / 255, blue: v / 255) }
+
+    #if os(macOS)
+        /// 页底：Mac 会话列表那个浅灰 #EEEEF0（聊天页 #FAFAFA 旁边一眼分得开，又是同一家）
+        static let page = Color.ccAdaptive(light: Color(red: 238 / 255, green: 238 / 255, blue: 240 / 255),
+                                           dark: Color(white: 0.14))
+        static let group = Color.ccAdaptive(light: .white, dark: Color(white: 0.19))
+    #else
+        /// 页底：微信设置页那种 #EDEDED（`CCChatLook.page`），分组白底
+        static let page = CCChatLook.page
+        static let group = Color.ccAdaptive(light: .white, dark: Color(white: 0.12))
+    #endif
+    /// 正文 / 标题：微信量出来的中性近黑 #1A1A1A
+    static let primary = Color.ccAdaptive(light: gray(26), dark: Color(white: 0.9))
+    /// 信息条、副标题
+    static let secondary = Color.ccAdaptive(light: gray(118), dark: Color(white: 0.6))
+    /// ↳ 结果、chevron、省略行：微信次要字 #9B9B9D
+    static let tertiary = Color.ccAdaptive(light: Color(red: 155 / 255, green: 155 / 255, blue: 157 / 255),
+                                           dark: Color(white: 0.45))
+    /// 命令 / 文件名那个行内块的浅灰底
+    static let code = Color.ccAdaptive(light: gray(242), dark: Color(white: 0.24))
+    /// 子 agent 那一行的底（白底分组里再浅一档灰）
+    static let row = Color.ccAdaptive(light: gray(246), dark: Color(white: 0.23))
+    static let separator = Color.ccAdaptive(light: gray(229), dark: Color(white: 0.24))
+    /// 「展开全部」、面包屑能点的那几级：微信的链接蓝 #576B95
+    static let link = Color.ccAdaptive(light: Color(red: 87 / 255, green: 107 / 255, blue: 149 / 255),
+                                       dark: Color(red: 0.49, green: 0.6, blue: 0.79))
+    /// 完成：微信绿 #07C160；失败：WeUI 红 #FA5151；在跑：WeUI 蓝 #10AEFF
+    static let green = CCChatLook.brand
+    static let red = Color(red: 250 / 255, green: 81 / 255, blue: 81 / 255)
+    static let blue = Color(red: 16 / 255, green: 174 / 255, blue: 255 / 255)
     /// 等你回话：跟会话列表「等你回话：」同一个橘（#FA9D3B）
     static let notice = Color(red: 250 / 255, green: 157 / 255, blue: 59 / 255)
-    static let noticeBg = Color.ccAdaptive(light: Color(red: 1, green: 0.95, blue: 0.88),
+    static let noticeBg = Color.ccAdaptive(light: Color(red: 1, green: 0.96, blue: 0.9),
                                            dark: Color(red: 0.25, green: 0.17, blue: 0.08))
-    /// 并行的子 agent 轮换着用（卡片左边那道竖线）
-    static let lanes: [Color] = [blue, green, Color(red: 0xCB / 255, green: 0xA6 / 255, blue: 0xF7 / 255),
-                                 Color(red: 0xFA / 255, green: 0xB3 / 255, blue: 0x87 / 255)]
 
     static func copy(_ s: String) {
         #if os(macOS)
@@ -70,11 +100,54 @@ enum CCStepsLook {
             UIPasteboard.general.string = s
         #endif
     }
+
+    /// 工具名 → SF Symbol（原来是 emoji，在浅色页上花花绿绿）。认不出的给一把扳手。
+    static func symbol(tool name: String) -> String {
+        switch name {
+        case "Bash", "BashOutput", "KillShell": "terminal"
+        case "Read", "NotebookRead": "doc.text"
+        case "Write": "square.and.pencil"
+        case "Edit", "MultiEdit", "NotebookEdit": "pencil"
+        case "Grep", "Glob", "ToolSearch": "magnifyingglass"
+        case "WebSearch", "WebFetch": "globe"
+        case "Agent", "Task", "SendMessage": "person.2"
+        case "TodoWrite", "TodoRead": "checklist"
+        case "Skill": "sparkles"
+        default: name.hasPrefix("mcp__") ? "puzzlepiece.extension" : "wrench.and.screwdriver"
+        }
+    }
+
+    /// 子 agent 状态（`CCTurnSteps.taskBadge` 那个符号）→ SF Symbol ＋ 颜色。
+    static func status(_ symbol: String) -> (name: String, color: Color) {
+        switch symbol {
+        case "✓": ("checkmark.circle.fill", green)
+        case "✕": ("xmark.circle.fill", red)
+        case "●": ("ellipsis.circle.fill", blue)
+        case "⏸": ("pause.circle.fill", notice)
+        default: ("questionmark.circle", tertiary)
+        }
+    }
+}
+
+/// 白底圆角分组（inset grouped 列表那一块）。
+private struct CCStepsGroup: ViewModifier {
+    var fill: Color = CCStepsLook.group
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(fill))
+    }
+}
+
+private extension View {
+    func ccStepsGroup(_ fill: Color = CCStepsLook.group) -> some View { modifier(CCStepsGroup(fill: fill)) }
 }
 
 // MARK: - 一层页面
 
-/// 一层步骤页：信息条 ＋ 子 agent 标签 ＋ 深色步骤面板。手机 push 和 Mac 抽屉共用，外壳各自画。
+/// 一层步骤页：信息条 ＋ 子 agent 标签（固定在顶上）＋ 步骤列表（滚动）。手机 push 和 Mac / iPad inspector 共用，外壳各自画。
+///
+/// 信息条不跟着滚：「等你回话」的推荐答案按钮在里面，自动跟到底的时候不能被滚出去。
 struct CCStepsPage: View {
     let slot: CCRoomSlot
     let route: CCStepsRoute
@@ -106,18 +179,28 @@ struct CCStepsPage: View {
     private var isMain: Bool { route.sub.isEmpty }
 
     var body: some View {
-        VStack(spacing: 0) {
+        let kids = record?.children(of: route.sub) ?? []
+        VStack(alignment: .leading, spacing: 0) {
             if trail.count > 1 { breadcrumb }
-            infoBar
-            let kids = record?.children(of: route.sub) ?? []
-            if !kids.isEmpty { chips(kids) }
-            panel
+            VStack(alignment: .leading, spacing: 10) {
+                infoCard
+                if !kids.isEmpty { chips(kids) }
+            }
+            .padding(.horizontal, Self.inset)
+            .padding(.top, trail.count > 1 ? 4 : 12)
+            .padding(.bottom, 10)
+            stepsArea(kids: kids)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(CCStepsLook.page)
         .task(id: route.log) {
             // 进来时不是正在跑的这一轮、手上又不是完整版 ⇒ 拉一次（历史回复点进来的走这里）。
             if !isLive, record?.complete != true { await status.fetch(log: route.log) }
         }
     }
+
+    /// 分组离页边多远（inset grouped 列表的那道边）。
+    private static let inset: CGFloat = 12
 
     // MARK: 面包屑
 
@@ -127,25 +210,27 @@ struct CCStepsPage: View {
             HStack(spacing: 4) {
                 ForEach(Array(items.enumerated()), id: \.offset) { i, it in
                     if i > 0 {
-                        Text(verbatim: "›").foregroundStyle(CCStepsLook.infoText)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(CCStepsLook.tertiary)
                     }
                     let isLast = i == items.count - 1
                     if let d = it.depth, !isLast {
                         Button { onJump(d) } label: {
-                            Text(verbatim: it.text).foregroundStyle(Color.accentColor)
+                            Text(verbatim: it.text).foregroundStyle(CCStepsLook.link)
                         }
                         .buttonStyle(.plain)
                     } else {
                         Text(verbatim: it.text)
-                            .foregroundStyle(isLast ? CCStepsLook.infoStrong : CCStepsLook.infoText)
+                            .foregroundStyle(isLast ? CCStepsLook.primary : CCStepsLook.secondary)
                     }
                 }
             }
             .font(.system(size: 12))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, Self.inset + 4)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
         }
-        .background(CCStepsLook.infoBar)
     }
 
     // MARK: 信息条
@@ -153,15 +238,13 @@ struct CCStepsPage: View {
     /// 在等你回话（批准 / 回答）。一轮结束时举手的也算 —— 那时 `on` 已经是假，但快照说的还是这一轮。
     private var waiting: String { status.snap?.log == route.log ? (status.snap?.wait ?? "") : "" }
 
-    @ViewBuilder
-    private var infoBar: some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private var infoCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
             if isMain { mainInfo } else { subInfo }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(waiting.isEmpty ? CCStepsLook.infoBar : CCStepsLook.noticeBg)
+        .padding(.vertical, 10)
+        .ccStepsGroup(waiting.isEmpty ? CCStepsLook.group : CCStepsLook.noticeBg)
     }
 
     @ViewBuilder
@@ -169,93 +252,104 @@ struct CCStepsPage: View {
         let snap = status.snap
         let st = CCTurnSteps.statusText(status: record?.status ?? "", on: isLive || !waiting.isEmpty,
                                         wait: waiting, act: isLive ? (snap?.act ?? "") : "")
-        // 一行排完，跟飞书进度卡片底部同一个顺序：「⏱ 45秒 · 📊 ctx 82% · 🔄 T2 · 👷 CC · 🧠 Opus 5.5 · 5 步」。
-        // 原来上面还单独一行「已完成 / 在调工具…」＋右边耗时，Chris 12-14：多一行没必要，
-        // 时间放 ctx 前面，跑没跑完看时间走不走、前面有没有转圈就知道。
-        // 只有「等你批准 / 等你回答」这种要人动手的状态才单独占一行，用醒目的颜色。
+        // 只有「等你批准 / 等你回答」这种要人动手的状态才单独占一行，用醒目的颜色（12-14 上午 Chris 定的）。
         if !waiting.isEmpty {
-            HStack(spacing: 8) {
-                Image(systemName: "hand.raised.fill").foregroundStyle(CCStepsLook.notice)
+            Label {
                 Text(verbatim: st)
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(CCStepsLook.notice)
                     .lineLimit(2)
+            } icon: {
+                Image(systemName: "hand.raised.fill")
+            }
+            .foregroundStyle(CCStepsLook.notice)
+            if let opts = snap?.opts, !opts.isEmpty {
+                waitButtons(opts, labels: snap?.optl ?? [])
             }
         }
-        HStack(spacing: 6) {
-            if isLive && waiting.isEmpty { ProgressView().controlSize(.mini) }
-            // 正常跑完不写字；出错 / 被打断这两种异常结局要能一眼看出来。
-            if !isLive, let tag = ["error": "❌ 出错 ·", "interrupted": "⏹ 被打断 ·"][record?.status ?? ""] {
-                Text(verbatim: tag).font(.system(size: 12)).foregroundStyle(CCStepsLook.notice)
+        // 一行排完，跟飞书进度卡片底部同一个顺序：「◷ 45秒 · ctx 82% · T2 · CC · Opus 5.5 · 5 步」。
+        // 跑没跑完看前面是转圈还是时钟、时间走不走；出错 / 被打断这两种异常结局前面标出来。
+        HStack(spacing: 5) {
+            if isLive && waiting.isEmpty {
+                ProgressView().controlSize(.small)
+            } else if !isLive, record?.status == "error" {
+                Label { Text(verbatim: "出错") } icon: { Image(systemName: "exclamationmark.octagon.fill") }
+                    .foregroundStyle(CCStepsLook.red)
+            } else if !isLive, record?.status == "interrupted" {
+                Label { Text(verbatim: "被打断") } icon: { Image(systemName: "stop.circle.fill") }
+                    .foregroundStyle(CCStepsLook.notice)
+            } else {
+                Image(systemName: "clock")
             }
             elapsedView
             if !metaLine.isEmpty {
-                Text(verbatim: "· " + metaLine)
-                    .font(.system(size: 12))
-                    .foregroundStyle(CCStepsLook.infoText)
-                    .lineLimit(1)
+                Text(verbatim: "· " + metaLine).lineLimit(1)
             }
             Spacer(minLength: 0)
             if status.fetching.contains(route.log) { ProgressView().controlSize(.mini) }
         }
-        let task = isLive ? (snap?.task ?? "") : (record?.task ?? "")
+        .font(.system(size: 12).monospacedDigit())
+        .foregroundStyle(CCStepsLook.secondary)
+        .help(Text(verbatim: "耗时 · 上下文占用 · 第几轮 · worker · 模型 · 主助手调了几次工具"))
+        // 任务：这一轮的那句话。以按日志 id 认的那份为准（`Record.task`）；还没有时才看快照，而且快照得说的是这一轮。
+        let liveTask = snap?.log == route.log ? (snap?.task ?? "") : ""
+        let task = (record?.task.isEmpty == false ? record?.task : nil) ?? liveTask
         if !task.isEmpty {
-            Text(verbatim: "任务：" + task)
-                .font(.system(size: 12))
-                .foregroundStyle(CCStepsLook.infoText)
-                .lineLimit(taskExpanded ? nil : 1)
-                .onTapGesture { taskExpanded.toggle() }
-        }
-        if !waiting.isEmpty, let opts = snap?.opts, !opts.isEmpty {
-            waitButtons(opts, labels: snap?.optl ?? [])
+            taskRow(task)
         }
         if let r = record, r.missing > 0, !r.complete {
             Text(verbatim: "实时漏收了 \(r.missing) 行，这一轮结束后自动补齐")
                 .font(.system(size: 11))
-                .foregroundStyle(CCStepsLook.infoText)
-        } else if record == nil || (record?.rows.isEmpty == true && !isLive) {
-            if status.fetchFailed.contains(route.log) {
-                Text(verbatim: "服务端没有这一轮的记录（可能已重启或日志已清理）")
-                    .font(.system(size: 11))
-                    .foregroundStyle(CCStepsLook.infoText)
-            }
+                .foregroundStyle(CCStepsLook.tertiary)
         }
     }
 
-    /// 「⏱ 0:31」：跑着本地每秒走，结束了冻住。
+    private func taskRow(_ task: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(verbatim: "任务")
+                .font(.system(size: 12))
+                .foregroundStyle(CCStepsLook.secondary)
+            Text(verbatim: task)
+                .font(.system(size: 13))
+                .foregroundStyle(CCStepsLook.primary)
+                .lineLimit(taskExpanded ? nil : 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { taskExpanded.toggle() }
+        .contextMenu {
+            Button { CCStepsLook.copy(task) } label: { Label { Text(verbatim: "复制任务") } icon: { Image(systemName: "doc.on.doc") } }
+        }
+    }
+
+    /// 耗时：跑着本地每秒走，结束了冻住。
     @ViewBuilder
     private var elapsedView: some View {
         if isLive, let since = status.busySince {
             TimelineView(.periodic(from: epoch, by: rendering ? 1 : 3600)) { ctx in
-                Text(verbatim: "⏱ " + CCTurnSteps.durationText(max(ctx.date, Date.now).timeIntervalSince(since)))
-                    .font(.system(size: 12).monospacedDigit())
-                    .foregroundStyle(CCStepsLook.infoStrong)
+                Text(verbatim: CCTurnSteps.durationText(max(ctx.date, Date.now).timeIntervalSince(since)))
+                    .foregroundStyle(CCStepsLook.primary)
             }
         } else if let d = record?.duration {
-            Text(verbatim: "⏱ " + CCTurnSteps.durationText(d))
-                .font(.system(size: 12).monospacedDigit())
-                .foregroundStyle(CCStepsLook.infoText)
+            Text(verbatim: CCTurnSteps.durationText(d))
         }
     }
 
-    /// 「📊 ctx 74% · 🔄 T40 · 👷 CC · 🧠 Opus 5.5 · 18 步 · 子 agent 2」。缺的那格不写。
+    /// 「ctx 74% · T40 · CC · Opus 5.5 · 18 步 · 子 agent 2」。缺的那格不写。
     private var metaLine: String {
         var parts: [String] = []
         if isLive, let l = status.line {
-            parts.append("📊 ctx \(l.ctxPct)%")
-            parts.append("🔄 T\(l.turns)")
-            if !l.worker.isEmpty { parts.append("👷 " + l.worker) }
-            if !l.model.isEmpty { parts.append("🧠 " + l.model) }
+            parts.append("ctx \(l.ctxPct)%")
+            parts.append("T\(l.turns)")
+            if !l.worker.isEmpty { parts.append(l.worker) }
+            if !l.model.isEmpty { parts.append(l.model) }
         } else if let r = record {
-            if let c = r.ctxPct { parts.append("📊 ctx \(c)%") }
-            if let t = r.turnNo { parts.append("🔄 T\(t)") }
-            if !r.worker.isEmpty { parts.append("👷 " + r.worker) }
-            if !r.model.isEmpty { parts.append("🧠 " + r.model) }
+            if let c = r.ctxPct { parts.append("ctx \(c)%") }
+            if let t = r.turnNo { parts.append("T\(t)") }
+            if !r.worker.isEmpty { parts.append(r.worker) }
+            if !r.model.isEmpty { parts.append(r.model) }
         }
         if let r = record {
             parts.append("\(r.toolCount(sub: "")) 步")
-            let n = r.spawns.count
-            if n > 0 { parts.append("子 agent \(n)") }
         }
         return parts.joined(separator: " · ")
     }
@@ -268,14 +362,12 @@ struct CCStepsPage: View {
                         Task { await slot.quickReply.send(opt) }
                     } label: {
                         Text(verbatim: i < labels.count && !labels[i].isEmpty ? labels[i] : opt)
-                            .font(.system(size: 13, weight: .medium))
                             .lineLimit(1)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
-                            .background(Capsule().fill(CCStepsLook.notice.opacity(0.18)))
-                            .foregroundStyle(CCStepsLook.notice)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(CCStepsLook.notice)
                 }
             }
         }
@@ -287,28 +379,30 @@ struct CCStepsPage: View {
         let job = jobs[route.sub]
         let bg = sp?.bg == true || job?.bg == true
         let badge = CCTurnSteps.taskBadge(st: job?.st, bg: bg, turnOver: !isLive)
-        HStack(spacing: 8) {
-            Text(verbatim: badge.symbol + " " + badge.text + (bg ? " · 后台" : ""))
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(Self.badgeColor(badge.symbol))
+        let look = CCStepsLook.status(badge.symbol)
+        HStack(spacing: 6) {
+            if badge.symbol == "●" && isLive {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: look.name).foregroundStyle(look.color)
+            }
+            Text(verbatim: badge.text + (bg ? " · 后台" : ""))
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(CCStepsLook.primary)
             Spacer(minLength: 8)
             if let job {
-                jobElapsed(job, live: isLive, font: .system(size: 13).monospacedDigit(), color: CCStepsLook.infoStrong)
+                jobElapsed(job, live: isLive, font: .system(size: 12).monospacedDigit(), color: CCStepsLook.secondary)
             }
         }
         let desc = (sp?.desc.isEmpty == false ? sp?.desc : job?.what) ?? ""
-        Text(verbatim: "任务：" + (desc.isEmpty ? "（不知道谁派的 —— 可能是上一轮派出的后台子 agent）" : desc))
-            .font(.system(size: 12))
-            .foregroundStyle(CCStepsLook.infoText)
-            .lineLimit(taskExpanded ? nil : 2)
-            .onTapGesture { taskExpanded.toggle() }
+        taskRow(desc.isEmpty ? "（不知道谁派的 —— 可能是上一轮派出的后台子 agent）" : desc)
         Text(verbatim: subMeta(sp, job))
             .font(.system(size: 12))
-            .foregroundStyle(CCStepsLook.infoText)
+            .foregroundStyle(CCStepsLook.secondary)
         if bg, !isLive, job?.st != "completed", job?.st != "failed" {
             Text(verbatim: "后台继续中 · 派活那一轮结束后的步骤要等第二步才看得到")
                 .font(.system(size: 11))
-                .foregroundStyle(CCStepsLook.infoText)
+                .foregroundStyle(CCStepsLook.tertiary)
         }
     }
 
@@ -321,15 +415,6 @@ struct CCStepsPage: View {
         let kind = (job?.kind.isEmpty == false ? job?.kind : sp?.kind) ?? ""
         if !kind.isEmpty { parts.append(kind) }
         return parts.joined(separator: " · ")
-    }
-
-    static func badgeColor(_ symbol: String) -> Color {
-        switch symbol {
-        case "✓": CCStepsLook.green
-        case "✕": CCStepsLook.red
-        case "●": CCStepsLook.blue
-        default: CCStepsLook.dim
-        }
     }
 
     static func clock(_ d: Date) -> String {
@@ -350,40 +435,39 @@ struct CCStepsPage: View {
         }
     }
 
-    // MARK: 子 agent 标签（顶部一排胶囊）
+    // MARK: 子 agent 标签（一排系统胶囊按钮）
 
     private func chips(_ kids: [CCTurnSteps.Spawn]) -> some View {
         let js = jobs
         let running = kids.filter { (js[$0.sub]?.st ?? (isLive ? "running" : "")) == "running" }.count
         let done = kids.filter { js[$0.sub]?.st == "completed" }.count
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: "\(kids.count) 个\(childNoun)：\(running) 在跑 · \(done) 完成")
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: "\(kids.count) 个\(childNoun) · \(running) 在跑 · \(done) 完成")
                 .font(.system(size: 12))
-                .foregroundStyle(CCStepsLook.infoText)
+                .foregroundStyle(CCStepsLook.secondary)
+                .padding(.leading, 4)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(Array(kids.enumerated()), id: \.element.sub) { i, k in
                         let badge = CCTurnSteps.taskBadge(st: js[k.sub]?.st, bg: k.bg, turnOver: !isLive)
+                        let look = CCStepsLook.status(badge.symbol)
                         Button { onPush(childRoute(k, ordinal: i + 1)) } label: {
-                            HStack(spacing: 4) {
-                                Text(verbatim: badge.symbol).foregroundStyle(Self.badgeColor(badge.symbol))
-                                Text(verbatim: "\(i + 1) " + String(cardTitle(k).prefix(6)))
-                                    .foregroundStyle(CCStepsLook.infoStrong)
+                            Label {
+                                Text(verbatim: "\(i + 1) " + String(cardTitle(k).prefix(8)))
+                                    .foregroundStyle(CCStepsLook.primary)
+                            } icon: {
+                                Image(systemName: look.name).foregroundStyle(look.color)
                             }
                             .font(.system(size: 12))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().stroke(CCStepsLook.infoText.opacity(0.4)))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
+                        .help(Text(verbatim: cardTitle(k) + " · " + badge.text))
                     }
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(waiting.isEmpty ? CCStepsLook.infoBar : CCStepsLook.noticeBg)
     }
 
     /// 下一级叫什么：本轮派的「子助手」，子助手派的「孙助手」，再往下统一「助手」。
@@ -405,36 +489,75 @@ struct CCStepsPage: View {
         return "子助手"
     }
 
-    // MARK: 深色步骤面板
+    // MARK: 步骤列表
 
     private var items: [CCTurnSteps.Item] { record?.items(for: route.sub) ?? [] }
 
-    private var panel: some View {
+    @ViewBuilder
+    private func stepsArea(kids: [CCTurnSteps.Spawn]) -> some View {
         let items = items
-        let kids = record?.children(of: route.sub) ?? []
-        return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    if items.isEmpty {
-                        Text(verbatim: emptyText)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(CCStepsLook.dim)
-                    }
-                    ForEach(items) { item in
-                        switch item {
-                        case let .line(r): lineView(r).id(item.id)
-                        case let .card(s):
-                            let ordinal = (kids.firstIndex { $0.sub == s.sub } ?? 0) + 1
-                            card(s, ordinal: ordinal).id(item.id)
-                        }
-                    }
-                    Color.clear.frame(height: 1).id(Self.bottomID)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        if items.isEmpty {
+            emptyState
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            stepsList(items, kids: kids)
+        }
+    }
+
+    /// 没有步骤时：系统的空状态（拉取中是系统转圈）。
+    @ViewBuilder
+    private var emptyState: some View {
+        if status.fetching.contains(route.log) {
+            ProgressView { Text(verbatim: "正在从服务端拉这一轮的步骤…") }
+                .controlSize(.small)
+                .foregroundStyle(CCStepsLook.secondary)
+        } else {
+            let e = emptyInfo
+            ContentUnavailableView {
+                Label { Text(verbatim: e.title) } icon: { Image(systemName: e.icon) }
+            } description: {
+                if !e.desc.isEmpty { Text(verbatim: e.desc) }
             }
-            .background(CCStepsLook.panel)
+        }
+    }
+
+    private var emptyInfo: (title: String, icon: String, desc: String) {
+        if status.fetchFailed.contains(route.log) {
+            return ("没有步骤记录", "tray", "服务端没有这一轮的记录（可能已重启或日志已清理）")
+        }
+        if isLive { return ("还没有步骤", "hourglass", "等它动起来…") }
+        return ("这一层没有步骤", "list.bullet", "")
+    }
+
+    private func stepsList(_ items: [CCTurnSteps.Item], kids: [CCTurnSteps.Spawn]) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                        VStack(alignment: .leading, spacing: 0) {
+                            // 分隔线只画在每一组（工具 ＋ 它的 ↳ 结果）之间，结果跟它的工具贴着。
+                            if i > 0, Self.startsGroup(item) {
+                                Rectangle()
+                                    .fill(CCStepsLook.separator)
+                                    .frame(height: 0.5)
+                                    .padding(.leading, 36)
+                            }
+                            switch item {
+                            case let .line(r): lineView(r)
+                            case let .card(s):
+                                let ordinal = (kids.firstIndex { $0.sub == s.sub } ?? 0) + 1
+                                card(s, ordinal: ordinal)
+                            }
+                        }
+                        .id(item.id)
+                    }
+                }
+                .padding(.vertical, 4)
+                .ccStepsGroup()
+                .padding(.horizontal, Self.inset)
+                .padding(.bottom, 12)
+                Color.clear.frame(height: 1).id(Self.bottomID)
+            }
             // 往上翻（离底部超过约 1/4 屏）就停止跟随；自己滑回底部恢复。
             // 只在**人在滚**的时候允许关跟随 —— 新步骤把内容撑长的那一下也会让「离底部」变远，
             // 那不是人往上翻，不能因此停跟随。
@@ -466,14 +589,12 @@ struct CCStepsPage: View {
                         unread = 0
                         withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
                     } label: {
-                        Text(verbatim: "↓ \(unread) 条新步骤")
+                        Label { Text(verbatim: "\(unread) 条新步骤") } icon: { Image(systemName: "arrow.down") }
                             .font(.system(size: 13, weight: .medium))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background(Capsule().fill(CCStepsLook.blue))
-                            .foregroundStyle(Color.black.opacity(0.85))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .tint(CCStepsLook.green)
                     .padding(.bottom, 12)
                     .transition(.opacity)
                 }
@@ -483,10 +604,11 @@ struct CCStepsPage: View {
 
     private static let bottomID = "cc-steps-bottom"
 
-    private var emptyText: String {
-        if status.fetching.contains(route.log) { return "正在从服务端拉这一轮的步骤…" }
-        if status.fetchFailed.contains(route.log) { return "（没有步骤记录）" }
-        return isLive ? "还没有步骤，等它动起来…" : "（这一层没有步骤）"
+    /// 这一项是不是新的一组的开头（↳ 结果不是，它跟着上面那个工具）。
+    private static func startsGroup(_ item: CCTurnSteps.Item) -> Bool {
+        guard case let .line(r) = item else { return true }
+        if case .result = CCTurnSteps.kind(r.text) { return false }
+        return true
     }
 
     @ViewBuilder
@@ -494,42 +616,80 @@ struct CCStepsPage: View {
         let folded = CCTurnSteps.foldable(r.text) && !expanded.contains(r.idx)
         Group {
             switch CCTurnSteps.kind(r.text) {
-            case let .tool(icon, name, body):
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(verbatim: icon).font(.system(size: 12))
-                    Text(verbatim: body.isEmpty ? name : "\(name): \(body)")
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(CCStepsLook.tool)
-                        .lineLimit(folded ? 2 : nil)
-                }
-            case let .result(t):
-                Text(verbatim: "↳ " + t)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(CCStepsLook.result)
-                    .lineLimit(folded ? 2 : nil)
-                    .padding(.leading, 20)
-            case let .say(t):
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: "💬 " + t)
-                        .font(.system(size: 13))
-                        .foregroundStyle(CCStepsLook.say)
-                        .lineLimit(folded ? 3 : nil)
-                    if folded {
-                        Text(verbatim: "展开全部 ▸").font(.system(size: 11)).foregroundStyle(CCStepsLook.dim)
+            case let .tool(_, name, body):
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: CCStepsLook.symbol(tool: name))
+                        .font(.system(size: 12))
+                        .foregroundStyle(CCStepsLook.secondary)
+                        .frame(width: 16)
+                    Text(verbatim: name)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(CCStepsLook.primary)
+                        .lineLimit(1)
+                        .fixedSize()
+                    if !body.isEmpty {
+                        let parts = CCTurnSteps.codeSplit(body)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: parts.code)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(CCStepsLook.primary)
+                                .lineLimit(folded ? 2 : nil)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(CCStepsLook.code))
+                            if !parts.rest.isEmpty {
+                                Text(verbatim: parts.rest)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(CCStepsLook.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
                     }
                 }
+                .padding(.vertical, 8)
+            case let .result(t):
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Color.clear.frame(width: 16, height: 1)
+                    Text(verbatim: "↳ " + t)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(CCStepsLook.tertiary)
+                        .lineLimit(folded ? 2 : nil)
+                }
+                .padding(.top, -4)
+                .padding(.bottom, 8)
+            case let .say(t):
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "text.bubble")
+                        .font(.system(size: 12))
+                        .foregroundStyle(CCStepsLook.secondary)
+                        .frame(width: 16)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: CCTurnSteps.sayText(t))
+                            .font(.system(size: 13))
+                            .lineSpacing(2)
+                            .foregroundStyle(CCStepsLook.primary)
+                            .lineLimit(folded ? 3 : nil)
+                        if folded {
+                            Text(verbatim: "展开全部").font(.system(size: 12)).foregroundStyle(CCStepsLook.link)
+                        }
+                    }
+                }
+                .padding(.vertical, 8)
             case let .omitted(n):
-                Text(verbatim: "⋯ 中间 \(n) 行没存下来 ⋯")
+                Label { Text(verbatim: "中间 \(n) 行没存下来") } icon: { Image(systemName: "ellipsis") }
                     .font(.system(size: 11))
-                    .foregroundStyle(CCStepsLook.dim)
+                    .foregroundStyle(CCStepsLook.tertiary)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 8)
             case let .other(t):
                 Text(verbatim: t)
                     .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(CCStepsLook.say)
+                    .foregroundStyle(CCStepsLook.primary)
+                    .padding(.leading, 24)
+                    .padding(.vertical, 8)
             }
         }
+        .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .onTapGesture {
@@ -541,18 +701,21 @@ struct CCStepsPage: View {
 
     @ViewBuilder
     private func copyMenu(_ line: String) -> some View {
-        Button { CCStepsLook.copy(line) } label: { Text(verbatim: "复制这行") }
+        Button { CCStepsLook.copy(line) } label: { Label { Text(verbatim: "复制这行") } icon: { Image(systemName: "doc.on.doc") } }
         if case let .tool(_, name, body) = CCTurnSteps.kind(line), let q = CCTurnSteps.quoted(body) {
-            Button { CCStepsLook.copy(q) } label: { Text(verbatim: name == "Bash" ? "复制命令" : "复制路径") }
+            Button { CCStepsLook.copy(q) } label: {
+                Label { Text(verbatim: name == "Bash" ? "复制命令" : "复制路径") } icon: { Image(systemName: "terminal") }
+            }
         }
     }
 
-    // MARK: 子 agent 卡片
+    // MARK: 子 agent 一行（列表行：状态图标 / 标题 / 「5 步 · 12秒 · 最新一步」/ ›）
 
     private func card(_ s: CCTurnSteps.Spawn, ordinal: Int) -> some View {
         let job = jobs[s.sub]
         let bg = s.bg || job?.bg == true
         let badge = CCTurnSteps.taskBadge(st: job?.st, bg: bg, turnOver: !isLive)
+        let look = CCStepsLook.status(badge.symbol)
         let n = job?.n ?? record?.toolCount(sub: s.sub) ?? 0
         let done = job?.st == "completed" || job?.st == "failed"
         let tail: String = {
@@ -560,50 +723,62 @@ struct CCStepsPage: View {
             if bg, !isLive, !done { return "后台继续中 · 详情待第二步" }
             return job?.last ?? record?.lastLine(sub: s.sub) ?? (job?.act ?? "")
         }()
-        let lane = CCStepsLook.lanes[(ordinal - 1) % CCStepsLook.lanes.count]
         return Button {
             onPush(childRoute(s, ordinal: ordinal))
         } label: {
-            HStack(spacing: 0) {
-                Rectangle().fill(lane).frame(width: 3)
-                VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 10) {
+                Group {
+                    if badge.symbol == "●" && isLive {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: look.name)
+                            .font(.system(size: 17))
+                            .foregroundStyle(look.color)
+                    }
+                }
+                .frame(width: 20)
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(verbatim: "🤖 \(ordinal) · " + cardTitle(s))
+                        Text(verbatim: "\(ordinal) · " + cardTitle(s))
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(CCStepsLook.say)
+                            .foregroundStyle(CCStepsLook.primary)
                             .lineLimit(1)
                         if bg {
-                            Text(verbatim: "后台").font(.system(size: 10)).foregroundStyle(CCStepsLook.dim)
+                            Text(verbatim: "后台")
+                                .font(.system(size: 10))
+                                .foregroundStyle(CCStepsLook.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(CCStepsLook.code))
                         }
-                        Spacer(minLength: 6)
-                        Text(verbatim: badge.symbol + " " + badge.text)
-                            .font(.system(size: 12))
-                            .foregroundStyle(Self.badgeColor(badge.symbol))
                     }
                     HStack(spacing: 4) {
                         Text(verbatim: "\(n) 步")
                         if let job {
                             Text(verbatim: "·")
-                            jobElapsed(job, live: isLive, font: .system(size: 11).monospacedDigit(), color: CCStepsLook.result)
+                            jobElapsed(job, live: isLive, font: .system(size: 11).monospacedDigit(), color: CCStepsLook.secondary)
                         }
                         if !tail.isEmpty {
-                            Text(verbatim: "· " + tail).lineLimit(1).truncationMode(.tail)
+                            Text(verbatim: "· " + CCTurnSteps.sayText(tail)).lineLimit(1).truncationMode(.tail)
                         }
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
                     }
                     .font(.system(size: 11))
-                    .foregroundStyle(CCStepsLook.result)
+                    .foregroundStyle(CCStepsLook.secondary)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
+                Spacer(minLength: 6)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(CCStepsLook.tertiary)
             }
-            .background(RoundedRectangle(cornerRadius: 6).fill(CCStepsLook.card))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(CCStepsLook.row))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.vertical, 2)
+        .help(Text(verbatim: "查看\(childNoun) \(ordinal) 的步骤 · " + badge.text))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
     }
 }
 
@@ -651,12 +826,15 @@ private struct CCStepsPhoneLevel: View {
             .navigationTitle(Text(verbatim: ccStepsTitle(slot, route)))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(CCChatLook.inputBar, for: .navigationBar)
+            // 导航栏跟页底同一个浅灰（微信二级页那样），不透出、不模糊；原来是聊天页输入行那个底色。
+            .toolbarBackground(CCStepsLook.page, for: .navigationBar)
             .toolbarBackgroundVisibility(.visible, for: .navigationBar)
             #endif
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { copyAll() } label: { Text(verbatim: "复制") }
+                    Button { copyAll() } label: {
+                        Label { Text(verbatim: "复制全部") } icon: { Image(systemName: "doc.on.doc") }
+                    }
                 }
             }
             .navigationDestination(item: $child) { c in
@@ -673,123 +851,135 @@ private struct CCStepsPhoneLevel: View {
     }
 }
 
-// MARK: - Mac / iPad 宽屏：聊天页右侧抽屉
+// MARK: - Mac / iPad 宽屏：系统 inspector（窄时盖在聊天页上）
 
-/// 把聊天页包起来：右侧抽屉，宽 380（左边缘可拖 320–520）。窗口宽 ≥ 1200 时并排（挤窄聊天区），
-/// 窄于 1200 时浮在聊天区上面、左边缘带阴影（设计稿 §1 / 拍板第 1 条）。分层在抽屉里 push（宽度不变）。
-/// ✕ / Esc 关；抽屉开着时点另一条回复的「N 步」直接换成那一轮的第一层，再点同一个入口收起。
-struct CCStepsDrawer<Content: View>: View {
+/// 把聊天页（标题栏 ＋ 聊天）包起来：步骤详情页放在系统 inspector 里（12-14 下午起，原来是自己画的右侧抽屉）。
+///
+/// - 聊天页够宽（`CCMacColumns.inspectorInline`：聊天区 360 ＋ inspector 320，带回差）⇒ inspector 并排，
+///   宽度 320–560 系统自己给拖把；
+/// - 不够宽 ⇒ 整块盖在聊天页上面（含标题栏），不挤没聊天区；顶上 ✕ / Esc 回聊天。
+/// - 分层（子助手 / 孙助手）在同一块里换内容，宽度不变。
+///
+/// **为什么换掉原来的抽屉**：Chris 12-14 截图「点的时候左侧聊天框有黑影飘过」—— 原来窄窗口时抽屉浮在聊天区上，
+/// 带一圈 12pt 的黑色投影，跟着 `.move(edge:)` 从右往左扫过去；进出子助手还有一层 `.push` 转场（自带暗影）。
+/// 现在：inspector 由系统排版（并排、无投影）；浮层只淡入淡出、没有投影；进出子助手、换一轮直接换内容，不做转场。
+///
+/// `pageWidth` 由外面按三栏布局算好传进来（`CCMacColumns.layout`），**不在这里量自己**：
+/// inspector 一开，聊天区就变窄，拿变窄后的宽度判「够不够并排」会来回跳。
+struct CCStepsInspectorHost<Content: View>: View {
     let slot: CCRoomSlot
-    /// 聊天页左边还有多宽（图标栏 ＋ 会话列表），用来把聊天页宽度换算成窗口宽度。
-    let leading: CGFloat
+    /// 聊天页（含 inspector 那一栏）的宽度。≤ 0 ＝ 还没量到。
+    let pageWidth: CGFloat
     @ViewBuilder let content: () -> Content
 
     @State private var path: [CCStepsRoute] = []
-    @State private var width: CGFloat = 380
-    @State private var dragBase: CGFloat?
-    @State private var pageWidth: CGFloat = 0
-
-    private var sideBySide: Bool { pageWidth + leading >= 1200 }
+    /// 关的那一下 inspector 还在往外滑，里面照旧画最后那一层，不闪成空白。
+    @State private var lastTrail: [CCStepsRoute] = []
+    @State private var inline = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 0) {
-            content()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .environment(\.ccOpenSteps, { open($0) })
-            if !path.isEmpty && sideBySide {
-                drawer
-                    .frame(width: width)
-                    .transition(.move(edge: .trailing))
+        content()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .environment(\.ccOpenSteps, { open($0) })
+            .overlay {
+                if !path.isEmpty && !inline {
+                    panel.transition(.opacity)
+                }
             }
-        }
-        .overlay(alignment: .trailing) {
-            if !path.isEmpty && !sideBySide {
-                drawer
-                    .frame(width: min(width, max(280, pageWidth - 40)))
-                    .shadow(color: .black.opacity(0.25), radius: 12, x: -2, y: 0)
-                    .transition(.move(edge: .trailing))
+            .inspector(isPresented: inspectorShown) {
+                panel
+                    .inspectorColumnWidth(min: CGFloat(CCMacColumns.inspectorMin), ideal: 380, max: 560)
             }
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
-        .ccAnimation(.easeOut(duration: 0.2), value: path.isEmpty)
+            .onAppear { inline = CCMacColumns.inspectorInline(page: Double(pageWidth), wasInline: inline) }
+            .onChange(of: pageWidth) { _, w in
+                inline = CCMacColumns.inspectorInline(page: Double(w), wasInline: inline)
+            }
+    }
+
+    private var inspectorShown: Binding<Bool> {
+        Binding(
+            get: { inline && !path.isEmpty },
+            // 系统收起 inspector（iPad 上往外拖、Mac 上拖到最窄）才会走这里
+            set: { shown in if !shown, inline { setPath([]) } }
+        )
     }
 
     private func open(_ r: CCStepsRoute) {
-        if path.first == r && path.count == 1 { path = [] } else { path = [r] }
+        // 开着时点同一个入口 ＝ 收起；点另一轮的入口 ＝ 直接换成那一轮的第一层。
+        setPath(path.count == 1 && path.first == r ? [] : [r])
     }
 
-    private var drawer: some View {
-        let route = path.last ?? CCStepsRoute(log: "", sub: "", title: "")
-        return VStack(spacing: 0) {
-            header(route)
-            CCStepsPage(slot: slot, route: route, trail: path,
-                        onPush: { path.append($0) },
-                        onJump: { d in path = d < 0 ? [] : Array(path.prefix(d + 1)) })
-                .id(route.id)
-                .transition(.push(from: .trailing))
+    /// 只在开 / 关的那一下做动画（inspector 滑进滑出、浮层淡入淡出）；层与层之间直接换。
+    private func setPath(_ next: [CCStepsRoute]) {
+        if !next.isEmpty { lastTrail = next }
+        if path.isEmpty != next.isEmpty, !reduceMotion {
+            withAnimation(.easeInOut(duration: 0.2)) { path = next }
+        } else {
+            path = next
         }
-        .background(CCStepsLook.panel)
-        .overlay(alignment: .leading) { resizeHandle }
-        .ccAnimation(.easeOut(duration: 0.2), value: path.count)
     }
 
-    private func header(_ route: CCStepsRoute) -> some View {
-        HStack(spacing: 10) {
-            if path.count > 1 {
-                Button { path.removeLast() } label: {
-                    HStack(spacing: 2) {
-                        Image(systemName: "chevron.left")
-                        Text(verbatim: path[path.count - 2].title)
-                    }
-                    .font(.system(size: 13))
+    private var trail: [CCStepsRoute] { path.isEmpty ? lastTrail : path }
+
+    @ViewBuilder
+    private var panel: some View {
+        let shown = trail
+        VStack(spacing: 0) {
+            if let route = shown.last {
+                header(route, trail: shown)
+                CCStepsPage(slot: slot, route: route, trail: shown,
+                            onPush: { setPath(path + [$0]) },
+                            onJump: { d in setPath(d < 0 ? [] : Array(path.prefix(d + 1))) })
+                    .id(route.id)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(CCStepsLook.page)
+        #if os(macOS)
+        // 窗口藏了标题栏、三栏都顶到最上沿（`CCRootView.macChatLayout`），这一栏也一样，顶上那行跟聊天标题栏齐平。
+        .ignoresSafeArea(.container, edges: .top)
+        #endif
+    }
+
+    /// 顶上一行（高 52，跟聊天标题栏 `CCMacLook.headerHeight` 齐平）：‹ 返回上一级 ｜ 标题 ｜ 复制 ｜ 关闭。
+    private func header(_ route: CCStepsRoute, trail: [CCStepsRoute]) -> some View {
+        HStack(spacing: 2) {
+            if trail.count > 1 {
+                iconButton("chevron.left", help: "返回" + trail[trail.count - 2].title) {
+                    setPath(Array(path.dropLast()))
                 }
-                .buttonStyle(.plain)
             }
-            Text(verbatim: ccStepsTitle(slot, route) + (isLive(route) ? " · 进行中" : ""))
+            Text(verbatim: ccStepsTitle(slot, route))
                 .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(CCStepsLook.primary)
                 .lineLimit(1)
+                .padding(.leading, trail.count > 1 ? 2 : 6)
             Spacer(minLength: 8)
-            Button {
+            iconButton("doc.on.doc", help: "复制这一层的全部步骤") {
                 CCStepsLook.copy(slot.botStatus.records[route.log]?.copyText(sub: route.sub) ?? "")
-            } label: { Text(verbatim: "复制") }
-            .buttonStyle(.plain)
-            .font(.system(size: 13))
-            Button { path = [] } label: {
-                Image(systemName: "xmark").font(.system(size: 13, weight: .medium))
             }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
-            .help(Text(verbatim: "关闭（Esc）"))
+            iconButton("xmark", help: "关闭（Esc）") { setPath([]) }
+                .keyboardShortcut(.cancelAction)
         }
-        .foregroundStyle(CCStepsLook.infoStrong)
-        .padding(.horizontal, 12)
-        .frame(height: 44)
-        .background(CCStepsLook.infoBar)
+        .padding(.horizontal, 8)
+        .frame(height: 52)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(CCStepsLook.separator).frame(height: 0.5)
+        }
     }
 
-    private func isLive(_ r: CCStepsRoute) -> Bool {
-        slot.botStatus.currentLog == r.log && slot.botStatus.snap?.on == true
-    }
-
-    /// 左边缘一条 6pt 宽的拖把，拖宽度 320–520。
-    private var resizeHandle: some View {
-        Color.clear
-            .frame(width: 6)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 1)
-                    .onChanged { v in
-                        let base = dragBase ?? width
-                        if dragBase == nil { dragBase = width }
-                        width = min(520, max(320, base - v.translation.width))
-                    }
-                    .onEnded { _ in dragBase = nil }
-            )
-            #if os(macOS)
-            .onHover { inside in
-                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-            }
-            #endif
+    private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(CCStepsLook.secondary)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help(Text(verbatim: help))
+        .accessibilityLabel(Text(verbatim: help))
     }
 }
 

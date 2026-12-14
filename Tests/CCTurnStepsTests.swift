@@ -74,6 +74,9 @@ check("省略行", T.kind("⋯ 省略 60 行 ⋯") == .omitted(60))
 check("认不出", T.kind("hello world") == .other("hello world") && T.kind("") == .other(""))
 check("「N 步」只数工具", T.isTool("⚡ Bash: `x`") && !T.isTool("   ↳ x") && !T.isTool("💬 x") && !T.isTool("⋯ 省略 3 行 ⋯"))
 check("复制命令取反引号里", T.quoted("`grep -n x` in y") == "grep -n x" && T.quoted("/pat/ in p") == nil && T.quoted("``") == nil)
+check("代码块拆分", T.codeSplit("`/a/b.swift` (3→5 行)") == ("/a/b.swift", "(3→5 行)")
+    && T.codeSplit("`ls -la`") == ("ls -la", "") && T.codeSplit("/pat/ in p") == ("/pat/ in p", "")
+    && T.codeSplit("query=x `y`") == ("query=x `y`", "") && T.codeSplit("`没收尾") == ("`没收尾", ""))
 check("折叠：4 行的话折、3 行不折", T.foldable("💬 a\nb\nc\nd") && !T.foldable("💬 a\nb\nc"))
 check("折叠：长命令折", T.foldable("⚡ Bash: `" + String(repeating: "x", count: 130) + "`") && !T.foldable("⚡ Bash: `ls`"))
 
@@ -114,6 +117,35 @@ var live3 = T.Record(log: "DB")
 live3.ingest(T.Packet(n: 0, lines: ["⚡ Bash: `x`"]))
 live3.replace(steps: dp!.steps, subs: nil, spawns: nil, meta: dp!)
 check("不带 subs、实时只有主 agent → 照换", live3.rows.map(\.text) == ["📖 Read: `a`"])
+
+// ④b 任务不串轮（2026-12-14 Chris 截图：11:34 那一轮显示的是 11:32 那句话）
+// 上一轮结束后的快照：log = 上一轮、task = 上一句。新一轮的记录在新快照到之前建起来。
+let prevSnapLog = "kAOuXa9Lj3FbGQRGdYdD"
+let prevTask = "多这一行有必要吗，时间就放ctx前面就好吧"
+let thisLog = "BRAFeLZOAZ8kI5YLgohc"
+var nt = T.Record.begin(log: thisLog, startedAt: nil, stateLog: prevSnapLog, stateTask: prevTask)
+check("新一轮不抄上一轮快照的任务", nt.task.isEmpty, nt.task)
+nt.noteState(log: prevSnapLog, task: prevTask)
+check("别的轮次的快照不改任务", nt.task.isEmpty)
+nt.noteState(log: thisLog, task: "启动两个sub agent 试试")
+check("这一轮的快照到了就用它", nt.task == "启动两个sub agent 试试")
+nt.noteState(log: thisLog, task: "")
+check("空任务不覆盖", nt.task == "启动两个sub agent 试试")
+let same = T.Record.begin(log: thisLog, startedAt: nil, stateLog: thisLog, stateTask: "这一句")
+check("快照就是这一轮时照抄", same.task == "这一句")
+var stale = T.Record(log: thisLog)
+stale.task = prevTask    // 老版本错抄进来的
+let fixPage = T.Page.parse(#"{"ok":true,"log":"BRAFeLZOAZ8kI5YLgohc","status":"done","task":"启动两个sub agent 试试","steps":[]}"#)!
+stale.replace(steps: [], subs: nil, spawns: nil, meta: fixPage)
+check("完整版的任务压过本地那份", stale.task == "启动两个sub agent 试试", stale.task)
+let rawPage = T.Page.parse(#"{"ok":true,"status":"done","task":"[channel: voice]\n[当前时间: 2026-12-14 11:34 HKT]\n[from: 飞书私聊]\n启动两个sub agent 试试","steps":[]}"#)!
+var fromDB = T.Record(log: "X")
+fromDB.replace(steps: [], subs: nil, spawns: nil, meta: rawPage)
+check("老服务端带标记的任务也去掉", fromDB.task == "启动两个sub agent 试试", fromDB.task)
+check("pureTask 两层标记", T.pureTask("[from: 飞书私聊]\n[channel: voice]\n[from: CloseCrab App · 按住说话]\nHello") == "Hello")
+check("pureTask 别的方括号不动", T.pureTask("[Attached image: a.jpg]") == "[Attached image: a.jpg]")
+check("说的话去掉语气标签", T.sayText("[casually] 两个子助手都跑完了。\n\n[friendly] 第一个") == "两个子助手都跑完了。\n\n第一个")
+check("说的话：别的方括号不动", T.sayText("看 [Attached image: a] 和 [x] 和 [OK]") == "看 [Attached image: a] 和 [x] 和 [OK]")
 
 // ⑤ 分层
 let items = live.items(for: "")
