@@ -72,4 +72,94 @@ nonisolated enum CCMacColumns {
         let half = inspectorHysteresis / 2
         return wasInline ? page >= edge - half : page >= edge + half
     }
+
+    // MARK: - 右侧 sidebar（2026-12-14 拍板，替换上面的 inspector 规则；`inspectorInline` 留给老测试，不再有界面用）
+
+    /// sidebar 最窄。宽度**没有上限**（拍板第 2 条），只给聊天留 `chatMin`。
+    static let sidebarMin: Double = 320
+    /// 第一次打开的宽度（原来 inspector 的 ideal）。
+    static let sidebarDefault: Double = 380
+    /// 读屏「调宽度」一次挪多少。
+    static let sidebarA11yStep: Double = 40
+
+    enum SidebarMode: Equatable, Sendable {
+        case closed
+        /// 跟聊天并排
+        case inline
+        /// 窗口太窄：盖在聊天页上（会话列表已经收了还放不下）
+        case overlay
+        /// 用户点了全屏：盖住整个窗口，连图标栏一起（Q12）
+        case fullScreen
+    }
+
+    struct Split: Equatable, Sendable {
+        /// 会话列表收起（单栏）
+        var single: Bool
+        /// 会话列表画多宽（单栏时 0）
+        var list: Double
+        var mode: SidebarMode
+        /// sidebar 画多宽：并排时是那一栏；浮层时 ＝ 聊天页那块；全屏时 ＝ 整个窗口
+        var sidebar: Double
+        /// 聊天页（标题栏 ＋ 聊天）画多宽。浮层 / 全屏时它还在底下，照原宽画（不重建、不挤）
+        var chat: Double
+    }
+
+    /// 用户拖出来的 sidebar 宽度：至少 `sidebarMin`，没有上限；NaN / 无穷回默认。
+    static func clampSidebarPreference(_ w: Double) -> Double {
+        guard w.isFinite else { return sidebarDefault }
+        return max(sidebarMin, w)
+    }
+
+    /// 拖分隔条：起点宽度 ＋ 往左拖了多少，夹到 [`sidebarMin`, 聊天页宽 − `chatMin`]。
+    /// 拖到聊天比 360 还窄就停在 360，不会自动跳成全屏（误触）。`page` ＝ 聊天 ＋ sidebar 那块的宽度。
+    static func clampSidebarDrag(_ w: Double, page: Double) -> Double {
+        let upper = page - chatMin
+        let v = w.isFinite ? w : sidebarDefault
+        guard page > 0, upper >= sidebarMin else { return sidebarMin }
+        return min(upper, max(sidebarMin, v))
+    }
+
+    /// 带 sidebar 的整窗怎么排（设计 §3.0 / §3.1，Q7）。让空间的顺序：**聊天 ≥ 360 ＞ sidebar ≥ 320 ＞ 会话列表**：
+    /// 1. sidebar 先照用户拖的宽度；窗口变窄先压 sidebar（到 320），
+    /// 2. 再压会话列表（到 180），再收起会话列表（单栏），
+    /// 3. 还放不下，sidebar 盖在聊天页上面（浮层）。关掉 sidebar 会话列表按原宽回来。
+    ///
+    /// 并排 ↔ 浮层带回差（`inspectorHysteresis`，来回各让一半），`wasOverlay` 是现在的状态。
+    /// `total` ≤ 0（没量到）：列表照原宽、sidebar 照原状态，不闪。
+    static func split(total: Double, rail: Double, preferredList: Double, open: Bool, fullScreen: Bool,
+                      preferredSidebar: Double, wasOverlay: Bool) -> Split {
+        let base = layout(total: total, rail: rail, preferredList: preferredList)
+        let baseChat = max(0, total - rail - base.list)
+        guard open else {
+            return Split(single: base.single, list: base.single ? 0 : base.list, mode: .closed, sidebar: 0, chat: baseChat)
+        }
+        if fullScreen {
+            // 底下照「关着」排（退出全屏回到原来的样子），sidebar 盖整个窗口。
+            return Split(single: base.single, list: base.single ? 0 : base.list, mode: .fullScreen,
+                         sidebar: max(0, total), chat: baseChat)
+        }
+        let want = clampSidebarPreference(preferredSidebar)
+        guard total > 0 else {
+            return Split(single: false, list: base.list, mode: wasOverlay ? .overlay : .inline, sidebar: want, chat: 0)
+        }
+        let edge = chatMin + sidebarMin
+        let half = inspectorHysteresis / 2
+        let need = wasOverlay ? edge + half : edge - half      // 并排至少要这么宽的「聊天 ＋ sidebar」
+        // ① 带会话列表：列表先照原宽，sidebar 先让；sidebar 让到底了再压列表。
+        let list = min(clampList(preferredList), total - rail - need)
+        if list >= listMin {
+            let page = total - rail - list
+            let sb = min(want, page - chatMin)
+            return Split(single: false, list: list, mode: .inline, sidebar: sb, chat: page - sb)
+        }
+        // ② 收起会话列表。
+        let page = total - rail
+        if page >= need {
+            let sb = min(want, page - chatMin)
+            return Split(single: true, list: 0, mode: .inline, sidebar: sb, chat: page - sb)
+        }
+        // ③ 浮层：盖住整个聊天页（含标题栏），聊天页照原宽在底下。
+        return Split(single: true, list: 0, mode: .overlay, sidebar: max(0, page), chat: max(0, page))
+    }
 }
+
