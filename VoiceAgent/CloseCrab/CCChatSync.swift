@@ -37,6 +37,8 @@ final class CCChatSync {
     @ObservationIgnored private var foregroundObserver: (any NSObjectProtocol)?
     /// 补拉来的回复行带着「属于哪一轮」（影子行 `log`）—— 交给 `CCBotStatus.noteReplyLogs`（`CCRooms` 接线）。
     @ObservationIgnored var onReplyLogs: (([(fid: String, log: String)]) -> Void)?
+    /// 本机发过的附件消息的 cid（`CCAttachSender`）：补拉回来的 `cca-<cid>` 本机已经画了，跳过。
+    @ObservationIgnored var ownCIDs: () -> Set<String> = { [] }
 
     private var seqKey: String { "cc.chatSync.seq.\(roomName)" }
 
@@ -101,7 +103,7 @@ final class CCChatSync {
             if !logs.isEmpty { onReplyLogs?(logs) }
             let clipIDs = Set(voiceNote.clips.clips.map(\.id))
             let lines = CCChatSyncRules.lines(from: page.rows, local: history.lines(room: roomName),
-                                              clipIDs: clipIDs)
+                                              clipIDs: clipIDs, ownCIDs: ownCIDs())
             if !lines.isEmpty {
                 history.record(room: roomName, lines)
                 added += lines.count

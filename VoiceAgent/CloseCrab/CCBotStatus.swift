@@ -487,6 +487,11 @@ final class CCBotStatus {
         if let d = try? JSONEncoder().encode(book) { UserDefaults.standard.set(d, forKey: replyBookKey) }
     }
 
+    /// 服务端说这段没有语音（合成失败，`cc.reply.turn mode=none`）：「待播」撤掉。
+    func clearQueued(fid: String) {
+        queuedAt[fid] = nil
+    }
+
     /// 这条回复的声音还在服务端排队吗（气泡上画「待播」）。规则全在 `CCReplyMeta.isPending`。
     func isReplyPending(fid: String?, currentFid: String, hasLocal: (String) -> Bool) -> Bool {
         guard let fid else { return false }

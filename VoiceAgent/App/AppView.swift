@@ -137,6 +137,10 @@ struct AppView: View {
             ChatInputView(keyboardFocus: _keyboardFocus)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #if os(iOS) || os(macOS)
+        // 把文件 / 图片拖进聊天区（含输入框）就进附件托盘（附件第一期，设计 §4.1：Mac、iPad）。
+        .modifier(CCAttachDropTarget(sender: slot.attach, botName: slot.name))
+        #endif
     }
 
     @ViewBuilder

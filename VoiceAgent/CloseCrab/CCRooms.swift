@@ -30,6 +30,8 @@ final class CCRoomSlot: Identifiable {
     let voiceNote: CCVoiceNote
     /// 断线回来补拉聊天记录（服务端 `cc.history`，2026-12-10）。**一个槽位一份**：按房间记 seq。
     let chatSync: CCChatSync
+    /// 发图片和文件（托盘、上传、`cc.post`，附件第一期 2026-12-14）。**一个槽位一份**：发给谁由房间名决定。
+    let attach: CCAttachSender
 
     /// 手指正按着说话 —— 不管走的是哪条路：说话条录一段（`voiceNote`），
     /// 还是 Mac 热键（以及旧版手表）那条开麦（`micPolicy`）。脸摆「在听」、快捷回复收起、
@@ -118,13 +120,20 @@ final class CCRoomSlot: Identifiable {
         quickReply = CCQuickReplySender(session: session)
         voiceNote = CCVoiceNote(session: session, roomName: name)
         chatSync = CCChatSync(room: session.room, roomName: name, voiceNote: voiceNote)
+        attach = CCAttachSender(session: session, roomName: name)
         // 补拉来的回复行「属于哪一轮」记进同一本账（步骤图标按它挂，不按先后猜，2026-12-14）。
         chatSync.onReplyLogs = { [weak bs = botStatus] logs in bs?.noteReplyLogs(logs) }
+        chatSync.ownCIDs = { [weak a = attach] in a?.ownCIDs ?? [] }
         // 每段回复的完整音频（`cc.reply-audio`）→ 本地缓存，气泡上的播放控制优先用它（Chris 12-09）。
         // 跟上面几样一样：一个 Room 挂一次，此后不换。
         CCReplyAudioStore.shared.register(on: session.room, roomName: name)
         // 历史行的音频按需取回（`cc.audio` 字节流，2026-12-10）。同样一个 Room 只挂一次。
         CCHistoryAudio.shared.register(on: session.room, roomName: name)
+        // 回复语音本地按序播放（服务端 `cc.reply.turn` / `cc.reply.stop`，2026-12-14）。同样一个 Room 只挂一次。
+        CCReplyQueue.shared.register(slot: self)
+        // 附件的收（cc.file 字节流 → 缓存，附件第一期）；发在上面的 `attach`（顺带收 cc.file.ack 和 cc.line.atts）。
+        // 同样一个 Room 只挂一次。
+        CCFileStore.shared.register(on: session.room, roomName: name)
 
         // 把连接的变化转发出去，方块才会自己刷新。
         // 包 `Task { @MainActor }`：sink 的闭包是 nonisolated 的，

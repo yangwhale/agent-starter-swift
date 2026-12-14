@@ -24,5 +24,19 @@
 	<true/>
 	<key>com.apple.security.device.audio-input</key>
 	<true/>
+	<!--
+	  附件第一期（2026-12-14，拍板第 12 条）：Mac 上回形针选文件（打开面板）、
+	  「存储为…」（存储面板）都要它。只放开「用户在系统面板里亲手选的那个文件」，不是整块磁盘。
+	  拖拽、⌘V 粘贴本来就由系统授权，不靠这条。
+
+	  ⚠️ 跟工程里的 build setting ENABLE_USER_SELECTED_FILES 是同一件事（原来是 readonly，
+	  Xcode 15 起它也会往签名里写 files.user-selected.read-only）。两处一起改成 read-write，
+	  保持一致 —— 只改这里、build setting 还是 readonly 的话，签出来会同时带两条。
+
+	  ⚠️ entitlement 变了签名就变：受管控的 Mac 上 Santa 可能要重新放行（memory
+	  「ad-hoc 不是绕过 Santa」），装机后先确认能启动。
+	-->
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
 </dict>
 </plist>

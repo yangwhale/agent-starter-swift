@@ -53,10 +53,13 @@ struct ChatView: View {
                 // 打的字 / 说的语音，服务端同步过来（Chris 12-10 21:22：手机和 Mac 要跟飞书两端一样同步）。
                 // `ccn-` 是别的 bot 经 inbox 发来的指令 / 回执 / 进度：左侧收件箱气泡。
                 // `ccv-<clip id>`（另一台设备上按住说话）带上 clip id：画成语音气泡，点了去服务端取音频（12-10）。
+                // 带附件的行（`ccf-` bot 发的图 / 文件、`cca-` 另一台设备发的、`ccu-` 飞书发来的图）：
+                // 服务端紧挨在这行之前发了 `cc.line.atts`（`CCFileStore` 记着），带上就画成图片 / 文件气泡。
                 CCChatHistory.Line(id: m.id, date: m.timestamp, agent: !Self.isOwnerLine(m.id),
                                    text: t.trimmingCharacters(in: .whitespacesAndNewlines),
                                    kind: m.id.hasPrefix("ccn-") ? CCChatHistory.Line.noticeKind : nil,
-                                   voiceRef: CCHistoryAudioRules.voiceRef(lineID: m.id))
+                                   voiceRef: CCHistoryAudioRules.voiceRef(lineID: m.id),
+                                   atts: CCFileStore.shared.atts(room: slot.name, lineID: m.id))
             case let .userTranscript(t), let .userInput(t):
                 CCChatHistory.Line(id: m.id, date: m.timestamp, agent: false,
                                    text: t.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -67,10 +70,16 @@ struct ChatView: View {
     private var rows: [Row] {
         // 补拉（`cc.history`）并进了新行就重算 —— `CCChatHistory` 不是 Observable，靠这个计数挂依赖。
         _ = slot.chatSync.revision
+        // 本机刚发出去的附件消息记进了聊天记录（`CCAttachSender.send`），同理靠它的计数重算。
+        _ = slot.attach.revision
         // 本地记录打底，当前会话同 id 的覆盖它（流式转写可能比存下的那版更全）。
+        // 实时那条没带附件元数据（`cc.line.atts` 没赶上 / 没发给本机）就沿用存下的那份，不让图退回成字。
         var byID: [String: CCChatHistory.Line] = [:]
         for l in CCChatHistory.shared.lines(room: slot.name) { byID[l.id] = l }
-        for l in liveLines where !l.text.isEmpty { byID[l.id] = l }
+        for var l in liveLines where !l.text.isEmpty {
+            if l.atts == nil { l.atts = byID[l.id]?.atts }
+            byID[l.id] = l
+        }
         // 本机录过的那段（`CCVoiceClips` 里有）已经画成本机的语音气泡了，同一段的转写行不再画一遍。
         let clipIDs = Set(slot.voiceNote.clips.clips.map(\.id))
         let lines = byID.values.filter { l in
@@ -93,7 +102,7 @@ struct ChatView: View {
     /// 最后一条 bot 回复的 id —— 播放控制挂在它的气泡上（不再单独浮一条播放栏）。
     /// 「用时 · 步数」那行（`isTally`）也记在 bot 一侧，但它不是回复，跳过。
     private func lastAgentID(_ rows: [Row]) -> String? {
-        for r in rows.reversed() { if case let .line(l) = r, l.agent, !l.isTally, !l.isNotice { return l.id } }
+        for r in rows.reversed() { if case let .line(l) = r, l.agent, !l.isTally, !l.isNotice, !l.hasAtts { return l.id } }
         return nil
     }
 
@@ -103,7 +112,7 @@ struct ChatView: View {
 
     /// 消息变了（新来一条，或者流式转写长了）就落盘一次。
     private var recordKey: String {
-        "\(session.messages.count)|\(liveLines.last?.text.count ?? 0)"
+        "\(session.messages.count)|\(liveLines.last?.text.count ?? 0)|\(CCFileStore.shared.lineAtts[slot.name]?.count ?? 0)"
     }
 
     var body: some View {
@@ -168,7 +177,7 @@ struct ChatView: View {
     private func stepTurns(_ rows: [Row]) -> [String: CCTurnSteps.TurnRef] {
         guard openSteps != nil, !slot.botStatus.turnRefs.isEmpty else { return [:] }
         let replies = rows.compactMap { (r: Row) -> (id: String, date: Date)? in
-            if case let .line(l) = r, l.agent, !l.isTally, !l.isNotice { return (l.id, l.date) }
+            if case let .line(l) = r, l.agent, !l.isTally, !l.isNotice, !l.hasAtts { return (l.id, l.date) }
             return nil
         }
         return slot.botStatus.turnsForReplies(replies)
@@ -182,6 +191,8 @@ struct ChatView: View {
                 tallyLine(l.text)
             } else if l.isNotice {
                 noticeLine(l.text)
+            } else if l.hasAtts {
+                attachLine(l)
             } else if l.agent {
                 agentBubble(l, latest: l.id == lastAgent, turn: turns[l.id])
             } else if let ref = Self.voiceRef(of: l) {
@@ -380,6 +391,80 @@ struct ChatView: View {
                 .padding(.vertical, CCChatType.bubblePadV)
                 .ccBubble(mine, tailLeft: false)
             myAvatar
+        }
+    }
+
+    /// 带附件的一行（附件第一期，2026-12-14）：一个附件一个气泡竖着排（图片缩略图 / 文件卡片），
+    /// 兜底字去掉「[图片] ×3」之类的标签后剩下的话另起一个文字气泡（`CCAttachRules.display`）。
+    /// bot 发的（`ccf-`）在左边、不挂播放控制；我发的（本机 `cca-<cid>`、另一台设备、飞书）在右边。
+    /// 本机发的那条左边挂状态：发送中转圈，失败红色感叹号（点了重发）＋ 下面一行原因。
+    private func attachLine(_ l: CCChatHistory.Line) -> some View {
+        let d = CCAttachRules.display(text: l.text, atts: l.atts)
+        let mineSide = !l.agent
+        let msg: CCAttachSender.Message? = l.id.hasPrefix("cca-") ? slot.attach.state(cid: String(l.id.dropFirst(4))) : nil
+        return HStack(alignment: .top, spacing: Self.avatarGap) {
+            if mineSide {
+                Spacer(minLength: 12 * .grid)
+                if let msg { attachStatus(msg) }
+            } else {
+                botAvatar
+            }
+            VStack(alignment: mineSide ? .trailing : .leading, spacing: 2 * .grid) {
+                CCAttachPieces(slot: slot, pieces: d.pieces, mine: mineSide, wide: wide)
+                if let cap = d.caption {
+                    CCMaxWidth(max: bubbleLimit) {
+                        if mineSide {
+                            Text(verbatim: cap)
+                                .font(.system(size: bodySize))
+                                .lineSpacing(bodyLineSpacing)
+                                .foregroundStyle(CCChatLook.onMine)
+                                .textSelection(.enabled)
+                        } else {
+                            Text(CCChatType.markdown(cap, size: bodySize))
+                                .font(.system(size: bodySize))
+                                .lineSpacing(bodyLineSpacing)
+                                .foregroundStyle(bodyColor)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(.horizontal, CCChatType.bubblePadH)
+                    .padding(.vertical, CCChatType.bubblePadV)
+                    .ccBubble(mineSide ? mine : theirs, tailLeft: !mineSide)
+                }
+                if let msg, msg.state == .failed, let why = msg.error {
+                    Text(verbatim: why)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.trailing)
+                }
+            }
+            if mineSide { myAvatar } else { Spacer(minLength: 12 * .grid) }
+        }
+    }
+
+    /// 本机发的附件消息左边那个状态：发送中转圈（没有百分比 —— SDK 2.17 没进度回调，拍板第 11 条），失败点了重发。
+    @ViewBuilder
+    private func attachStatus(_ msg: CCAttachSender.Message) -> some View {
+        switch msg.state {
+        case .sending:
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: 36, height: 36)
+                .accessibilityLabel(Text(verbatim: "发送中"))
+        case .failed:
+            Button {
+                slot.attach.retry(msg.cid)
+            } label: {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 20))
+                    .foregroundStyle(.red)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: "没发出去，点一下重发"))
+        case .sent:
+            EmptyView()
         }
     }
 

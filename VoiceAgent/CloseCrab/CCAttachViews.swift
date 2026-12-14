@@ -1,0 +1,772 @@
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+#if os(iOS) || os(macOS)
+    import QuickLook
+#endif
+#if os(macOS)
+    import AppKit
+#else
+    import UIKit
+#endif
+
+// 附件第一期（2026-12-14）的界面：发送前的托盘、聊天里的图片气泡 / 文件卡片、全屏看图、
+// 拍照、拖拽。规则全在 `CCAttachRules`，发在 `CCAttachSender`，收和缓存在 `CCFileStore`。
+//
+// 系统 API 的版本要求（App 部署目标 iOS / macOS 26，全部满足）：
+//   PhotosPicker / `.photosPicker`         iOS 16 / macOS 13
+//   `.fileImporter(allowsMultipleSelection:)` iOS 14 / macOS 11
+//   `.quickLookPreview(_:)`                iOS 14 / macOS 11（QuickLook 框架的 SwiftUI 扩展）
+//   ShareLink                              iOS 16 / macOS 13
+//   MagnifyGesture                         iOS 17 / macOS 14
+//   UIImagePickerController(.camera)       iOS 2（只有 iOS；visionOS 没有相机来源）
+
+/// 托盘 / ＋ 面板里选的那几种来源。
+enum CCAttachPick: Equatable {
+    case photos, camera, files
+}
+
+extension Image {
+    init(ccPlatform img: CCPlatformImage) {
+        #if os(macOS)
+            self.init(nsImage: img)
+        #else
+            self.init(uiImage: img)
+        #endif
+    }
+}
+
+// MARK: - 发送前的托盘（设计 §4.2）
+
+/// 输入框上方一排 64pt 缩略图，每张右上角一个 ×；文件显示图标 ＋ 截短的名字 ＋ 大小。
+/// 上面一行红字提示（超限 / 读不出来）。托盘空、也没有提示时什么都不画（不占高度）。
+///
+/// `onSend` 非 nil 就在最右边放一颗「发送」（手机语音模式下没有输入框，靠它发；
+/// 打字模式下键盘的发送键同样会整组发出去，见 `ChatInputView.sendMessage`）。
+struct CCAttachTray: View {
+    let sender: CCAttachSender
+    var onSend: (() -> Void)?
+
+    static let tile: CGFloat = 64
+
+    var body: some View {
+        if !sender.tray.isEmpty || sender.notice != nil {
+            VStack(alignment: .leading, spacing: 6) {
+                if let n = sender.notice {
+                    Text(verbatim: n)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                        .transition(.opacity)
+                }
+                if !sender.tray.isEmpty {
+                    HStack(alignment: .center, spacing: 8) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(sender.tray) { item in
+                                    CCAttachTrayTile(sender: sender, item: item)
+                                }
+                            }
+                            .padding(.top, 6)       // 给右上角的 × 留出半个身位
+                            .padding(.trailing, 6)
+                        }
+                        if let onSend {
+                            Button(action: onSend) {
+                                Text(verbatim: "发送")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 32)
+                                    .background(Capsule().fill(sender.canSend ? CCChatLook.brand : Color.gray.opacity(0.5)))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!sender.canSend)
+                            .accessibilityLabel(Text(verbatim: "发送 \(sender.tray.count) 个附件"))
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private struct CCAttachTrayTile: View {
+    let sender: CCAttachSender
+    let item: CCAttachSender.TrayItem
+
+    var body: some View {
+        let side = CCAttachTray.tile
+        ZStack {
+            if item.image, let u = CCFileStore.shared.thumbURL(room: sender.roomName, id: item.id),
+               let img = CCFileStore.shared.image(at: u) {
+                Image(ccPlatform: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: side, height: side)
+                    .clipped()
+            } else if item.image {
+                Color.gray.opacity(0.15)
+                Image(systemName: "photo").foregroundStyle(.secondary)
+            } else {
+                Color.gray.opacity(0.12)
+                VStack(spacing: 2) {
+                    Image(systemName: CCAttachRules.fileSymbol(name: item.name, mime: item.mime))
+                        .font(.system(size: 18))
+                    Text(verbatim: item.name)
+                        .font(.system(size: 9))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if item.size > 0 {
+                        Text(verbatim: CCAttachRules.byteLabel(item.size))
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(4)
+                .foregroundStyle(.primary)
+            }
+            stateBadge
+        }
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(alignment: .topTrailing) {
+            Button {
+                sender.remove(item.id)
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 18))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, Color.black.opacity(0.6))
+                    .contentShape(Rectangle().inset(by: -6))
+            }
+            .buttonStyle(.plain)
+            .offset(x: 6, y: -6)
+            .accessibilityLabel(Text(verbatim: "删掉 \(item.name)"))
+        }
+        .help(Text(verbatim: item.name))
+    }
+
+    @ViewBuilder
+    private var stateBadge: some View {
+        switch item.state {
+        case .preparing, .uploading:
+            ProgressView()
+                .controlSize(.small)
+                .padding(6)
+                .background(Circle().fill(.black.opacity(0.35)))
+        case .uploaded:
+            EmptyView()
+        case let .failed(why):
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.system(size: 20))
+                .foregroundStyle(.white, .red)
+                .help(Text(verbatim: why))
+                .accessibilityLabel(Text(verbatim: "上传失败：\(why)，点发送会重传"))
+        }
+    }
+}
+
+// MARK: - 聊天里的附件
+
+/// 一行里的附件，一个附件一个气泡、竖着排（第一期不做九宫格，设计 §4.4）。
+struct CCAttachPieces: View {
+    let slot: CCRoomSlot
+    let pieces: [CCAttachRules.Piece]
+    let mine: Bool
+    /// 宽屏（Mac / iPad 两栏）用 280×360 的上限，手机 220×300。
+    let wide: Bool
+
+    var body: some View {
+        VStack(alignment: mine ? .trailing : .leading, spacing: 2 * .grid) {
+            ForEach(pieces) { p in
+                switch p {
+                case let .image(m): CCAttachImageBubble(slot: slot, meta: m, wide: wide)
+                case let .file(m): CCAttachFileCard(slot: slot, meta: m)
+                }
+            }
+        }
+    }
+}
+
+/// 打开大图时要的东西。
+struct CCAttachViewerItem: Identifiable {
+    let url: URL
+    let name: String
+    /// 原件过期了、只能看缩略图。
+    let thumbOnly: Bool
+    var id: String { url.path }
+}
+
+/// 图片气泡：按宽高比缩放的缩略图，点开全屏（缩放 / 保存 / 分享）。缩略图本地没有就去服务端取。
+struct CCAttachImageBubble: View {
+    let slot: CCRoomSlot
+    let meta: CCAttachMeta
+    let wide: Bool
+    @State private var viewer: CCAttachViewerItem?
+
+    private var maxSize: (w: Double, h: Double) {
+        #if os(macOS)
+            CCAttachRules.bubbleMaxMac
+        #else
+            wide ? CCAttachRules.bubbleMaxMac : CCAttachRules.bubbleMaxPhone
+        #endif
+    }
+
+    var body: some View {
+        let store = CCFileStore.shared
+        let size = CCAttachRules.bubbleSize(w: meta.w, h: meta.h, maxW: maxSize.w, maxH: maxSize.h)
+        let thumb = store.thumbURL(room: slot.name, id: meta.id).flatMap { store.image(at: $0) }
+        let thumbStatus = store.status(room: slot.name, id: meta.id, variant: .thumb)
+        let fullStatus = store.status(room: slot.name, id: meta.id, variant: .full)
+        VStack(alignment: .leading, spacing: 4) {
+            Button(action: open) {
+                ZStack {
+                    if let thumb {
+                        Image(ccPlatform: thumb)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: size.w, height: size.h)
+                            .clipped()
+                    } else {
+                        Color.gray.opacity(0.15)
+                        if thumbStatus == .fetching {
+                            ProgressView()
+                        } else {
+                            Image(systemName: thumbStatus == .expired ? "photo.badge.exclamationmark" : "photo")
+                                .font(.system(size: 28))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if fullStatus == .fetching {
+                        ProgressView()
+                            .padding(10)
+                            .background(Circle().fill(.black.opacity(0.4)))
+                    }
+                }
+                .frame(width: size.w, height: size.h)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.gray.opacity(0.2), lineWidth: 0.5))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: "图片 \(meta.name)"))
+            .accessibilityHint(Text(verbatim: "打开大图"))
+            .contextMenu { CCAttachMenu(slot: slot, meta: meta) }
+            if let cap = meta.cap {
+                Text(verbatim: cap)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: size.w, alignment: .leading)
+            }
+            if let note = CCAttachRules.fetchLabel(Self.noteStatus(full: fullStatus, thumb: thumbStatus, hasThumb: thumb != nil),
+                                                   image: true) {
+                Text(verbatim: note)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .onAppear { store.ensureThumb(slot, id: meta.id) }
+        #if os(macOS)
+        .sheet(item: $viewer) { item in
+            CCAttachViewer(item: item)
+                .frame(minWidth: 720, idealWidth: 960, minHeight: 540, idealHeight: 720)
+        }
+        #else
+        .fullScreenCover(item: $viewer) { item in
+            CCAttachViewer(item: item)
+        }
+        #endif
+    }
+
+    /// 气泡下那行小字：原件取不到 / 过期优先说；缩略图都没有时说缩略图的。转圈时不写字（图上已经在转）。
+    private static func noteStatus(full: CCAttachRules.FetchStatus, thumb: CCAttachRules.FetchStatus,
+                                   hasThumb: Bool) -> CCAttachRules.FetchStatus {
+        if full == .expired || full == .failed { return full }
+        if !hasThumb, thumb == .expired || thumb == .failed { return thumb }
+        return .idle
+    }
+
+    private func open() {
+        let store = CCFileStore.shared
+        if let u = slot.attach.localFile(meta.id) ?? store.fullURL(room: slot.name, id: meta.id) {
+            store.touch(u)
+            viewer = CCAttachViewerItem(url: u, name: meta.name, thumbOnly: false)
+            return
+        }
+        Task {
+            if let u = await store.fetch(slot, id: meta.id, variant: .full, sizeHint: meta.size) {
+                viewer = CCAttachViewerItem(url: u, name: meta.name, thumbOnly: false)
+            } else if store.status(room: slot.name, id: meta.id, variant: .full) == .expired,
+                      let t = store.thumbURL(room: slot.name, id: meta.id) {
+                // 原件过期：缩略图在本地就照样能看（设计 §4.4「过期」那一行）。
+                viewer = CCAttachViewerItem(url: t, name: meta.name, thumbOnly: true)
+            }
+        }
+    }
+}
+
+/// 文件卡片：左边按类型选的图标，文件名两行截断，下面一行大小。点开 Quick Look（本地没有先取）。
+struct CCAttachFileCard: View {
+    let slot: CCRoomSlot
+    let meta: CCAttachMeta
+    @State private var preview: URL?
+
+    var body: some View {
+        let status = CCFileStore.shared.status(room: slot.name, id: meta.id, variant: .full)
+        Button(action: open) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: meta.name)
+                        .font(.system(size: 14))
+                        .foregroundStyle(CCChatType.inkLight)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .multilineTextAlignment(.leading)
+                    HStack(spacing: 6) {
+                        if meta.size > 0 {
+                            Text(verbatim: CCAttachRules.byteLabel(meta.size))
+                        }
+                        if let note = CCAttachRules.fetchLabel(status, image: false) {
+                            Text(verbatim: note)
+                        }
+                    }
+                    .font(.system(size: 12))
+                    .foregroundStyle(CCChatType.mutedLight)
+                    if let cap = meta.cap {
+                        Text(verbatim: cap)
+                            .font(.system(size: 12))
+                            .foregroundStyle(CCChatType.secondaryLight)
+                            .lineLimit(2)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                ZStack {
+                    Image(systemName: CCAttachRules.fileSymbol(name: meta.name, mime: meta.mime))
+                        .font(.system(size: 26))
+                        .foregroundStyle(Color(red: 0.2, green: 0.44, blue: 0.95))
+                    if status == .fetching { ProgressView().controlSize(.small) }
+                }
+                .frame(width: 40, height: 44)
+            }
+            .padding(12)
+            .frame(width: 240)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Color.gray.opacity(0.25), lineWidth: 0.5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: "文件 \(meta.name)，\(CCAttachRules.byteLabel(meta.size))"))
+        .accessibilityHint(Text(verbatim: "预览"))
+        .contextMenu { CCAttachMenu(slot: slot, meta: meta) }
+        #if os(iOS) || os(macOS)
+        .quickLookPreview($preview)
+        #endif
+    }
+
+    private func open() {
+        let store = CCFileStore.shared
+        if let u = slot.attach.localFile(meta.id) ?? store.fullURL(room: slot.name, id: meta.id) {
+            store.touch(u)
+            preview = u
+            return
+        }
+        Task {
+            if let u = await store.fetch(slot, id: meta.id, variant: .full, sizeHint: meta.size) { preview = u }
+        }
+    }
+}
+
+/// 长按 / 右键菜单：分享、（Mac）存储为… / 在 Finder 中显示 / 用默认应用打开、（iOS 图片）存到相册。
+/// 本地还没有原件时只给「下载」一项，取回来以后再长按就有全部。
+private struct CCAttachMenu: View {
+    let slot: CCRoomSlot
+    let meta: CCAttachMeta
+
+    var body: some View {
+        if let u = slot.attach.localFile(meta.id) ?? CCFileStore.shared.fullURL(room: slot.name, id: meta.id) {
+            CCAttachFileActions(url: u, name: meta.name, image: meta.isImage)
+        } else {
+            Button {
+                Task { _ = await CCFileStore.shared.fetch(slot, id: meta.id, variant: .full, sizeHint: meta.size) }
+            } label: {
+                Label { Text(verbatim: "下载原文件") } icon: { Image(systemName: "arrow.down.circle") }
+            }
+        }
+    }
+}
+
+/// 一个本地文件能做的事（菜单和大图页共用）。
+struct CCAttachFileActions: View {
+    let url: URL
+    let name: String
+    let image: Bool
+
+    var body: some View {
+        ShareLink(item: url) {
+            Label { Text(verbatim: "分享…") } icon: { Image(systemName: "square.and.arrow.up") }
+        }
+        #if os(macOS)
+            Button { CCAttachMac.saveAs(url, name: name) } label: {
+                Label { Text(verbatim: "存储为…") } icon: { Image(systemName: "square.and.arrow.down") }
+            }
+            if image {
+                Button { CCAttachMac.copyImage(url) } label: {
+                    Label { Text(verbatim: "拷贝图片") } icon: { Image(systemName: "doc.on.doc") }
+                }
+            }
+            Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: {
+                Label { Text(verbatim: "在 Finder 中显示") } icon: { Image(systemName: "folder") }
+            }
+            Button { NSWorkspace.shared.open(url) } label: {
+                Label { Text(verbatim: "用默认应用打开") } icon: { Image(systemName: "arrow.up.forward.app") }
+            }
+        #elseif os(iOS)
+            if image {
+                Button {
+                    if let img = UIImage(contentsOfFile: url.path) { UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil) }
+                } label: {
+                    Label { Text(verbatim: "存到相册") } icon: { Image(systemName: "square.and.arrow.down") }
+                }
+                Button {
+                    UIPasteboard.general.image = UIImage(contentsOfFile: url.path)
+                } label: {
+                    Label { Text(verbatim: "拷贝图片") } icon: { Image(systemName: "doc.on.doc") }
+                }
+            }
+        #endif
+    }
+}
+
+#if os(macOS)
+    @MainActor
+    enum CCAttachMac {
+        /// 「存储为…」：系统存储面板选位置，拷一份过去（沙箱要 files.user-selected.read-write）。
+        static func saveAs(_ url: URL, name: String) {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = name
+            panel.canCreateDirectories = true
+            guard panel.runModal() == .OK, let dest = panel.url else { return }
+            do {
+                if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
+                try FileManager.default.copyItem(at: url, to: dest)
+            } catch {
+                print("[CCAttach] 存储失败：\(error.localizedDescription)")
+            }
+        }
+
+        static func copyImage(_ url: URL) {
+            guard let img = NSImage(contentsOf: url) else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.writeObjects([img])
+        }
+    }
+#endif
+
+// MARK: - 全屏看图（设计 §4.4）
+
+/// 黑底，双指缩放 / 双击放大，手机上往下拖关闭；右上角分享（含「存储图像」）、存相册 / 存储为…。
+struct CCAttachViewer: View {
+    let item: CCAttachViewerItem
+    @Environment(\.dismiss) private var dismiss
+    @State private var image: CCPlatformImage?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let image {
+                CCZoomableImage(image: Image(ccPlatform: image)) { dismiss() }
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .overlay(alignment: .top) {
+            HStack(spacing: 18) {
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel(Text(verbatim: "关闭"))
+                Text(verbatim: item.thumbOnly ? "原文件已过期，只剩缩略图" : item.name)
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+                if !item.thumbOnly {
+                    Menu {
+                        CCAttachFileActions(url: item.url, name: item.name, image: true)
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 17, weight: .semibold))
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: "分享或存储"))
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+        }
+        .task {
+            #if os(macOS)
+                image = NSImage(contentsOf: item.url)
+            #else
+                image = UIImage(contentsOfFile: item.url.path)
+            #endif
+        }
+    }
+}
+
+/// 能缩放的图：双指缩放（1–6 倍）、放大后拖动、双击在 1 倍和 2.5 倍之间切换；1 倍时往下拖超过 120 就关。
+private struct CCZoomableImage: View {
+    let image: Image
+    let onClose: () -> Void
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+
+    var body: some View {
+        image
+            .resizable()
+            .scaledToFit()
+            .scaleEffect(scale)
+            .offset(offset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                MagnifyGesture()
+                    .onChanged { v in scale = min(6, max(1, lastScale * v.magnification)) }
+                    .onEnded { _ in
+                        lastScale = scale
+                        if scale <= 1.01 { reset() }
+                    }
+            )
+            .simultaneousGesture(
+                DragGesture()
+                    .onChanged { v in
+                        if scale > 1 {
+                            offset = CGSize(width: lastOffset.width + v.translation.width,
+                                            height: lastOffset.height + v.translation.height)
+                        } else {
+                            offset = CGSize(width: 0, height: max(0, v.translation.height))
+                        }
+                    }
+                    .onEnded { v in
+                        if scale > 1 {
+                            lastOffset = offset
+                        } else if v.translation.height > 120 {
+                            onClose()
+                        } else {
+                            withAnimation(.easeOut(duration: 0.2)) { offset = .zero }
+                        }
+                    }
+            )
+            .onTapGesture(count: 2) {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    if scale > 1 { reset() } else { scale = 2.5; lastScale = 2.5 }
+                }
+            }
+    }
+
+    private func reset() {
+        scale = 1
+        lastScale = 1
+        offset = .zero
+        lastOffset = .zero
+    }
+}
+
+// MARK: - 拍照（只有 iOS）
+
+#if os(iOS)
+    /// 系统相机（`UIImagePickerController`，sourceType = .camera）。拍完把照片交出去，自己关掉。
+    /// 照片走 `CCAttachImage` 同一条压缩路（转 JPEG、长边 2576、剥元数据）。
+    struct CCCameraPicker: UIViewControllerRepresentable {
+        let onImage: (UIImage) -> Void
+        /// 拍完 / 取消都调（外面把弹出状态复位）。不在协调器里读 `@Environment(\.dismiss)`：
+        /// 协调器拿的是 makeCoordinator 那一刻的结构体副本，不在视图树上读环境值不可靠。
+        let onDone: () -> Void
+
+        static var available: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) }
+
+        func makeUIViewController(context: Context) -> UIImagePickerController {
+            let p = UIImagePickerController()
+            p.sourceType = .camera
+            p.delegate = context.coordinator
+            return p
+        }
+
+        func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
+
+        func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+        final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+            let parent: CCCameraPicker
+            init(_ parent: CCCameraPicker) { self.parent = parent }
+
+            func imagePickerController(_ picker: UIImagePickerController,
+                                       didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+                if let img = info[.originalImage] as? UIImage { parent.onImage(img) }
+                parent.onDone()
+            }
+
+            func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+                parent.onDone()
+            }
+        }
+    }
+#endif
+
+// MARK: - 选取的几个入口（相册 / 拍照 / 文件），挂在输入区上
+
+/// 把三种选取挂到一个视图上：`pick` 一变成非 nil 就弹对应的系统界面，选完交给 `sender`。
+/// 手机 ＋ 面板、Mac 回形针都用它，选取逻辑只写一份。
+struct CCAttachPickers: ViewModifier {
+    let sender: CCAttachSender
+    @Binding var pick: CCAttachPick?
+    @State private var photoItems: [PhotosPickerItem] = []
+
+    /// 显式写出来：有 `private` 的存储属性时，自动生成的逐成员构造器只在本文件可见。
+    init(sender: CCAttachSender, pick: Binding<CCAttachPick?>) {
+        self.sender = sender
+        _pick = pick
+    }
+
+    private func binding(_ p: CCAttachPick) -> Binding<Bool> {
+        Binding(get: { pick == p }, set: { if !$0, pick == p { pick = nil } })
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .photosPicker(isPresented: binding(.photos), selection: $photoItems,
+                          maxSelectionCount: max(1, CCAttachRules.maxPerMessage - sender.tray.count),
+                          selectionBehavior: .ordered,
+                          matching: .any(of: [.images, .screenshots]),
+                          preferredItemEncoding: .compatible)
+            .onChange(of: photoItems) { _, items in
+                guard !items.isEmpty else { return }
+                photoItems = []
+                Task { @MainActor in
+                    var datas: [Data] = []
+                    for it in items {
+                        if let d = try? await it.loadTransferable(type: Data.self) { datas.append(d) }
+                    }
+                    if datas.count < items.count {
+                        sender.showNotice("有 \(items.count - datas.count) 张图读不出来（iCloud 里的原图可能还没下载）")
+                    }
+                    sender.addImages(datas, prefix: "IMG")
+                }
+            }
+            .fileImporter(isPresented: binding(.files), allowedContentTypes: [.item],
+                          allowsMultipleSelection: true) { result in
+                switch result {
+                case let .success(urls): sender.addFiles(urls)
+                case let .failure(e): sender.showNotice("选文件失败：\(e.localizedDescription)")
+                }
+            }
+        #if os(iOS)
+            .fullScreenCover(isPresented: binding(.camera)) {
+                CCCameraPicker(onImage: { img in
+                    if let d = img.jpegData(compressionQuality: 0.95) { sender.addImages([d], prefix: "Camera") }
+                }, onDone: { pick = nil })
+                    .ignoresSafeArea()
+            }
+        #endif
+    }
+}
+
+// MARK: - 拖进聊天区（设计 §4.1）
+
+/// 整个聊天区是拖放目标：拖进来时盖一层半透明「松开添加，发给 xx」。放下的东西进托盘（不直接发）。
+struct CCAttachDropTarget: ViewModifier {
+    let sender: CCAttachSender
+    let botName: String
+    @State private var targeted = false
+
+    init(sender: CCAttachSender, botName: String) {
+        self.sender = sender
+        self.botName = botName
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onDrop(of: [.item], isTargeted: $targeted) { providers in
+                let s = sender
+                for p in providers.prefix(CCAttachRules.maxPerMessage + 1) {
+                    CCAttachDrop.load(p,
+                                      onFile: { url in Task { @MainActor in s.addFiles([url]) } },
+                                      onImage: { data in Task { @MainActor in s.addImages([data], prefix: "Dropped") } })
+                }
+                return true
+            }
+            .overlay {
+                if targeted {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.black.opacity(0.35))
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.8), style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                        VStack(spacing: 8) {
+                            Image(systemName: "tray.and.arrow.down.fill")
+                                .font(.system(size: 34))
+                            Text(verbatim: "松开添加，发给 \(botName)")
+                                .font(.system(size: 15, weight: .medium))
+                        }
+                        .foregroundStyle(.white)
+                    }
+                    .padding(12)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
+            }
+    }
+}
+
+/// 读拖进来的东西。**`nonisolated`**：`NSItemProvider` 的回调在后台线程，回调闭包必须在非隔离的上下文里构造
+/// （在 MainActor 方法里写的闭包会被推断成 MainActor 隔离，后台一调就是隔离断言崩溃，见 `CCReplyAudioStore.makeHandler`）。
+nonisolated enum CCAttachDrop {
+    static func load(_ p: NSItemProvider, onFile: @escaping @Sendable (URL) -> Void,
+                     onImage: @escaping @Sendable (Data) -> Void) {
+        #if os(macOS)
+            // Finder 拖来的文件：直接拿文件地址（拖放自带沙箱访问权），不拷临时文件。
+            if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                _ = p.loadObject(ofClass: URL.self) { url, _ in
+                    if let url { onFile(url) }
+                }
+                return
+            }
+        #endif
+        // 只有图片数据（网页 / 相册里拖来的图）
+        if p.hasItemConformingToTypeIdentifier(UTType.image.identifier),
+           !p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            _ = p.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                if let data { onImage(data) }
+            }
+            return
+        }
+        // 其余（iPad「文件」App 拖来的文件）：系统给的临时副本只在回调里有效，当场拷一份。
+        guard let type = p.registeredTypeIdentifiers.first else { return }
+        let suggested = p.suggestedName
+        _ = p.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
+            guard let url else { return }
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ccdrop-\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            var name = CCAttachRules.safeFileName(suggested ?? url.lastPathComponent)
+            if (name as NSString).pathExtension.isEmpty, !url.pathExtension.isEmpty { name += "." + url.pathExtension }
+            let dest = dir.appendingPathComponent(name)
+            if (try? FileManager.default.copyItem(at: url, to: dest)) != nil { onFile(dest) }
+        }
+    }
+}

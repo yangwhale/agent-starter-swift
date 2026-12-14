@@ -544,13 +544,20 @@ struct CCMacComposer: View {
     /// 输入法正在拼字（有未上屏的 marked text）。
     @State private var composing = false
     @State private var phrasesPresented = false
+    /// 回形针选文件（附件第一期）。
+    @State private var attachPick: CCAttachPick?
 
-    private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    /// 有字，或者托盘里有能发的附件（不在压缩中）。
+    private var canSend: Bool {
+        slot.attach.tray.isEmpty ? !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : slot.attach.canSend
+    }
 
     var body: some View {
         VStack(spacing: 0) {
+            // 选了 / 粘贴了 / 拖进来的附件：输入框上方一排缩略图（`CCAttachTray`）。发送用右下角那颗「发送」。
+            CCAttachTray(sender: slot.attach)
             ZStack(alignment: .topLeading) {
-                CCMacTextView(text: $text, composing: $composing, fontSize: 14) { send() }
+                CCMacTextView(text: $text, composing: $composing, fontSize: 14, onPaste: paste) { send() }
                 // 输入法还在拼字（候选没上屏）时 `text` 仍是空的，占位字要跟着藏起来，
                 // 不然会和输入法的拼音叠在一起（Chris 2026-12-10 截图）。
                 if text.isEmpty, !composing {
@@ -578,6 +585,20 @@ struct CCMacComposer: View {
                 .buttonStyle(.plain)
                 .help(Text(verbatim: "常用短句"))
                 .accessibilityLabel(Text(verbatim: "常用短句"))
+
+                // 回形针：选文件 / 图片（Mac 没有「＋」面板）。图片会压成 JPEG，其余原样发；也可以 ⌘V 粘贴、直接拖进聊天区。
+                Button {
+                    attachPick = .files
+                } label: {
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 17, weight: .regular))
+                        .foregroundStyle(CCMacLook.icon)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(Text(verbatim: "发送文件或图片（也可以 ⌘V 粘贴、拖进聊天区）"))
+                .accessibilityLabel(Text(verbatim: "发送文件"))
 
                 CCMacMicButton()
 
@@ -614,9 +635,33 @@ struct CCMacComposer: View {
             CCPhrasesSheet()
                 .frame(minWidth: 380, idealWidth: 420, minHeight: 440, idealHeight: 520)
         }
+        .modifier(CCAttachPickers(sender: slot.attach, pick: $attachPick))
+    }
+
+    /// ⌘V：剪贴板里有 Finder 拷的文件 → 进托盘；只有图片（截图）→ 转 JPEG 进托盘；有文字照旧粘贴
+    /// （规则 `CCAttachRules.pasteAction`）。返回 true ＝ 这次粘贴被附件吃掉了，文本框别再粘。
+    private func paste(_ pb: NSPasteboard) -> Bool {
+        let urls = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        let image = pb.data(forType: .png) ?? pb.data(forType: .tiff)
+        let hasText = !(pb.string(forType: .string) ?? "").isEmpty
+        switch CCAttachRules.pasteAction(hasFileURLs: !urls.isEmpty, hasImage: image != nil, hasText: hasText) {
+        case .files:
+            slot.attach.addFiles(urls)
+            return true
+        case .image:
+            if let image { slot.attach.addImages([image], prefix: "Pasted") }
+            return true
+        case .text:
+            return false
+        }
     }
 
     private func send() {
+        // 托盘里有附件：输入框的字当说明，整组发（`CCAttachSender.send`）。
+        if !slot.attach.tray.isEmpty {
+            if slot.attach.send(text: text) { text = "" }
+            return
+        }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         text = ""
@@ -690,6 +735,13 @@ private struct CCMacMicButton: View {
 /// 拼字状态要单独报出来：输入法的 marked text 不触发 `textDidChange`，外面的 `text` 拼字期间一直是空的。
 final class CCComposingTextView: NSTextView {
     var onComposingChange: ((Bool) -> Void)?
+    /// ⌘V 先问这里：返回 true ＝ 剪贴板里是图片 / 文件、已经进了附件托盘，不再按文字粘。
+    var onPaste: ((NSPasteboard) -> Bool)?
+
+    override func paste(_ sender: Any?) {
+        if let onPaste, onPaste(NSPasteboard.general) { return }
+        super.paste(sender)
+    }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
@@ -706,6 +758,8 @@ struct CCMacTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var composing: Bool
     var fontSize: CGFloat
+    /// ⌘V 先给它（附件托盘），返回 false 才照常粘文字。
+    var onPaste: ((NSPasteboard) -> Bool)? = nil
     var onSubmit: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -732,6 +786,7 @@ struct CCMacTextView: NSViewRepresentable {
                 guard let coordinator, coordinator.parent.composing != on else { return }
                 coordinator.parent.composing = on
             }
+            tv.onPaste = { [weak coordinator] pb in coordinator?.parent.onPaste?(pb) ?? false }
             tv.delegate = context.coordinator
             tv.drawsBackground = false
             tv.isRichText = false

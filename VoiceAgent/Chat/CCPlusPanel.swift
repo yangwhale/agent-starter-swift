@@ -1,13 +1,28 @@
 import LiveKitComponents
 import SwiftUI
+#if os(iOS)
+    import UIKit
+#endif
 
 #if os(iOS)
 
 /// 输入行右边那个「＋」弹出的面板（微信那样一格一格的功能）。
 ///
 /// Chris 2026-12-08 01:04：「聊天框右下角那个加号 …… 应该是微信的功能，挺好用的。」
-/// 先放眼下就能用的几样；照片 / 拍摄要服务端收图，先占位灰着。
+/// 2026-12-14 附件第一期：「照片」「拍摄」点亮，加「文件」；剪贴板里有图时多一格「粘贴图片」。
+/// 点了只把选择交回去（`onPick`）并关掉面板 —— 系统相册 / 相机 / 文件界面由输入行在面板关完以后弹
+/// （`ChatInputView` 的 `onDismiss`），两个 sheet 不能叠着弹。
 struct CCPlusPanel: View {
+    var onPick: (CCAttachPick) -> Void
+
+    /// 显式写出来：下面有 `private` 的 `@State`，自动生成的逐成员构造器出不了本文件。
+    init(onPick: @escaping (CCAttachPick) -> Void = { _ in }) {
+        self.onPick = onPick
+    }
+
+    /// 三行格子的高度（原来两行 260，多了三格附件入口）。
+    static let height: CGFloat = 360
+
     @Environment(CCRoomSlot.self) private var slot
     @Environment(CCRooms.self) private var rooms
     @EnvironmentObject private var localMedia: LocalMedia
@@ -45,8 +60,27 @@ struct CCPlusPanel: View {
             item("换头像", "photo.on.rectangle") {
                 iconEditing = CCRoomRef(id: slot.name)
             }
-            item("照片", "photo", enabled: false) {}
-            item("拍摄", "camera", enabled: false) {}
+            item("照片", "photo") {
+                onPick(.photos)
+                dismiss()
+            }
+            item("拍摄", "camera", enabled: CCCameraPicker.available) {
+                onPick(.camera)
+                dismiss()
+            }
+            item("文件", "folder") {
+                onPick(.files)
+                dismiss()
+            }
+            // 剪贴板里有图（截图、别的 App 里拷的图）才出这一格。`hasImages` 不触发系统的「允许粘贴」询问，
+            // 真去读 `images` 时才问 —— 那是用户自己点的，问一下合理。
+            if UIPasteboard.general.hasImages {
+                item("粘贴图片", "doc.on.clipboard") {
+                    let datas = (UIPasteboard.general.images ?? []).compactMap { $0.jpegData(compressionQuality: 0.95) }
+                    slot.attach.addImages(datas, prefix: "Pasted")
+                    dismiss()
+                }
+            }
         }
         .padding(.horizontal, 20)
         .padding(.top, 24)

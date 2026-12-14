@@ -18,6 +18,9 @@ struct ChatInputView: View {
     @AppStorage("cc.chatInputVoice") private var voiceMode = true
     @State private var plusPresented = false
     @State private var phrasesPresented = false
+    /// 附件选取（＋ 面板里点了「照片 / 拍摄 / 文件」）。面板先关、关完再弹系统界面（两个 sheet 不能叠着弹）。
+    @State private var attachPick: CCAttachPick?
+    @State private var pendingPick: CCAttachPick?
     /// 宽屏（iPad 两栏）也用这条 iOS 输入行，但那边底部状态行在标题栏右侧（`CCMacChatHeader`），这里不画。
     @Environment(\.ccWide) private var wide
     #if os(iOS)
@@ -55,20 +58,24 @@ struct ChatInputView: View {
             // 手机：**照微信输入行的尺寸比例**（Chris 2026-12-08 07:12「严格对标微信，人家 10 亿人测过」）：
             // 整条一块浅底 ＋ 顶上一根细线；左右是 30pt 描边圆圈图标；中间 40pt 高、6pt 圆角的白条，
             // 语音态是「按住 说话」，打字态是输入框。
-            HStack(alignment: .center, spacing: 10) {
-                modeButton()
-                if voiceMode {
-                    CCTalkBar(flat: true)
-                } else {
-                    textField()
-                        .frame(minHeight: 40)
-                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(CCChatLook.field))
+            // 选了附件：输入行上方出一排缩略图托盘（`CCAttachTray`，设计 §4.2），托盘空时不占高度。
+            VStack(spacing: 0) {
+                CCAttachTray(sender: slot.attach, onSend: { sendAttachments() })
+                HStack(alignment: .center, spacing: 10) {
+                    modeButton()
+                    if voiceMode {
+                        CCTalkBar(flat: true)
+                    } else {
+                        textField()
+                            .frame(minHeight: 40)
+                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(CCChatLook.field))
+                    }
+                    phrasesButton()
+                    plusButton()
                 }
-                phrasesButton()
-                plusButton()
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
             .background(CCChatLook.inputBar.ignoresSafeArea(edges: .bottom))
             .overlay(alignment: .top) {
@@ -94,10 +101,17 @@ struct ChatInputView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                 keyboardUp = false
             }
-            .sheet(isPresented: $plusPresented) {
-                CCPlusPanel()
-                    .presentationDetents([.height(260)])
+            .sheet(isPresented: $plusPresented, onDismiss: {
+                // 面板关干净了再弹相册 / 相机 / 文件（直接在面板里弹会撞上「已经在展示一个 sheet」）。
+                if let p = pendingPick {
+                    pendingPick = nil
+                    attachPick = p
+                }
+            }) {
+                CCPlusPanel { pendingPick = $0 }
+                    .presentationDetents([.height(CCPlusPanel.height)])
             }
+            .modifier(CCAttachPickers(sender: slot.attach, pick: $attachPick))
             .sheet(isPresented: $phrasesPresented) {
                 CCPhrasesSheet()
                     .presentationDetents([.medium, .large])
@@ -242,12 +256,26 @@ struct ChatInputView: View {
     }
 
     private func sendMessage() async {
+        // 托盘里有附件：打的字当说明，整组一起发（设计 §4.2「按发送键整组走」）。
+        if !slot.attach.tray.isEmpty {
+            sendAttachments()
+            return
+        }
         guard !messageText.isEmpty else { return }
         let text = messageText
         messageText = ""
         keyboardFocus = false
         // 按下轻震、发出去响「咻」（Chris 2026-12-14：发送要有反馈）。
         await CCSendFeedback.send(.typed) { await slot.session.send(text: text) != nil }
+    }
+
+    /// 托盘整组 ＋ 输入框里的字（当说明）发出去。还在压缩 / 说明太长就不发、不清字（原因写在托盘上方）。
+    private func sendAttachments() {
+        let caption = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if slot.attach.send(text: caption) {
+            messageText = ""
+            keyboardFocus = false
+        }
     }
 }
 
