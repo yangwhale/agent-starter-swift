@@ -113,7 +113,11 @@ nonisolated enum CCFileViewerLoader {
 /// iOS 用 NavigationStack 的顶栏；Mac 在 sheet 里自己画一条（Mac sheet 里的 toolbar 会跑到底部）。
 struct CCFileViewer: View {
     let item: CCFileViewerItem
+    /// 嵌在 sidebar 文件 tab / iPhone 单页里（2026-12-14 sidebar 第一期）：不画 sheet 外壳，顶栏的「源文件 / 换行 / 存储 /
+    /// 分享」挪到内容区顶上的一条细工具栏；网页里点的链接交给环境里的 openURL（sidebar 浏览器 tab 或系统）。
+    var embedded = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @ScaledMetric(relativeTo: .body) private var bodySize = CCChatType.bodySize
     @State private var loaded: CCFileViewerLoader.Loaded?
     @State private var showSource = false
@@ -122,8 +126,9 @@ struct CCFileViewer: View {
         @State private var exporting = false
     #endif
 
-    init(item: CCFileViewerItem) {
+    init(item: CCFileViewerItem, embedded: Bool = false) {
         self.item = item
+        self.embedded = embedded
         switch item.kind {
         case let .text(w): _wrap = State(initialValue: w)
         case .markdown: _wrap = State(initialValue: true)
@@ -189,6 +194,31 @@ struct CCFileViewer: View {
     }
 
     var body: some View {
+        if embedded {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Spacer(minLength: 0)
+                    actions
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 13))
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 34)
+                Divider()
+                content
+            }
+            #if !os(macOS)
+            .sheet(isPresented: $exporting) {
+                CCExportPicker(url: item.url).ignoresSafeArea()
+            }
+            #endif
+        } else {
+            sheetBody
+        }
+    }
+
+    @ViewBuilder private var sheetBody: some View {
         #if os(macOS)
             VStack(spacing: 0) {
                 HStack(spacing: 14) {
@@ -235,7 +265,7 @@ struct CCFileViewer: View {
 
     @ViewBuilder private var content: some View {
         if let html {
-            CCWebPage(html: html)
+            CCWebPage(html: html, onLink: embedded ? { openURL($0) } : nil)
         } else {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -293,34 +323,46 @@ struct CCFileViewer: View {
 #if os(macOS)
     struct CCWebPage: NSViewRepresentable {
         let html: String
+        var onLink: ((URL) -> Void)? = nil
         func makeCoordinator() -> CCWebPageCoordinator { CCWebPageCoordinator() }
         func makeNSView(context: Context) -> WKWebView {
             let wv = CCWebPageCoordinator.makeWebView(context.coordinator)
+            context.coordinator.onLink = onLink
             context.coordinator.load(html, in: wv)
             return wv
         }
 
-        func updateNSView(_ wv: WKWebView, context: Context) { context.coordinator.load(html, in: wv) }
+        func updateNSView(_ wv: WKWebView, context: Context) {
+            context.coordinator.onLink = onLink
+            context.coordinator.load(html, in: wv)
+        }
     }
 #else
     struct CCWebPage: UIViewRepresentable {
         let html: String
+        var onLink: ((URL) -> Void)? = nil
         func makeCoordinator() -> CCWebPageCoordinator { CCWebPageCoordinator() }
         func makeUIView(context: Context) -> WKWebView {
             let wv = CCWebPageCoordinator.makeWebView(context.coordinator)
             wv.isOpaque = false
             wv.backgroundColor = .clear
             wv.allowsLinkPreview = false // 长按预览会去加载链接 = 外连
+            context.coordinator.onLink = onLink
             context.coordinator.load(html, in: wv)
             return wv
         }
 
-        func updateUIView(_ wv: WKWebView, context: Context) { context.coordinator.load(html, in: wv) }
+        func updateUIView(_ wv: WKWebView, context: Context) {
+            context.coordinator.onLink = onLink
+            context.coordinator.load(html, in: wv)
+        }
     }
 #endif
 
 final class CCWebPageCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var shown: String?
+    /// 嵌在 sidebar 里时：点了的链接交给它（sidebar 浏览器 tab / 系统）。nil ＝ 直接交给系统。
+    var onLink: ((URL) -> Void)?
 
     static func makeWebView(_ c: CCWebPageCoordinator) -> WKWebView {
         let cfg = WKWebViewConfiguration()
@@ -344,11 +386,13 @@ final class CCWebPageCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         case .allow:
             return .allow
         case .openExternally:
-            if let url {
+            if let url, let onLink {
+                onLink(url)
+            } else if let url {
                 #if os(macOS)
                     NSWorkspace.shared.open(url)
                 #else
-                    UIApplication.shared.open(url)
+                    _ = await UIApplication.shared.open(url)
                 #endif
             }
             return .cancel
