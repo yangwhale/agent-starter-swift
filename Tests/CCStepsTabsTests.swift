@@ -9,6 +9,7 @@
 //   ⑥ 选中的 tab 没了回主助手；
 //   ⑦ 状态点跟卡片同一套规则（后台跑完 ⇒ 完成）、主助手按结局；步数取快照和本地数的大者；
 //   ⑧ 用 12-14 06:35 那一轮的真实形状（甲乙丙三个后台子助手）走一遍。
+//   ⑩ 回复气泡上「步骤」图标的角标（12-15）：一轮结束后子助手还在跑才画蓝底数字，绝不误显示成在跑。
 //
 // 跑法见 Tests/README.md：
 //
@@ -181,6 +182,99 @@ check("回归：甲跑完（task_notification ⇒ completed），计数跟着变
       realTally(["completed", "running", "running"], over: true) == "3 个子助手 · 2 在跑 · 1 完成")
 check("回归：三个都跑完", realTally(["completed", "completed", "completed"], over: true) == "3 个子助手 · 0 在跑 · 3 完成")
 check("回归：快照换轮后手上没它（nil）也进桶、不丢", S.tally([nil, nil, "completed"].map { S.dot(st: $0, bg: true, turnOver: true) }).total == 3)
+
+// ⑩ 回复气泡上「步骤」图标的角标（12-15，Chris：「子助手在工作就等于主助手在工作」）。
+// 一轮派了甲乙丙三个后台子助手（钥匙 a / b / c），丙又派了孙助手 c1。
+let three = record([T.Packet(lines: ["⚡ Agent: 甲", "⚡ Agent: 乙", "⚡ Agent: 丙"],
+                             spawn: [T.Spawn(sub: "a", desc: "甲", bg: true), T.Spawn(sub: "b", desc: "乙", bg: true),
+                                     T.Spawn(sub: "c", desc: "丙", bg: true)])])
+typealias ST = S.SnapTask
+func st(_ m: [String: String]) -> (String) -> String? { { m[$0] } }
+let allRun: [ST] = [ST(tu: "a", st: "running"), ST(tu: "b", st: "running"), ST(tu: "c", st: "running")]
+
+let b1 = S.entryBadge(record: three, live: false, snapTasks: allRun, lastSt: st(["a": "running", "b": "running", "c": "running"]))
+check("一轮结束、三个还在跑 ⇒ 角标 3", b1.busy && b1.running == 3 && b1.countText == "3" && !b1.redDot, "\(b1)")
+check("读屏：「步骤，3 个子助手还在运行」", S.entryA11y(b1, idle: "x") == "步骤，3 个子助手还在运行")
+
+let b2 = S.entryBadge(record: three, live: false,
+                      snapTasks: [ST(tu: "a", st: "completed"), ST(tu: "b", st: "running"), ST(tu: "c", st: "running")],
+                      lastSt: st(["a": "completed", "b": "running", "c": "running"]))
+check("甲跑完 ⇒ 角标 2", b2.running == 2 && b2.countText == "2")
+
+let doneAll: [ST] = [ST(tu: "a", st: "completed"), ST(tu: "b", st: "completed"), ST(tu: "c", st: "completed")]
+let b3 = S.entryBadge(record: three, live: false, snapTasks: doneAll, lastSt: st(["a": "completed", "b": "completed", "c": "completed"]))
+check("全部完成 ⇒ 不画角标、没红点、图标回灰", b3 == .none, "\(b3)")
+check("全部完成读屏照旧", S.entryA11y(b3, idle: "查看这一轮的过程") == "查看这一轮的过程")
+
+let b4 = S.entryBadge(record: three, live: false,
+                      snapTasks: [ST(tu: "a", st: "failed"), ST(tu: "b", st: "completed"), ST(tu: "c", st: "interrupted")],
+                      lastSt: st(["a": "failed", "b": "completed", "c": "interrupted"]))
+check("有出错 / 中断、全部结束 ⇒ 静态红点、没数字", !b4.busy && b4.redDot && b4.failed == 2, "\(b4)")
+check("红点读屏", S.entryA11y(b4, idle: "x") == "步骤，有子助手出错或中断")
+check("看过之后红点灭", !S.entryBadge(record: three, live: false, snapTasks: doneAll,
+                                  lastSt: st(["a": "failed", "b": "completed", "c": "interrupted"]), seenFailed: 2).redDot)
+check("看过之后又新出一个错 ⇒ 红点再亮", S.entryBadge(record: three, live: false, snapTasks: doneAll,
+                                  lastSt: st(["a": "failed", "b": "failed", "c": "interrupted"]), seenFailed: 2).redDot)
+let b5 = S.entryBadge(record: three, live: false,
+                      snapTasks: [ST(tu: "a", st: "failed"), ST(tu: "b", st: "running"), ST(tu: "c", st: "completed")],
+                      lastSt: st(["a": "failed", "b": "running", "c": "completed"]))
+check("有出错但还有一个在跑 ⇒ 蓝角标 1、不出红点", b5.running == 1 && !b5.redDot && b5.failed == 1, "\(b5)")
+
+check("老一轮拿不到记录 ⇒ 不画", S.entryBadge(record: nil, live: false, snapTasks: allRun, lastSt: st([:])) == .none)
+check("没派过子助手的一轮 ⇒ 不画（快照里别人在跑也不算）",
+      S.entryBadge(record: plain, live: false, snapTasks: allRun, lastSt: st([:])) == .none)
+check("主助手还在跑 ⇒ 不画（交给处理中卡片）",
+      S.entryBadge(record: three, live: true, snapTasks: allRun, lastSt: st(["a": "running"])) == .none)
+check("主助手还在跑、子助手出错 ⇒ 也不画红点",
+      S.entryBadge(record: three, live: true, snapTasks: doneAll, lastSt: st(["a": "failed"])) == .none)
+
+// 绝不误显示成「在跑」：只认此刻快照
+check("没有快照（断线）⇒ 0 在跑，哪怕旧记录说 running",
+      !S.entryBadge(record: three, live: false, snapTasks: nil, lastSt: st(["a": "running", "b": "running", "c": "running"])).busy)
+check("快照里已经没有它们（bot 重启过）⇒ 不算在跑",
+      !S.entryBadge(record: three, live: false, snapTasks: [], lastSt: st(["a": "running", "b": "running", "c": "running"])).busy)
+check("老服务端一轮结束标 unknown（后台）⇒ 不算在跑、也不算出错",
+      S.entryBadge(record: three, live: false,
+                   snapTasks: [ST(tu: "a", st: "unknown"), ST(tu: "b", st: "unknown"), ST(tu: "c", st: "unknown")],
+                   lastSt: st(["a": "unknown", "b": "unknown", "c": "unknown"])) == .none)
+check("快照里在跑的是别的轮的子助手 ⇒ 不算到这一轮",
+      S.entryBadge(record: three, live: false, snapTasks: [ST(tu: "zz", st: "running")], lastSt: st([:])) == .none)
+
+// 孙助手：一轮结束后丙才派 c1，记录里还没有，快照里 par = c
+let b6 = S.entryBadge(record: three, live: false,
+                      snapTasks: doneAll.dropLast() + [ST(tu: "c", st: "completed"), ST(tu: "c1", st: "running", par: "c"),
+                                                       ST(tu: "c11", st: "running", par: "c1")],
+                      lastSt: st([:]))
+check("孙助手、曾孙助手还在跑也算这一轮的（父亲跑完了也算）", b6.running == 2, "\(b6)")
+check("后台命令（sub=false）挂在子助手下也不算子助手",
+      S.entryBadge(record: three, live: false, snapTasks: doneAll + [ST(tu: "x", st: "running", sub: false, par: "a")],
+                   lastSt: st([:])) == .none)
+// 换轮：新一轮的快照把上一轮还在跑的后台子助手接过来（log 变了、tu 不变），上一轮的角标照样亮
+let next = record([T.Packet(lines: ["⚡ Bash: `ls`"])])
+let carried: [ST] = [ST(tu: "b", st: "running")]
+check("换轮后上一轮的角标照样按 tu 认", S.entryBadge(record: three, live: false, snapTasks: carried, lastSt: st([:])).running == 1)
+check("换轮后新一轮不把接过来的算成自己的", S.entryBadge(record: next, live: false, snapTasks: carried, lastSt: st([:])) == .none)
+
+let many = record([T.Packet(lines: ["⚡ Agent"], spawn: (0..<12).map { T.Spawn(sub: "s\($0)", bg: true) })])
+let b7 = S.entryBadge(record: many, live: false, snapTasks: (0..<12).map { ST(tu: "s\($0)", st: "running") }, lastSt: st([:]))
+check("超过 9 个写「9+」", b7.running == 12 && b7.countText == "9+")
+
+// 呼吸：周期 1.5 秒、幅度克制
+let br0 = S.breath(at: 0), brHalf = S.breath(at: 0.75), br1 = S.breath(at: 1.5)
+check("呼吸周期 1.5 秒（回到起点）", abs(br0.scale - br1.scale) < 1e-9 && abs(br0.opacity - br1.opacity) < 1e-9)
+check("半周期最大", brHalf.scale > br0.scale + 0.3 && brHalf.opacity < br0.opacity)
+var lo = 9.0, hi = 0.0, olo = 9.0, ohi = 0.0
+for i in 0..<300 {
+    let b = S.breath(at: Double(i) * 0.01 - 1)
+    lo = min(lo, b.scale); hi = max(hi, b.scale); olo = min(olo, b.opacity); ohi = max(ohi, b.opacity)
+}
+check("缩放在 1.0–1.35 之间（克制）", lo >= 1.0 - 1e-9 && hi <= 1.35 + 1e-9, "\(lo)…\(hi)")
+check("透明度在 0.1–0.35 之间、不全透明也不刺眼", olo >= 0.1 - 1e-9 && ohi <= 0.35 + 1e-9, "\(olo)…\(ohi)")
+
+nonisolated func badgeFromNonisolated() -> Int {
+    S.entryBadge(record: nil, live: false, snapTasks: nil, lastSt: { _ in nil }).running + Int(S.breath(at: 0).scale)
+}
+check("角标从 nonisolated 上下文能用（编译过就算过）", badgeFromNonisolated() == 1)
 
 nonisolated func fromNonisolated() -> Int {
     S.tabs(nil).count + (S.dot(st: nil, bg: false, turnOver: false) == .running ? 1 : 0) + S.resolve("", in: []).count

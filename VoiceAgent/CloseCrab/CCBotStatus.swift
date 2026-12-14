@@ -364,6 +364,32 @@ final class CCBotStatus {
         if let d = try? JSONEncoder().encode(turnRefs) { UserDefaults.standard.set(d, forKey: refsKey) }
     }
 
+    // MARK: 回复气泡上「步骤」图标的角标（2026-12-15）
+
+    /// 点开步骤页看过时，这一轮有几个子助手出错 / 中断 —— 之后新出的才亮小红点。只在内存里（`records` 也只在内存里）。
+    @ObservationIgnored private var seenFailed: [String: Int] = [:]
+    /// `seenFailed` 变了界面要重画（它本身不进观察，免得 `markStepsSeen` 在 body 里写触发循环）。
+    private(set) var seenTick = 0
+
+    /// 这一轮（按日志 id，不是当前最新那一轮）的角标。规则全在 `CCStepsTabs.entryBadge`（离线测过）。
+    func entryBadge(log: String) -> CCStepsTabs.EntryBadge {
+        _ = seenTick
+        let live = currentLog == log && snap?.on == true
+        let tasks = snap.map { s in
+            s.tasks.map { CCStepsTabs.SnapTask(tu: $0.tu ?? "", st: $0.st, sub: $0.sub, par: $0.par ?? "") }
+        }
+        return CCStepsTabs.entryBadge(record: records[log], live: live, snapTasks: tasks,
+                                      lastSt: { [jobsByTu] in jobsByTu[$0]?.st }, seenFailed: seenFailed[log] ?? 0)
+    }
+
+    /// 步骤页看过这一轮了：此刻的出错 / 中断个数记下，小红点灭。
+    func markStepsSeen(log: String) {
+        let n = entryBadge(log: log).failed
+        guard (seenFailed[log] ?? 0) < n else { return }
+        seenFailed[log] = n
+        seenTick &+= 1
+    }
+
     /// 按日志 id 拉完整版（`cc.turn.steps`，翻页拼好）换掉本地那份。拉不到只记一笔、本地那份不动。
     /// 进历史轮次的详情页、一轮结束时各调一次；同一轮正在拉就不重复拉。
     func fetch(log: String) async {

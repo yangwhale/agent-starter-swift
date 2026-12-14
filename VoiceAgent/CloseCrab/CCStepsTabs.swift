@@ -173,4 +173,97 @@ nonisolated enum CCStepsTabs {
         if t.unknown > 0 { parts.append("\(t.unknown) 状态不明") }
         return parts.joined(separator: " · ")
     }
+
+    // MARK: - 回复气泡上「步骤」图标的角标（2026-12-15）
+
+    /// Chris：「主助手这一轮已经结束了，但它派出去的子助手可能还在跑。至少要能从这个图标上看出它还在工作」。
+    ///
+    /// 快照里一个任务的最少几格（`CCBotStatus.Job` 在不能离线编的文件里，这里只取要用的）。
+    struct SnapTask: Equatable, Sendable {
+        var tu: String
+        var st: String
+        /// 真子 agent（false ＝ 后台命令）
+        var sub: Bool = true
+        /// 父 agent 的短钥匙（孙 agent 才有）
+        var par: String = ""
+    }
+
+    struct EntryBadge: Equatable, Sendable {
+        /// 这一轮还在跑的子助手（含孙助手）个数
+        var running = 0
+        /// 出错 / 中断的个数（只看这一轮的子助手）
+        var failed = 0
+        /// 右上角的静态小红点：全部跑完、有出错 / 中断、而且是点开步骤页看过之后新出的
+        var redDot = false
+
+        /// 画蓝底白字的数字角标（＋呼吸）、图标换强调色
+        var busy: Bool { running > 0 }
+        /// 角标上的字：超过 9 写「9+」
+        var countText: String { running > 9 ? "9+" : String(running) }
+        static let none = EntryBadge()
+    }
+
+    /// 某一轮的角标。**宁可不显示，也不能误显示成「在跑」**：
+    ///
+    /// - 拿不到这一轮的记录（老一轮、重开过 App）⇒ 什么都不画；
+    /// - 主助手这一轮还在跑（`live`）⇒ 什么都不画，聊天页已有「处理中」卡片，不重复；
+    /// - 哪些子助手属于这一轮：记录里派出的（`spawns`），再加快照里父亲是它们的孙助手（层层往下）。
+    ///   **不按快照的 `log` 认**：服务端把上一轮还在跑的后台子 agent 接进新一轮的快照（`tu` 不变），
+    ///   按 `log` 认会把它算到新一轮头上；
+    /// - 算「在跑」**只认此刻这份快照**（`snapTasks`）里 `st == "running"` 的 ——
+    ///   不认 `jobsByTu` 里记着的旧状态，也不认「后台 + unknown ⇒ 后台继续中」那条推断
+    ///   （老服务端一轮结束就标 unknown、之后再不更新；bot 重启后任务从快照里消失，旧记录会永远停在 running）。
+    ///   没有快照（`nil`：断线 / 还没收到）⇒ 0 个在跑；
+    /// - 出错 / 中断看每个子助手最近一次的状态（`lastSt`，即 `jobsByTu[tu].st`）；
+    ///   小红点只在全部跑完后、出错数多于上次看过时的个数（`seenFailed`）才出。
+    static func entryBadge(record: CCTurnSteps.Record?, live: Bool, snapTasks: [SnapTask]?,
+                           lastSt: (String) -> String?, seenFailed: Int = 0) -> EntryBadge {
+        guard let record, !live else { return .none }
+        var mine = Set(record.spawns.map(\.sub).filter { !$0.isEmpty })
+        guard !mine.isEmpty else { return .none }
+        let tasks = snapTasks ?? []
+        // 孙助手：父亲是这一轮的子助手（可能是一轮结束后后台子助手才派的，记录里还没有）。
+        var grew = true
+        while grew {
+            grew = false
+            for t in tasks where t.sub && !t.tu.isEmpty && !t.par.isEmpty && mine.contains(t.par) && !mine.contains(t.tu) {
+                mine.insert(t.tu)
+                grew = true
+            }
+        }
+        let runningNow = Set(tasks.filter { $0.st == "running" && !$0.tu.isEmpty }.map(\.tu))
+        var out = EntryBadge()
+        for tu in mine {
+            if runningNow.contains(tu) {
+                out.running += 1
+            } else if failedStates.contains(lastSt(tu) ?? "") {
+                out.failed += 1
+            }
+        }
+        out.redDot = out.running == 0 && out.failed > seenFailed
+        return out
+    }
+
+    /// 算「出错或中断」的状态（跟 `CCTurnSteps.taskBadge` 的 ✕ / ⏸ 同一组）
+    static let failedStates: Set<String> = ["failed", "interrupted", "killed", "stopped"]
+
+    /// 读屏：「步骤，2 个子助手还在运行」。不忙时照旧读步数和耗时。
+    static func entryA11y(_ b: EntryBadge, idle: String) -> String {
+        if b.busy { return "步骤，\(b.running) 个子助手还在运行" }
+        if b.redDot { return "步骤，有子助手出错或中断" }
+        return idle
+    }
+
+    // MARK: 呼吸
+
+    /// 一次呼吸多久（秒）
+    static let breathPeriod: Double = 1.5
+
+    /// 角标外那一圈在时刻 `t` 的（缩放, 透明度）：余弦呼吸，缩放 1.0–1.35、透明度 0.35–0.1，幅度克制。
+    /// 减少动态效果开着时不调它（界面只画静态角标）。
+    static func breath(at t: Double) -> (scale: Double, opacity: Double) {
+        let phase = t.truncatingRemainder(dividingBy: breathPeriod) / breathPeriod
+        let p = (1 - cos(2 * Double.pi * (phase < 0 ? phase + 1 : phase))) / 2   // 0 → 1 → 0
+        return (1.0 + 0.35 * p, 0.35 - 0.25 * p)
+    }
 }

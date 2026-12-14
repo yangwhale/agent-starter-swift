@@ -215,6 +215,9 @@ struct CCStepsPage: View {
             if !isLive, record?.complete != true { await status.fetch(log: route.log) }
         }
         .onChange(of: sel) { _, _ in descExpanded = false }
+        // 看过这一轮了：回复气泡上步骤图标的出错小红点灭（看的时候新出的错也算看过）。
+        .onAppear { status.markStepsSeen(log: route.log) }
+        .onChange(of: status.entryBadge(log: route.log).failed) { _, _ in status.markStepsSeen(log: route.log) }
     }
 
     /// 分组离页边多远（inset grouped 列表的那道边）。
@@ -1213,6 +1216,9 @@ struct CCStepsEntry: View {
             let r = slot.botStatus.records[turn.log]
             let tools = r?.complete == true ? (r?.totalTools ?? turn.tools) : turn.tools
             let dur = r?.duration ?? turn.duration
+            // 这一轮（按这条回复对应的日志 id，不是最新那一轮）还有几个子助手在跑（2026-12-15）。
+            // 主助手还在跑、拿不到这一轮的记录 ⇒ 什么都不画（规则见 `CCStepsTabs.entryBadge`）。
+            let badge = slot.botStatus.entryBadge(log: turn.log)
             Button {
                 openSteps(CCStepsRoute(log: turn.log, sub: "", title: "这一轮"))
             } label: {
@@ -1221,14 +1227,24 @@ struct CCStepsEntry: View {
                 // 步数和耗时进详情页顶上的信息条看；Mac 悬停提示、读屏标签里也带着。
                 Image(systemName: "list.bullet.rectangle")
                     .font(.system(size: 20, weight: .regular))
-                    .foregroundStyle(Self.tint)
+                    .foregroundStyle(badge.busy ? CCStepsLook.blue : Self.tint)
+                    .overlay(alignment: .topTrailing) {
+                        CCStepsEntryBadge(badge: badge)
+                            .offset(x: 7, y: -6)
+                    }
                     .frame(width: 40, height: 36)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .opacity(Self.dimsWhenIdle && !hovering ? 0.3 : 1)
-            .help(Text(verbatim: CCTurnSteps.entryLabel(tools: tools, duration: dur)))
-            .accessibilityLabel(Text(verbatim: "查看这一轮的过程，\(tools) 步，\(CCTurnSteps.durationText(dur))"))
+            // Mac 上平时压淡；有子助手在跑 / 有红点时不压，不然角标也跟着淡得看不见。
+            .opacity(Self.dimsWhenIdle && !hovering && !badge.busy && !badge.redDot ? 0.3 : 1)
+            .help(Text(verbatim: badge.busy
+                    ? "\(badge.running) 个子助手还在跑 · " + CCTurnSteps.entryLabel(tools: tools, duration: dur)
+                    : CCTurnSteps.entryLabel(tools: tools, duration: dur)))
+            .accessibilityLabel(Text(verbatim: CCStepsTabs.entryA11y(
+                badge, idle: "查看这一轮的过程，\(tools) 步，\(CCTurnSteps.durationText(dur))")))
+            .accessibilityHint(Text(verbatim: badge.busy || badge.redDot
+                    ? "\(tools) 步，\(CCTurnSteps.durationText(dur))" : ""))
         }
     }
 
@@ -1239,4 +1255,50 @@ struct CCStepsEntry: View {
         private static let dimsWhenIdle = false
         private static let tint: Color = .fg2
     #endif
+}
+
+/// 步骤图标右上角：还有子助手在跑 ⇒ 蓝底白字的个数（跟 tab 栏「在跑」点同一个蓝）＋外面一圈呼吸；
+/// 全部跑完但有出错 / 中断、还没点开看过 ⇒ 静态小红点；其余什么都不画。
+///
+/// 呼吸只在「减少动态效果」关着、而且这块在屏上（`ccRendering`）时走；开着就只画静态角标。
+private struct CCStepsEntryBadge: View {
+    let badge: CCStepsTabs.EntryBadge
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.ccRendering) private var rendering
+
+    private static let size: CGFloat = 15
+
+    var body: some View {
+        if badge.busy {
+            ZStack {
+                if !reduceMotion {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !rendering)) { ctx in
+                        let b = CCStepsTabs.breath(at: ctx.date.timeIntervalSinceReferenceDate)
+                        Circle()
+                            .fill(CCStepsLook.blue)
+                            .frame(width: Self.size, height: Self.size)
+                            .scaleEffect(b.scale)
+                            .opacity(b.opacity)
+                    }
+                }
+                Text(verbatim: badge.countText)
+                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 3.5)
+                    .frame(minWidth: Self.size, minHeight: Self.size)
+                    .background(Capsule().fill(CCStepsLook.blue))
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        } else if badge.redDot {
+            Circle()
+                .fill(CCStepsLook.red)
+                .frame(width: 8, height: 8)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
 }
