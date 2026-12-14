@@ -82,7 +82,27 @@ nonisolated enum CCTermLines {
         var out: [Entry] = []
         /// 还没结果的工具在 `out` 里的位置（卡片记 -1：它的结果吃掉、不画 —— 卡片自己显示子 agent 的状态）
         var waiting: [Int] = []
+        /// 最近那块说的话拼起来的原文（见 `sayRaw`）；只在 `out.last` 还是那块时才接着拼。
+        var sayAcc: String?
         for item in items {
+            if case let .line(r) = item, case .say = CCTurnSteps.kind(r.text) {
+                // 相邻的几行说的话（中间没有工具调用 / 卡片 / 省略行）拼成一个 ⏺ 块：
+                // 老服务端把流式 worker（agy / jetski / gemini）的每个碎片记成一行，
+                // 一段汇报在页面上碎成几十个 ⏺、切口在词中间（Chris 2026-12-14 20:38 截图）。
+                // 新服务端已经合并，这里兜老数据和超过 2000 字被切开的长段。按原文直接拼（碎片边上本来就没有分隔）。
+                let raw = sayRaw(r.text)
+                if let acc = sayAcc, case let .say(first, _) = out.last {
+                    let joined = acc + raw
+                    sayAcc = joined
+                    out[out.count - 1] = .say(row: first, text: sayDisplay(joined))
+                } else {
+                    sayAcc = raw
+                    out.append(.say(row: r, text: sayDisplay(raw)))
+                }
+                continue
+            }
+            // 别的项进来会接在 `out` 后面，下一行说的话就看不到前面的块了（`out.last` 不再是 .say）；
+            // 结果挂到前面的工具上、不新起一项，所以不打断说的话（晚到的 ↳ 夹在两段碎片中间时照样拼）。
             switch item {
             case let .card(s):
                 out.append(.card(s))
@@ -100,8 +120,8 @@ nonisolated enum CCTermLines {
                     guard at >= 0, case let .tool(row, name, args, note, _, _) = out[at] else { continue }
                     out[at] = .tool(row: row, name: name, args: args, note: note,
                                     state: res.error ? .failed : .ok, result: res)
-                case let .say(t):
-                    out.append(.say(row: r, text: CCTurnSteps.sayText(t).trimmingCharacters(in: .whitespacesAndNewlines)))
+                case .say:
+                    break   // 上面已经处理
                 case let .omitted(n):
                     out.append(.omitted(idx: r.idx, count: n))
                     // 省掉的那截里可能有工具的结果，前面那些等结果的再也等不到了，别让后面的结果配到它们头上
@@ -112,6 +132,20 @@ nonisolated enum CCTermLines {
             }
         }
         return out
+    }
+
+    /// 一行说的话的原文：去掉开头的「💬」和紧跟的**一个**空格，别的空白原样留着
+    /// （服务端把超长的一段切成几行时切口原样保留，`kind` 那种去头尾空白会把切口的空格 / 换行吃掉）。
+    static func sayRaw(_ line: String) -> String {
+        var s = Substring(line)
+        if s.hasPrefix("💬") { s = s.dropFirst() }
+        if s.hasPrefix(" ") { s = s.dropFirst() }
+        return String(s)
+    }
+
+    /// 拼好的原文 → 显示的字（去语气标签、去头尾空白）。
+    static func sayDisplay(_ raw: String) -> String {
+        CCTurnSteps.sayText(raw).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: - 工具名和参数（照 CLI 的 userFacingName / renderToolUseMessage）

@@ -701,7 +701,8 @@ private struct CCStepsTerminal: View {
             }
             .contentShape(Rectangle())
             .onTapGesture { if f.hidden > 0 || expanded.contains(row.idx) { toggle(row.idx) } }
-            .contextMenu { copyMenu(row.text, result: nil) }
+            // 复制拼好的整段（相邻几行说的话在 `CCTermLines.entries` 里拼成了一块，`row` 只是第一行）
+            .contextMenu { copyMenu("💬 " + text, result: nil) }
         case let .card(s):
             card(s)
         case let .orphan(r):

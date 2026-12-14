@@ -8,7 +8,8 @@
 //   ③ 出错认法：Exit code N、<tool_use_error> 壳去掉、普通输出不算错；
 //   ④ 折叠照 CLI b()：留 3 行、只多 1 行不折、按宽度软折、中文两格；「… +N lines」单复数；
 //   ⑤ 节拍：转圈 12 帧 120 ms、圆点 600 ms；
-//   ⑥ 行内标记（12-15）：`代码` / **粗体** 拆段、去标记，配不上的原样留。
+//   ⑥ 行内标记（12-15）：`代码` / **粗体** 拆段、去标记，配不上的原样留；
+//   ⑦ 相邻几行说的话拼成一个 ⏺ 块（12-14 晚，tommy 真实样本 61 行碎片 → 1 块），工具 / 卡片 / 省略行隔开。
 //
 // 跑法见 Tests/README.md：
 //
@@ -192,6 +193,134 @@ check("单星号不当粗体", sp("a *b* c") == ["P:a *b* c"])
 check("标记不跨行", sp("`a\nb`") == ["P:`a\nb`"] && sp("**a\nb**") == ["P:**a\nb**"])
 check("两段代码分开", sp("`a` 和 `b`") == ["C:a", "P: 和 ", "C:b"])
 check("拼回去不丢字（去掉标记后）", L.spans("x `y` **z** w").map(\.text).joined() == "x y z w")
+
+// ⑦ 相邻几行说的话拼成一个 ⏺ 块（12-14 晚，Chris 20:38：「为啥感觉这个日志都是半截的呢？」）
+// 老服务端把流式 worker（agy / jetski / gemini）的每个碎片记成一行，一段汇报碎成几十个 ⏺、切口在词中间。
+// 样本：CloseCrab Firestore bots/tommy/logs/XzJcnBigBWzmTf2Yu8lu 的 steps 原样（89 行，其中 61 行碎片；设备序列号 / 哈希 / 用户名按等长替换脱敏，切口不变）。
+let tommySteps: [String] = [
+    "🔧 Run update_steps",
+    "⚡ Bash: `set -e`",
+    "   ↳ Duration: 16s",
+    "🔧 Run update_steps",
+    "⚡ Bash: `cd ~/agent-starter-swift`",
+    "⚡ Bash: `cd ~/agent-starter-swift`",
+    "   ↳ Duration: 18s",
+    "📖 Read: `File ../../../.gemini/antigravity/brain/00000000-0000-0000-0000-000000000000/.system_generated/tasks/task-1286.log`",
+    "   ↳ Showing lines 1-57 of 57",
+    "   ↳ Duration: 18s",
+    "🔧 Run manage_task",
+    "⚡ Bash: `set -e`",
+    "   ↳ Duration: 18s",
+    "🔧 Run update_steps",
+    "⚡ Bash: `set -euo pipefail`",
+    "   ↳ Duration: 21s",
+    "🔧 Run manage_task",
+    "⚡ Bash: `echo \"=== Find WebKit / SwiftUI WebPage swiftinterface ===\"`",
+    "🔧 Run manage_task",
+    "⚡ Bash: `cat <<'SWIFT' > /tmp/t3_webpage_probe.swift`",
+    "   ↳ The tool's output was truncated due to being too long. You can find the full output in a file at fil",
+    "   ↳ The tool's output was truncated due to being too long. You can find the full output in a file at fil",
+    "🔧 Run manage_task",
+    "⚡ Bash: `SDK=$(xcrun --show-sdk-path --sdk macosx)`",
+    "   ↳ Command exited with code 0.",
+    "⚡ Bash: `OUT=/Users/example/.gemini/antigravity/brain/00000000-0000-0000-0000-000000000000/.system_generated/steps/1305/output.txt`",
+    "   ↳ The tool's output was truncated due to being too long. You can find the full output in a file at fil",
+    "🔧 Run update_steps",
+    "💬 两件任务合并结果（2026-",
+    "💬 12-14 20:36 HKT）：\n\n一、CloseCrab App 装机（",
+    "💬 仓库 `~/agent-starter-swift` 已拉到 `083f3b8`，含 `76298eb",
+    "💬 ` 修复，Mac 和 iOS 均一次性编译通过，0 error）\n- Mac：Debug ad-hoc 编译",
+    "💬 通过，主壳 SHA-256 保持已放行的 `0123456789abcde",
+    "💬 f0123456789abcdef0123456789abcdef",
+    "💬 0123456789abcdef`（Santa `Allowed by rule`，无需重新放",
+    "💬 行）。已替换 `/Applications/CloseCrab.app`（build `1.0 / 1`）并",
+    "💬 重启成功，进程 PID `42594` 运行中。\n- iPhone（`000",
+    "💬 00000-0000000000000000`）：企业开发证书签名",
+    "💬 17 项全部 `codesign -v` 通过，20:35 HKT 已安装成功。因设备锁屏",
+    "💬 ，拉起报 `CoreDeviceError 10002 / RequestDenied`，已挂后台每 30",
+    "💬 秒重试拉起（PID `43530`，已替换旧重试），解锁后自动拉起或直接手动点开即可",
+    "💬 。\n- iPad（`00000000-0000000000",
+    "💬 000000`）：当前离线（`unavailable`），已替换旧重试为 `083f",
+    "💬 3b8` 后台每 30 秒重试安装拉起（PID `43203",
+    "💬 `）。\n\n二、验收清单（1–16）与 T1–T4 实测结果\n- 验收清单 1–1",
+    "💬 6：本机命令行无辅助功能与录屏权限、iPhone 锁屏、iPad 离线，GUI 交互",
+    "💬 项暂未自动化实测，需 Chris 在已装好的 Mac / iPhone 及上线后的 iPad 上验证",
+    "💬 。\n- T1（iPad 分隔条 20pt 热区）：iPad 当前离线，待上线装机后手",
+    "💬 测。\n- T2（Mac 禁 JS 网页调 `evaluateJavaScript` 读写 `window.scrollY`）：**已",
+    "💬 实测，能读、能写、零报错（`err=nil`）**。用独立 Swift 进程",
+    "💬 按 `CCFileViewer.swift:368-370` 同配置（`cfg.defaultWeb",
+    "💬 pagePreferences.allowsContentJavaScript = false`）加载 3000px HTML：页面内 `<script>` 确认",
+    "💬 被阻止，但 App 侧在默认 `.page` world 下读 `window.scrollY` 返回 `0`，执行 `window.scroll",
+    "💬 To(0, 420); window.scrollY` 返回 `420`；在 `.defaultClient` world",
+    "💬 写 `680` 返回 `680`；`callAsyncJavaScript` 同样返回 `6",
+    "💬 80`。\n- T3（SwiftUI 原生 `WebView` / `WebPage`，基于本机 Xcode 27.0 /",
+    "💬 macOS 27.0 SDK 符号实查＋Mac 运行时实测；iPad 未测）：\n  - 保存恢复",
+    "💬 `interactionState`：**不支持**（`WebPage` 无 `interactionState` 接口，`backForwardList` 只读且",
+    "💬 `Item` 不可序列化）。\n  - 网页进程被杀回调：**无独立回调**；仅 `WebPage.navigations",
+    "💬 ` 异步序列可抛出 `WebPage.NavigationError.webContentProcessTerminated`。\n  - `takeSnapshot`",
+    "💬 截图：**支持**，接口为 `WebPage.exported(as: WebPage.ExportedContentConfiguration.image(region:allowTransparentBackground",
+    "💬 :snapshotWidth:afterScreenUpdates:))` 返回 `Data`。\n  - 同一 `WebPage`",
+    "💬 换父视图：**有崩溃坑**。实测在同一个 SwiftUI 事务里直接 `if/else`",
+    "💬 切父视图挂载同一个 `WebPage`，`_WebKit_SwiftUI` 在 `PlatformViewRepresentableAdaptor.",
+    "💬 makeViewProvider` 直接 **SIGTRAP（exit 133）崩溃**；若分两步先卸载旧",
+    "💬 视图、隔帧再挂到新父视图，则**不崩也不重载**（实测 `window.__id`、",
+    "💬 `window.__loads == 1`、`window.scrollY == 350` 切换前后完全保留）。\n- T4（Xcode",
+    "💬 Memory Gauge）：未测（无 GUI 操控权限且 iPad 离线）。\n\n三、手表连不上诊断（任务",
+    "💬 2/2 第 2 题）\n- (a) 连接方式：手表不直连 LiveKit",
+    "💬 ，完全经 **WatchConnectivity (`WCSession`) 由 iPhone 端 `CCWatchLink` 转发**（`CloseCrabWatchApp.",
+    "💬 swift` + `CCWatchLink.swift`）。\n- (b) `devicectl` 读出的",
+    "💬 手表版本：`00000000-000000000000000",
+    "💬 0` 已装 `com.higcp.closecrab.voice.watchkitapp`，Version `1.0",
+    "💬 `、Bundle Version `1`（安装于 17:12 HKT 的 `fe00ce2`，",
+    "💬 12-09 后手表代码未改）。\n- (c) iPhone 上 CloseCrab 运行状态：在跑（2",
+    "💬 0:34 装 `083f3b8` 前查到 `VoiceAgent` 主进程 PID `4",
+    "💬 4345` 运行正常；20:35 刚覆盖装完 `083f3b8",
+    "💬 `，当前因锁屏待解锁拉起）。\n- 结论与建议：结合此前从 iPhone 统一日志 `/tmp/",
+    "💬 iphone-watch-diag.logarchive` 查到的实锤，17:26 手表连不上不是版本不一致或 App",
+    "💬 没跑，而是 **17:12:44 装机时 `wcd` 触发",
+    "💬 了 40ms 进程切换竞态**：装完后系统后台先起 PID `4352",
+    "💬 5` 连上 `wcd`，0.4 秒后 `--terminate-existing` 杀掉 `43",
+    "💬 525` 起新进程 `43527`；`43527` 在 `4",
+    "💬 4.786` 连上 `wcd`，29ms 后（`44.826",
+    "💬 `）`wcd` 才处理到旧进程 `43525` 的 `BKSApplicationState",
+    "💬 Terminated`，按 bundleID 把活着的 `43527` 从 `clients` 字典清掉了，导致之后手表发来的",
+    "💬 22KB/17KB 语音全部 `client: (null)` 无法投递。建议：遇",
+    "💬 此症状在 iPhone 划掉重开 CloseCrab 即可恢复；装机脚本在 `install` 后 `sleep 2",
+    "💬 ` 再 `launch`（本次已加）以避开同秒双进程撞车。"
+]
+let tommyE = L.entries(tommySteps.enumerated().map { row($0.offset, $0.element) }, spawned: [])
+let tommySays = tommyE.compactMap { e -> String? in if case let .say(_, t) = e { t } else { nil } }
+check("真实样本：61 行碎片拼成 1 块", tommySays.count == 1, "\(tommySays.count)")
+check("真实样本：拼回去一字不差（「PID `4」接「4345」）", tommySays.first == "两件任务合并结果（2026-12-14 20:36 HKT）：\n\n一、CloseCrab App 装机（仓库 `~/agent-starter-swift` 已拉到 `083f3b8`，含 `76298eb` 修复，Mac 和 iOS 均一次性编译通过，0 error）\n- Mac：Debug ad-hoc 编译通过，主壳 SHA-256 保持已放行的 `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`（Santa `Allowed by rule`，无需重新放行）。已替换 `/Applications/CloseCrab.app`（build `1.0 / 1`）并重启成功，进程 PID `42594` 运行中。\n- iPhone（`00000000-0000000000000000`）：企业开发证书签名17 项全部 `codesign -v` 通过，20:35 HKT 已安装成功。因设备锁屏，拉起报 `CoreDeviceError 10002 / RequestDenied`，已挂后台每 30秒重试拉起（PID `43530`，已替换旧重试），解锁后自动拉起或直接手动点开即可。\n- iPad（`00000000-0000000000000000`）：当前离线（`unavailable`），已替换旧重试为 `083f3b8` 后台每 30 秒重试安装拉起（PID `43203`）。\n\n二、验收清单（1–16）与 T1–T4 实测结果\n- 验收清单 1–16：本机命令行无辅助功能与录屏权限、iPhone 锁屏、iPad 离线，GUI 交互项暂未自动化实测，需 Chris 在已装好的 Mac / iPhone 及上线后的 iPad 上验证。\n- T1（iPad 分隔条 20pt 热区）：iPad 当前离线，待上线装机后手测。\n- T2（Mac 禁 JS 网页调 `evaluateJavaScript` 读写 `window.scrollY`）：**已实测，能读、能写、零报错（`err=nil`）**。用独立 Swift 进程按 `CCFileViewer.swift:368-370` 同配置（`cfg.defaultWebpagePreferences.allowsContentJavaScript = false`）加载 3000px HTML：页面内 `<script>` 确认被阻止，但 App 侧在默认 `.page` world 下读 `window.scrollY` 返回 `0`，执行 `window.scrollTo(0, 420); window.scrollY` 返回 `420`；在 `.defaultClient` world写 `680` 返回 `680`；`callAsyncJavaScript` 同样返回 `680`。\n- T3（SwiftUI 原生 `WebView` / `WebPage`，基于本机 Xcode 27.0 /macOS 27.0 SDK 符号实查＋Mac 运行时实测；iPad 未测）：\n  - 保存恢复`interactionState`：**不支持**（`WebPage` 无 `interactionState` 接口，`backForwardList` 只读且`Item` 不可序列化）。\n  - 网页进程被杀回调：**无独立回调**；仅 `WebPage.navigations` 异步序列可抛出 `WebPage.NavigationError.webContentProcessTerminated`。\n  - `takeSnapshot`截图：**支持**，接口为 `WebPage.exported(as: WebPage.ExportedContentConfiguration.image(region:allowTransparentBackground:snapshotWidth:afterScreenUpdates:))` 返回 `Data`。\n  - 同一 `WebPage`换父视图：**有崩溃坑**。实测在同一个 SwiftUI 事务里直接 `if/else`切父视图挂载同一个 `WebPage`，`_WebKit_SwiftUI` 在 `PlatformViewRepresentableAdaptor.makeViewProvider` 直接 **SIGTRAP（exit 133）崩溃**；若分两步先卸载旧视图、隔帧再挂到新父视图，则**不崩也不重载**（实测 `window.__id`、`window.__loads == 1`、`window.scrollY == 350` 切换前后完全保留）。\n- T4（XcodeMemory Gauge）：未测（无 GUI 操控权限且 iPad 离线）。\n\n三、手表连不上诊断（任务2/2 第 2 题）\n- (a) 连接方式：手表不直连 LiveKit，完全经 **WatchConnectivity (`WCSession`) 由 iPhone 端 `CCWatchLink` 转发**（`CloseCrabWatchApp.swift` + `CCWatchLink.swift`）。\n- (b) `devicectl` 读出的手表版本：`00000000-0000000000000000` 已装 `com.higcp.closecrab.voice.watchkitapp`，Version `1.0`、Bundle Version `1`（安装于 17:12 HKT 的 `fe00ce2`，12-09 后手表代码未改）。\n- (c) iPhone 上 CloseCrab 运行状态：在跑（20:34 装 `083f3b8` 前查到 `VoiceAgent` 主进程 PID `44345` 运行正常；20:35 刚覆盖装完 `083f3b8`，当前因锁屏待解锁拉起）。\n- 结论与建议：结合此前从 iPhone 统一日志 `/tmp/iphone-watch-diag.logarchive` 查到的实锤，17:26 手表连不上不是版本不一致或 App没跑，而是 **17:12:44 装机时 `wcd` 触发了 40ms 进程切换竞态**：装完后系统后台先起 PID `43525` 连上 `wcd`，0.4 秒后 `--terminate-existing` 杀掉 `43525` 起新进程 `43527`；`43527` 在 `44.786` 连上 `wcd`，29ms 后（`44.826`）`wcd` 才处理到旧进程 `43525` 的 `BKSApplicationStateTerminated`，按 bundleID 把活着的 `43527` 从 `clients` 字典清掉了，导致之后手表发来的22KB/17KB 语音全部 `client: (null)` 无法投递。建议：遇此症状在 iPhone 划掉重开 CloseCrab 即可恢复；装机脚本在 `install` 后 `sleep 2` 再 `launch`（本次已加）以避开同秒双进程撞车。"
+    && tommySays.first?.contains("PID `44345`") == true)
+if case let .say(r, _) = tommyE.last { check("块的 id 用第一行", r.idx == 28, "\(r.idx)") } else { check("最后一项是说的话", false) }
+check("工具项一个不少", tommyE.filter { if case .tool = $0 { true } else { false } }.count
+      == tommySteps.filter { T.isTool($0) }.count)
+
+let mix = L.entries([row(0, "💬 先看下 "), row(1, "💬 BUILD"), row(2, "⚡ Bash: `ls`"), row(3, "   ↳ a"),
+                     row(4, "💬 结论："), row(5, "💬 没问题")], spawned: [])
+check("工具调用把话隔成两块", mix.count == 3, "\(mix)")
+if case let .say(_, t) = mix[0] { check("块内按原文拼，切口的空格留着", t == "先看下 BUILD", t) }
+if case let .say(_, t) = mix[2] { check("后一块", t == "结论：没问题", t) }
+
+let split = L.entries([row(0, "💬 第一段\n"), row(1, "💬 \n第二段 "), row(2, "💬 末尾")], spawned: [])
+if case let .say(_, t) = split.first {
+    check("新服务端切开的长段拼回去：换行 / 空格原样", split.count == 1 && t == "第一段\n\n第二段 末尾", t)
+} else { check("长段", false) }
+
+let withCard = L.entries([row(0, "💬 派一个"), .card(T.Spawn(sub: "s1", desc: "查", at: 9)), row(1, "💬 回来了")],
+                         spawned: ["s1"])
+check("卡片也隔开", withCard.count == 3)
+let withOmit = L.entries([row(0, "💬 前"), row(1, "⋯ 省略 3 行 ⋯"), row(2, "💬 后")], spawned: [])
+check("省略行也隔开", withOmit.count == 3)
+let tagged = L.entries([row(0, "💬 [casually] 好"), row(1, "💬 了")], spawned: [])
+if case let .say(_, t) = tagged.first { check("拼完再去语气标签", tagged.count == 1 && t == "好了", t) }
+let lateRes = L.entries([row(0, "⚡ Bash: `a`"), row(1, "💬 跑着"), row(2, "   ↳ ok"), row(3, "💬 呢")], spawned: [])
+check("晚到的结果挂回工具、不打断说的话", lateRes.count == 2
+    && { if case let .say(_, t) = lateRes[1] { t == "跑着呢" } else { false } }()
+    && { if case .tool(_, _, _, _, .ok, _) = lateRes[0] { true } else { false } }(), "\(lateRes)")
+let blank = L.entries([row(0, "💬 "), row(1, "⚡ Bash: `x`")], spawned: [])
+check("空的话不吞工具", blank.count == 2)
 
 nonisolated func fromNonisolated() -> Int { L.entries([], spawned: []).count + L.spans("`a`").count }
 check("从 nonisolated 上下文能用（编译过就算过）", fromNonisolated() == 1)
