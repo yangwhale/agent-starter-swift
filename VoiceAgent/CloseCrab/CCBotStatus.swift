@@ -126,6 +126,13 @@ final class CCBotStatus {
     private(set) var currentLog: String?
     /// 最近几轮的步骤，按日志 id。正在跑那一轮实时攒，结束后拿 `cc.turn.steps` 换成完整版。
     private(set) var records: [String: CCTurnSteps.Record] = [:]
+    /// 子 agent 最近一次的明细，按 `tu`（派它的 Agent 调用 id 的短钥匙，全局唯一，跟 `Spawn.sub` 同一把）。
+    ///
+    /// 详情页按它认状态，**不按快照的 `log` 认**（2026-12-15）：后台子 agent 在派它那一轮结束后接着跑，
+    /// 它跑完时的快照可能已经是下一轮的（服务端把还在跑的接进新一轮，`tu` 不变），也可能被后台回复那份
+    /// 「等你回话」快照冲掉过 tasks。原来只认「快照说的是这一轮」，换轮那一刻起卡片就只剩「状态不明」。
+    private(set) var jobsByTu: [String: Job] = [:]
+    @ObservationIgnored private var jobOrder: [String] = []
     /// `records` 的先后（最旧在前），超过上限丢最旧的。
     @ObservationIgnored private var recordOrder: [String] = []
     /// 最近 20 轮的「哪一轮、几步、多久」，存 UserDefaults —— 回复下面挂「N 步 · 耗时 ›」靠它按先后推断。
@@ -238,6 +245,7 @@ final class CCBotStatus {
         trackTurnSteps(prev: prev, next: s)
         snapAt = Date()
         snap = s
+        rememberJobs(s.tasks)
         // 边沿判定在 `CCFaceEvent.detect`（纯函数，离线测过）。
         // `prev == nil`（刚连上 / 断线清空后的第一份）不算事件 —— 规则写在那边。
         if let ev = CCFaceEvent.detect(prevOn: prev?.on, prevWait: prev?.wait,
@@ -307,6 +315,20 @@ final class CCBotStatus {
         // 忙 → 不忙：这一轮结束
         if prev?.on == true, let log = log ?? currentLog, records[log]?.endedAt == nil {
             finishRecord(log, seconds: s.sec)
+        }
+    }
+
+    /// 快照里的子 agent 明细记进 `jobsByTu`（只在变了时写，免得白发变更通知）。最多留 300 个。
+    private func rememberJobs(_ tasks: [Job]) {
+        for t in tasks {
+            guard let tu = t.tu, !tu.isEmpty, jobsByTu[tu] != t else { continue }
+            if jobsByTu[tu] == nil { jobOrder.append(tu) }
+            jobsByTu[tu] = t
+        }
+        if jobOrder.count > 300 {
+            let drop = jobOrder.prefix(jobOrder.count - 300)
+            for tu in drop { jobsByTu[tu] = nil }
+            jobOrder.removeFirst(drop.count)
         }
     }
 

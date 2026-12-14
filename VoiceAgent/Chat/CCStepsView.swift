@@ -17,20 +17,24 @@ import SwiftUI
 // 12-15 第四版（Chris：「页面有点儿素」「terminal 的字对比度太高，刺眼」「字体不够圆润」）：终端改偏蓝深灰底、浅灰正文、
 // SF Mono＋苹方、行距放宽，说的话里的 `代码` 柔蓝 / **粗体** 亮白；浅色那部分加一点 Claude 珊瑚色点缀（`CCStepsLook.accent`）。
 //
+// 12-15 第五版（Chris：「点了以后不应该进入下一级，而是保持在原窗口。这里应该是一排 tab」）：子助手胶囊改成 tab 栏，
+// 点 tab / 点终端里子助手那行的 › 只换下面终端显示谁的步骤，不推页面、没有返回和面包屑。嵌套的孙助手也展平成 tab（「1.1」）。
+// 每个 tab 各留一块终端，滚动位置分开记。规则见 `CCStepsTabs`（纯逻辑，离线测过）。
+//
 // ```
-//  ‹  本轮 · 9 步                 ⧉  ✕      ← Mac / iPad：inspector 顶上一行（返回 / 标题 / 复制 / 关闭）
-//                                            iPhone：同一个 NavigationStack 再推一层，导航栏同底色
-//  聊天 › 本轮 › 子助手 3                   ← 面包屑（只在子 agent 页）
+//  本轮 · 9 步                    ⧉  ✕      ← Mac / iPad：inspector 顶上一行（标题 / 复制当前 tab / 关闭）
+//                                            iPhone：同一个 NavigationStack 推一层，导航栏同底色
 //  ╭─────────────────────────────────────╮
-//  │ ◷ 31秒 · ctx 83% · T4 · CC · Opus 5.5 · 2 步 │  ← 信息条：一行次要字（跑着时前面是系统转圈）
+//  │ ◷ 31秒 · ctx 83% · T4 · CC · Opus 5.5 · 2 步 │  ← 信息条：一行次要字（跑着时前面是系统转圈）；切 tab 不变
 //  │ 任务  启动两个 sub agent 试试          │
 //  ╰─────────────────────────────────────╯
-//  2 个子助手 · 0 在跑 · 2 完成
-//  (✓ 1 数代码行数) (✓ 2 看提交历史)         ← 系统胶囊按钮
+//  3 个子助手 · 2 在跑 · 1 完成               ← 每个子助手恰好进一个桶（出错 / 中断 / 不明非 0 才写）
+//  [• 主助手] (• 1 甲：看系统状态) (• 1.1 查日志) (• 2 乙：…)   ← tab：选中的珊瑚色；点＝状态（蓝在跑 绿完成 红出错）
+//  ✓ 子助手 1 · 完成 · 后台 · 5 步        12秒  ← 选中子助手时：它的状态和完整描述
 //  ╭─────────────────────────────────────╮  ← 终端窗口（偏蓝深灰 #1B1E24、SF Mono＋苹方）
 //  │ ⏺ Bash(ls ~/CloseCrab)               │  ← 圆点：绿＝有结果、红＝出错、暗＝还没结果（跑着时闪）；名字粗体
 //  │   ⎿  __init__.py                     │  ← 结果：⎿ 灰、正文常规色、出错红；超 3 行「… +N lines」点开
-//  │ ⏺ Agent(数代码行数)                  │  ← 子 agent：点这两行进它自己的页
+//  │ ⏺ Agent(数代码行数)                  │  ← 子 agent：点这两行切到它的 tab
 //  │   ⎿  子助手 1 · 完成 · 5 步 · 12秒 · … › │
 //  │ ⏺ 两个子助手都跑完了…                │  ← 说的话（去掉 [casually] 这种语气标签）
 //  │ ✶ 思考中… (31秒)                     │  ← 还在跑：CLI 的转圈（橘色）
@@ -42,7 +46,7 @@ import SwiftUI
 //   只有步骤列表是终端深色（`CCTermLook`，深浅色模式都一样）。
 // - 数据和规则：`CCBotStatus`（存 / 收 / 拉）＋ `CCTurnSteps`（纯逻辑，离线测过）。
 // - 入口两个：「处理中」卡片整张（`ChatView.workingCard`）、回复气泡播放控制那排最右的列表图标（`CCStepsEntry`）。
-//   谁来打开由环境里的 `ccOpenSteps` 决定：手机是 `CCStepsPhoneHost`（push）、Mac / iPad 宽屏是 `CCStepsInspectorHost`
+//   谁来打开由环境里的 `ccOpenSteps` 决定：手机是 `CCStepsPhoneHost`（push 一层）、Mac / iPad 宽屏是 `CCStepsInspectorHost`
 //   （聊天页够宽时系统 inspector 并排，窄时盖在聊天页上面）。
 //   环境里没有（visionOS 那套老布局）⇒ 入口不出现、卡片不可点，跟原来一样。
 // - 后台子 agent 在派它那一轮结束后的步骤：服务端 12-14 晚起接着记到派它的那一轮（`cc.bot.step` 的 `log` 指那一轮），
@@ -50,7 +54,7 @@ import SwiftUI
 // - MVP 不做（第二步）：
 //   停止按钮、每步时间、历史回复跨设备（现在按先后顺序在本机推断最近 20 轮）。
 
-/// 详情页的一层：哪一轮（日志 id）、谁的步骤（`sub` 空＝主 agent）、导航栏 / 面包屑上叫什么。
+/// 打开详情页：哪一轮（日志 id）、先选中谁的 tab（`sub` 空＝主 agent）、导航栏上叫什么。
 nonisolated struct CCStepsRoute: Hashable, Identifiable, Sendable {
     let log: String
     let sub: String
@@ -115,6 +119,28 @@ enum CCStepsLook {
         #endif
     }
 
+    /// tab 上的小状态点颜色：在跑蓝、完成绿、出错红、中断橘、不明灰。
+    static func dotColor(_ d: CCStepsTabs.Dot) -> Color {
+        switch d {
+        case .running: blue
+        case .done: green
+        case .failed: red
+        case .paused: notice
+        case .unknown: tertiary
+        }
+    }
+
+    /// 读屏 / 悬停提示里的状态字。
+    static func dotText(_ d: CCStepsTabs.Dot) -> String {
+        switch d {
+        case .running: "在跑"
+        case .done: "完成"
+        case .failed: "出错"
+        case .paused: "已中断"
+        case .unknown: "状态不明"
+        }
+    }
+
     /// 子 agent 状态（`CCTurnSteps.taskBadge` 那个符号）→ SF Symbol ＋ 颜色。
     static func status(_ symbol: String) -> (name: String, color: Color) {
         switch symbol {
@@ -141,55 +167,46 @@ private extension View {
     func ccStepsGroup(_ fill: Color = CCStepsLook.group) -> some View { modifier(CCStepsGroup(fill: fill)) }
 }
 
-// MARK: - 一层页面
+// MARK: - 页面
 
-/// 一层步骤页：信息条 ＋ 子 agent 标签（固定在顶上）＋ 步骤列表（滚动）。手机 push 和 Mac / iPad inspector 共用，外壳各自画。
+/// 步骤页：信息条 ＋ 子助手 tab 栏（固定在顶上）＋ 终端（滚动）。手机 push 和 Mac / iPad inspector 共用，外壳各自画。
 ///
 /// 信息条不跟着滚：「等你回话」的推荐答案按钮在里面，自动跟到底的时候不能被滚出去。
+///
+/// 12-15 起子助手不再分层推页面（Chris：「每次点击只切换 tab，不要再往里进一级，太麻烦」）：
+/// 一轮里所有 agent 展平成一排 tab（`CCStepsTabs`），点 tab、或者终端里子助手那行末尾的 ›，只换下面终端显示谁的步骤。
+/// 每个打开过的 tab 各留一块终端（各自的滚动位置 / 跟随 / 展开），切走只是藏起来，切回来停在原来的位置。
 struct CCStepsPage: View {
     let slot: CCRoomSlot
     let route: CCStepsRoute
-    /// 从「本轮」到这一层的每一级（面包屑用；只有一级时不画面包屑）。
-    let trail: [CCStepsRoute]
-    let onPush: (CCStepsRoute) -> Void
-    /// 跳到第几级：-1 ＝ 回聊天，0 ＝ 本轮，…
-    let onJump: (Int) -> Void
+    /// 选中的 tab（谁的步骤；空 ＝ 主助手）。外壳持有：顶上的「复制」要复制选中的那个。
+    @Binding var tab: String
 
     @Environment(\.ccRendering) private var rendering
     @State private var epoch = Date.now
-    @State private var expanded: Set<Int> = []
     @State private var taskExpanded = false
-    @State private var following = true
-    @State private var userScrolling = false
-    @State private var unread = 0
-    /// 终端那块量出来的宽度（算一行放几格、长结果折不折）
-    @State private var termWidth: CGFloat = 0
+    @State private var descExpanded = false
+    /// 打开过的 tab（先后顺序）。每个各留一块终端，切走不销毁。
+    @State private var opened: [String] = []
 
     private var status: CCBotStatus { slot.botStatus }
     private var record: CCTurnSteps.Record? { status.records[route.log] }
     /// 这一轮还在跑（快照说的就是它、而且 on）。
     private var isLive: Bool { status.currentLog == route.log && status.snap?.on == true }
-    /// 快照里的子 agent 明细只在快照说的是这一轮时才能用（下一轮开始整份重建）。
-    private var jobs: [String: CCBotStatus.Job] {
-        guard status.snap?.log == route.log, let tasks = status.snap?.tasks else { return [:] }
-        var out: [String: CCBotStatus.Job] = [:]
-        for t in tasks { if let tu = t.tu, !tu.isEmpty { out[tu] = t } }
-        return out
-    }
-    private var isMain: Bool { route.sub.isEmpty }
 
     var body: some View {
-        let kids = record?.children(of: route.sub) ?? []
+        let tabs = CCStepsTabs.tabs(record, whatOf: { status.jobsByTu[$0]?.what })
+        let sel = CCStepsTabs.resolve(tab, in: tabs)
         VStack(alignment: .leading, spacing: 0) {
-            if trail.count > 1 { breadcrumb }
             VStack(alignment: .leading, spacing: 10) {
                 infoCard
-                if !kids.isEmpty { chips(kids) }
+                if !tabs.isEmpty { tabBar(tabs, selected: sel) }
+                if let t = tabs.first(where: { $0.sub == sel }), !sel.isEmpty { subCaption(t) }
             }
             .padding(.horizontal, Self.inset)
-            .padding(.top, trail.count > 1 ? 4 : 12)
+            .padding(.top, 12)
             .padding(.bottom, 10)
-            stepsArea(kids: kids)
+            terminals(tabs: tabs, selected: sel)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(CCStepsLook.page)
@@ -197,50 +214,20 @@ struct CCStepsPage: View {
             // 进来时不是正在跑的这一轮、手上又不是完整版 ⇒ 拉一次（历史回复点进来的走这里）。
             if !isLive, record?.complete != true { await status.fetch(log: route.log) }
         }
+        .onChange(of: sel) { _, _ in descExpanded = false }
     }
 
     /// 分组离页边多远（inset grouped 列表的那道边）。
-    private static let inset: CGFloat = 12
+    static let inset: CGFloat = 12
 
-    // MARK: 面包屑
-
-    private var breadcrumb: some View {
-        let items = CCTurnSteps.breadcrumb(trail.map(\.title))
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                ForEach(Array(items.enumerated()), id: \.offset) { i, it in
-                    if i > 0 {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(CCStepsLook.tertiary)
-                    }
-                    let isLast = i == items.count - 1
-                    if let d = it.depth, !isLast {
-                        Button { onJump(d) } label: {
-                            Text(verbatim: it.text).foregroundStyle(CCStepsLook.link)
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        Text(verbatim: it.text)
-                            .foregroundStyle(isLast ? CCStepsLook.primary : CCStepsLook.secondary)
-                    }
-                }
-            }
-            .font(.system(size: 12))
-            .padding(.horizontal, Self.inset + 4)
-            .padding(.top, 8)
-            .padding(.bottom, 4)
-        }
-    }
-
-    // MARK: 信息条
+    // MARK: 信息条（主助手这一轮的：耗时 · ctx · T · 模型 · 步数 ＋ 任务，切 tab 不变）
 
     /// 在等你回话（批准 / 回答）。一轮结束时举手的也算 —— 那时 `on` 已经是假，但快照说的还是这一轮。
     private var waiting: String { status.snap?.log == route.log ? (status.snap?.wait ?? "") : "" }
 
     private var infoCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if isMain { mainInfo } else { subInfo }
+            mainInfo
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -334,7 +321,7 @@ struct CCStepsPage: View {
         }
     }
 
-    /// 「ctx 74% · T40 · CC · Opus 5.5 · 18 步 · 子 agent 2」。缺的那格不写。
+    /// 「ctx 74% · T40 · CC · Opus 5.5 · 18 步」。缺的那格不写。
     private var metaLine: String {
         var parts: [String] = []
         if isLive, let l = status.line {
@@ -373,60 +360,156 @@ struct CCStepsPage: View {
         }
     }
 
+    // MARK: tab 栏
+
+    private func dot(_ t: CCStepsTabs.Tab) -> CCStepsTabs.Dot {
+        if t.sub.isEmpty { return CCStepsTabs.mainDot(status: record?.status ?? "", live: isLive) }
+        let job = status.jobsByTu[t.sub]
+        let bg = record?.spawn(t.sub)?.bg == true || job?.bg == true
+        return CCStepsTabs.dot(st: job?.st, bg: bg, turnOver: !isLive)
+    }
+
+    /// 一排胶囊 tab：第一个「主助手」，后面「1 甲：…」「1.1 …」。选中的珊瑚色底＋描边、字加粗；
+    /// 每个前面一个小状态点（在跑蓝、完成绿、出错红、中断橘、不明灰）。多了横向滚，切换时把选中的滚进来。
+    private func tabBar(_ tabs: [CCStepsTabs.Tab], selected: String) -> some View {
+        let subDots = tabs.dropFirst().map { dot($0) }
+        return VStack(alignment: .leading, spacing: 6) {
+            Label {
+                Text(verbatim: CCStepsTabs.tallyText(Array(subDots)))
+                    .foregroundStyle(CCStepsLook.secondary)
+            } icon: {
+                Image(systemName: "person.2.fill").foregroundStyle(CCStepsLook.accent)
+            }
+            .font(.system(size: 12))
+            .padding(.leading, 4)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(tabs) { t in
+                            tabButton(t, on: t.sub == selected)
+                        }
+                    }
+                    .padding(.vertical, 1)
+                }
+                .onChange(of: selected) { _, s in
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(s.isEmpty ? "main" : s, anchor: .center) }
+                }
+            }
+        }
+    }
+
+    private func tabButton(_ t: CCStepsTabs.Tab, on: Bool) -> some View {
+        let d = dot(t)
+        return Button { tab = t.sub } label: {
+            HStack(spacing: 5) {
+                Circle().fill(CCStepsLook.dotColor(d)).frame(width: 6, height: 6)
+                Text(verbatim: CCStepsTabs.clip(t.text))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .font(.system(size: 12, weight: on ? .semibold : .regular))
+            .foregroundStyle(on ? CCStepsLook.accent : CCStepsLook.primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(on ? CCStepsLook.accent.opacity(0.14) : CCStepsLook.group))
+            .overlay(Capsule().strokeBorder(on ? CCStepsLook.accent.opacity(0.6) : CCStepsLook.separator,
+                                            lineWidth: on ? 1 : 0.5))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .id(t.id)
+        .help(Text(verbatim: t.text + " · " + CCStepsLook.dotText(d)))
+        .accessibilityLabel(Text(verbatim: t.text + "，" + CCStepsLook.dotText(d)))
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    /// 选中子助手时 tab 栏下面一小段：「● 完成 · 后台 · 5 步 · general-purpose      12秒」＋ 完整描述（点开展开）。
     @ViewBuilder
-    private var subInfo: some View {
-        let sp = record?.spawn(route.sub)
-        let job = jobs[route.sub]
+    private func subCaption(_ t: CCStepsTabs.Tab) -> some View {
+        let sp = record?.spawn(t.sub)
+        let job = status.jobsByTu[t.sub]
         let bg = sp?.bg == true || job?.bg == true
         let badge = CCTurnSteps.taskBadge(st: job?.st, bg: bg, turnOver: !isLive)
         let look = CCStepsLook.status(badge.symbol)
-        HStack(spacing: 6) {
-            if badge.symbol == "●" && isLive {
-                ProgressView().controlSize(.small)
-            } else {
-                Image(systemName: look.name).foregroundStyle(look.color)
-            }
-            Text(verbatim: badge.text + (bg ? " · 后台" : ""))
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(CCStepsLook.primary)
-            Spacer(minLength: 8)
-            if let job {
-                jobElapsed(job, live: isLive, font: .system(size: 12).monospacedDigit(), color: CCStepsLook.secondary)
-            }
-        }
-        let desc = (sp?.desc.isEmpty == false ? sp?.desc : job?.what) ?? ""
-        taskRow(desc.isEmpty ? "（不知道谁派的 —— 可能是上一轮派出的后台子 agent）" : desc)
-        Text(verbatim: subMeta(sp, job))
-            .font(.system(size: 12))
-            .foregroundStyle(CCStepsLook.secondary)
-        if bg, !isLive, job?.st != "completed", job?.st != "failed" {
-            Text(verbatim: "后台运行 · 派活那一轮结束后的步骤也接着记在这里")
-                .font(.system(size: 11))
-                .foregroundStyle(CCStepsLook.tertiary)
-        }
-    }
-
-    /// 「派自：10:23 那一轮 · 9 步 · general-purpose」
-    private func subMeta(_ sp: CCTurnSteps.Spawn?, _ job: CCBotStatus.Job?) -> String {
-        var parts: [String] = []
-        if let t0 = record?.startedAt { parts.append("派自：" + Self.clock(t0) + " 那一轮") }
-        let n = job?.n ?? record?.toolCount(sub: route.sub) ?? 0
-        parts.append("\(n) 步")
+        let n = CCStepsTabs.steps(jobN: job?.n, counted: record?.toolCount(sub: t.sub) ?? 0)
         let kind = (job?.kind.isEmpty == false ? job?.kind : sp?.kind) ?? ""
-        if !kind.isEmpty { parts.append(kind) }
-        return parts.joined(separator: " · ")
+        let desc = (sp?.desc.isEmpty == false ? sp?.desc : job?.what) ?? ""
+        let head: String = {
+            var parts: [String] = ["子助手 \(t.label)", badge.text]
+            if bg { parts.append("后台") }
+            parts.append("\(n) 步")
+            if !kind.isEmpty { parts.append(kind) }
+            return parts.joined(separator: " · ")
+        }()
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Image(systemName: look.name).foregroundStyle(look.color)
+                Text(verbatim: head)
+                    .lineLimit(1)
+                    .foregroundStyle(CCStepsLook.secondary)
+                Spacer(minLength: 6)
+                if let job { CCJobElapsed(status: status, job: job, color: CCStepsLook.secondary, font: .system(size: 12).monospacedDigit()) }
+            }
+            .font(.system(size: 12).monospacedDigit())
+            Text(verbatim: desc.isEmpty ? "（不知道谁派的 —— 可能是上一轮派出的后台子 agent）" : desc)
+                .font(.system(size: 13))
+                .foregroundStyle(desc.isEmpty ? CCStepsLook.tertiary : CCStepsLook.primary)
+                .lineLimit(descExpanded ? nil : 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { descExpanded.toggle() }
+        }
+        .padding(.horizontal, 4)
     }
 
-    static func clock(_ d: Date) -> String {
-        let c = Calendar.current
-        return String(format: "%02d:%02d", c.component(.hour, from: d), c.component(.minute, from: d))
+    // MARK: 终端（每个打开过的 tab 一块，只显示选中的）
+
+    /// 留着哪几块终端：打开过、而且这一轮里还有的，加上选中的。
+    private static func shown(opened: [String], selected: String, labels: [String: String]) -> [String] {
+        var keep = opened.filter { $0.isEmpty || labels[$0] != nil }
+        if !keep.contains(selected) { keep.append(selected) }
+        return keep
     }
 
-    /// 子 agent 跑了多久：快照里的 `sec` ＋ 快照之后过去的秒数（还在跑才往上走）。
     @ViewBuilder
-    private func jobElapsed(_ job: CCBotStatus.Job, live: Bool, font: Font, color: Color) -> some View {
-        if live, job.st == "running", let at = status.snapAt {
-            TimelineView(.periodic(from: epoch, by: rendering ? 1 : 3600)) { ctx in
+    private func terminals(tabs: [CCStepsTabs.Tab], selected: String) -> some View {
+        let labels = Dictionary(tabs.map { ($0.sub, $0.label) }, uniquingKeysWith: { a, _ in a })
+        let keep = Self.shown(opened: opened, selected: selected, labels: labels)
+        ZStack(alignment: .top) {
+            ForEach(keep, id: \.self) { sub in
+                let on = sub == selected
+                CCStepsTerminal(slot: slot, log: route.log, sub: sub, isLive: isLive, waiting: waiting,
+                                labels: labels, onSelect: { tab = $0 })
+                    .opacity(on ? 1 : 0)
+                    .allowsHitTesting(on)
+                    .accessibilityHidden(!on)
+                    // 藏着的那几块不让转圈 / 圆点每帧走（`ccRendering` 假 ⇒ 计时器退到一小时一次）
+                    .environment(\.ccRendering, rendering && on)
+                    .zIndex(on ? 1 : 0)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onAppear { if !opened.contains(selected) { opened.append(selected) } }
+        .onChange(of: selected) { _, s in if !opened.contains(s) { opened.append(s) } }
+    }
+}
+
+/// 子 agent 跑了多久：快照里的 `sec` ＋ 快照之后过去的秒数（还在当前快照里、而且在跑才往上走 ——
+/// 后台子 agent 在派它那一轮结束后照样走；它不在当前快照里了就停在最后知道的数，不瞎走）。
+private struct CCJobElapsed: View {
+    let status: CCBotStatus
+    let job: CCBotStatus.Job
+    let color: Color
+    let font: Font
+    @Environment(\.ccRendering) private var rendering
+
+    private var ticking: Bool {
+        job.st == "running" && status.snap?.tasks.contains { $0.tu == job.tu && $0.st == "running" } == true
+    }
+
+    var body: some View {
+        if ticking, let at = status.snapAt {
+            TimelineView(.periodic(from: at, by: rendering ? 1 : 3600)) { ctx in
                 Text(verbatim: CCTurnSteps.durationText(job.sec + max(0, max(ctx.date, Date.now).timeIntervalSince(at))))
                     .font(font).foregroundStyle(color)
             }
@@ -434,85 +517,59 @@ struct CCStepsPage: View {
             Text(verbatim: CCTurnSteps.durationText(job.sec)).font(font).foregroundStyle(color)
         }
     }
+}
 
-    // MARK: 子 agent 标签（一排系统胶囊按钮）
+/// 一个 agent 的终端：步骤列表（滚动、跟随、「↓ N 条新步骤」、展开折叠）。每个 tab 一块，状态各管各的。
+private struct CCStepsTerminal: View {
+    let slot: CCRoomSlot
+    let log: String
+    /// 谁的步骤（空 ＝ 主助手）
+    let sub: String
+    let isLive: Bool
+    let waiting: String
+    /// 子 agent 钥匙 → tab 编号（「1」「1.1」）
+    let labels: [String: String]
+    /// 终端里子助手那行末尾的 ›：切到它的 tab
+    let onSelect: (String) -> Void
 
-    private func chips(_ kids: [CCTurnSteps.Spawn]) -> some View {
-        let js = jobs
-        let running = kids.filter { (js[$0.sub]?.st ?? (isLive ? "running" : "")) == "running" }.count
-        let done = kids.filter { js[$0.sub]?.st == "completed" }.count
-        return VStack(alignment: .leading, spacing: 6) {
-            Label {
-                Text(verbatim: "\(kids.count) 个\(childNoun) · \(running) 在跑 · \(done) 完成")
-                    .foregroundStyle(CCStepsLook.secondary)
-            } icon: {
-                Image(systemName: "person.2.fill").foregroundStyle(CCStepsLook.accent)
-            }
-            .font(.system(size: 12))
-            .padding(.leading, 4)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(Array(kids.enumerated()), id: \.element.sub) { i, k in
-                        let badge = CCTurnSteps.taskBadge(st: js[k.sub]?.st, bg: k.bg, turnOver: !isLive)
-                        let look = CCStepsLook.status(badge.symbol)
-                        Button { onPush(childRoute(k, ordinal: i + 1)) } label: {
-                            Label {
-                                Text(verbatim: "\(i + 1) " + String(cardTitle(k).prefix(8)))
-                                    .foregroundStyle(CCStepsLook.primary)
-                            } icon: {
-                                Image(systemName: look.name).foregroundStyle(look.color)
-                            }
-                            .font(.system(size: 12))
-                        }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.small)
-                        .tint(CCStepsLook.accent)   // 胶囊底是淡珊瑚（bordered 按 tint 上一层浅底）
-                        .help(Text(verbatim: cardTitle(k) + " · " + badge.text))
-                    }
-                }
-            }
-        }
+    @Environment(\.ccRendering) private var rendering
+    @State private var epoch = Date.now
+    @State private var expanded: Set<Int> = []
+    @State private var following = true
+    @State private var userScrolling = false
+    @State private var unread = 0
+    /// 终端那块量出来的宽度（算一行放几格、长结果折不折）
+    @State private var termWidth: CGFloat = 0
+
+    private var status: CCBotStatus { slot.botStatus }
+    private var record: CCTurnSteps.Record? { status.records[log] }
+    private var job: CCBotStatus.Job? { sub.isEmpty ? nil : status.jobsByTu[sub] }
+    private var inset: CGFloat { CCStepsPage.inset }
+
+    /// 这一块还在长：主助手看这一轮在不在跑；子助手看它自己（后台子 agent 在那一轮结束后也会接着长）。
+    private var running: Bool {
+        if sub.isEmpty { return isLive }
+        let bg = record?.spawn(sub)?.bg == true || job?.bg == true
+        return CCStepsTabs.dot(st: job?.st, bg: bg, turnOver: !isLive) == .running
+            && (isLive || status.snap?.tasks.contains { $0.tu == sub && $0.st == "running" } == true)
     }
 
-    /// 下一级叫什么：本轮派的「子助手」，子助手派的「孙助手」，再往下统一「助手」。
-    private var childNoun: String {
-        switch trail.count {
-        case 1: "子助手"
-        case 2: "孙助手"
-        default: "助手"
-        }
-    }
+    private var items: [CCTurnSteps.Item] { record?.items(for: sub) ?? [] }
 
-    private func childRoute(_ k: CCTurnSteps.Spawn, ordinal: Int) -> CCStepsRoute {
-        CCStepsRoute(log: route.log, sub: k.sub, title: "\(childNoun) \(ordinal)")
-    }
-
-    private func cardTitle(_ k: CCTurnSteps.Spawn) -> String {
-        if !k.desc.isEmpty { return k.desc }
-        if let w = jobs[k.sub]?.what, !w.isEmpty { return w }
-        return "子助手"
-    }
-
-    // MARK: 步骤列表
-
-    private var items: [CCTurnSteps.Item] { record?.items(for: route.sub) ?? [] }
-
-    @ViewBuilder
-    private func stepsArea(kids: [CCTurnSteps.Spawn]) -> some View {
+    var body: some View {
         let items = items
         if items.isEmpty {
             emptyState
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            stepsList(items, kids: kids)
+            stepsList(items)
         }
     }
 
     /// 没有步骤时：系统的空状态（拉取中是系统转圈）。
     @ViewBuilder
     private var emptyState: some View {
-        if status.fetching.contains(route.log) {
+        if status.fetching.contains(log) {
             ProgressView { Text(verbatim: "正在从服务端拉这一轮的步骤…") }
                 .controlSize(.small)
                 .foregroundStyle(CCStepsLook.secondary)
@@ -527,24 +584,24 @@ struct CCStepsPage: View {
     }
 
     private var emptyInfo: (title: String, icon: String, desc: String) {
-        if status.fetchFailed.contains(route.log) {
+        if status.fetchFailed.contains(log) {
             return ("没有步骤记录", "tray", "服务端没有这一轮的记录（可能已重启或日志已清理）")
         }
-        if isLive { return ("还没有步骤", "hourglass", "等它动起来…") }
-        return ("这一层没有步骤", "list.bullet", "")
+        if running { return ("还没有步骤", "hourglass", "等它动起来…") }
+        return (sub.isEmpty ? "这一轮没有步骤" : "这个子助手没有步骤", "list.bullet", "")
     }
 
     /// 步骤列表：一块终端窗口（12-14 晚，Chris：「跟我平时在终端里看 Claude Code 的输出一样」）。
     /// 行的写法 / 符号 / 节拍见 `CCTermLines`（每条都注了 CLI 包里的出处），配色见 `CCTermLook`。
-    private func stepsList(_ items: [CCTurnSteps.Item], kids: [CCTurnSteps.Spawn]) -> some View {
+    private func stepsList(_ items: [CCTurnSteps.Item]) -> some View {
         let entries = CCTermLines.entries(items, spawned: Set((record?.spawns ?? []).map(\.sub)))
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: CCTermLook.gap) {
                     ForEach(entries) { e in
-                        entryView(e, kids: kids).id(e.id)
+                        entryView(e).id(e.id)
                     }
-                    if isLive { spinnerRow }
+                    if running { spinnerRow }
                 }
                 .font(CCTermLook.font)
                 .foregroundStyle(CCTermLook.text)
@@ -555,7 +612,7 @@ struct CCStepsPage: View {
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(CCTermLook.bg))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(CCTermLook.border, lineWidth: 0.5))
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { termWidth = $0 }
-                .padding(.horizontal, Self.inset)
+                .padding(.horizontal, inset)
                 .padding(.bottom, 12)
                 Color.clear.frame(height: 1).id(Self.bottomID)
             }
@@ -576,6 +633,7 @@ struct CCStepsPage: View {
                 }
             }
             // 结果并进了它的工具那一项，所以「跟到底」看原始行数（结果来了也要往下跟），「N 条新步骤」看终端里多了几项。
+            // 藏着的 tab 也照样跟（它还在视图树里），切回来时正停在底部。
             .onChange(of: items.count) { _, _ in
                 if following { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
             }
@@ -617,11 +675,11 @@ struct CCStepsPage: View {
     }
 
     @ViewBuilder
-    private func entryView(_ e: CCTermLines.Entry, kids: [CCTurnSteps.Spawn]) -> some View {
+    private func entryView(_ e: CCTermLines.Entry) -> some View {
         switch e {
         case let .tool(row, name, args, note, state, result):
             VStack(alignment: .leading, spacing: 0) {
-                dotRow(color: CCTermLook.dotColor(state), blink: state == .pending && isLive) {
+                dotRow(color: CCTermLook.dotColor(state), blink: state == .pending && running) {
                     toolHead(name: name, args: args, note: note)
                 }
                 if let result { resultRow(result) }
@@ -642,8 +700,7 @@ struct CCStepsPage: View {
             .onTapGesture { if f.hidden > 0 || expanded.contains(row.idx) { toggle(row.idx) } }
             .contextMenu { copyMenu(row.text, result: nil) }
         case let .card(s):
-            let ordinal = (kids.firstIndex { $0.sub == s.sub } ?? 0) + 1
-            card(s, ordinal: ordinal)
+            card(s)
         case let .orphan(r):
             resultRow(r)
                 .contentShape(Rectangle())
@@ -732,8 +789,15 @@ struct CCStepsPage: View {
     }
 
     /// 还在跑时最底下那行：CLI 的转圈（`✻ 思考中…`，字和符号都是 "claude" 那个橘色）＋灰字耗时。
+    /// 主助手看这一轮的 `act` 和开始时刻；子助手看它自己的 `act` 和快照里的 `sec`。
     private var spinnerRow: some View {
-        let act = CCTurnSteps.statusText(status: "", on: true, wait: waiting, act: status.snap?.act ?? "")
+        let act: String = {
+            if sub.isEmpty { return CCTurnSteps.statusText(status: "", on: true, wait: waiting, act: status.snap?.act ?? "") }
+            if let a = job?.act, !a.isEmpty { return a }
+            return "在跑"
+        }()
+        let since: Date? = sub.isEmpty ? status.busySince
+            : (job.flatMap { j in status.snapAt.map { $0.addingTimeInterval(-j.sec) } })
         return TimelineView(.periodic(from: epoch, by: rendering ? CCTermLines.spinnerInterval : 3600)) { ctx in
             let now = max(ctx.date, Date.now)
             HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -741,7 +805,7 @@ struct CCStepsPage: View {
                     .foregroundStyle(CCTermLook.claude)
                     .frame(width: CCTermLook.advance * 2, alignment: .leading)
                 Text(verbatim: act + "…").foregroundStyle(CCTermLook.claude).lineLimit(1)
-                if let since = status.busySince {
+                if let since {
                     Text(verbatim: " (" + CCTurnSteps.durationText(now.timeIntervalSince(since)) + ")")
                         .foregroundStyle(CCTermLook.dim)
                         .fixedSize()
@@ -768,34 +832,42 @@ struct CCStepsPage: View {
 
     // MARK: 子 agent 一行（终端里：`⏺ Agent(描述)` ＋ `  ⎿  子助手 1 · 5 步 · 12秒 · 最新一步  ›`）
 
-    private func card(_ s: CCTurnSteps.Spawn, ordinal: Int) -> some View {
-        let job = jobs[s.sub]
+    /// 点这两行（含末尾的 ›）切到它的 tab，不推页面（12-15）。
+    private func card(_ s: CCTurnSteps.Spawn) -> some View {
+        let job = status.jobsByTu[s.sub]
         let bg = s.bg || job?.bg == true
         let badge = CCTurnSteps.taskBadge(st: job?.st, bg: bg, turnOver: !isLive)
-        let n = job?.n ?? record?.toolCount(sub: s.sub) ?? 0
+        let n = CCStepsTabs.steps(jobN: job?.n, counted: record?.toolCount(sub: s.sub) ?? 0)
         let done = job?.st == "completed" || job?.st == "failed"
         let kind = (job?.kind.isEmpty == false ? job?.kind : s.kind) ?? ""
+        let label = labels[s.sub] ?? ""
+        let name = label.isEmpty ? "子助手" : "子助手 \(label)"
+        let title: String = {
+            if !s.desc.isEmpty { return s.desc }
+            if let w = job?.what, !w.isEmpty { return w }
+            return CCStepsTabs.unnamed
+        }()
         let tail: String = {
             if done, let sum = job?.sum, !sum.isEmpty { return sum }
-            return job?.last ?? record?.lastLine(sub: s.sub) ?? (job?.act ?? "")
+            return record?.lastLine(sub: s.sub) ?? job?.last ?? (job?.act ?? "")
         }()
         return Button {
-            onPush(childRoute(s, ordinal: ordinal))
+            onSelect(s.sub)
         } label: {
             VStack(alignment: .leading, spacing: 0) {
-                dotRow(color: CCTermLook.badgeColor(badge.symbol), blink: badge.symbol == "●" && isLive) {
-                    toolHead(name: CCTermLines.agentName(kind: kind), args: cardTitle(s), note: bg ? "· 后台" : "")
+                dotRow(color: CCTermLook.badgeColor(badge.symbol), blink: badge.symbol == "●" && rendering && (isLive || inSnapRunning(s.sub))) {
+                    toolHead(name: CCTermLines.agentName(kind: kind), args: title, note: bg ? "· 后台" : "")
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     Text(verbatim: "  ⎿")
                         .foregroundStyle(CCTermLook.dim)
                         .frame(width: CCTermLook.advance * 5, alignment: .leading)
-                    Text(verbatim: "\(childNoun) \(ordinal) · \(badge.text) · \(n) 步")
+                    Text(verbatim: "\(name) · \(badge.text) · \(n) 步")
                         .foregroundStyle(CCTermLook.dim)
                         .fixedSize()
                     if let job {
                         Text(verbatim: " · ").foregroundStyle(CCTermLook.dim).fixedSize()
-                        jobElapsed(job, live: isLive, font: CCTermLook.font, color: CCTermLook.dim)
+                        CCJobElapsed(status: status, job: job, color: CCTermLook.dim, font: CCTermLook.font)
                             .fixedSize()
                     }
                     if !tail.isEmpty {
@@ -811,7 +883,11 @@ struct CCStepsPage: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(Text(verbatim: "查看\(childNoun) \(ordinal) 的步骤 · " + badge.text))
+        .help(Text(verbatim: "切到\(name)的 tab · " + badge.text))
+    }
+
+    private func inSnapRunning(_ s: String) -> Bool {
+        status.snap?.tasks.contains { $0.tu == s && $0.st == "running" } == true
     }
 }
 
@@ -943,11 +1019,10 @@ func ccStepsTitle(_ slot: CCRoomSlot, _ route: CCStepsRoute) -> String {
 
 // MARK: - 手机：同一个导航栈再推一层（原生右滑返回）
 
-/// 挂在手机聊天页上：注入「打开步骤页」，推进第一层；每一层自己再管下一层（`CCStepsPhoneLevel`）。
+/// 挂在手机聊天页上：注入「打开步骤页」，推进一层。子助手在页里切 tab，不再往下推（12-15）。
 ///
 /// 为什么不用整条 `NavigationPath`：会话列表 → 聊天那一级是 `navigationDestination(item: $openRoom)` 推的，
-/// 改成一条 path 要动整个手机外壳。每一层各持一个 `child`、用 `navigationDestination(item:)` 往下推，
-/// 系统边缘右滑一级一级退；面包屑跳级 ＝ 把那一级的 `child` 置空（它上面的全部一起出栈）。
+/// 改成一条 path 要动整个手机外壳。
 struct CCStepsPhoneHost: ViewModifier {
     let slot: CCRoomSlot
     @State private var root: CCStepsRoute?
@@ -956,25 +1031,24 @@ struct CCStepsPhoneHost: ViewModifier {
         content
             .environment(\.ccOpenSteps, { root = $0 })
             .navigationDestination(item: $root) { r in
-                CCStepsPhoneLevel(slot: slot, trail: [r], jumpUp: { _ in root = nil })
+                CCStepsPhonePage(slot: slot, route: r)
             }
     }
 }
 
-private struct CCStepsPhoneLevel: View {
+private struct CCStepsPhonePage: View {
     let slot: CCRoomSlot
-    let trail: [CCStepsRoute]
-    /// 跳到比这一级更浅的地方（-1 ＝ 回聊天）
-    let jumpUp: (Int) -> Void
-    @State private var child: CCStepsRoute?
+    let route: CCStepsRoute
+    @State private var tab: String
 
-    private var route: CCStepsRoute { trail[trail.count - 1] }
-    private var depth: Int { trail.count - 1 }
+    init(slot: CCRoomSlot, route: CCStepsRoute) {
+        self.slot = slot
+        self.route = route
+        _tab = State(initialValue: route.sub)
+    }
 
     var body: some View {
-        CCStepsPage(slot: slot, route: route, trail: trail,
-                    onPush: { child = $0 },
-                    onJump: jump)
+        CCStepsPage(slot: slot, route: route, tab: $tab)
             .navigationTitle(Text(verbatim: ccStepsTitle(slot, route)))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -989,17 +1063,11 @@ private struct CCStepsPhoneLevel: View {
                     }
                 }
             }
-            .navigationDestination(item: $child) { c in
-                CCStepsPhoneLevel(slot: slot, trail: trail + [c], jumpUp: jump)
-            }
     }
 
-    private func jump(_ d: Int) {
-        if d == depth { child = nil } else if d < depth { jumpUp(d) }
-    }
-
+    /// 复制选中那个 tab 的全部步骤。
     private func copyAll() {
-        CCStepsLook.copy(slot.botStatus.records[route.log]?.copyText(sub: route.sub) ?? "")
+        CCStepsLook.copy(slot.botStatus.records[route.log]?.copyText(sub: tab) ?? "")
     }
 }
 
@@ -1010,11 +1078,11 @@ private struct CCStepsPhoneLevel: View {
 /// - 聊天页够宽（`CCMacColumns.inspectorInline`：聊天区 360 ＋ inspector 320，带回差）⇒ inspector 并排，
 ///   宽度 320–560 系统自己给拖把；
 /// - 不够宽 ⇒ 整块盖在聊天页上面（含标题栏），不挤没聊天区；顶上 ✕ / Esc 回聊天。
-/// - 分层（子助手 / 孙助手）在同一块里换内容，宽度不变。
+/// - 子助手在页里切 tab（12-15 起，原来是同一块里一层层换内容、顶上有返回）。
 ///
 /// **为什么换掉原来的抽屉**：Chris 12-14 截图「点的时候左侧聊天框有黑影飘过」—— 原来窄窗口时抽屉浮在聊天区上，
-/// 带一圈 12pt 的黑色投影，跟着 `.move(edge:)` 从右往左扫过去；进出子助手还有一层 `.push` 转场（自带暗影）。
-/// 现在：inspector 由系统排版（并排、无投影）；浮层只淡入淡出、没有投影；进出子助手、换一轮直接换内容，不做转场。
+/// 带一圈 12pt 的黑色投影，跟着 `.move(edge:)` 从右往左扫过去。
+/// 现在：inspector 由系统排版（并排、无投影）；浮层只淡入淡出、没有投影；换一轮直接换内容，不做转场。
 ///
 /// `pageWidth` 由外面按三栏布局算好传进来（`CCMacColumns.layout`），**不在这里量自己**：
 /// inspector 一开，聊天区就变窄，拿变窄后的宽度判「够不够并排」会来回跳。
@@ -1024,9 +1092,11 @@ struct CCStepsInspectorHost<Content: View>: View {
     let pageWidth: CGFloat
     @ViewBuilder let content: () -> Content
 
-    @State private var path: [CCStepsRoute] = []
-    /// 关的那一下 inspector 还在往外滑，里面照旧画最后那一层，不闪成空白。
-    @State private var lastTrail: [CCStepsRoute] = []
+    @State private var route: CCStepsRoute?
+    /// 关的那一下 inspector 还在往外滑，里面照旧画最后那一页，不闪成空白。
+    @State private var lastRoute: CCStepsRoute?
+    /// 选中的 tab（空 ＝ 主助手）；换一轮回到主助手。
+    @State private var tab = ""
     @State private var inline = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1035,7 +1105,7 @@ struct CCStepsInspectorHost<Content: View>: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .environment(\.ccOpenSteps, { open($0) })
             .overlay {
-                if !path.isEmpty && !inline {
+                if route != nil && !inline {
                     panel.transition(.opacity)
                 }
             }
@@ -1051,39 +1121,37 @@ struct CCStepsInspectorHost<Content: View>: View {
 
     private var inspectorShown: Binding<Bool> {
         Binding(
-            get: { inline && !path.isEmpty },
+            get: { inline && route != nil },
             // 系统收起 inspector（iPad 上往外拖、Mac 上拖到最窄）才会走这里
-            set: { shown in if !shown, inline { setPath([]) } }
+            set: { shown in if !shown, inline { setRoute(nil) } }
         )
     }
 
     private func open(_ r: CCStepsRoute) {
-        // 开着时点同一个入口 ＝ 收起；点另一轮的入口 ＝ 直接换成那一轮的第一层。
-        setPath(path.count == 1 && path.first == r ? [] : [r])
+        // 开着时点同一个入口 ＝ 收起；点另一轮的入口 ＝ 直接换成那一轮。
+        setRoute(route == r ? nil : r)
     }
 
-    /// 只在开 / 关的那一下做动画（inspector 滑进滑出、浮层淡入淡出）；层与层之间直接换。
-    private func setPath(_ next: [CCStepsRoute]) {
-        if !next.isEmpty { lastTrail = next }
-        if path.isEmpty != next.isEmpty, !reduceMotion {
-            withAnimation(.easeInOut(duration: 0.2)) { path = next }
+    /// 只在开 / 关的那一下做动画（inspector 滑进滑出、浮层淡入淡出）；换一轮直接换。
+    private func setRoute(_ next: CCStepsRoute?) {
+        if let next {
+            if next != lastRoute { tab = next.sub }
+            lastRoute = next
+        }
+        if (route == nil) != (next == nil), !reduceMotion {
+            withAnimation(.easeInOut(duration: 0.2)) { route = next }
         } else {
-            path = next
+            route = next
         }
     }
 
-    private var trail: [CCStepsRoute] { path.isEmpty ? lastTrail : path }
-
     @ViewBuilder
     private var panel: some View {
-        let shown = trail
         VStack(spacing: 0) {
-            if let route = shown.last {
-                header(route, trail: shown)
-                CCStepsPage(slot: slot, route: route, trail: shown,
-                            onPush: { setPath(path + [$0]) },
-                            onJump: { d in setPath(d < 0 ? [] : Array(path.prefix(d + 1))) })
-                    .id(route.id)
+            if let r = route ?? lastRoute {
+                header(r)
+                CCStepsPage(slot: slot, route: r, tab: $tab)
+                    .id(r.id)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -1094,24 +1162,19 @@ struct CCStepsInspectorHost<Content: View>: View {
         #endif
     }
 
-    /// 顶上一行（高 52，跟聊天标题栏 `CCMacLook.headerHeight` 齐平）：‹ 返回上一级 ｜ 标题 ｜ 复制 ｜ 关闭。
-    private func header(_ route: CCStepsRoute, trail: [CCStepsRoute]) -> some View {
+    /// 顶上一行（高 52，跟聊天标题栏 `CCMacLook.headerHeight` 齐平）：标题 ｜ 复制 ｜ 关闭。
+    private func header(_ r: CCStepsRoute) -> some View {
         HStack(spacing: 2) {
-            if trail.count > 1 {
-                iconButton("chevron.left", help: "返回" + trail[trail.count - 2].title) {
-                    setPath(Array(path.dropLast()))
-                }
-            }
-            Text(verbatim: ccStepsTitle(slot, route))
+            Text(verbatim: ccStepsTitle(slot, r))
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(CCStepsLook.primary)
                 .lineLimit(1)
-                .padding(.leading, trail.count > 1 ? 2 : 6)
+                .padding(.leading, 6)
             Spacer(minLength: 8)
-            iconButton("doc.on.doc", help: "复制这一层的全部步骤") {
-                CCStepsLook.copy(slot.botStatus.records[route.log]?.copyText(sub: route.sub) ?? "")
+            iconButton("doc.on.doc", help: "复制当前 tab 的全部步骤") {
+                CCStepsLook.copy(slot.botStatus.records[r.log]?.copyText(sub: tab) ?? "")
             }
-            iconButton("xmark", help: "关闭（Esc）") { setPath([]) }
+            iconButton("xmark", help: "关闭（Esc）") { setRoute(nil) }
                 .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, 8)
