@@ -22,8 +22,9 @@ import SwiftUI
 // 每个 tab 各留一块终端，滚动位置分开记。规则见 `CCStepsTabs`（纯逻辑，离线测过）。
 //
 // ```
-//  本轮 · 9 步                    ⧉  ✕      ← Mac / iPad：inspector 顶上一行（标题 / 复制当前 tab / 关闭）
-//                                            iPhone：同一个 NavigationStack 推一层，导航栏同底色
+//  ● 研究一下文件查看器的配色    21:51  ⧉   ← 标题＝这一轮在干什么（`CCTurnTitle`，12-14 晚起，原来是「这一轮 · 9 步」）；
+//                                            左边状态点（在跑蓝点呼吸 / 完成绿 / 出错红 / 被打断橘），右边开始时刻。
+//                                            Mac / iPad：sidebar 步骤 tab 内容区顶上一行；iPhone：导航栏（两行：标题 / 时刻）
 //  ╭─────────────────────────────────────╮
 //  │ ◷ 31秒 · ctx 83% · T4 · CC · Opus 5.5 · 2 步 │  ← 信息条：一行次要字（跑着时前面是系统转圈）；切 tab 不变
 //  │ 任务  启动两个 sub agent 试试          │
@@ -1014,11 +1015,113 @@ private struct CCTermDot: View {
     }
 }
 
-/// 导航栏 / 抽屉头上那个标题：「本轮 · 23 步」「子助手 3 · 9 步」。
+/// 步骤页的标题：这一轮在干什么 ＋ 状态点 ＋ 开始时刻（12-14 晚，Chris：「这一轮一步、这一轮两步……看不出任何信息」）。
+/// 步数不进标题（信息卡片里有）。iPhone 导航栏、Mac / iPad 步骤 tab 顶上那行、sidebar tab 上都用它。
 @MainActor
-func ccStepsTitle(_ slot: CCRoomSlot, _ route: CCStepsRoute) -> String {
-    guard let r = slot.botStatus.records[route.log] else { return route.title }
-    return "\(route.title) · \(r.toolCount(sub: route.sub)) 步"
+struct CCTurnHeading {
+    let title: String
+    let dot: CCStepsTabs.Dot
+    let start: Date?
+
+    init(slot: CCRoomSlot, log: String, columns: Int = CCTurnTitle.pageColumns) {
+        let status = slot.botStatus
+        let r = status.records[log]
+        let snap = status.snap
+        let live = status.currentLog == log && snap?.on == true
+        // 任务跟信息卡片「任务」那行同一个来源：按日志 id 认的那份为准，没有时才看说的是这一轮的快照。
+        let liveTask = snap?.log == log ? (snap?.task ?? "") : ""
+        let task = (r?.task.isEmpty == false ? r?.task : nil) ?? liveTask
+        let settled = !live && (r?.complete == true || r?.endedAt != nil)
+        title = CCTurnTitle.short(task: task, settled: settled, columns: columns)
+        dot = r == nil && !live ? .unknown : CCStepsTabs.mainDot(status: r?.status ?? "", live: live)
+        start = r?.startedAt
+    }
+
+    var startText: String? { start.map { CCTurnTitle.startText($0, now: .now) } }
+
+    /// 读屏 / 悬停提示：「研究一下这个，在跑，21:51 开始」。
+    var a11y: String {
+        var p = [title, CCStepsLook.dotText(dot)]
+        if let t = startText { p.append("\(t) 开始") }
+        return p.joined(separator: "，")
+    }
+}
+
+/// 标题前的状态点：在跑蓝点＋外圈呼吸（跟回复气泡步骤图标的角标同一个蓝、同一套呼吸；「减少动态效果」开着不呼吸），
+/// 完成绿、出错红、被打断橘、不明灰。
+struct CCTurnDot: View {
+    let dot: CCStepsTabs.Dot
+    var size: CGFloat = 8
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.ccRendering) private var rendering
+
+    var body: some View {
+        let color = CCStepsLook.dotColor(dot)
+        ZStack {
+            if dot == .running && !reduceMotion {
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !rendering)) { ctx in
+                    let b = CCStepsTabs.breath(at: ctx.date.timeIntervalSinceReferenceDate)
+                    Circle()
+                        .fill(color)
+                        .frame(width: size * 1.8, height: size * 1.8)
+                        .scaleEffect(b.scale)
+                        .opacity(b.opacity)
+                }
+            }
+            Circle().fill(color).frame(width: size, height: size)
+        }
+        .frame(width: size * 2.4, height: size * 2.4)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// 标题一行。`stacked`：iPhone 导航栏里排两行（标题 / 时刻），宽屏排一行（时刻靠右）。
+struct CCTurnTitleLine: View {
+    let heading: CCTurnHeading
+    var stacked = false
+
+    var body: some View {
+        Group {
+            if stacked {
+                VStack(spacing: 1) {
+                    HStack(spacing: 4) {
+                        CCTurnDot(dot: heading.dot)
+                        Text(verbatim: heading.title)
+                            .font(.headline)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    if let t = heading.startText {
+                        Text(verbatim: t)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(CCStepsLook.secondary)
+                    }
+                }
+            } else {
+                HStack(spacing: 4) {
+                    CCTurnDot(dot: heading.dot)
+                    Text(verbatim: heading.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(CCStepsLook.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 8)
+                    if let t = heading.startText {
+                        Text(verbatim: t)
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(CCStepsLook.secondary)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                }
+            }
+        }
+        .help(Text(verbatim: heading.a11y))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: heading.a11y))
+        .accessibilityAddTraits(.isHeader)
+    }
 }
 
 // MARK: - 手机：同一个导航栈再推一层（原生右滑返回）
@@ -1037,8 +1140,10 @@ struct CCStepsPhonePage: View {
     }
 
     var body: some View {
+        let heading = CCTurnHeading(slot: slot, log: route.log)
         CCStepsPage(slot: slot, route: route, tab: $tab)
-            .navigationTitle(Text(verbatim: ccStepsTitle(slot, route)))
+            // 返回按钮 / 长按返回菜单里用这个字；导航栏中间画的是下面 principal 那块（状态点 ＋ 标题 ／ 开始时刻）。
+            .navigationTitle(Text(verbatim: heading.title))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             // 导航栏跟页底同一个浅灰（微信二级页那样），不透出、不模糊；原来是聊天页输入行那个底色。
@@ -1046,6 +1151,9 @@ struct CCStepsPhonePage: View {
             .toolbarBackgroundVisibility(.visible, for: .navigationBar)
             #endif
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    CCTurnTitleLine(heading: heading, stacked: true)
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button { copyAll() } label: {
                         Label { Text(verbatim: "复制全部") } icon: { Image(systemName: "doc.on.doc") }

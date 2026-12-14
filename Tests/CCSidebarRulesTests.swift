@@ -328,7 +328,7 @@ do {
     check("本机记着 running 但快照里没有：不算在跑", stale.runningCount == 0 && stale.done == ["a"])
     check("空 tu 跳过", R.taskGroups(snapshot: [T(tu: "", sub: true, st: "running")], history: []).runningCount == 0)
     check("标题", R.tasksTitle(running: 2) == "后台任务 2" && R.tasksTitle(running: 0) == "后台任务")
-    check("步骤标题", R.stepsTitle(turnNo: 12, tools: 9) == "第 12 轮 · 9 步" && R.stepsTitle(turnNo: nil, tools: nil) == "这一轮")
+    // 步骤 tab 的标题挪到 `CCTurnTitle`（12-14 晚），测试在 CCTurnTitleTests.swift。
     let recs: [(log: String, subs: [String])] = [("L1", ["a"]), ("L2", ["b"]), ("L3", ["a", "c"])]
     check("派它的那一轮：最后一个派过它的", R.spawnLog(tu: "a", records: recs) == "L3")
     check("不在本机：nil", R.spawnLog(tu: "zz", records: recs) == nil)

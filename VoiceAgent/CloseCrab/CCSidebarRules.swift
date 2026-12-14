@@ -600,12 +600,7 @@ nonisolated extension CCSidebarRules {
     /// 后台任务 tab 的标题：「后台任务 2」（数字是在跑的个数，0 不写）。
     static func tasksTitle(running: Int) -> String { running > 0 ? "后台任务 \(running)" : "后台任务" }
 
-    /// 步骤 tab 的标题：「第 N 轮 · 9 步」；不知道第几轮写「这一轮 · 9 步」。
-    static func stepsTitle(turnNo: Int?, tools: Int?) -> String {
-        let head = turnNo.map { "第 \($0) 轮" } ?? "这一轮"
-        guard let tools else { return head }
-        return "\(head) · \(tools) 步"
-    }
+    // 步骤 tab 的标题 12-14 晚起是「这一轮在干什么」（`CCTurnTitle.short`，原来的 `stepsTitle`「第 N 轮 · 9 步」删了）。
 
     /// 派这个子助手的是哪一轮：本机记着的轮次里最后一个派过它的（`records` 旧 → 新）。没有 ⇒ nil（「这一轮的步骤不在本机」）。
     static func spawnLog(tu: String, records: [(log: String, subs: [String])]) -> String? {

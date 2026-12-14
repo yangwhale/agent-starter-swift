@@ -158,7 +158,9 @@ private struct CCSidebarTabChip: View {
     var body: some View {
         let info = CCSidebarTabInfo.of(tab, slot: slot)
         HStack(spacing: 5) {
-            if info.spinning {
+            if let d = info.dot {
+                CCTurnDot(dot: d, size: 7).frame(width: 14, height: 14)
+            } else if info.spinning {
                 ProgressView().controlSize(.mini).frame(width: 14, height: 14)
             } else {
                 Image(systemName: info.icon)
@@ -217,7 +219,7 @@ private struct CCSidebarTabChip: View {
                 Label { Text(verbatim: "关闭") } icon: { Image(systemName: "xmark") }
             }
         }
-        .help(Text(verbatim: tab.preview ? info.title + "（预览，双击固定）" : info.title))
+        .help(Text(verbatim: tab.preview ? info.help + "（预览，双击固定）" : info.help))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -226,21 +228,26 @@ private struct CCSidebarTabChip: View {
 /// tab 上的图标和字（步骤 / 后台任务按实时数据算）。
 @MainActor
 enum CCSidebarTabInfo {
-    static func of(_ t: CCSidebarRules.Tab, slot: CCRoomSlot) -> (icon: String, title: String, spinning: Bool) {
+    /// `dot`：步骤 tab 画状态点代替图标（在跑蓝点呼吸 / 完成绿 / 出错红 / 被打断橘）；`help`：悬停提示（步骤 tab 带完整标题和开始时刻）。
+    static func of(_ t: CCSidebarRules.Tab, slot: CCRoomSlot)
+        -> (icon: String, title: String, spinning: Bool, dot: CCStepsTabs.Dot?, help: String) {
         let status = slot.botStatus
         switch t.kind {
         case let .steps(log):
-            let r = status.records[log]
-            let live = status.currentLog == log && status.snap?.on == true
-            return ("list.bullet.rectangle", CCSidebarRules.stepsTitle(turnNo: r?.turnNo, tools: r?.toolCount(sub: "")), live)
+            // 标题＝这一轮在干什么（12-14 晚起，原来「第 N 轮 · 9 步」），tab 窄，比页面标题更短（约 9 个汉字）。
+            let short = CCTurnHeading(slot: slot, log: log, columns: CCTurnTitle.tabColumns)
+            let full = CCTurnHeading(slot: slot, log: log)
+            return ("list.bullet.rectangle", short.title, false, short.dot, full.a11y)
         case .tasks:
-            return ("square.stack.3d.up", CCSidebarRules.tasksTitle(running: CCSidebarTasks.groups(status).runningCount), false)
+            let title = CCSidebarRules.tasksTitle(running: CCSidebarTasks.groups(status).runningCount)
+            return ("square.stack.3d.up", title, false, nil, title)
         case let .file(_, name, mime):
-            return (CCAttachRules.fileSymbol(name: name, mime: mime), name, false)
+            return (CCAttachRules.fileSymbol(name: name, mime: mime), name, false, nil, name)
         case .web:
-            return ("globe", CCSidebarRules.webTitle(t.title, url: t.url), false)
+            let title = CCSidebarRules.webTitle(t.title, url: t.url)
+            return ("globe", title, false, nil, title)
         case .launcher:
-            return ("plus", "新 tab", false)
+            return ("plus", "新 tab", false, nil, "新 tab")
         }
     }
 }
@@ -509,8 +516,10 @@ private struct CCSidebarStepsTab: View {
             get: { store.state(room).tabs.first { $0.id == tabID }?.sub ?? "" },
             set: { v in store.update(room) { $0.setSub(tabID, v) } }
         )
-        CCStepsPage(slot: slot, route: CCStepsRoute(log: log, sub: sub, title: "这一轮"), tab: binding)
-            .overlay(alignment: .topTrailing) {
+        // 顶上一行：状态点 ＋ 这一轮在干什么 ＋ 开始时刻 ＋ 复制（12-14 晚起；原来复制键浮在信息卡片右上角，标题只在 tab 上写「第 N 轮 · 9 步」）。
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                CCTurnTitleLine(heading: CCTurnHeading(slot: slot, log: log))
                 Button {
                     CCStepsLook.copy(slot.botStatus.records[log]?.copyText(sub: binding.wrappedValue) ?? "")
                 } label: {
@@ -523,9 +532,13 @@ private struct CCSidebarStepsTab: View {
                 .buttonStyle(.borderless)
                 .help(Text(verbatim: "复制当前子助手的全部步骤"))
                 .accessibilityLabel(Text(verbatim: "复制当前子助手的全部步骤"))
-                .padding(.top, 14)
-                .padding(.trailing, 16)
             }
+            .padding(.leading, CCStepsPage.inset)
+            .padding(.trailing, CCStepsPage.inset - 4)
+            .padding(.top, 10)
+            CCStepsPage(slot: slot, route: CCStepsRoute(log: log, sub: sub, title: "这一轮"), tab: binding)
+        }
+        .background(CCStepsLook.page)
     }
 }
 
