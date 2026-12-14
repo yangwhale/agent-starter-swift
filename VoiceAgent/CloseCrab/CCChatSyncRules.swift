@@ -34,6 +34,8 @@ enum CCChatSyncRules {
         let cut: Bool
         /// bot 回复行（`ccr-<fid>`）属于哪一轮（服务端影子行的 `log`，2026-12-14）。nil ＝ 没带（老行 / 别的行）。
         var log: String? = nil
+        /// 这一行挂的附件（影子行 `atts`，附件第一期 2026-12-14）。nil ＝ 没有 / 老服务端。
+        var atts: [CCAttachMeta]? = nil
     }
 
     struct Page: Equatable {
@@ -66,7 +68,8 @@ enum CCChatSyncRules {
                        voiceRef: d["voice_ref"] as? String ?? "",
                        seq: seq,
                        cut: d["cut"] as? Bool ?? false,
-                       log: d["log"] as? String)
+                       log: d["log"] as? String,
+                       atts: CCAttachMeta.parseList(d["atts"]))
         }
         return Page(ok: obj["ok"] as? Bool ?? false,
                     rows: rows,
@@ -98,12 +101,23 @@ enum CCChatSyncRules {
     ///   没有（另一台设备录的、重装前录的）就记成「🎤 文字」并带上 `voiceRef`，聊天页画成语音气泡、点了去服务端取音频；
     /// - App 打字（`source == app` 的 user 行）：本地 `appEchoWindow` 内有同一句「我」说的话（id 不同）就跳过。
     /// 其余按 side 画：bot 左边、user 右边、notice / tally 居中灰字。截短过的行末尾加省略号。
+    ///
+    /// 带附件的行（`atts`）：原样带上元数据，聊天页画成图片 / 文件气泡；**本机自己发的那条**（段 id `cca-<cid>`，
+    /// cid 在 `ownCIDs` 里）跳过 —— 本机发送时已经记了一行同 id 的（`CCAttachSender`）。
     static func lines(from rows: [Row], local: [CCChatHistory.Line],
-                      clipIDs: Set<String>) -> [CCChatHistory.Line] {
+                      clipIDs: Set<String>, ownCIDs: Set<String> = []) -> [CCChatHistory.Line] {
         var out: [CCChatHistory.Line] = []
         for r in rows {
             var text = r.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if text.isEmpty { continue }
+            let atts = r.atts
+            if text.isEmpty && atts == nil { continue }
+            if let atts {
+                if r.id.hasPrefix("cca-"), ownCIDs.contains(String(r.id.dropFirst(4))) { continue }
+                if r.cut { text += "…" }
+                out.append(.init(id: r.id, date: Date(timeIntervalSince1970: r.ts),
+                                 agent: r.side != "user", text: text, atts: atts))
+                continue
+            }
             if r.cut { text += "…" }
             let date = Date(timeIntervalSince1970: r.ts)
             switch r.side {

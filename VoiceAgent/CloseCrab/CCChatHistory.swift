@@ -1,5 +1,59 @@
 import Foundation
 
+/// 聊天行上挂的一个附件（图片 / 文件）的**元数据和引用** —— 不含二进制（2026-12-14 附件第一期）。
+///
+/// 协议见 `docs/attachments-design.md` §2.2 / §3.3：影子行（`cc.history` 回包）和数据包 `cc.line.atts`
+/// 里每一项都是 `{id, kind, name, mime, size, w?, h?, cap?}`。内容按 `id` 用 `cc.file.get` 取（`CCFileStore`）。
+///
+/// 放在这个文件（而不是 `CCAttachRules`）是为了让 `CCChatHistory.Line` 能带上它、又不让所有用到聊天记录的
+/// 测试多编一个文件。整个类型 `nonisolated`：字节流 / 数据包回调在 SDK 的后台任务里解析它。
+nonisolated struct CCAttachMeta: Codable, Equatable, Hashable, Sendable, Identifiable {
+    /// att id（`^[0-9a-zA-Z_-]{1,64}$`，同服务端 `REF_RE`）。
+    let id: String
+    /// `image` / `file`。认不出的值照存（新服务端可能加种类），显示时当文件。
+    let kind: String
+    let name: String
+    let mime: String
+    let size: Int
+    var w: Int? = nil
+    var h: Int? = nil
+    /// 说明（bot `<send-file caption="…">`）。
+    var cap: String? = nil
+
+    var isImage: Bool { kind == "image" }
+
+    /// 从 JSON 对象解一项。缺 `id` / id 不合法 → nil；其余缺了给默认值，不让整行作废。
+    static func parse(_ d: [String: Any]) -> CCAttachMeta? {
+        guard let id = d["id"] as? String, validID(id) else { return nil }
+        func int(_ k: String) -> Int? {
+            guard let n = d[k] as? NSNumber, !(d[k] is Bool) else { return nil }
+            let v = n.intValue
+            return v > 0 ? v : nil
+        }
+        let cap = (d["cap"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return CCAttachMeta(id: id,
+                            kind: d["kind"] as? String ?? "file",
+                            name: (d["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id,
+                            mime: d["mime"] as? String ?? "application/octet-stream",
+                            size: int("size") ?? 0,
+                            w: int("w"), h: int("h"),
+                            cap: (cap?.isEmpty ?? true) ? nil : cap)
+    }
+
+    /// 一串（影子行的 `atts` / `cc.line.atts` 的 `atts`）。不是数组 / 一项都解不出 → nil（＝ 这行没有附件）。
+    static func parseList(_ any: Any?) -> [CCAttachMeta]? {
+        guard let arr = any as? [[String: Any]] else { return nil }
+        let out = arr.compactMap(parse)
+        return out.isEmpty ? nil : out
+    }
+
+    /// 字母数字下划线连字符、1–64 个字符（跟服务端 `app_audio.REF_RE` 同一条），顺带防路径穿越。
+    static func validID(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= 64
+            && id.unicodeScalars.allSatisfy { ($0.isASCII && CharacterSet.alphanumerics.contains($0)) || $0 == "_" || $0 == "-" }
+    }
+}
+
 /// 聊天框里的文字消息（bot 的回复、你打的字）**落一份到本地**，重启 / 重装后还在。
 ///
 /// Chris 2026-12-07 23:27：一长串语音条后面没有 bot 的回复 —— 语音条存在手机上，
@@ -36,6 +90,12 @@ final class CCChatHistory {
         /// 另一台设备上按住说话的那段的 clip id（影子行的 `voice_ref`，2026-12-10）。有它就画成语音气泡、
         /// 点了用 `cc.audio` 取音频（`CCHistoryAudio`）。nil ＝ 不是语音（老数据没有这个键，照样能读）。
         var voiceRef: String? = nil
+
+        /// 这一行挂的附件（影子行 / `cc.line.atts` 的 `atts`，2026-12-14）。nil ＝ 没有（老数据没有这个键，照样能读）。
+        /// 有它就画成图片气泡 / 文件卡片，`text` 只是给老 App 看的兜底字（`CCAttachRules.display`）。
+        var atts: [CCAttachMeta]? = nil
+
+        var hasAtts: Bool { !(atts?.isEmpty ?? true) }
     }
 
     private static let keep = 200
@@ -67,10 +127,15 @@ final class CCChatHistory {
         var all = lines(room: room)
         var index = Dictionary(all.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
         var changed = false
-        for l in new where !l.text.isEmpty {
+        for var l in new where !l.text.isEmpty || l.hasAtts {
             if let i = index[l.id] {
+                // 新来的这版没带附件（实时那条 `lk.transcription` 没赶上 `cc.line.atts`）就沿用存下的那份，
+                // 不让一张图退回成「[图片]」三个字。
+                if l.atts == nil, let old = all[i].atts { l.atts = old }
                 // 文字变了覆盖；同一行后来知道了 clip id（实时那条和补拉那条）也覆盖，好画成语音气泡。
-                if all[i].text != l.text || (l.voiceRef != nil && all[i].voiceRef != l.voiceRef) {
+                // 附件元数据变了（后来才知道）同样覆盖。
+                if all[i].text != l.text || (l.voiceRef != nil && all[i].voiceRef != l.voiceRef)
+                    || all[i].atts != l.atts {
                     all[i] = l
                     changed = true
                 }
