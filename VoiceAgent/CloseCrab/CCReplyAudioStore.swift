@@ -114,13 +114,7 @@ final class CCReplyAudioStore {
             try data.write(to: folder.appendingPathComponent("\(fid).m4a"), options: .atomic)
             let kept = prune(folder)
             print("[CCReplyAudioStore] 收到 \(roomName)/\(fid).m4a \(data.count / 1024) KB（\(info.attributes["duration"] ?? "?") 秒）")
-            // `pre=1`：服务端合成完就提前推来的（还没轮到播）—— 写完盘回 `cc.reply.got`，服务端轮到它时才敢让本地放
-            // （`CCReplyQueue`，2026-12-14）。
-            let pre = info.attributes["pre"] == "1"
-            await MainActor.run {
-                CCReplyAudioStore.shared.didStore(room: roomName, kept: kept)
-                CCReplyQueue.shared.didStore(room: roomName, fid: fid, pre: pre)
-            }
+            await MainActor.run { CCReplyAudioStore.shared.didStore(room: roomName, kept: kept) }
         }
     }
 

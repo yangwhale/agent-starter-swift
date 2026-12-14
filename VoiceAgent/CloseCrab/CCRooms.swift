@@ -129,8 +129,6 @@ final class CCRoomSlot: Identifiable {
         CCReplyAudioStore.shared.register(on: session.room, roomName: name)
         // 历史行的音频按需取回（`cc.audio` 字节流，2026-12-10）。同样一个 Room 只挂一次。
         CCHistoryAudio.shared.register(on: session.room, roomName: name)
-        // 回复语音本地按序播放（服务端 `cc.reply.turn` / `cc.reply.stop`，2026-12-14）。同样一个 Room 只挂一次。
-        CCReplyQueue.shared.register(slot: self)
         // 附件的收（cc.file 字节流 → 缓存，附件第一期）；发在上面的 `attach`（顺带收 cc.file.ack 和 cc.line.atts）。
         // 同样一个 Room 只挂一次。
         CCFileStore.shared.register(on: session.room, roomName: name)
