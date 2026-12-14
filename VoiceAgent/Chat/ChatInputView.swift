@@ -19,7 +19,9 @@ struct ChatInputView: View {
     /// 这一行现在是「按住说话」还是打字框。默认语音（这个 app 主要靠说），记住上次的选择。
     @AppStorage("cc.chatInputVoice") private var voiceMode = true
     @State private var plusPresented = false
+    /// 常用短句（12-14 22:28 起从输入行挪进「＋」面板；面板关完再弹，两个 sheet 不能叠着弹）。
     @State private var phrasesPresented = false
+    @State private var pendingPhrases = false
     /// 附件选取（＋ 面板里点了「照片 / 拍摄 / 文件」）。面板先关、关完再弹系统界面（两个 sheet 不能叠着弹）。
     @State private var attachPick: CCAttachPick?
     @State private var pendingPick: CCAttachPick?
@@ -72,7 +74,9 @@ struct ChatInputView: View {
                             .frame(minHeight: 40)
                             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(CCChatLook.field))
                     }
-                    phrasesButton()
+                    // 原来这里是「常用短句」（Chris 2026-12-14 22:28：「从来都没用过，还占着一个好位置」），
+                    // 换成「在跑的任务」：哪几轮还有主助手 / 子助手在跑，点一行进那一轮的步骤页。常用短句挪进「＋」面板。
+                    CCActiveTurnsButton(style: .phone) { setTyping(false) }
                     plusButton()
                 }
                 .padding(.horizontal, 10)
@@ -109,8 +113,12 @@ struct ChatInputView: View {
                     pendingPick = nil
                     attachPick = p
                 }
+                if pendingPhrases {
+                    pendingPhrases = false
+                    phrasesPresented = true
+                }
             }) {
-                CCPlusPanel { pendingPick = $0 }
+                CCPlusPanel(onPick: { pendingPick = $0 }, onPhrases: { pendingPhrases = true })
                     .presentationDetents([.height(CCPlusPanel.height)])
             }
             .modifier(CCAttachPickers(sender: slot.attach, pick: $attachPick))
@@ -119,7 +127,7 @@ struct ChatInputView: View {
                     .presentationDetents([.medium, .large])
             }
         #elseif os(macOS)
-            // Mac：照微信 Mac 版 —— 底部一整块大的多行输入框，下面一排小图标（常用短句、按住说话的麦克风），
+            // Mac：照微信 Mac 版 —— 底部一整块大的多行输入框，下面一排小图标（在跑的任务、回形针、常用短句、按住说话的麦克风），
             // 右下角「发送」。回车发送、Shift+回车换行。Chris 2026-12-09 截图重做，见 `CCMacComposer`。
             CCMacComposer()
         #else
@@ -144,25 +152,6 @@ struct ChatInputView: View {
         #endif
             .clipShape(RoundedRectangle(cornerRadius: 6 * .grid))
     }
-
-    #if os(iOS)
-        /// 常用短句（微信表情按钮那个位置）。Chris 2026-12-08 07:38。
-        private func phrasesButton() -> some View {
-            Button {
-                setTyping(false)
-                phrasesPresented = true
-            } label: {
-                Image(systemName: "text.bubble")
-                    .font(.system(size: 14, weight: .regular))
-                    .foregroundStyle(.fg0)
-                    .frame(width: 30, height: 30)
-                    .overlay(Circle().strokeBorder(Color.fg0, lineWidth: 1.4))
-                    .contentShape(Rectangle().inset(by: -7))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(verbatim: "常用短句"))
-        }
-    #endif
 
     /// 「＋」：微信那样的功能面板（`CCPlusPanel`）。
     private func plusButton() -> some View {

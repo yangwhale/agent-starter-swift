@@ -405,6 +405,17 @@ final class CCBotStatus {
                                       lastSt: { [jobsByTu] in jobsByTu[$0]?.st }, seenFailed: seenFailed[log] ?? 0)
     }
 
+    /// 输入栏「在跑的任务」那两组（在跑 / 最近完成）。规则全在 `CCActiveTurns.activeTurns`（离线测过），
+    /// 「在跑」跟上面的 `entryBadge`、sidebar 后台任务 tab 同一条（`CCStepsTabs.runningNow`）。
+    func activeTurns(columns: Int = CCTurnTitle.pageColumns) -> CCActiveTurns.Result {
+        let liveLog = snap?.on == true ? currentLog : nil
+        let snapSays = liveLog != nil && snap?.log == liveLog
+        return CCActiveTurns.activeTurns(records: Array(records.values), refs: turnRefs, liveLog: liveLog,
+                                         liveTitle: snapSays ? snap?.title : nil,
+                                         liveTask: snapSays ? (snap?.task ?? "") : "",
+                                         snapTasks: snapTasks, columns: columns)
+    }
+
     /// 步骤页看过这一轮了：此刻的出错 / 中断个数记下，小红点灭。
     func markStepsSeen(log: String) {
         let n = entryBadge(log: log).failed

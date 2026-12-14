@@ -1240,7 +1240,8 @@ struct CCStepsEntry: View {
 /// 全部跑完但有出错 / 中断、还没点开看过 ⇒ 静态小红点；其余什么都不画。
 ///
 /// 呼吸只在「减少动态效果」关着、而且这块在屏上（`ccRendering`）时走；开着就只画静态角标。
-private struct CCStepsEntryBadge: View {
+/// 输入栏「在跑的任务」按钮（`CCActiveTurnsButton`）也用它，数字换成在跑的轮次数。
+struct CCStepsEntryBadge: View {
     let badge: CCStepsTabs.EntryBadge
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.ccRendering) private var rendering

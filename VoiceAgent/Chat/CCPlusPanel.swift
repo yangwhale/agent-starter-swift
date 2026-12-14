@@ -14,13 +14,16 @@ import SwiftUI
 /// （`ChatInputView` 的 `onDismiss`），两个 sheet 不能叠着弹。
 struct CCPlusPanel: View {
     var onPick: (CCAttachPick) -> Void
+    /// 点了「常用短句」：面板先关，输入行在面板关完以后弹短句 sheet（同 `onPick`）。
+    var onPhrases: () -> Void
 
     /// 显式写出来：下面有 `private` 的 `@State`，自动生成的逐成员构造器出不了本文件。
-    init(onPick: @escaping (CCAttachPick) -> Void = { _ in }) {
+    init(onPick: @escaping (CCAttachPick) -> Void = { _ in }, onPhrases: @escaping () -> Void = {}) {
         self.onPick = onPick
+        self.onPhrases = onPhrases
     }
 
-    /// 三行格子的高度（原来两行 260，多了三格附件入口）。
+    /// 三行格子的高度（原来两行 260，多了三格附件入口；12-14 晚加「常用短句」一格，最多 10 格仍是三行）。
     static let height: CGFloat = 360
 
     @Environment(CCRoomSlot.self) private var slot
@@ -72,6 +75,11 @@ struct CCPlusPanel: View {
                 onPick(.files)
                 dismiss()
             }
+            // 原来在输入行「＋」左边那颗，2026-12-14 22:28 让位给「在跑的任务」（Chris：「从来都没用过，还占着一个好位置」）。
+            item("常用短句", "text.bubble") {
+                onPhrases()
+                dismiss()
+            }
             // 剪贴板里有图（截图、别的 App 里拷的图）才出这一格。`hasImages` 不触发系统的「允许粘贴」询问，
             // 真去读 `images` 时才问 —— 那是用户自己点的，问一下合理。
             if UIPasteboard.general.hasImages {
@@ -118,7 +126,7 @@ struct CCPlusPanel: View {
 
 #if os(iOS) || os(macOS)
 
-/// 常用短句（输入行加号左边那颗）。点一句就直接发给 bot，跟打字发出去走同一条路。
+/// 常用短句（「＋」面板里那一格；2026-12-14 22:28 前是输入行加号左边那颗，Mac 在回形针右边）。点一句就直接发给 bot，跟打字发出去走同一条路。
 ///
 /// Chris 2026-12-08 07:38：微信表情那个位置放「常用短句」。默认几句，左滑删，底下能加，存在本机。
 struct CCPhrasesSheet: View {

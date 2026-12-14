@@ -251,11 +251,11 @@ nonisolated enum CCStepsTabs {
         // 跟步骤页同一份（`members`）：记录里派出的 ＋ 快照里它们的后代。
         let mine = members(record, snapTasks: snapTasks)
         guard !mine.isEmpty else { return .none }
-        let tasks = snapTasks ?? []
-        let runningNow = Set(tasks.filter { $0.st == "running" && !$0.tu.isEmpty }.map(\.tu))
+        // 「在跑」跟输入栏「在跑的任务」列表（`CCActiveTurns`）、sidebar 后台任务 tab 同一条判据（`runningNow`）。
+        let running = runningNow(snapTasks)
         var out = EntryBadge()
         for tu in mine {
-            if runningNow.contains(tu) {
+            if running.contains(tu) {
                 out.running += 1
             } else if failedStates.contains(lastSt(tu) ?? "") {
                 out.failed += 1
@@ -263,6 +263,20 @@ nonisolated enum CCStepsTabs {
         }
         out.redDot = out.running == 0 && out.failed > seenFailed
         return out
+    }
+
+    /// 此刻在跑的任务钥匙：**只认这一份快照里 `st == "running"` 的**（没有快照 ⇒ 空）。
+    /// 角标、输入栏「在跑的任务」（`CCActiveTurns`）、sidebar 后台任务 tab（`CCSidebarRules.taskGroups`）都是这一条。
+    static func runningNow(_ snapTasks: [SnapTask]?) -> Set<String> {
+        Set((snapTasks ?? []).filter { $0.st == "running" && !$0.tu.isEmpty }.map(\.tu))
+    }
+
+    /// 这一轮此刻在跑的子助手（含孙助手），按 tab 顺序。不看主助手在不在跑 —— 角标在主助手跑着时不画，
+    /// 是 `entryBadge` 自己的事；输入栏的「在跑的任务」列表要的就是这个数（主助手在跑那一轮也要）。
+    static func runningMembers(_ record: CCTurnSteps.Record?, snapTasks: [SnapTask]?) -> [String] {
+        let running = runningNow(snapTasks)
+        guard !running.isEmpty else { return [] }
+        return members(record, snapTasks: snapTasks).filter { running.contains($0) }
     }
 
     /// 算「出错或中断」的状态（跟 `CCTurnSteps.taskBadge` 的 ✕ / ⏸ 同一组）
