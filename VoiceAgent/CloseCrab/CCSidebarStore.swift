@@ -76,15 +76,20 @@ final class CCSidebarStore {
 
     // MARK: 入口
 
-    /// 点步骤图标 / 处理中卡片 / 后台任务一行：开或聚焦这一轮的 tab（预览），sidebar 关着就打开。**只聚焦、不收起**（Q3）。
+    /// 点步骤图标 / 处理中卡片 / 后台任务一行：这一轮已经有 tab 就聚焦，没有就在最后新开一个；sidebar 关着就打开。
+    /// **只聚焦、不收起**（Q3）。
     func openSteps(_ room: String, _ route: CCStepsRoute) {
-        update(room) { $0.open(.steps(log: route.log), title: route.title, preview: true, sub: route.sub, now: Self.now) }
+        update(room) { $0.open(.steps(log: route.log), title: route.title, sub: route.sub, now: Self.now) }
     }
 
-    /// 点附件：开或聚焦文件 tab（预览）。
-    func openAttachment(_ room: String, _ meta: CCAttachMeta) {
+    /// 点附件：这个附件已经开着就聚焦，没有就在最后新开一个 tab（12-14 22:55 起不再替换「预览 tab」）。
+    /// `replaceCurrent`：Mac 上按着 ⌥ 点 ⇒ 原位换掉当前 tab，不新开（被换掉的 ⌘⇧T 能找回）。
+    func openAttachment(_ room: String, _ meta: CCAttachMeta, replaceCurrent: Bool = false) {
         metas[room + "|" + meta.id] = meta
-        update(room) { $0.open(.file(id: meta.id, name: meta.name, mime: meta.mime), title: meta.name, preview: true, now: Self.now) }
+        update(room) {
+            $0.open(.file(id: meta.id, name: meta.name, mime: meta.mime), title: meta.name,
+                    replaceCurrent: replaceCurrent, now: Self.now)
+        }
     }
 
     /// 文件查看器「在浏览器中打开」一个本地 HTML（用户已确认会执行脚本）：开浏览器 tab，读权限只给文件所在目录

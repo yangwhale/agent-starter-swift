@@ -139,11 +139,16 @@ private struct CCSidebarTabBar: View {
 
 enum CCSidebarLook {
     static let barHeight: CGFloat = 52
+    /// tab 标题宽度上下限：短名字（「a.md」）也不缩成一粒，长名字中间截断、不把别的 tab 挤出去。
+    static let tabTitleMin: CGFloat = 36
+    static let tabTitleMax: CGFloat = 170
     /// 点按区域：Mac 28，iPad 44（触屏，§3.2）。
     static func hit(_ d: CCSidebarRules.Device) -> CGFloat { d == .mac ? 28 : 44 }
 }
 
-/// 一个 tab：图标 ＋ 标题 ＋ ×。预览 tab 标题斜体；单击选中、双击固定；右键 / 长按：固定、复制步骤、关闭。
+/// 一个 tab：图标 ＋ 标题 ＋ ×。单击选中；右键 / 长按：复制步骤、在默认浏览器打开、关闭。
+/// 12-14 22:55 起没有预览 tab（不斜体、不原位替换、不用「固定」），每个 tab 都是普通 tab。
+/// 标题宽度有上下限（`CCSidebarLook.tabTitleMin/Max`），太长中间截断；tab 多了 tab 栏横向滚动。
 /// × 在 Mac 上平时压淡、悬停或选中才实；iPad 一直显示（点按区域 44pt）。
 private struct CCSidebarTabChip: View {
     let slot: CCRoomSlot
@@ -170,11 +175,10 @@ private struct CCSidebarTabChip: View {
             }
             Text(verbatim: info.title)
                 .font(.system(size: 12, weight: selected ? .medium : .regular))
-                .italic(tab.preview)
                 .foregroundStyle(selected ? CCStepsLook.primary : CCStepsLook.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(maxWidth: 170, alignment: .leading)
+                .frame(minWidth: CCSidebarLook.tabTitleMin, maxWidth: CCSidebarLook.tabTitleMax, alignment: .leading)
                 .fixedSize(horizontal: true, vertical: false)
             Button {
                 store.update(room) { $0.close(tab.id, now: CCSidebarStore.now) }
@@ -197,14 +201,8 @@ private struct CCSidebarTabChip: View {
             .fill(selected ? CCStepsLook.group : (hover ? CCStepsLook.group.opacity(0.5) : Color.clear)))
         .contentShape(Rectangle())
         .onTapGesture { store.update(room) { $0.select(tab.id, now: CCSidebarStore.now) } }
-        .simultaneousGesture(TapGesture(count: 2).onEnded { store.update(room) { $0.pin(tab.id) } })
         .onHover { hover = $0 }
         .contextMenu {
-            if tab.preview {
-                Button { store.update(room) { $0.pin(tab.id) } } label: {
-                    Label { Text(verbatim: "固定") } icon: { Image(systemName: "pin") }
-                }
-            }
             if case let .steps(log) = tab.kind {
                 Button { CCStepsLook.copy(slot.botStatus.records[log]?.copyText(sub: tab.sub) ?? "") } label: {
                     Label { Text(verbatim: "复制当前子助手的全部步骤") } icon: { Image(systemName: "doc.on.doc") }
@@ -219,7 +217,7 @@ private struct CCSidebarTabChip: View {
                 Label { Text(verbatim: "关闭") } icon: { Image(systemName: "xmark") }
             }
         }
-        .help(Text(verbatim: tab.preview ? info.help + "（预览，双击固定）" : info.help))
+        .help(Text(verbatim: info.help))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -444,11 +442,17 @@ enum CCSidebarLinks {
                                         viewerKind: CCFileViewerRules.kind(name: m.name, mime: m.mime) != .quickLook)
     }
 
-    /// Mac / iPad 点附件：归 sidebar 的开 tab，返回 true；不归的（iOS Office 等）返回 false，卡片走老路。
+    /// Mac / iPad 点附件：归 sidebar 的开 tab（没开过就新开、开过就聚焦），返回 true；不归的（iOS Office 等）返回 false，卡片走老路。
+    /// Mac 上按着 ⌥ 点 ⇒ 原位换掉当前 tab、不新开（iPad 不看修饰键）。
     static func openAttachment(room: String, device: CCSidebarRules.Device) -> (CCAttachMeta) -> Bool {
         { meta in
             guard CCSidebarRules.routeFile(fileClass(meta), device: device) == .sidebarTab else { return false }
-            CCSidebarStore.shared.openAttachment(room, meta)
+            #if os(macOS)
+                let option = device == .mac && NSEvent.modifierFlags.contains(.option)
+            #else
+                let option = false
+            #endif
+            CCSidebarStore.shared.openAttachment(room, meta, replaceCurrent: option)
             return true
         }
     }
@@ -502,7 +506,7 @@ struct CCSidebarLinkConfirm: ViewModifier {
 
 /// 现在的步骤页原样搬进来（信息条、子助手那排小 tab、终端、「↓ N 条新步骤」）；标题挪到 tab 上，
 /// 「复制当前 tab」放进 tab 的右键菜单和内容区右上角一颗小按钮，✕ 交给 tab 的 × 和 sidebar 开关（设计 §2.1）。
-/// 选中哪个子助手记在 sidebar 状态里（切 tab 回来还在；换子助手 ＝ 操作过 ⇒ 预览 tab 固定）。
+/// 选中哪个子助手记在 sidebar 状态里（切 tab 回来还在）。
 private struct CCSidebarStepsTab: View {
     let slot: CCRoomSlot
     let tabID: Int

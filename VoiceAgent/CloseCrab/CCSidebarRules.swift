@@ -31,8 +31,6 @@ nonisolated enum CCSidebarRules {
         var kind: Kind
         /// tab 上的字（步骤 / 后台任务的标题由界面按实时数据算，这里存的是兜底）。
         var title: String
-        /// 预览 tab：标题斜体，下一个预览会替换它（设计 §1「预览 tab」）。
-        var preview: Bool
         /// 最后一次被选中的时刻（秒，调用方给，测试里随便填）。
         var lastActive: Double
         /// 浏览器：当前网址（网页里跳转后由界面回写）。
@@ -70,7 +68,7 @@ nonisolated enum CCSidebarRules {
         func tab(key: String) -> Tab? { tabs.first { $0.key == key } }
     }
 
-    /// 一个会话最多几个 tab（设计 §4.3 ①，初始值，实测后再调）。
+    /// 一个会话最多几个 tab（设计 §4.3 ①，初始值，实测后再调）。超了关最久没看的那个（当前 tab 不关），进 `closed`。
     static let maxTabs = 20
     /// ⌘⇧T 最多记几个。
     static let maxClosed = 10
@@ -86,13 +84,16 @@ nonisolated extension CCSidebarRules.State {
 
     /// 开一个 tab（或聚焦已有的），sidebar 跟着打开。返回 tab id。
     ///
+    /// 12-14 22:55 起**没有预览 tab 了**（Chris：「每个文件点了以后，应该增加一个 tab 出来」）：
     /// - 同一个去重键已经开着 ⇒ 选中它（步骤 tab 顺带换到 `sub` 那个子助手），不新开；
-    /// - `preview` ⇒ 有预览 tab 就**原位替换**它（新 id，内容重建），没有就加在最后；
     /// - 浏览器 `dedupURL` ⇒ 已有 tab 正开着这个网址就聚焦它（从聊天点同一个链接，设计 §2）；
-    /// - 超过 `maxTabs` ⇒ 关掉最久没看的那个（不关刚开的），进 `closed`。
+    /// - 否则**新开一个，加在 tab 栏最后**并选中（理由见设计 §1「打开规则」：tab 顺序 ＝ 打开顺序，新的永远在最右）；
+    /// - `replaceCurrent`（Mac 上 ⌥ 点附件）⇒ 不新开，**原位换掉当前 tab**（新 id；被换掉的进 `closed`，⌘⇧T 能找回）。
+    ///   要开的已经开着时照旧只聚焦，不会把当前 tab 换成一个重复的；
+    /// - 超过 `maxTabs` ⇒ 关掉最久没看的那个（不关刚开的、不关当前的），进 `closed`。
     @discardableResult
-    mutating func open(_ kind: R.Kind, title: String, preview: Bool = false, sub: String = "", url: String = "",
-                       dedupURL: Bool = false, now: Double) -> Int {
+    mutating func open(_ kind: R.Kind, title: String, sub: String = "", url: String = "",
+                       dedupURL: Bool = false, replaceCurrent: Bool = false, now: Double) -> Int {
         open = true
         if kind == .web {
             if dedupURL, !url.isEmpty, let t = tabs.first(where: { $0.isWeb && $0.url == url }) {
@@ -105,9 +106,10 @@ nonisolated extension CCSidebarRules.State {
             focus(tabs[i].id, now: now)
             return tabs[i].id
         }
-        let t = R.Tab(id: nextID, kind: kind, title: title, preview: preview, lastActive: now, url: url, sub: sub)
+        let t = R.Tab(id: nextID, kind: kind, title: title, lastActive: now, url: url, sub: sub)
         nextID += 1
-        if preview, let i = tabs.firstIndex(where: \.preview) {
+        if replaceCurrent, let i = selected.flatMap({ index(of: $0) }) {
+            park(tabs[i])
             tabs[i] = t
         } else {
             tabs.append(t)
@@ -128,26 +130,13 @@ nonisolated extension CCSidebarRules.State {
     /// 选中（点 tab 栏）。
     mutating func select(_ id: Int, now: Double) { focus(id, now: now) }
 
-    /// 预览 tab 变普通 tab（双击 tab、右键「固定」、在里面操作过）。
-    mutating func pin(_ id: Int) {
-        guard let i = index(of: id) else { return }
-        tabs[i].preview = false
-    }
-
     /// 关一个 tab。关的是选中的 ⇒ 选右边那个，没有右边选左边；关掉最后一个 ⇒ sidebar 关、退出全屏。
     /// 启动页不进 `closed`（没什么可重开的）。返回掉出 `closed` 的那些 id。
     @discardableResult
     mutating func close(_ id: Int, now: Double) -> R.Dropped {
         guard let i = index(of: id) else { return R.Dropped() }
         let t = tabs.remove(at: i)
-        var dropped = R.Dropped()
-        if !t.isLauncher {
-            closed.append(t)
-            if closed.count > R.maxClosed {
-                dropped.ids = closed.prefix(closed.count - R.maxClosed).map(\.id)
-                closed.removeFirst(closed.count - R.maxClosed)
-            }
-        }
+        let dropped = park(t)
         if tabs.isEmpty {
             selected = nil
             open = false
@@ -175,7 +164,6 @@ nonisolated extension CCSidebarRules.State {
             return
         }
         var back = t
-        back.preview = false
         back.lastActive = now
         tabs.append(back)
         selected = back.id
@@ -223,7 +211,7 @@ nonisolated extension CCSidebarRules.State {
             focus(have.id, now: now)
             return have.id
         }
-        let t = R.Tab(id: nextID, kind: kind, title: title, preview: false, lastActive: now, url: url, sub: sub)
+        let t = R.Tab(id: nextID, kind: kind, title: title, lastActive: now, url: url, sub: sub)
         nextID += 1
         tabs[li] = t
         selected = t.id
@@ -249,11 +237,10 @@ nonisolated extension CCSidebarRules.State {
         if let title, !title.isEmpty { tabs[i].title = title }
     }
 
-    /// 步骤 tab 里换了子助手：记下来，并且这算「操作过」⇒ 预览 tab 固定下来。
+    /// 步骤 tab 里换了子助手：记下来（切走再回来还在）。
     mutating func setSub(_ id: Int, _ sub: String) {
         guard let i = index(of: id), tabs[i].sub != sub else { return }
         tabs[i].sub = sub
-        tabs[i].preview = false
     }
 
     /// 超上限：关最久没看的（`keep` 和选中的不关），进 `closed`。
@@ -262,11 +249,21 @@ nonisolated extension CCSidebarRules.State {
             guard let victim = tabs.filter({ $0.id != keep && $0.id != selected })
                 .min(by: { ($0.lastActive, $0.id) < ($1.lastActive, $1.id) }) else { return }
             tabs.removeAll { $0.id == victim.id }
-            if !victim.isLauncher {
-                closed.append(victim)
-                if closed.count > R.maxClosed { closed.removeFirst(closed.count - R.maxClosed) }
-            }
+            park(victim)
         }
+    }
+
+    /// 关掉的 tab 记进 `closed`（⌘⇧T 用；启动页不记），超过 `maxClosed` 掉最老的。返回掉出去的 id。
+    @discardableResult
+    private mutating func park(_ t: R.Tab) -> R.Dropped {
+        var dropped = R.Dropped()
+        guard !t.isLauncher else { return dropped }
+        closed.append(t)
+        if closed.count > R.maxClosed {
+            dropped.ids = closed.prefix(closed.count - R.maxClosed).map(\.id)
+            closed.removeFirst(closed.count - R.maxClosed)
+        }
+        return dropped
     }
 }
 

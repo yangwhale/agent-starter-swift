@@ -1,9 +1,10 @@
 // 右侧 sidebar 的纯逻辑（`CCSidebarRules` ＋ `CCWebPoolRules`，2026-12-14 Chris 拍板第一期）。
 //
 // 要钉住的：
-//   ① tab 状态机：去重键聚焦（步骤同一轮不重复开、顺带切子助手）、预览 tab 原位替换（新 id）、
-//      关当前选右边 / 没右边选左边、关最后一个 ⇒ sidebar 关并退出全屏、⌘⇧T 重开、上限 20 关最久没看的、
-//      开关时没 tab 先放启动页、启动页原位换成别的 / 要开的已存在就关启动页聚焦它、换子助手 ＝ 操作过 ⇒ 固定；
+//   ① tab 状态机：去重键聚焦（步骤同一轮不重复开、顺带切子助手）、每点一个没开过的东西都新开一个 tab 加在最后
+//      （12-14 22:55 起没有预览 tab，连点 6 个文件 ＝ 6 个 tab）、⌥ 点原位换当前 tab（被换的 ⌘⇧T 找回）、
+//      关当前选右边 / 没右边选左边、关最后一个 ⇒ sidebar 关并退出全屏、⌘⇧T 重开、上限 20 关最久没看的（当前不关）、
+//      开关时没 tab 先放启动页、启动页原位换成别的 / 要开的已存在就关启动页聚焦它、换子助手记下来；
 //   ② 路由：附件 / 链接 / 步骤图标在 Mac / iPad / iPhone 各走哪条路（⌘ 点击走系统、非 http 交给系统、file/data/javascript 拦）；
 //   ③ 地址栏：像网址补 https、不像就搜索、危险协议当搜索词；浏览器跳转白名单；
 //   ④ 链接文字冒充域名；
@@ -41,24 +42,67 @@ func keys(_ s: S) -> [String] { s.tabs.map(\.key) }
 
 do {
     var s = S()
-    let a = s.open(.steps(log: "L1"), title: "第 1 轮", preview: true, now: 1)
+    let a = s.open(.steps(log: "L1"), title: "第 1 轮", now: 1)
     check("开步骤 tab：sidebar 打开、选中它", s.open && s.selected == a && s.tabs.count == 1)
-    check("从聊天开的是预览", s.tabs[0].preview)
-    let a2 = s.open(.steps(log: "L1"), title: "x", preview: true, sub: "t1", now: 2)
+    let a2 = s.open(.steps(log: "L1"), title: "x", sub: "t1", now: 2)
     check("同一轮再点：聚焦已有、不新开", a2 == a && s.tabs.count == 1)
     check("同一轮带子助手：切到那个子助手", s.tabs[0].sub == "t1")
-    let b = s.open(.steps(log: "L2"), title: "第 2 轮", preview: true, now: 3)
-    check("另一轮的预览：原位替换", s.tabs.count == 1 && s.tabs[0].key == "steps:L2" && b != a)
-    check("替换后新 id（内容重建）", s.selected == b)
-    s.pin(b)
-    let c = s.open(.file(id: "f1", name: "a.md", mime: "text/markdown"), title: "a.md", preview: true, now: 4)
-    check("固定后再来预览：加在后面", keys(s) == ["steps:L2", "file:f1"] && s.selected == c)
-    _ = s.open(.file(id: "f2", name: "b.pdf", mime: "application/pdf"), title: "b.pdf", preview: true, now: 5)
-    check("附件预览也替换上一个预览（只有一个预览位）", keys(s) == ["steps:L2", "file:f2"])
+    let b = s.open(.steps(log: "L2"), title: "第 2 轮", now: 3)
+    check("另一轮：新开一个（不替换上一轮）", keys(s) == ["steps:L1", "steps:L2"] && b != a && s.selected == b)
+    let c = s.open(.file(id: "f1", name: "a.md", mime: "text/markdown"), title: "a.md", now: 4)
+    check("附件：加在最后、选中", keys(s) == ["steps:L1", "steps:L2", "file:f1"] && s.selected == c)
+    _ = s.open(.file(id: "f2", name: "b.pdf", mime: "application/pdf"), title: "b.pdf", now: 5)
+    check("另一个附件：再新开，不替换上一个附件", keys(s) == ["steps:L1", "steps:L2", "file:f1", "file:f2"])
     _ = s.open(.tasks, title: "后台任务", now: 6)
     _ = s.open(.tasks, title: "后台任务", now: 7)
     check("后台任务每个会话一个", keys(s).filter { $0 == "tasks" }.count == 1)
-    check("非预览打开不替换预览", keys(s) == ["steps:L2", "file:f2", "tasks"])
+    s.select(a, now: 8)
+    let d = s.open(.file(id: "f3", name: "c.json", mime: ""), title: "c.json", now: 9)
+    check("当前在前面的 tab 时新开：仍加在最后（不插在当前右边）", s.tabs.last?.id == d && s.selected == d)
+}
+
+do { // Chris 12-14 22:55 那个场景：聊天里 6 个文件卡片挨个点
+    var s = S()
+    let names = ["演示-代码.py", "演示-数据.json", "演示-日志.log", "演示-表格.csv", "演示-markdown.md", "演示-网页.html"]
+    var ids: [Int] = []
+    for (i, n) in names.enumerated() {
+        ids.append(s.open(.file(id: "att\(i)", name: n, mime: ""), title: n, now: Double(i + 1)))
+    }
+    check("连点 6 个不同文件：6 个 tab", s.tabs.count == 6, "\(s.tabs.count)")
+    check("6 个 tab 按点的顺序排", s.tabs.map(\.title) == names)
+    check("6 个 id 各不相同", Set(ids).count == 6)
+    check("选中最后点的那个", s.selected == ids[5])
+    check("没有东西进 closed（谁也没被替换掉）", s.closed.isEmpty)
+    let again = s.open(.file(id: "att2", name: names[2], mime: ""), title: names[2], now: 10)
+    check("重复点同一个文件：只聚焦", again == ids[2] && s.selected == ids[2] && s.tabs.count == 6)
+    check("重复点：位置不动", s.index(of: ids[2]) == 2)
+    check("重复点：刷新最近看过的时刻", s.tabs[2].lastActive == 10)
+    _ = s.open(.file(id: "att2", name: names[2], mime: ""), title: names[2], now: 11)
+    _ = s.open(.file(id: "att2", name: names[2], mime: ""), title: names[2], now: 12)
+    check("连点三次同一个：还是 6 个", s.tabs.count == 6)
+    // 同名不同附件（两条消息各发了一份同名文件）：按附件 id 认，是两个
+    _ = s.open(.file(id: "att-other", name: names[0], mime: ""), title: names[0], now: 13)
+    check("同名不同附件 id：另开一个", s.tabs.count == 7)
+}
+
+do { // ⌥ 点：原位换当前 tab
+    var s = S()
+    let a = s.open(.file(id: "f1", name: "a", mime: ""), title: "a", now: 1)
+    let b = s.open(.file(id: "f2", name: "b", mime: ""), title: "b", now: 2)
+    let c = s.open(.file(id: "f3", name: "c", mime: ""), title: "c", now: 3)
+    s.select(b, now: 4)
+    let r = s.open(.file(id: "f4", name: "d", mime: ""), title: "d", replaceCurrent: true, now: 5)
+    check("⌥ 点：原位换掉当前（位置不变、总数不变）", keys(s) == ["file:f1", "file:f4", "file:f3"] && s.selected == r)
+    check("⌥ 点：新 id", r != b)
+    check("⌥ 点：被换掉的进 closed", s.closed.last?.id == b)
+    let r2 = s.open(.file(id: "f1", name: "a", mime: ""), title: "a", replaceCurrent: true, now: 6)
+    check("⌥ 点一个已经开着的：只聚焦它，不把当前换成重复的", r2 == a && keys(s) == ["file:f1", "file:f4", "file:f3"])
+    s.reopenClosed(now: 7)
+    check("⌘⇧T 找回被 ⌥ 换掉的", s.selected == b && s.tabs.count == 4)
+    var e = S()
+    let x = e.open(.file(id: "f", name: "f", mime: ""), title: "f", replaceCurrent: true, now: 1)
+    check("没有 tab 时 ⌥ 点：当普通新开", e.tabs.map(\.id) == [x] && e.open)
+    _ = c
 }
 
 do { // 浏览器：不按键去重，从聊天点同一个网址聚焦
@@ -116,6 +160,8 @@ do { // closed 上限、启动页不进 closed
 }
 
 do { // 上限 20：关最久没看的
+    check("上限就是设计 §4.3 ① 定的 20（改这个数要同步改设计文档）", R.maxTabs == 20)
+    check("上限至少装得下 Chris 那一屏 6 个文件还有富余", R.maxTabs >= 12)
     var s = S()
     var ids: [Int] = []
     for i in 0..<R.maxTabs { ids.append(s.open(.file(id: "f\(i)", name: "", mime: ""), title: "", now: Double(i + 10))) }
@@ -124,6 +170,24 @@ do { // 上限 20：关最久没看的
     check("超上限：总数不超 20", s.tabs.count == R.maxTabs)
     check("超上限：关的是最久没看的（第二个）", s.index(of: ids[1]) == nil && s.index(of: ids[0]) != nil && s.index(of: n) != nil)
     check("超上限关掉的能 ⌘⇧T 找回", s.closed.last?.id == ids[1])
+    s.reopenClosed(now: 102)
+    check("⌘⇧T 找回：原 id 回来并选中", s.selected == ids[1] && s.index(of: ids[1]) != nil)
+    check("⌘⇧T 找回后仍不超上限（又挤掉一个最久没看的）", s.tabs.count == R.maxTabs && s.index(of: ids[2]) == nil)
+}
+
+do { // 上限：当前（刚开的）tab 哪怕按时刻算最旧也不关（时钟回拨）
+    var s = S()
+    var ids: [Int] = []
+    for i in 0..<R.maxTabs { ids.append(s.open(.file(id: "f\(i)", name: "", mime: ""), title: "", now: Double(i + 10))) }
+    let n = s.open(.web, title: "", url: "https://z.com/", dedupURL: true, now: 0)
+    check("上限：刚开的当前 tab 在、仍选中", s.index(of: n) != nil && s.selected == n)
+    check("上限：关的是除当前外最旧的", s.index(of: ids[0]) == nil && s.tabs.count == R.maxTabs)
+    var u = S()
+    var uids: [Int] = []
+    for i in 0..<R.maxTabs { uids.append(u.open(.file(id: "f\(i)", name: "", mime: ""), title: "", now: Double(i + 10))) }
+    u.select(uids[5], now: 100)
+    _ = u.open(.file(id: "k", name: "", mime: ""), title: "", replaceCurrent: true, now: 101)
+    check("⌥ 点不增加总数、不触发上限淘汰", u.tabs.count == R.maxTabs && u.closed.map(\.id) == [uids[5]])
 }
 
 do { // 开关 / 启动页 / 全屏
@@ -158,14 +222,14 @@ do { // 开关 / 启动页 / 全屏
 do { // 切换、子助手 ＝ 操作过
     var s = S()
     let a = s.open(.tasks, title: "", now: 1)
-    let b = s.open(.steps(log: "L"), title: "", preview: true, now: 2)
+    let b = s.open(.steps(log: "L"), title: "", now: 2)
     let c = s.open(.web, title: "", url: "https://a.b/", now: 3)
     s.cycle(1, now: 4)
     check("⌃Tab 环形到头回第一个", s.selected == a)
     s.cycle(-1, now: 5)
     check("⌃⇧Tab 往回", s.selected == c)
     s.setSub(b, "t9")
-    check("换子助手：记下来并固定预览", s.tabs[1].sub == "t9" && !s.tabs[1].preview)
+    check("换子助手：记下来", s.tabs[1].sub == "t9")
     var e = S()
     e.cycle(1, now: 1)
     check("没有 tab 时切换不炸", e.tabs.isEmpty)
