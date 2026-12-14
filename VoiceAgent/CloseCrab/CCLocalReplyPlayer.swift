@@ -15,7 +15,8 @@ import Observation
 ///   远程还推着同一段时只停本地、把远程那路还回来，等于没停。规则在 `CCPlaybackRules`，执行在下面的 `perform`；
 ///   气泡、播放条、手表、锁屏 / 耳机、实时活动全走 `perform`。
 ///
-/// Chris 12-09 08:13 追加：气泡上第五颗「切到本地」—— 直播信号断断续续时手动切过来（`handoffIfLive`）。
+/// 直播段文件到了以后，点后退 / 暂停 / 继续 / 前进时从远程当前位置切过来（`handoffIfLive`）。
+/// 原来气泡上那颗专门的「切到本地」（12-09 08:13 加）12-14 23:57 去掉了，切换能力本身不变。
 ///
 /// ## 什么时候把远程的声音还回来
 ///
@@ -362,13 +363,6 @@ extension CCLocalReplyPlayer {
         return slot.playback.isActive && slot.playback.fid == fid
     }
 
-    /// 第五颗「切到本地」该不该出现：**文件到了 ＋ 这段正在直播 ＋ 还没切过来**。
-    func canHandoff(_ slot: CCRoomSlot, fid: String?) -> Bool {
-        CCReplyAudioStore.shared.has(room: slot.name, fid: fid)
-            && Self.isRemoteLive(slot, fid: fid)
-            && !isLoaded(room: slot.name, fid: fid)
-    }
-
     /// 这个房间此刻的播放状态，**唯一的读法**（`CCPlaybackRules.Snapshot`）：本地播放器 ＋ 远程进度 ＋
     /// 远程在本端压没压 ＋ 服务端说轮到 App 本地播的那段。
     func snapshot(_ slot: CCRoomSlot) -> CCPlaybackRules.Snapshot {
@@ -493,7 +487,7 @@ extension CCLocalReplyPlayer {
 
     /// 这段正在直播的话，从远程当前位置切到本地；不在直播返回 false、什么都不做。
     ///
-    /// **只在人点了按钮时调**（经 `perform`）。Chris 12-09 08:16：文件到了以后**绝对不要自动切** ——
+    /// **只在人点了播放控制时调**（经 `perform` → `CCPlaybackRules` 的 `.handoff`）。Chris 12-09 08:16：文件到了以后**绝对不要自动切** ——
     /// 时间轴对不准的话切的那一下会卡、回闪或跳一段。
     ///
     /// 位置怎么对：**先 RPC 拉一次进度**拿 `played`（不信轮询缓存，那个最多差 1 秒），

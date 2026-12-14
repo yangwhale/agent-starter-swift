@@ -51,8 +51,6 @@ nonisolated enum CCPlaybackRules {
         /// 前后拖，秒数（负数往回）。
         case seek(Double)
         case replay
-        /// 第五颗「切到本地」。
-        case takeOver
         /// 跳过本段：这段结束（可重播），队列里的下一段立刻开播（暂停着按也一样）。
         case skip
     }
@@ -179,7 +177,7 @@ nonisolated enum CCPlaybackRules {
         case .pause, .stop: true
         case .resume: false
         case .toggle: !wantPaused
-        case .seek, .replay, .takeOver, .skip: nil
+        case .seek, .replay, .skip: nil
         }
     }
 
@@ -216,9 +214,6 @@ nonisolated enum CCPlaybackRules {
             if s.localFid != nil { a.append(.localStop) }
             a.append(.remoteReplay(f))
             return a
-        case .takeOver:
-            guard let f, s.localFid != f, remoteOn(s, f), hasFile(f) else { return [] }
-            return [.handoff(f, delta: 0, paused: s.remotePaused)]
         case .skip:
             // 本地装着这段（在放 / 停着都算）先停掉 —— 按钮回到「播放」，文件还在，点了从头放；
             // 再告诉服务端结束这段、开播下一段（两段之间暂停着时，它顺带取消「下一段先停住」）。

@@ -170,8 +170,7 @@ do {
     // 进法二（Chris 原话）：已经切成播放本地文件了 —— 本地在放 F，服务端还推着同一段（本端压着）。
     var w = liveF()
     w.files.insert("F")
-    let take = w.press(.takeOver, "F")
-    check("切到本地：从远程位置接着放", take == [.handoff("F", delta: 0, paused: false)], "\(take)")
+    w.apply(.handoff("F", delta: 0, paused: false))   // 已切到本地（气泡上那颗「切到本地」12-14 去掉了，状态照样会有）
     check("前提：本地在出声、远程压着、服务端还在推", w.localPlaying && w.ducked && w.remoteActive && !w.remotePaused)
     var leaked: [String] = []
     let acts = w.press(.pause, "F") { mid in
@@ -221,7 +220,7 @@ do {
 do {
     var w = liveF()
     w.files.insert("F")
-    w.press(.takeOver, "F")
+    w.apply(.handoff("F", delta: 0, paused: false))
     let a = w.press(.seek(10), "F")
     check("④ 本地在放：挪本地，远程跟着挪同样的秒数", a == [.localSeek(10), .remoteSeek(0.1)], "\(a)")
     check("④ 两边位置一致", w.localPos == w.remotePos, "\(w.localPos) vs \(w.remotePos)")
@@ -333,8 +332,8 @@ do {
     check("⑦ 一颗键按切换此刻的意思翻（本来要放 → 停）", R.fold(.toggle, wantPaused: false) == true)
     check("⑦ 一颗键（本来要停 → 放）", R.fold(.toggle, wantPaused: true) == false)
     check("⑦ 停止：切完停着", R.fold(.stop, wantPaused: false) == true)
-    check("⑦ 拖动 / 重播 / 切到本地不改切换", R.fold(.seek(10), wantPaused: false) == nil
-        && R.fold(.replay, wantPaused: true) == nil && R.fold(.takeOver, wantPaused: true) == nil)
+    check("⑦ 拖动 / 重播 / 跳过不改切换", R.fold(.seek(10), wantPaused: false) == nil
+        && R.fold(.replay, wantPaused: true) == nil && R.fold(.skip, wantPaused: true) == nil)
 }
 
 // MARK: - ⑧ 不变量（全组合）
@@ -459,20 +458,12 @@ do {
     // 停止
     var st = liveF()
     st.files = ["F"]
-    st.press(.takeOver, "F")
+    st.apply(.handoff("F", delta: 0, paused: false))
     check("停止：本地、远程一起停", st.press(.stop, nil) == [.clearHold, .localStop, .remoteStop] && st.silent)
     var st2 = liveF()
     st2.localFid = "X"
     st2.localPlaying = true
     check("停止点名 X：远程推的是别的段不去停它", st2.press(.stop, "X") == [.clearHold, .localStop])
-
-    // 切到本地
-    var to = liveF()
-    check("切到本地：没文件不出现", to.press(.takeOver, "F").isEmpty)
-    to.files = ["F"]
-    to.remotePaused = true
-    check("切到本地：远程暂停着就切成停着的", to.press(.takeOver, "F") == [.handoff("F", delta: 0, paused: true)])
-    check("切到本地：已经在本地不再切", to.press(.takeOver, "F").isEmpty)
 
     // 当前段
     check("当前段：本地在放优先", R.currentFid(R.Snapshot(localFid: "L", localPlaying: true, remoteActive: true, remoteFid: "G")) == "L")

@@ -141,7 +141,7 @@ final class CCWatchLink {
     ///
     /// 2026-12-09 起不再直接打服务端播放器：本地有当前那段的完整音频（`CCReplyAudioStore`）就控
     /// 本地播放器，没有才照旧 RPC（同锁屏 / 耳机那一套）—— 判断在 `CCPlaybackRules`、执行在 `CCLocalReplyPlayer.perform`，
-    /// 跟聊天气泡上的按钮共用（Chris 12-09 08:10）。手表上不加第五颗「切到本地」（Chris 08:13）。
+    /// 跟聊天气泡上的按钮共用（Chris 12-09 08:10）。手表上没有单独的「切到本地」（气泡上那颗 12-14 也去掉了）。
     private func playback(_ op: @escaping @MainActor (CCRoomSlot) async -> Void) {
         guard let slot = target else { return }
         Task { await op(slot) }

@@ -730,9 +730,9 @@ private struct CCHoverReader<Content: View>: View {
 /// 播完、自动接到下一段时，按的仍然是暂停，不会变成「从头再放一遍」（Chris 12-14 21:51 之后）。
 /// 暂停 / 继续同步给服务端（远程还推着这段、或者服务端在等 App 本地播完这段时），两边状态一致。
 ///
-/// 第五颗「切到本地」（Chris 12-09 08:13）：直播信号断断续续时手动切。只在
-/// **文件到了 ＋ 这段正在直播 ＋ 还没切过来** 时出现（`canHandoff`）。
-/// ⛔ 文件到了**不自动切**（Chris 08:16：怕时间轴对不准，切的那一下卡、回闪或跳一段）—— 只在人点了才切。
+/// 原来的第五颗「切到本地」（灰色电脑 / 手机图标，12-09 08:13 加）2026-12-14 去掉（Chris 23:57）：
+/// 播放键外面的圆角框已经表示「这段在本地」，直播段文件到了以后点后退 / 暂停 / 继续 / 前进都会从远程当前位置切到本地
+/// （`CCPlaybackRules` 里的 `.handoff`），用不着单独一颗。
 ///
 /// ## 为什么单独成一个 View（Chris 12-09 09:37：本地播放时 ±10 秒失效、进度条没了、图标不换）
 ///
@@ -811,11 +811,6 @@ private struct CCReplyControls: View {
                 }
                 // 重播放在前进后面：后退 · 播放 · 前进 三颗一组，播放夹在中间（Chris 2026-12-10）
                 controlButton("arrow.counterclockwise", "重播") { Task { await local.perform(.replay, slot: s, fid: fid) } }
-                if let fid, local.canHandoff(s, fid: fid) {
-                    controlButton(Self.localSymbol, "切到本地播放") {
-                        Task { await local.perform(.takeOver, slot: s, fid: fid) }
-                    }
-                }
                 // 服务端重播不了、`cc.audio` 也取不到（历史回复，服务端重播缓存 7 天）：如实写出来（12-10）。
                 if let fid, !isLocal,
                    let note = CCHistoryAudioRules.label(CCHistoryAudio.shared.status(room: s.name, kind: .reply, ref: fid)) {
@@ -841,9 +836,8 @@ private struct CCReplyControls: View {
         }
     }
 
-    /// 「切到本地」那颗的图标：本机长什么样画什么。Mac 上整行小一号，别抢眼（Chris 2026-12-09）。
+    /// Mac 上整行小一号，别抢眼（Chris 2026-12-09）。
     #if os(macOS)
-        private static let localSymbol = "laptopcomputer"
         private static let iconSize: CGFloat = 12
         private static let spacing: CGFloat = 3 * .grid
         private static let hitSize = CGSize(width: 0, height: 0)
@@ -857,7 +851,6 @@ private struct CCReplyControls: View {
         private static let cacheFrameSize = CGSize(width: 22, height: 19)
         private static let cacheFrameRadius: CGFloat = 5
     #else
-        private static let localSymbol = "iphone"
         /// 手机上按钮放大、点击区域撑到 40×36：15 号图标总按不到（Chris 2026-12-10），进度条右边本来就有空。
         private static let iconSize: CGFloat = 21
         private static let spacing: CGFloat = 1 * .grid
