@@ -387,14 +387,18 @@ final class CCBotStatus {
     /// `seenFailed` 变了界面要重画（它本身不进观察，免得 `markStepsSeen` 在 body 里写触发循环）。
     private(set) var seenTick = 0
 
+    /// 此刻快照里的任务（角标和步骤页 tab 都拿它补孙助手、认在跑）。没有快照 ⇒ nil。
+    var snapTasks: [CCStepsTabs.SnapTask]? {
+        snap.map { s in
+            s.tasks.map { CCStepsTabs.SnapTask(tu: $0.tu ?? "", st: $0.st, sub: $0.sub, par: $0.par ?? "") }
+        }
+    }
+
     /// 这一轮（按日志 id，不是当前最新那一轮）的角标。规则全在 `CCStepsTabs.entryBadge`（离线测过）。
     func entryBadge(log: String) -> CCStepsTabs.EntryBadge {
         _ = seenTick
         let live = currentLog == log && snap?.on == true
-        let tasks = snap.map { s in
-            s.tasks.map { CCStepsTabs.SnapTask(tu: $0.tu ?? "", st: $0.st, sub: $0.sub, par: $0.par ?? "") }
-        }
-        return CCStepsTabs.entryBadge(record: records[log], live: live, snapTasks: tasks,
+        return CCStepsTabs.entryBadge(record: records[log], live: live, snapTasks: snapTasks,
                                       lastSt: { [jobsByTu] in jobsByTu[$0]?.st }, seenFailed: seenFailed[log] ?? 0)
     }
 

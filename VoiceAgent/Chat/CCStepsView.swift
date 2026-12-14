@@ -195,7 +195,7 @@ struct CCStepsPage: View {
     private var isLive: Bool { status.currentLog == route.log && status.snap?.on == true }
 
     var body: some View {
-        let tabs = CCStepsTabs.tabs(record, whatOf: { status.jobsByTu[$0]?.what })
+        let tabs = CCStepsTabs.tabs(record, whatOf: { status.jobsByTu[$0]?.what }, snapTasks: status.snapTasks)
         let sel = CCStepsTabs.resolve(tab, in: tabs)
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {

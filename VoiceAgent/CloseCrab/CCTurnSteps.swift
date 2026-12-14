@@ -410,26 +410,23 @@ nonisolated enum CCTurnSteps {
         ///
         /// - 卡片的位置用 `Spawn.at`（派活那一行的序号 / 下标）；对不上任何一行的（位置丢了、那一行被省掉了）
         ///   按派出顺序补在最后。
-        /// - 有步骤、但谁派的不知道的子 agent（上一轮派出的后台子 agent 在这一轮冒出来，设计稿 §7）：
-        ///   在主 agent 页它第一次出现的位置补一张卡片，不让它的步骤混进主线。
+        /// - 有步骤、但这一轮没派过它的子 agent（`spawns` 里没有）：**不画**，它的行也不混进主线。
+        ///   原来（设计稿 §7）在主 agent 页补一张「不知道谁派的」卡片 —— 2026-12-14 16:13 Chris 截图：
+        ///   16:11 那一轮只派了一个子助手，步骤页却多出 16:04 派的那个（bot 重启后服务端认不出它是谁的，
+        ///   把它的步骤记进了正在跑的这一轮），角标只数 `spawns` 是 1，步骤页是 2。
+        ///   归属以服务端记的 `spawns` 为准（派它的那一轮，或者 SendMessage 恢复它的那一轮），宁可不显示。
         func items(for sub: String) -> [Item] {
             let children = spawns.filter { $0.par == sub }
             var byAt: [Int: Spawn] = [:]
             for c in children { if let a = c.at { byAt[a] = c } }
             var placed = Set<String>()
             var out: [Item] = []
-            let known = Set(spawns.map(\.sub))
-            for r in rows {
-                if r.sub == sub {
-                    if let c = byAt[r.idx], !placed.contains(c.sub) {
-                        out.append(.card(c))
-                        placed.insert(c.sub)
-                    } else {
-                        out.append(.line(r))
-                    }
-                } else if sub.isEmpty, !r.sub.isEmpty, !known.contains(r.sub), !placed.contains(r.sub) {
-                    out.append(.card(Spawn(sub: r.sub, desc: "", at: r.idx)))
-                    placed.insert(r.sub)
+            for r in rows where r.sub == sub {
+                if let c = byAt[r.idx], !placed.contains(c.sub) {
+                    out.append(.card(c))
+                    placed.insert(c.sub)
+                } else {
+                    out.append(.line(r))
                 }
             }
             for c in children where !placed.contains(c.sub) {
@@ -438,7 +435,7 @@ nonisolated enum CCTurnSteps {
             return out
         }
 
-        /// 这一层的直接下级（卡片顺序，含「不知道谁派的」那种）。顶部那排小胶囊用。
+        /// 这一层的直接下级（卡片顺序）。顶部那排小胶囊用。
         func children(of sub: String) -> [Spawn] {
             items(for: sub).compactMap { (item: Item) -> Spawn? in
                 if case let .card(s) = item { return s }

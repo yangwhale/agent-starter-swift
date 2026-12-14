@@ -6,7 +6,7 @@
 //   ② 一行分类：工具（图标 / 名字 / 内容）、↳ 结果、💬 说的话、省略行；「N 步」只数工具行；
 //   ③ 实时序号：连续接上、跳号记丢了几行、重叠只取没见过的、每个 agent 最多 500 行（只删自己的）；
 //   ④ 完整版替换：带 subs 整份换；不带 subs 而实时那份有子 agent 行时保留实时那份、只更新信息条；
-//   ⑤ 分层：派活那一行换成卡片；位置对不上的补在最后；不知道谁派的子 agent 在主 agent 页补一张卡；孙 agent 进子 agent 页；
+//   ⑤ 分层：派活那一行换成卡片；位置对不上的补在最后；这一轮没派过的子 agent 不画（12-14 16:13）；孙 agent 进子 agent 页；
 //   ⑥ 回复 ↔ 哪一轮：取窗口里最后一条、没调工具的轮次不挂、下一轮开始就截止、3 分钟宽限；只留最近 20 轮；
 //   ⑦ 字：入口「18 步 · 1分12秒 ›」、状态字、面包屑折叠。
 //
@@ -156,10 +156,11 @@ lay.ingest(T.Packet(n: 0, lines: ["🤖 Agent: 甲", "🤖 Agent: 乙"], spawn: 
 lay.ingest(T.Packet(n: 2, sub: "a", lines: ["🤖 Agent: 孙"], spawn: [T.Spawn(sub: "g", desc: "孙", par: "a", at: 2)]))
 lay.ingest(T.Packet(n: 3, sub: "zz", lines: ["⚡ Bash: `上一轮的后台子 agent`"]))
 let top = lay.items(for: "")
-check("位置对不上的卡片补在最后、不知道谁派的补一张",
-      top.map(\.id) == ["ca", "l1", "czz", "cb"], "\(top.map(\.id))")
+// 12-14 16:13 起：这一轮没派过的子 agent（`zz`）不画卡片、它的行也不进主线（归属以服务端的 spawns 为准）
+check("位置对不上的卡片补在最后、这一轮没派过的不画",
+      top.map(\.id) == ["ca", "l1", "cb"], "\(top.map(\.id))")
 check("孙 agent 进子 agent 页", lay.items(for: "a").map(\.id) == ["cg"])
-check("顶部胶囊：直接下级", lay.children(of: "").map(\.sub) == ["a", "zz", "b"])
+check("顶部胶囊：直接下级（没派过的不算）", lay.children(of: "").map(\.sub) == ["a", "b"])
 check("工具数按 agent 分", lay.toolCount(sub: "") == 2 && lay.toolCount(sub: "a") == 1 && lay.totalTools == 4)
 check("复制全部只拼这一层", lay.copyText(sub: "a") == "🤖 Agent: 孙")
 var merged = T.Record(log: "M")

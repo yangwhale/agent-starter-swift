@@ -10,6 +10,7 @@
 //   ⑦ 状态点跟卡片同一套规则（后台跑完 ⇒ 完成）、主助手按结局；步数取快照和本地数的大者；
 //   ⑧ 用 12-14 06:35 那一轮的真实形状（甲乙丙三个后台子助手）走一遍。
 //   ⑩ 回复气泡上「步骤」图标的角标（12-15）：一轮结束后子助手还在跑才画蓝底数字，绝不误显示成在跑。
+//   ⑪ 角标和步骤页同一套归属（12-14 16:13 / 16:24 真实数据）：这一轮没派过的子助手不出 tab、不进计数、不画卡片。
 //
 // 跑法见 Tests/README.md：
 //
@@ -98,7 +99,7 @@ orphan.mergeSpawns([T.Spawn(sub: "P", desc: "有父亲但父亲不在", par: "ZZ
 orphan.ingest(T.Packet(log: "L", n: 0, sub: "Q", lines: ["⚡ Bash: `q`"]))   // 只有步骤、不知道谁派的
 let ot = S.tabs(orphan)
 check("父亲不在的当主助手派的、不丢", ot.contains { $0.sub == "P" && $0.depth == 1 })
-check("只有步骤的也有 tab", ot.contains { $0.sub == "Q" && $0.title == S.unnamed })
+check("只有步骤、这一轮没派过的不出 tab（12-14 16:13：宁可不显示，不挂到无关的轮次上）", !ot.contains { $0.sub == "Q" })
 check("编号不撞", Set(ot.map(\.label)).count == ot.count, "\(ot.map(\.label))")
 
 var cyc = T.Record(log: "L")
@@ -270,6 +271,50 @@ for i in 0..<300 {
 }
 check("缩放在 1.0–1.35 之间（克制）", lo >= 1.0 - 1e-9 && hi <= 1.35 + 1e-9, "\(lo)…\(hi)")
 check("透明度在 0.1–0.35 之间、不全透明也不刺眼", olo >= 0.1 - 1e-9 && ohi <= 0.35 + 1e-9, "\(olo)…\(ohi)")
+
+// ⑪ 角标和步骤页同一套归属（12-14 16:13 / 16:24 Chris 截图，真实数据）。
+// 16:11 那一轮（aY8oDviY8BYHjMkRoNI4）只派了「用户消息支持选中复制」（NmXabtXrzsUA）；老服务端重启后认不出
+// 16:04 派的那个（iqw9zBEMiiJT，16:06 被 SendMessage 恢复），把它的步骤记进了这一轮。快照里它的钥匙是
+// SendMessage 那次调用的（kucmhFb46RQC）。原来：角标 1、步骤页「2 个子助手 · 2 在跑」、多一个 tab。
+let r1611 = record([
+    T.Packet(lines: ["💬 你说得对，自己发的消息也应该能选中、能复制。", "🤖 Agent: 用户消息支持选中复制"],
+             spawn: [T.Spawn(sub: "NmXabtXrzsUA", desc: "用户消息支持选中复制", bg: true, kind: "general-purpose", at: 1)]),
+    T.Packet(sub: "iqw9zBEMiiJT", lines: ["⚡ Bash: `cd ~/CloseCrab && sed -n 900,1120p closecrab/workers/claude_code.py`", "   ↳ async with self._lock:"]),
+    T.Packet(sub: "NmXabtXrzsUA", lines: ["⚡ Bash: `cd ~/agent-starter-swift && git status --short`"]),
+])
+let snap1611: [ST] = [ST(tu: "kucmhFb46RQC", st: "running"), ST(tu: "NmXabtXrzsUA", st: "running")]
+let tabs1611 = S.tabs(r1611, snapTasks: snap1611)
+let badge1611 = S.entryBadge(record: r1611, live: false, snapTasks: snap1611, lastSt: st([:]))
+let tally1611 = S.tallyText(tabs1611.dropFirst().map { t in
+    S.dot(st: snap1611.first { $0.tu == t.sub }?.st, bg: r1611.spawn(t.sub)?.bg == true, turnOver: true) })
+check("16:11：步骤页只有这一轮派的那一个", tabs1611.map(\.sub) == ["", "NmXabtXrzsUA"], "\(tabs1611.map(\.sub))")
+check("16:11：计数「1 个子助手 · 1 在跑」", tally1611 == "1 个子助手 · 1 在跑 · 0 完成", tally1611)
+check("16:11：角标跟步骤页同一个数", badge1611.running == 1 && S.members(r1611, snapTasks: snap1611) == ["NmXabtXrzsUA"])
+check("16:11：别的轮的子助手的行不画进主助手页",
+      !r1611.items(for: "").contains { if case let .card(c) = $0 { return c.sub == "iqw9zBEMiiJT" }; return false })
+
+// 16:23 那一轮（jjb66F9dT6TOPPxdWDQu）只调了一次 SendMessage、没派子助手；老服务端把我（iqw9zBEMiiJT）的 Bash
+// 和字体助手（NeAJeovMYJsP，16:15 派的那一轮被通知轮顶掉、服务端没记上）的 Write 记了进来。
+// 原来：「2 个子助手 · 0 在跑 · 0 完成 · 2 状态不明」、两张「Agent(子助手)」。
+let r1623 = record([
+    T.Packet(lines: ["📨 SendMessage: ade650ce790b720ea", "   ↳ {\"success\":true}"]),
+    T.Packet(sub: "iqw9zBEMiiJT", lines: ["⚡ Bash: `cd ~/.claude/closecrab/jarvis && grep -n Live bot.log`"]),
+    T.Packet(sub: "NeAJeovMYJsP", lines: ["✏️ Write: `~/agent-starter-swift/VoiceAgent/CloseCrab/CCTypography.swift`"]),
+    T.Packet(lines: ["💬 对，这个问题还没修好。"]),
+])
+check("16:23：没派子助手 ⇒ 没有 tab、不造「Agent(子助手)」", S.tabs(r1623, snapTasks: []).isEmpty)
+check("16:23：角标也没有", S.entryBadge(record: r1623, live: false, snapTasks: [], lastSt: st([:])) == .none)
+check("16:23：主助手页只有自己的行", r1623.items(for: "").count == 3, "\(r1623.items(for: ""))")
+
+// 孙助手记录里还没有、快照里有（父亲是这一轮的）：步骤页和角标都算上，两边一样多
+let snapG: [ST] = [ST(tu: "a", st: "completed"), ST(tu: "b", st: "completed"), ST(tu: "c", st: "running"),
+                   ST(tu: "c1", st: "running", par: "c"), ST(tu: "x", st: "running", sub: false, par: "a")]
+let tabsG = S.tabs(three, snapTasks: snapG)
+let runG = tabsG.dropFirst().filter { t in snapG.first { $0.tu == t.sub }?.st == "running" }.count
+check("快照里的孙助手进 tab（编号 3.1）、后台命令不进", tabsG.map(\.sub) == ["", "a", "b", "c", "c1"]
+      && tabsG.last?.label == "3.1", "\(tabsG.map(\.sub)) \(tabsG.map(\.label))")
+check("孙助手：步骤页在跑的个数 == 角标", runG == 2
+      && S.entryBadge(record: three, live: false, snapTasks: snapG, lastSt: st([:])).running == runG)
 
 nonisolated func badgeFromNonisolated() -> Int {
     S.entryBadge(record: nil, live: false, snapTasks: nil, lastSt: { _ in nil }).running + Int(S.breath(at: 0).scale)

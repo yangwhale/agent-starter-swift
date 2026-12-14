@@ -34,12 +34,40 @@ nonisolated enum CCStepsTabs {
     /// 描述为空时的兜底（上一轮派出的后台子 agent 在这一轮冒出来、谁派的不知道）
     static let unnamed = "子助手"
 
+    /// 快照里这一轮子助手的后代（孙助手、曾孙助手……），记录里还没有的：父亲是这一轮的子助手
+    /// （可能是一轮结束后后台子助手才派的，实时包还没到）。后台命令（`sub == false`）不算。
+    static func descendants(of record: CCTurnSteps.Record, snapTasks: [SnapTask]?) -> [CCTurnSteps.Spawn] {
+        var mine = Set(record.spawns.map(\.sub).filter { !$0.isEmpty })
+        guard !mine.isEmpty, let tasks = snapTasks else { return [] }
+        var out: [CCTurnSteps.Spawn] = []
+        var grew = true
+        while grew {
+            grew = false
+            for t in tasks where t.sub && !t.tu.isEmpty && !t.par.isEmpty && mine.contains(t.par) && !mine.contains(t.tu) {
+                mine.insert(t.tu)
+                out.append(CCTurnSteps.Spawn(sub: t.tu, par: t.par))
+                grew = true
+            }
+        }
+        return out
+    }
+
+    /// 这一轮有哪些子助手（含孙助手）。**角标和步骤页（tab、「N 个子助手」）用的是同一份**（就是 tab 去掉主助手）——
+    /// 2026-12-14 16:13：角标 1、步骤页 2，两边各算各的。
+    static func members(_ record: CCTurnSteps.Record?, snapTasks: [SnapTask]?) -> [String] {
+        tabs(record, snapTasks: snapTasks).dropFirst().map(\.sub)
+    }
+
     /// 一轮的全部 tab。没有子 agent ⇒ 空数组（不画 tab 栏）。
     ///
-    /// - `record`：这一轮的步骤（卡片顺序、`par`、派活位置都从它来）
+    /// - `record`：这一轮的步骤（卡片顺序、`par`、派活位置都从它来）。只认它的 `spawns`（服务端记的归属：
+    ///   派它的那一轮，或者 SendMessage 恢复它的那一轮）；有步骤但没派过的不出 tab（见 `Record.items`）
     /// - `whatOf`：描述为空时从快照的 `Job.what` 补（按钥匙查）
-    static func tabs(_ record: CCTurnSteps.Record?, whatOf: (String) -> String? = { _ in nil }) -> [Tab] {
-        guard let record else { return [] }
+    /// - `snapTasks`：此刻的快照。这一轮子助手的后代记录里还没有的，按快照的 `par` 补上（`descendants`）
+    static func tabs(_ record: CCTurnSteps.Record?, whatOf: (String) -> String? = { _ in nil },
+                     snapTasks: [SnapTask]? = nil) -> [Tab] {
+        guard var record else { return [] }
+        record.mergeSpawns(descendants(of: record, snapTasks: snapTasks))
         var out: [Tab] = []
         var seen = Set<String>()
         // 第一次出现的位置：派活那一行的序号；没有就看它自己的第一行；都没有排最后（按派出先后）。
@@ -207,7 +235,8 @@ nonisolated enum CCStepsTabs {
     ///
     /// - 拿不到这一轮的记录（老一轮、重开过 App）⇒ 什么都不画；
     /// - 主助手这一轮还在跑（`live`）⇒ 什么都不画，聊天页已有「处理中」卡片，不重复；
-    /// - 哪些子助手属于这一轮：记录里派出的（`spawns`），再加快照里父亲是它们的孙助手（层层往下）。
+    /// - 哪些子助手属于这一轮：`members`（跟步骤页的 tab、计数同一份）—— 记录里派出的（`spawns`），
+    ///   再加快照里父亲是它们的孙助手（层层往下）。
     ///   **不按快照的 `log` 认**：服务端把上一轮还在跑的后台子 agent 接进新一轮的快照（`tu` 不变），
     ///   按 `log` 认会把它算到新一轮头上；
     /// - 算「在跑」**只认此刻这份快照**（`snapTasks`）里 `st == "running"` 的 ——
@@ -219,18 +248,10 @@ nonisolated enum CCStepsTabs {
     static func entryBadge(record: CCTurnSteps.Record?, live: Bool, snapTasks: [SnapTask]?,
                            lastSt: (String) -> String?, seenFailed: Int = 0) -> EntryBadge {
         guard let record, !live else { return .none }
-        var mine = Set(record.spawns.map(\.sub).filter { !$0.isEmpty })
+        // 跟步骤页同一份（`members`）：记录里派出的 ＋ 快照里它们的后代。
+        let mine = members(record, snapTasks: snapTasks)
         guard !mine.isEmpty else { return .none }
         let tasks = snapTasks ?? []
-        // 孙助手：父亲是这一轮的子助手（可能是一轮结束后后台子助手才派的，记录里还没有）。
-        var grew = true
-        while grew {
-            grew = false
-            for t in tasks where t.sub && !t.tu.isEmpty && !t.par.isEmpty && mine.contains(t.par) && !mine.contains(t.tu) {
-                mine.insert(t.tu)
-                grew = true
-            }
-        }
         let runningNow = Set(tasks.filter { $0.st == "running" && !$0.tu.isEmpty }.map(\.tu))
         var out = EntryBadge()
         for tu in mine {
