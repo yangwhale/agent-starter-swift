@@ -114,6 +114,65 @@ check("转圈 12 帧", L.spinnerFrames.count == 12 && L.spinnerFrames.first == "
 check("120 ms 一帧", L.spinnerFrame(at: 0) == "·" && L.spinnerFrame(at: 0.13) == "✢" && L.spinnerFrame(at: 1.44) == "·")
 check("600 ms 闪", L.dotLit(at: 0) && !L.dotLit(at: 0.61) && L.dotLit(at: 1.21))
 
+// ⑥ 真实样本（2026-12-14 13:53 Chris：「手机和 Mac 都不再显示每一个 Agent 的详细步骤」）。
+//   查下来终端这层没毛病（手机那时还是上一版 deb124c，照样「不显示」）；真正缺的是服务端：
+//   后台子 agent 在派它的那一轮结束后的步骤一行都没记。服务端改成记回派它的那一轮、包里 `log` 指那一轮。
+//   这里钉两件事：12:10 那一轮（两个前台子助手）原样喂进来每层都画得出来；
+//   一轮结束、拿完整版换过之后，再来的后台子 agent 包照样接在那个子 agent 页里。
+let A = "aaaaaaaaaaaa", B = "bbbbbbbbbbbb"
+// jarvis 日志 nB23ViozVBIskwZsfQjp 的 steps 原样（12:10 HKT），subs 按服务端内存那份的归属
+let realSteps: [(String, String)] = [
+    ("🤖 Agent: 测试子助手甲：看 bot 日志", ""), ("⚡ Bash: `sleep 4; date`", A),
+    ("🤖 Agent: 测试子助手乙：看队列和读数", ""), ("⚡ Bash: `sleep 4; date`", B),
+    ("   ↳ Mon Dec 14 04:10:23 UTC 2026", A), ("⚡ Bash: `sleep 4; ls ~/.claude/closecrab/`", A),
+    ("   ↳ Mon Dec 14 04:10:26 UTC 2026", B), ("⚡ Bash: `sleep 4; wc -l ~/my-private/hy4-flash/perf/runs/hf-readouts.tsv`", B),
+    ("   ↳ ab0", A), ("⚡ Bash: `sleep 4; wc -l ~/.claude/closecrab/jarvis/bot.log`", A),
+    ("   ↳ 518 /home/chrisya/my-private/hy4-flash/perf/runs/hf-readouts.tsv", B),
+    ("⚡ Bash: `sleep 4; tail -3 ~/my-private/hy4-flash/perf/runs/hf-readouts.tsv | cut -f1,4,5`", B),
+    ("   ↳ 116388 /home/chrisya/.claude/closecrab/jarvis/bot.log", A),
+    ("⚡ Bash: `sleep 4; tail -3 ~/.claude/closecrab/jarvis/bot.log | cut -c1-120`", A),
+    ("   ↳ hy4f-ix-g2kle4-hb1-l120b\t6.144\t-", B),
+    ("⚡ Bash: `sleep 4; grep -c '^#' ~/my-private/hy4-flash/perf/jobs/rq1211.q`", B),
+    ("   ↳ 2026-12-14 04:10:40,017 [jarvis] [INFO] closecrab.workers.claude_code: Skipping non-reply assistant ", A),
+    ("⚡ Bash: `sleep 4; df -h ~ | tail -1`", A), ("   ↳ 58", B),
+    ("⚡ Bash: `sleep 4; ls ~/my-private/hy4-flash/perf/runs | wc -l`", B),
+    ("   ↳ /dev/root       7.6T  4.9T  2.8T  65% /", A), ("   ↳ 3435", B),
+    ("💬 [casually] 两个子助手都跑完了。这次故意放慢了，每一步之间停 4 秒。", ""),
+]
+let pageJSON: String = {
+    let obj: [String: Any] = [
+        "ok": true, "log": "nB23", "src": "mem", "status": "done", "total": realSteps.count,
+        "steps": realSteps.map(\.0), "subs": realSteps.map(\.1), "more": false, "next": realSteps.count,
+        "spawns": [["sub": A, "desc": "测试子助手甲：看 bot 日志", "bg": false, "kind": "general-purpose", "par": "", "at": 0],
+                   ["sub": B, "desc": "测试子助手乙：看队列和读数", "bg": false, "kind": "general-purpose", "par": "", "at": 2]],
+    ]
+    return String(data: try! JSONSerialization.data(withJSONObject: obj), encoding: .utf8)!
+}()
+var real = T.Record(log: "nB23")
+if let pg = T.Page.parse(pageJSON) {
+    real.replace(steps: pg.steps, subs: pg.subs, spawns: pg.spawns, meta: pg)
+}
+let realSpawned = Set(real.spawns.map(\.sub))
+let mainE = L.entries(real.items(for: ""), spawned: realSpawned)
+check("真实样本：主 agent 页两张子助手卡片＋一句话", mainE.count == 3 && mainE.filter { if case .card = $0 { true } else { false } }.count == 2,
+      "\(mainE.count)")
+for (sub, n) in [(A, 5), (B, 5)] {
+    let es = L.entries(real.items(for: sub), spawned: realSpawned)
+    let oks = es.filter { if case let .tool(_, "Bash", _, _, .ok, r) = $0 { r != nil } else { false } }
+    check("真实样本：子助手 \(sub.prefix(1)) 页 \(n) 个 Bash 都配上了结果、没有漏画", es.count == n && oks.count == n, "\(es)")
+    let ids = es.map(\.id)
+    check("真实样本：子助手 \(sub.prefix(1)) 页 id 不重（ForEach 要求）", Set(ids).count == ids.count)
+}
+// 一轮结束、完整版换过（complete）之后，后台子 agent 接着发的包：log 是那一轮、n 接着往下数
+var late = real
+let lateOK = late.ingest(T.Packet(log: "nB23", n: realSteps.count, sub: A,
+                                  lines: ["📖 Read: `/home/chrisya/x/CCTurnSteps.swift`", "   ↳ 1\timport Foundation"]))
+let lateE = L.entries(late.items(for: A), spawned: realSpawned)
+check("一轮结束后的后台子 agent 包接在它自己的页里", lateOK && late.missing == 0 && lateE.count == 6
+    && lateE.last.map { if case let .tool(_, "Read", "~/x/CCTurnSteps.swift", _, .ok, _) = $0 { true } else { false } } == true,
+      "\(lateE.last.map { "\($0)" } ?? "-")")
+check("主 agent 页不受影响", L.entries(late.items(for: ""), spawned: realSpawned).count == 3)
+
 nonisolated func fromNonisolated() -> Int { L.entries([], spawned: []).count }
 check("从 nonisolated 上下文能用（编译过就算过）", fromNonisolated() == 0)
 

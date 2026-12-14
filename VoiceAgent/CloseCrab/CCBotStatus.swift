@@ -274,6 +274,9 @@ final class CCBotStatus {
         // 详情页那份：带日志 id 的包才收（老服务端没有 ⇒ 什么都不做，卡片照旧只画最后 4 条）。
         guard let log = s.log else { return }
         if records[log] == nil {
+            // 子 agent 的包可能是**以前某一轮**派出的后台子 agent 发的（服务端 12-14 晚起记回派它的那一轮），
+            // 本地没有那一轮就不收，更不能拿它当「这一轮开始了」。一轮的头一包总是主 agent 的。
+            guard s.sub.isEmpty else { return }
             // 快照还没到、步骤先到了：认它是这一轮（当前没有别的轮次，或者上一轮已经结束了）。
             if let cur = currentLog, cur != log, records[cur]?.endedAt == nil { return }
             currentLog = log

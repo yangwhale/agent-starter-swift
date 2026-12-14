@@ -42,7 +42,9 @@ import SwiftUI
 //   谁来打开由环境里的 `ccOpenSteps` 决定：手机是 `CCStepsPhoneHost`（push）、Mac / iPad 宽屏是 `CCStepsInspectorHost`
 //   （聊天页够宽时系统 inspector 并排，窄时盖在聊天页上面）。
 //   环境里没有（visionOS 那套老布局）⇒ 入口不出现、卡片不可点，跟原来一样。
-// - MVP 不做（第二步）：后台子 agent 在派它那一轮结束后的步骤（卡片标「后台继续中 · 详情待第二步」）、
+// - 后台子 agent 在派它那一轮结束后的步骤：服务端 12-14 晚起接着记到派它的那一轮（`cc.bot.step` 的 `log` 指那一轮），
+//   这一页照常长出来（bot 重启后内存那份没了，只剩 Firestore 里那一轮结束前的部分）。
+// - MVP 不做（第二步）：
 //   停止按钮、每步时间、历史回复跨设备（现在按先后顺序在本机推断最近 20 轮）。
 
 /// 详情页的一层：哪一轮（日志 id）、谁的步骤（`sub` 空＝主 agent）、导航栏 / 面包屑上叫什么。
@@ -389,7 +391,7 @@ struct CCStepsPage: View {
             .font(.system(size: 12))
             .foregroundStyle(CCStepsLook.secondary)
         if bg, !isLive, job?.st != "completed", job?.st != "failed" {
-            Text(verbatim: "后台继续中 · 派活那一轮结束后的步骤要等第二步才看得到")
+            Text(verbatim: "后台运行 · 派活那一轮结束后的步骤也接着记在这里")
                 .font(.system(size: 11))
                 .foregroundStyle(CCStepsLook.tertiary)
         }
@@ -740,7 +742,6 @@ struct CCStepsPage: View {
         let kind = (job?.kind.isEmpty == false ? job?.kind : s.kind) ?? ""
         let tail: String = {
             if done, let sum = job?.sum, !sum.isEmpty { return sum }
-            if bg, !isLive, !done { return "后台继续中 · 详情待第二步" }
             return job?.last ?? record?.lastLine(sub: s.sub) ?? (job?.act ?? "")
         }()
         return Button {
