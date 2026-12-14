@@ -35,6 +35,8 @@ final class CCChatSync {
     @ObservationIgnored private var speakerWasPresent = false
     // 观察者闭包只弱引用 self；槽位被拆掉后它留着也不会做任何事（deinit 是 nonisolated 的，碰不了这里）。
     @ObservationIgnored private var foregroundObserver: (any NSObjectProtocol)?
+    /// 补拉来的回复行带着「属于哪一轮」（影子行 `log`）—— 交给 `CCBotStatus.noteReplyLogs`（`CCRooms` 接线）。
+    @ObservationIgnored var onReplyLogs: (([(fid: String, log: String)]) -> Void)?
 
     private var seqKey: String { "cc.chatSync.seq.\(roomName)" }
 
@@ -95,6 +97,8 @@ final class CCChatSync {
                 print("[CCChatSync] \(roomName) 回包看不懂或服务端没有影子")
                 break
             }
+            let logs = CCChatSyncRules.replyLogs(page.rows)
+            if !logs.isEmpty { onReplyLogs?(logs) }
             let clipIDs = Set(voiceNote.clips.clips.map(\.id))
             let lines = CCChatSyncRules.lines(from: page.rows, local: history.lines(room: roomName),
                                               clipIDs: clipIDs)

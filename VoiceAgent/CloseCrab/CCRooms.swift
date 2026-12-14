@@ -118,6 +118,8 @@ final class CCRoomSlot: Identifiable {
         quickReply = CCQuickReplySender(session: session)
         voiceNote = CCVoiceNote(session: session, roomName: name)
         chatSync = CCChatSync(room: session.room, roomName: name, voiceNote: voiceNote)
+        // 补拉来的回复行「属于哪一轮」记进同一本账（步骤图标按它挂，不按先后猜，2026-12-14）。
+        chatSync.onReplyLogs = { [weak bs = botStatus] logs in bs?.noteReplyLogs(logs) }
         // 每段回复的完整音频（`cc.reply-audio`）→ 本地缓存，气泡上的播放控制优先用它（Chris 12-09）。
         // 跟上面几样一样：一个 Room 挂一次，此后不换。
         CCReplyAudioStore.shared.register(on: session.room, roomName: name)

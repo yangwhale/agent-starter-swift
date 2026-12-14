@@ -32,6 +32,8 @@ enum CCChatSyncRules {
         let voiceRef: String
         let seq: Int
         let cut: Bool
+        /// bot 回复行（`ccr-<fid>`）属于哪一轮（服务端影子行的 `log`，2026-12-14）。nil ＝ 没带（老行 / 别的行）。
+        var log: String? = nil
     }
 
     struct Page: Equatable {
@@ -63,7 +65,8 @@ enum CCChatSyncRules {
                        text: text,
                        voiceRef: d["voice_ref"] as? String ?? "",
                        seq: seq,
-                       cut: d["cut"] as? Bool ?? false)
+                       cut: d["cut"] as? Bool ?? false,
+                       log: d["log"] as? String)
         }
         return Page(ok: obj["ok"] as? Bool ?? false,
                     rows: rows,
@@ -73,6 +76,14 @@ enum CCChatSyncRules {
 
     /// 这次从哪个 seq 往后要。本地一条都没有（新装 / 记录被清）就从 0 起 —— 要最近 200 条，
     /// 不信存下的 seq（它说「见过」，但那批行已经不在本地了）。
+    /// 补拉来的行里「回复属于哪一轮」的那几条：(fid, log)。交给 `CCBotStatus.noteReplyLogs`。
+    static func replyLogs(_ rows: [Row]) -> [(fid: String, log: String)] {
+        rows.compactMap { r in
+            guard let log = r.log, r.id.hasPrefix("ccr-") else { return nil }
+            return (String(r.id.dropFirst(4)), log)
+        }
+    }
+
     static func startSeq(stored: Int, localEmpty: Bool) -> Int {
         localEmpty ? 0 : max(0, stored)
     }

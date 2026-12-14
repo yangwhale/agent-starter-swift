@@ -609,7 +609,22 @@ private struct CCReplyControls: View {
         // 微信气泡里没有这种常驻按钮，每条回复底下一排四颗深色图标是并排看最抢眼的一处（2026-12-12）。
         // 不整个藏掉：藏了每个气泡底下留一截空白，而且第一次用的人不知道那里有东西。
         let dim = Self.dimsWhenIdle && !(hovering || isLocal || remoteLive)
-        if fid != nil || (latest && (p.isActive || p.canReplay || s.isSpeaking)) {
+        // 文字先到、声音还在服务端排队（2026-12-14 起服务端收下就发文字，见 `CCReplyMeta`）：
+        // 先画「待播」占位，轮到它（服务端在放的换成它）或整段音频到了再换成四颗按钮。
+        let pending = !isLocal && s.botStatus.isReplyPending(
+            fid: fid, currentFid: p.fid, hasLocal: { CCReplyAudioStore.shared.has(room: s.name, fid: $0) })
+        if pending {
+            HStack(spacing: Self.spacing) {
+                Image(systemName: "hourglass")
+                Text(verbatim: "待播")
+                    .font(.system(size: 12))
+            }
+            .font(.system(size: Self.iconSize - 2, weight: Self.iconWeight))
+            .foregroundStyle(Self.tint)
+            .opacity(Self.dimsWhenIdle && !hovering ? 0.5 : 0.8)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: "语音排队中，轮到了会自动播放"))
+        } else if fid != nil || (latest && (p.isActive || p.canReplay || s.isSpeaking)) {
             HStack(spacing: Self.spacing) {
                 controlButton("gobackward.10", "后退") { Task { await local.routeSeek(s, fid: fid, sign: -1) } }
                     .disabled(!canSeek)

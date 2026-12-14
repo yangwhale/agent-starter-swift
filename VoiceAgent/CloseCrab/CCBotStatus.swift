@@ -33,6 +33,8 @@ import LiveKit
 enum CCBotAttr {
     nonisolated static let state = "cc.bot.state"
     nonisolated static let stepTopic = "cc.bot.step"
+    /// 每条回复的附加信息（属于哪一轮、声音还在不在排队），见 `CCReplyMeta`。
+    nonisolated static let replyMetaTopic = CCReplyMeta.topic
 }
 
 /// bot 此刻在忙什么 —— 中间那块屏的数据源。**一个房间一份。**
@@ -144,8 +146,15 @@ final class CCBotStatus {
     /// 最近一次收到 `cc.bot.state` 的时刻 —— 子 agent 卡片上的耗时拿 `sec` 加上这之后过去的秒数本地走。
     private(set) var snapAt: Date?
 
+    /// 回复 fid → 它属于哪一轮（服务端 `cc.reply.meta` / 补拉行的 `log` 明说的），存 UserDefaults。
+    /// 有它就不按先后猜（`CCTurnSteps.assign(explicit:)`）—— 12-14「后面的任务把前面那条的图标弄没」。
+    private(set) var replyBook = CCReplyMeta.Book()
+    /// 服务端说「声音还在排队」的回复 fid → 收到那一刻（只在内存里；气泡上画「待播」，规则 `CCReplyMeta.isPending`）。
+    private(set) var queuedAt: [String: Date] = [:]
+
     private static let maxRecords = 30
     private var refsKey: String { "cc.turnRefs.\(roomName)" }
+    private var replyBookKey: String { "cc.replyMeta.\(roomName)" }
 
     private static let maxSteps = 4
 
@@ -169,12 +178,19 @@ final class CCBotStatus {
             },
             onLine: { [weak self] raw in
                 Task { @MainActor in self?.ingestLine(raw) }
+            },
+            onReplyMeta: { [weak self] data in
+                Task { @MainActor in self?.ingestReplyMeta(data) }
             })
         delegate = fwd
         room.add(delegate: fwd)
         if let d = UserDefaults.standard.data(forKey: refsKey),
            let refs = try? JSONDecoder().decode([CCTurnSteps.TurnRef].self, from: d) {
             turnRefs = refs
+        }
+        if let d = UserDefaults.standard.data(forKey: replyBookKey),
+           let book = try? JSONDecoder().decode(CCReplyMeta.Book.self, from: d) {
+            replyBook = book
         }
     }
 
@@ -444,9 +460,34 @@ final class CCBotStatus {
         }
     }
 
-    /// 回复气泡 id → 它属于哪一轮（最近 20 轮，按先后推断，见 `CCTurnSteps.assign`）。
+    /// 回复气泡 id → 它属于哪一轮：服务端明说了的（`replyBook`）按它，剩下的按先后推断（见 `CCTurnSteps.assign`）。
     func turnsForReplies(_ replies: [(id: String, date: Date)]) -> [String: CCTurnSteps.TurnRef] {
-        CCTurnSteps.assign(turns: turnRefs, replies: replies)
+        CCTurnSteps.assign(turns: turnRefs, replies: replies,
+                           explicit: replyBook.explicit(lineIDs: replies.map(\.id)))
+    }
+
+    // MARK: 回复的附加信息（`cc.reply.meta`，2026-12-14）
+
+    private func ingestReplyMeta(_ data: Data) {
+        guard let p = CCReplyMeta.parse(data) else { return }
+        if p.queued { queuedAt[p.fid] = Date() }
+        if let log = p.log { noteReplyLogs([(p.fid, log)]) }
+    }
+
+    /// 记下「这条回复属于哪一轮」（实时那包，或补拉来的影子行带的 `log`）。没变就不写。
+    func noteReplyLogs(_ pairs: [(fid: String, log: String)]) {
+        var book = replyBook
+        for (f, l) in pairs where book.logs[f] != l { book.note(fid: f, log: l) }
+        guard book != replyBook else { return }
+        replyBook = book
+        if let d = try? JSONEncoder().encode(book) { UserDefaults.standard.set(d, forKey: replyBookKey) }
+    }
+
+    /// 这条回复的声音还在服务端排队吗（气泡上画「待播」）。规则全在 `CCReplyMeta.isPending`。
+    func isReplyPending(fid: String?, currentFid: String, hasLocal: (String) -> Bool) -> Bool {
+        guard let fid else { return false }
+        return CCReplyMeta.isPending(fid: fid, queuedAt: queuedAt, now: Date(), currentFid: currentFid,
+                                     hasLocal: hasLocal)
     }
 
     /// 一轮的开始 / 结束。**在 `snap = s` 之前调** —— 结束那一下要把总结行先写进聊天记录，
@@ -568,13 +609,16 @@ final class CCBotStatus {
         private let onState: @Sendable (String?) -> Void
         private let onStep: @Sendable (Data) -> Void
         private let onLine: @Sendable (String?) -> Void
+        private let onReplyMeta: @Sendable (Data) -> Void
 
         init(onState: @escaping @Sendable (String?) -> Void,
              onStep: @escaping @Sendable (Data) -> Void,
-             onLine: @escaping @Sendable (String?) -> Void) {
+             onLine: @escaping @Sendable (String?) -> Void,
+             onReplyMeta: @escaping @Sendable (Data) -> Void) {
             self.onState = onState
             self.onStep = onStep
             self.onLine = onLine
+            self.onReplyMeta = onReplyMeta
             super.init()
         }
 
@@ -589,8 +633,11 @@ final class CCBotStatus {
         nonisolated func room(_ room: Room, participant: RemoteParticipant?,
                               didReceiveData data: Data, forTopic topic: String,
                               encryptionType: EncryptionType) {
-            guard topic == CCBotAttr.stepTopic else { return }
-            onStep(data)
+            if topic == CCBotAttr.stepTopic {
+                onStep(data)
+            } else if topic == CCBotAttr.replyMetaTopic {
+                onReplyMeta(data)
+            }
         }
     }
 }

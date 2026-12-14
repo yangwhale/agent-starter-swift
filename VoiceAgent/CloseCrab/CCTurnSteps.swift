@@ -480,17 +480,35 @@ nonisolated enum CCTurnSteps {
 
     /// 回复气泡 id → 它属于哪一轮。
     ///
-    /// 规则：每一轮（只看调过工具的）在「它开始 → 下一轮开始（没有下一轮就是它结束后 3 分钟）」这个窗里、
-    /// 而且不晚于「它结束后 3 分钟」，**最后一条** bot 回复算它的。
-    /// 回复要等 TTS 开播才发，可能比这一轮结束晚几秒；一轮里的开场白也是 bot 回复，取最后一条就躲开了。
-    /// 跨设备 / 重装后就没了 —— 第二步由服务端在回复行上明确带日志 id（⑤）。
-    static func assign(turns: [TurnRef], replies: [(id: String, date: Date)]) -> [String: TurnRef] {
-        let sorted = turns.sorted { $0.start < $1.start }
+    /// **服务端明说了的先用**（`explicit`：回复行 id → 日志 id，2026-12-14 起服务端每条 `ccr-<fid>` 回复都带
+    /// `cc.reply.meta {fid, log}`；空串＝明说「不属于任何一轮」，例如后台子 agent 跑完的回报）：
+    /// - 明说属于某一轮、本地记着那一轮且它调过工具 ⇒ 挂那一轮；记不着 ⇒ 不挂（不拿它去猜）；
+    /// - 明说不属于任何一轮 ⇒ 不挂；
+    /// - 被明说认领过的轮次，不再参与下面的猜测。
+    ///
+    /// 剩下的（老服务端、补拉来的老行）照老规则猜：每一轮（只看调过工具的）在「它开始 → 下一轮开始
+    /// （没有下一轮就是它结束后 3 分钟）」这个窗里、而且不晚于「它结束后 3 分钟」，**最后一条** bot 回复算它的。
+    ///
+    /// ⚠️ 为什么光靠猜不行（Chris 12-14 15:35「后面执行的任务会把前面任务的显示弄没，连按钮都不见了」）：
+    /// 回复文字以前要排到 TTS 开播才发，第一轮的回复比第二轮开始还晚到 ⇒ 落进第二轮的窗、第一轮的图标消失；
+    /// 后台子 agent 跑完的短回报落在一轮结束后 3 分钟里 ⇒ 成了「最后一条」，把图标抢走。
+    static func assign(turns: [TurnRef], replies: [(id: String, date: Date)],
+                       explicit: [String: String] = [:]) -> [String: TurnRef] {
         var out: [String: TurnRef] = [:]
-        for (i, t) in sorted.enumerated() where t.tools > 0 {
+        var claimed = Set<String>()
+        let byLog = Dictionary(turns.map { ($0.log, $0) }, uniquingKeysWith: { _, b in b })
+        for r in replies {
+            guard let log = explicit[r.id] else { continue }
+            guard !log.isEmpty else { continue }
+            claimed.insert(log)
+            if let t = byLog[log], t.tools > 0 { out[r.id] = t }
+        }
+        let open = replies.filter { explicit[$0.id] == nil }
+        let sorted = turns.sorted { $0.start < $1.start }
+        for (i, t) in sorted.enumerated() where t.tools > 0 && !claimed.contains(t.log) {
             var upper = t.end.addingTimeInterval(replyGrace)
             if i + 1 < sorted.count { upper = min(upper, sorted[i + 1].start) }
-            let hit = replies.filter { $0.date >= t.start && $0.date <= upper }.max { $0.date < $1.date }
+            let hit = open.filter { $0.date >= t.start && $0.date <= upper }.max { $0.date < $1.date }
             if let hit, out[hit.id] == nil { out[hit.id] = t }
         }
         return out
