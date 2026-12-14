@@ -235,6 +235,36 @@ check("⭐ HTML 文件：CSP 插在最前面", sb.hasPrefix("<meta charset=\"utf
 check("HTML 文件：原内容保留、BOM 去掉", sb.hasSuffix("<html><head><script src=\"https://x\"></script></head><body>hi</body></html>")
       && !sb.contains("\u{FEFF}"))
 
+// 12-14 22:20：有 doctype 时 CSP 插在 doctype 后面（前面有标签会进怪异模式）；绝不注入我们的主题 / color-scheme
+let demo = "<!doctype html><html><head><meta charset=\"utf-8\"><style>body{padding:24px}h1{color:#D77757}</style></head><body><h1>x</h1></body></html>"
+let sbd = R.sandboxHTML(demo)
+check("⭐ HTML 文件：doctype 仍在最前面（不进怪异模式）", sbd.hasPrefix("<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\""))
+check("HTML 文件：doctype 大写 / 前导空白也认", R.sandboxHTML("\n  <!DOCTYPE HTML>\n<p>x</p>").hasPrefix("\n  <!DOCTYPE HTML><meta charset"))
+check("HTML 文件：CSP 只插一次、原文一字不少", sbd.components(separatedBy: "Content-Security-Policy").count == 2
+      && sbd.replacingOccurrences(of: "<meta charset=\"utf-8\">" + R.cspMeta, with: "") == demo)
+check("⭐ HTML 文件：不注入 color-scheme / 我们的样式", !sbd.contains("color-scheme") && !sbd.contains("#1F2329")
+      && !sbd.contains("prefers-color-scheme") && !sbd.contains("-apple-system,\"PingFang SC\""))
+check("HTML 文件：页面自己声明的 color-scheme 原样保留",
+      R.sandboxHTML("<!doctype html><meta name=\"color-scheme\" content=\"light dark\">").contains("content=\"light dark\""))
+check("HTML 文件：没有 doctype 的（片段）照旧插最前", R.sandboxHTML("<p>hi</p>").hasPrefix("<meta charset=\"utf-8\">"))
+check("我们排的页：仍有深浅两套主题", R.page(body: "x", style: st).contains("color-scheme:light dark")
+      && R.page(body: "x", style: st).contains("prefers-color-scheme:dark"))
+
+// MARK: - ⑥ 网页原样 vs 我们的主题
+
+check("⭐ HTML 渲染页 → 网页原样", R.look(kind: .html, showSource: false) == .asIs)
+check("HTML 源文件页 → 我们的主题", R.look(kind: .html, showSource: true) == .app)
+for k: R.Kind in [.markdown, .json, .text(wrap: true), .text(wrap: false), .table(tsv: false), .table(tsv: true), .quickLook] {
+    check("\(k) → 我们的主题（排版和源文件都是）", R.look(kind: k, showSource: false) == .app && R.look(kind: k, showSource: true) == .app)
+}
+check("⭐ 网页原样 → 不透明（白底由 WebKit 画）", R.opaque(.asIs))
+check("我们的主题 → 透明", !R.opaque(.app))
+check("提示条：网页原样且能打开", R.sandboxBar(.asIs, openable: true) == "为安全起见已禁用脚本和外部资源 · 在浏览器中打开")
+check("提示条：网页原样但这端没浏览器 → 不写「在浏览器中打开」", R.sandboxBar(.asIs, openable: false) == "为安全起见已禁用脚本和外部资源")
+check("提示条：我们的主题页没有", R.sandboxBar(.app, openable: true) == nil)
+check("确认框文案", R.openInBrowserConfirm == "这个网页会执行脚本、可能联网，确定打开吗？")
+check("CSP 仍禁脚本禁外连", R.csp.contains("default-src 'none'") && !R.csp.contains("script-src") && !R.csp.contains("http"))
+
 // MARK: - ⑤ 跳转
 
 func nav(_ s: String, _ click: Bool) -> R.Nav { R.navigation(url: URL(string: s), userClicked: click) }

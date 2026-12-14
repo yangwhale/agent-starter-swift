@@ -466,6 +466,7 @@ struct CCSidebarWiring: ViewModifier {
             .environment(\.ccSidebarDevice, device)
             .environment(\.ccOpenSteps, { CCSidebarStore.shared.openSteps(room, $0) })
             .environment(\.ccOpenAttachment, CCSidebarLinks.openAttachment(room: room, device: device))
+            .environment(\.ccOpenLocalPage, { CCSidebarStore.shared.openLocalPage(room, $0) })
             .environment(\.openURL, CCSidebarLinks.action(room: room, device: device))
             .modifier(CCSidebarLinkConfirm())
             .background { CCSidebarKeyCatcher(room: room, overlay: overlay, allKeys: device == .pad) }

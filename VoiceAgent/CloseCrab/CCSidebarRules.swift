@@ -409,12 +409,34 @@ nonisolated extension CCSidebarRules {
 
     /// 浏览器 tab 里的一次跳转：http / https / about:blank 放行；tel: mailto: 等**用户点的**交给系统；
     /// file / data / javascript 一律拦；页面自己跳到别的协议也拦（防网页拉起别的 App）。
-    static func webNavigation(_ url: URL?, userClicked: Bool) -> WebNav {
+    ///
+    /// `localRoot`（12-14 22:20）：这个 tab 是从文件查看器「在浏览器中打开」一个本地 HTML 开的，值是那个文件所在目录。
+    /// 只有这种 tab 放行 `file:`，而且只放行这个目录里面的（`..` 先归一再比）。其余 tab 照旧一律拦 `file:`。
+    static func webNavigation(_ url: URL?, userClicked: Bool, localRoot: String? = nil) -> WebNav {
         guard let url, let scheme = url.scheme?.lowercased() else { return .cancel }
         if scheme == "http" || scheme == "https" { return .allow }
+        if scheme == "file", let localRoot { return isInside(url, root: localRoot) ? .allow : .cancel }
         if scheme == "about" { return url.absoluteString.lowercased() == "about:blank" ? .allow : .cancel }
         if blockedSchemes.contains(scheme) { return .cancel }
         return userClicked ? .openExternally : .cancel
+    }
+
+    /// `url` 在 `root` 目录里面（不含 root 本身）。路径先归一（`..` / `.` / 符号链接），防 `root/../别处`。
+    static func isInside(_ url: URL, root: String) -> Bool {
+        guard url.isFileURL else { return false }
+        // resolvingSymlinksInPath 同时去掉 Apple 平台的 `/private` 前缀（`/var` ↔ `/private/var`），两边口径一致。
+        let p = url.resolvingSymlinksInPath().standardizedFileURL.path
+        var r = URL(fileURLWithPath: root).resolvingSymlinksInPath().standardizedFileURL.path
+        guard !r.isEmpty else { return false }
+        if !r.hasSuffix("/") { r += "/" }
+        return p.hasPrefix(r) && p.count > r.count
+    }
+
+    /// 地址栏：本地文件不显示主机名（没有），显示文件名。不是本地文件 nil。
+    static func localFileLabel(_ url: URL?) -> String? {
+        guard let url, url.isFileURL else { return nil }
+        let n = url.lastPathComponent
+        return n.isEmpty ? "本地文件" : n
     }
 
     /// 地址栏显示：主机名（小写，去掉 `www.`）＋ 是不是 https。主机名永远是真实的那个（§6 ①）。

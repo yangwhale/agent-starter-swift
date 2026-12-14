@@ -309,6 +309,12 @@ struct CCSidebarWebView: View {
     @State private var field = ""
     @FocusState private var focused: Bool
 
+    #if os(iOS)
+        static let isIOS = true
+    #else
+        static let isIOS = false
+    #endif
+
     private var store: CCSidebarStore { .shared }
     private var key: CCWebKey { CCWebKey(room: room, id: tabID) }
 
@@ -409,7 +415,13 @@ struct CCSidebarWebView: View {
             if !focused {
                 Button { focused = true } label: {
                     HStack(spacing: 4) {
-                        if d.host.isEmpty {
+                        if let file = CCSidebarRules.localFileLabel(tab.url) {
+                            // 本地 HTML（文件查看器「在浏览器中打开」）：没有主机名，写文件名 ＋「本地文件」。
+                            Image(systemName: "doc").font(.system(size: 10)).foregroundStyle(CCStepsLook.tertiary)
+                            Text("\(Text(verbatim: file).fontWeight(.semibold).foregroundStyle(CCStepsLook.primary))\(Text(verbatim: " · 本地文件").foregroundStyle(CCStepsLook.tertiary))")
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        } else if d.host.isEmpty {
                             Text(verbatim: "搜索或输入网址").foregroundStyle(CCStepsLook.tertiary)
                         } else {
                             if d.secure {
@@ -439,8 +451,11 @@ struct CCSidebarWebView: View {
     private func menu(_ tab: CCWebTab) -> some View {
         Menu {
             if let u = tab.url {
-                Button { CCSidebarOpen.system(u) } label: {
-                    Label { Text(verbatim: phone ? "在 Safari 打开" : "在默认浏览器打开") } icon: { Image(systemName: "safari") }
+                // iOS 交不出本地文件给 Safari（UIApplication.open 不收别的 App 沙盒里的 file:）—— 本地页只留分享。
+                if !(CCSidebarWebView.isIOS && u.isFileURL) {
+                    Button { CCSidebarOpen.system(u) } label: {
+                        Label { Text(verbatim: phone ? "在 Safari 打开" : "在默认浏览器打开") } icon: { Image(systemName: "safari") }
+                    }
                 }
                 #if os(macOS)
                     if CCSidebarOpen.chromeURL != nil {
@@ -587,6 +602,8 @@ private struct CCPhonePageEnv: ViewModifier {
                 return true
             })
             .environment(\.openURL, CCSidebarLinks.action(room: slot.name, device: .phone, phone: { show(.web($0, 0)) }))
+            // 文件页「在浏览器中打开」本地 HTML：同一个推入位置换成浏览器单页（一次一页，返回回到聊天）。
+            .environment(\.ccOpenLocalPage, { show(.web($0, 0)) })
             .modifier(CCSidebarLinkConfirm(phone: { show(.web($0, 0)) }))
     }
 }

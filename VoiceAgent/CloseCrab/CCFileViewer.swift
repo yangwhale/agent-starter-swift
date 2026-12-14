@@ -256,6 +256,7 @@ struct CCFileViewer: View {
     var embedded = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.ccOpenLocalPage) private var openLocalPage
     @ScaledMetric(relativeTo: .body) private var bodySize = CCChatType.bodySize
     @State private var loaded: CCFileViewerLoader.Loaded?
     @State private var showSource = false
@@ -265,6 +266,8 @@ struct CCFileViewer: View {
     #if !os(macOS)
         @State private var exporting = false
     #endif
+    /// 「在浏览器中打开」前的确认框（会执行脚本、可能联网）。
+    @State private var confirmBrowser = false
 
     init(item: CCFileViewerItem, embedded: Bool = false) {
         self.item = item
@@ -273,6 +276,31 @@ struct CCFileViewer: View {
         case let .text(w): _wrap = State(initialValue: w)
         case .markdown: _wrap = State(initialValue: true)
         default: _wrap = State(initialValue: false)
+        }
+    }
+
+    /// 这一页按网页原样（HTML 渲染页）还是我们自己的主题（其余）。
+    private var look: CCFileViewerRules.Look {
+        CCFileViewerRules.look(kind: item.kind, showSource: showSource)
+    }
+
+    /// 这一端能「在浏览器中打开」：有 App 内浏览器（sidebar tab / iPhone 单页），或者 Mac 上交给系统默认浏览器。
+    private var canOpenInBrowser: Bool {
+        guard item.kind == .html else { return false }
+        #if os(macOS)
+            return true
+        #else
+            return openLocalPage != nil
+        #endif
+    }
+
+    private func openInBrowser() {
+        if let openLocalPage {
+            openLocalPage(item.url)
+        } else {
+            #if os(macOS)
+                NSWorkspace.shared.open(item.url)
+            #endif
         }
     }
 
@@ -428,7 +456,16 @@ struct CCFileViewer: View {
 
     @ViewBuilder private var content: some View {
         if let html {
-            CCWebPage(html: html, onLink: embedded ? { openURL($0) } : nil)
+            VStack(spacing: 0) {
+                if let bar = CCFileViewerRules.sandboxBar(look, openable: canOpenInBrowser) { sandboxBar(bar) }
+                CCWebPage(html: html, opaque: CCFileViewerRules.opaque(look), onLink: embedded ? { openURL($0) } : nil)
+            }
+            .alert(Text(verbatim: CCFileViewerRules.openInBrowserConfirm), isPresented: $confirmBrowser) {
+                Button(role: .cancel) {} label: { Text(verbatim: "取消") }
+                Button { openInBrowser() } label: { Text(verbatim: "打开") }
+            } message: {
+                Text(verbatim: "文件查看器里为了安全不执行脚本、不加载外部资源；浏览器里会照常执行。")
+            }
         } else {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -441,6 +478,28 @@ struct CCFileViewer: View {
         }
     }
 
+    /// 网页原样那页顶上一行很淡的提示；能「在浏览器中打开」时整行可点。
+    @ViewBuilder private func sandboxBar(_ text: String) -> some View {
+        let row = HStack(spacing: 5) {
+            Image(systemName: "lock.shield").font(.system(size: 10))
+            Text(verbatim: text).font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.85)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .frame(height: 24)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        if canOpenInBrowser {
+            Button { confirmBrowser = true } label: { row }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: text))
+                .accessibilityHint(Text(verbatim: CCFileViewerRules.openInBrowser))
+        } else {
+            row
+        }
+    }
+
     @ViewBuilder private var actions: some View {
         if canToggleSource {
             Button { showSource.toggle() } label: {
@@ -449,6 +508,12 @@ struct CCFileViewer: View {
                 }
             }
             .help(Text(verbatim: sourceLabel))
+        }
+        if canOpenInBrowser {
+            Button { confirmBrowser = true } label: {
+                Label { Text(verbatim: CCFileViewerRules.openInBrowser) } icon: { Image(systemName: "safari") }
+            }
+            .help(Text(verbatim: CCFileViewerRules.openInBrowser))
         }
         if isLinePage {
             Button { lineNumbers.toggle() } label: {
@@ -494,6 +559,8 @@ struct CCFileViewer: View {
 #if os(macOS)
     struct CCWebPage: NSViewRepresentable {
         let html: String
+        /// Mac 的网页视图本来就不透明（默认白底，页面声明深色时 WebKit 自己画深底），这里不用管；参数跟 iOS 对齐。
+        var opaque = false
         var onLink: ((URL) -> Void)? = nil
         func makeCoordinator() -> CCWebPageCoordinator { CCWebPageCoordinator() }
         func makeNSView(context: Context) -> WKWebView {
@@ -511,21 +578,31 @@ struct CCFileViewer: View {
 #else
     struct CCWebPage: UIViewRepresentable {
         let html: String
+        /// true ＝ 网页原样（bot 发来的 HTML）：不透明，WebKit 自己画页面底色（默认白、页面声明深色就深）。
+        /// false ＝ 我们排的页：透明，底色由页里的样式按深浅模式画。12-14 22:20 之前 HTML 也是透明的 ⇒
+        /// 没给 body 设颜色的网页在深色模式下成了「黑字落在 App 黑底上」。
+        var opaque = false
         var onLink: ((URL) -> Void)? = nil
         func makeCoordinator() -> CCWebPageCoordinator { CCWebPageCoordinator() }
         func makeUIView(context: Context) -> WKWebView {
             let wv = CCWebPageCoordinator.makeWebView(context.coordinator)
-            wv.isOpaque = false
-            wv.backgroundColor = .clear
             wv.allowsLinkPreview = false // 长按预览会去加载链接 = 外连
+            Self.applyOpaque(opaque, wv)
             context.coordinator.onLink = onLink
             context.coordinator.load(html, in: wv)
             return wv
         }
 
         func updateUIView(_ wv: WKWebView, context: Context) {
+            Self.applyOpaque(opaque, wv) // 「查看源文件」来回切：同一个网页视图
             context.coordinator.onLink = onLink
             context.coordinator.load(html, in: wv)
+        }
+
+        private static func applyOpaque(_ on: Bool, _ wv: WKWebView) {
+            guard wv.isOpaque != on else { return }
+            wv.isOpaque = on
+            wv.backgroundColor = on ? .white : .clear
         }
     }
 #endif

@@ -241,6 +241,24 @@ do {
     check("跳转：javascript 拦", R.webNavigation(URL(string: "javascript:x"), userClicked: true) == .cancel)
     check("跳转：点 mailto 交给系统", R.webNavigation(URL(string: "mailto:a@b.c"), userClicked: true) == .openExternally)
     check("跳转：网页自己拉起别的 App 拦", R.webNavigation(URL(string: "weixin://x"), userClicked: false) == .cancel)
+    // 12-14 22:20：文件查看器「在浏览器中打开」的本地 HTML，只放行文件所在目录里的 file:
+    let root = "/data/CCFiles/r/full/abc"
+    func lnav(_ s: String, _ root: String?) -> R.WebNav { R.webNavigation(URL(fileURLWithPath: s), userClicked: false, localRoot: root) }
+    check("本地页：同目录文件放行", lnav(root + "/a.html", root) == .allow)
+    check("本地页：子目录放行（img/ css/）", lnav(root + "/img/x.png", root) == .allow)
+    check("本地页：root 末尾带斜杠也一样", lnav(root + "/a.html", root + "/") == .allow)
+    check("⭐ 本地页：.. 跳出目录拦", lnav(root + "/../xyz/b.html", root) == .cancel)
+    check("⭐ 本地页：前缀相同的兄弟目录拦（abc vs abcd）", lnav("/data/CCFiles/r/full/abcd/a.html", root) == .cancel)
+    check("本地页：目录本身拦", lnav(root, root) == .cancel)
+    check("本地页：别处拦", lnav("/etc/passwd", root) == .cancel)
+    check("⭐ 普通 tab：file 照旧拦（默认参数）", R.webNavigation(URL(fileURLWithPath: root + "/a.html"), userClicked: true) == .cancel)
+    check("本地页：https 照旧放行", R.webNavigation(URL(string: "https://a.com"), userClicked: false, localRoot: root) == .allow)
+    check("本地页：data / javascript 照旧拦", R.webNavigation(URL(string: "data:text/html,x"), userClicked: true, localRoot: root) == .cancel
+          && R.webNavigation(URL(string: "javascript:x"), userClicked: true, localRoot: root) == .cancel)
+    check("isInside：非 file URL 不算", !R.isInside(URL(string: "https://a.com/data/CCFiles/r/full/abc/a")!, root: root))
+    check("地址栏：本地文件显示文件名", R.localFileLabel(URL(fileURLWithPath: root + "/演示-网页.html")) == "演示-网页.html")
+    check("地址栏：网址不当本地文件", R.localFileLabel(URL(string: "https://a.com/x.html")) == nil && R.localFileLabel(nil) == nil)
+    check("链接路由：file 照旧不进浏览器 tab", R.routeLink(URL(fileURLWithPath: root + "/a.html"), device: .mac, commandKey: false) == .ignore)
 
     let d = R.addressDisplay(URL(string: "https://WWW.Example.com/a/b?q=1"))
     check("地址栏：主机名小写、https", d.host == "www.example.com" && d.secure && d.rest == "/a/b?q=1")

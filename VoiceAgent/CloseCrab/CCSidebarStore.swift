@@ -87,6 +87,12 @@ final class CCSidebarStore {
         update(room) { $0.open(.file(id: meta.id, name: meta.name, mime: meta.mime), title: meta.name, preview: true, now: Self.now) }
     }
 
+    /// 文件查看器「在浏览器中打开」一个本地 HTML（用户已确认会执行脚本）：开浏览器 tab，读权限只给文件所在目录
+    /// （`CCWebTab.localRoot`）。同一个文件已经开着就聚焦。
+    func openLocalPage(_ room: String, _ file: URL) {
+        update(room) { $0.open(.web, title: file.lastPathComponent, url: file.absoluteString, dedupURL: true, now: Self.now) }
+    }
+
     /// 点链接：开浏览器 tab；已经有 tab 开着同一个网址就聚焦它。
     func openURL(_ room: String, _ url: URL) {
         let title = CCSidebarRules.webTitle("", url: url.absoluteString)
@@ -265,6 +271,9 @@ final class CCWebTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     var lastActive: Double = 0
     /// 网页进程被系统杀掉了，还没重新加载。
     var crashed = false
+    /// 从文件查看器「在浏览器中打开」的本地 HTML：那个文件所在目录。只有它里面的 `file:` 能加载 / 跳转
+    /// （`loadFileURL(_:allowingReadAccessTo:)` 的读权限也只给它）。普通浏览器 tab 是 nil，`file:` 一律拦。
+    let localRoot: URL?
 
     @ObservationIgnored var savedState: Any?
     @ObservationIgnored private var observers: [NSKeyValueObservation] = []
@@ -275,6 +284,7 @@ final class CCWebTab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     init(key: CCWebKey, url: URL?) {
         self.key = key
+        localRoot = url?.isFileURL == true ? url?.deletingLastPathComponent() : nil
         super.init()
         self.url = url
     }
@@ -293,11 +303,13 @@ final class CCWebTab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     /// 要显示了：活着就直接用；睡着了按保存的状态恢复；被杀过就重载；新的按网址加载（`CCWebPoolRules.wake`）。
     func ensureWebView() -> WKWebView {
-        let wake = CCWebPoolRules.wake(alive: webView != nil, crashed: crashed, hasSavedState: savedState != nil)
+        var wake = CCWebPoolRules.wake(alive: webView != nil, crashed: crashed, hasSavedState: savedState != nil)
+        // 本地文件：读权限（沙盒扩展）跟着那次 loadFileURL 走，按 interactionState 恢复 / 进程被杀后 reload 不一定还读得到 ⇒ 重新 loadFileURL。
+        if localRoot != nil, wake == .restore { wake = .load }
         if let wv = webView {
             if wake == .reload {
                 crashed = false
-                wv.reload()
+                reloadPage(wv)
             }
             return wv
         }
@@ -324,7 +336,7 @@ final class CCWebTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         case .reload, .load, .none:
             crashed = false
             if let url, url.absoluteString != "about:blank", !url.absoluteString.isEmpty {
-                wv.load(URLRequest(url: url))
+                start(url, in: wv)
             }
         }
         savedState = nil
@@ -333,7 +345,21 @@ final class CCWebTab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func load(_ u: URL) {
         url = u
-        if let wv = webView { wv.load(URLRequest(url: u)) }
+        if let wv = webView { start(u, in: wv) }
+    }
+
+    /// 本地文件走 `loadFileURL`，读权限只给 `localRoot`（文件所在目录）；目录外的 / 普通 tab 的 `file:` 不加载。
+    private func start(_ u: URL, in wv: WKWebView) {
+        if u.isFileURL {
+            guard let root = localRoot, CCSidebarRules.isInside(u, root: root.path) else { return }
+            wv.loadFileURL(u, allowingReadAccessTo: root)
+        } else {
+            wv.load(URLRequest(url: u))
+        }
+    }
+
+    private func reloadPage(_ wv: WKWebView) {
+        if localRoot != nil, let u = wv.url ?? url, u.isFileURL { start(u, in: wv) } else { wv.reload() }
     }
 
     /// 休眠：存下前进后退和网址（`interactionState`）、截一张图，然后销毁网页视图（进程跟着回收）。
@@ -380,7 +406,7 @@ final class CCWebTab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         let u = action.request.url
-        switch CCSidebarRules.webNavigation(u, userClicked: action.navigationType == .linkActivated) {
+        switch CCSidebarRules.webNavigation(u, userClicked: action.navigationType == .linkActivated, localRoot: localRoot?.path) {
         case .allow: return .allow
         case .cancel: return .cancel
         case .openExternally:
@@ -425,7 +451,7 @@ final class CCWebTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         notice = "页面被系统回收了，已重新加载。"
         if visible {
-            webView.reload()
+            reloadPage(webView)
         } else {
             crashed = true
         }
@@ -437,7 +463,7 @@ final class CCWebTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let u = navigationAction.request.url,
-           CCSidebarRules.webNavigation(u, userClicked: true) == .allow {
+           CCSidebarRules.webNavigation(u, userClicked: true, localRoot: localRoot?.path) == .allow {
             onOpenInNewTab?(u)
         }
         return nil

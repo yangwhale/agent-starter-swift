@@ -394,13 +394,54 @@ nonisolated enum CCFileViewerRules {
         """
     }
 
-    /// bot 发来的 HTML 文件：在最前面插一条 CSP（浏览器把 `<html>` 之前的 `<meta>` 放进 `<head>`，照样生效）。
+    /// bot 发来的 HTML 文件：插一条 CSP（浏览器把 `<html>` 之前的 `<meta>` 放进 `<head>`，照样生效）。
     /// 再加上网页视图关脚本、跳转拦截，文件里的脚本、外链图片 / 样式 / 字体 / iframe、表单提交一律不出去。
+    ///
+    /// **只插 CSP，不插我们的样式、不插 `color-scheme`**（12-14 22:20）：网页按它自己的样子显示，跟 Safari 打开本地文件一样。
+    /// 有 `<!doctype>` 就插在它**后面**：doctype 前面有任何标签，浏览器会切到怪异模式（盒模型、表格字号都变）。
     static func sandboxHTML(_ html: String) -> String {
         var h = html
         if h.hasPrefix("\u{FEFF}") { h.removeFirst() }
-        return "<meta charset=\"utf-8\">" + cspMeta + h
+        let inject = "<meta charset=\"utf-8\">" + cspMeta
+        let lead = h.prefix { $0 == " " || $0 == "\n" || $0 == "\t" || $0 == "\r" }
+        let rest = h.dropFirst(lead.count)
+        if rest.prefix(9).lowercased() == "<!doctype", let close = rest.firstIndex(of: ">") {
+            let after = rest.index(after: close)
+            return String(lead) + String(rest[..<after]) + inject + String(rest[after...])
+        }
+        return inject + h
     }
+
+    // MARK: - ⑥ 网页原样 vs 我们排的页（12-14 22:20）
+    //
+    // Chris：「这个网页显示它为啥这么糟糕呢？网页不应该用浏览器插件显示吗？」—— iPhone 深色模式下 HTML 文件的正文全看不见。
+    // 根因：网页视图被设成透明（给我们自己排的页透出 App 底色用的），而大多数网页不给 body 设颜色，
+    // 按浏览器默认是「透明底 ＋ 黑字」⇒ 黑字落在 App 的黑底上。
+    // 分两类：我们排的页（md / 代码 / JSON / 表格 / 源文件页）用自己的深浅主题；bot 发来的 HTML 按网页原样（不透明、默认白底）。
+
+    enum Look: Equatable, Sendable {
+        /// 我们自己拼的页：样式里自带浅色 / 深色两套底色和字色，网页视图可以透明。
+        case app
+        /// 网页原样：不注入主题、不强制 color-scheme；网页视图不透明，没声明 color-scheme 的页就是白底黑字。
+        case asIs
+    }
+
+    static func look(kind: Kind, showSource: Bool) -> Look {
+        kind == .html && !showSource ? .asIs : .app
+    }
+
+    /// 网页视图要不要不透明（不透明 ＝ WebKit 自己画页面底色：默认白，页面声明了深色就按它的）。
+    static func opaque(_ look: Look) -> Bool { look == .asIs }
+
+    /// 网页原样那页顶上那一行很淡的提示（`openable`：这一端有「在浏览器中打开」可走）。
+    static func sandboxBar(_ look: Look, openable: Bool) -> String? {
+        guard look == .asIs else { return nil }
+        return openable ? sandboxNotice + " · " + openInBrowser : sandboxNotice
+    }
+
+    static let sandboxNotice = "为安全起见已禁用脚本和外部资源"
+    static let openInBrowser = "在浏览器中打开"
+    static let openInBrowserConfirm = "这个网页会执行脚本、可能联网，确定打开吗？"
 
     // MARK: - ⑤ 跳转
 
