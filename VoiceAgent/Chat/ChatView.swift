@@ -749,6 +749,8 @@ private struct CCReplyControls: View {
     let latest: Bool
     /// 鼠标是不是停在这条回复上（`CCHoverReader` 给的）。只有 Mac 拿它来决定亮不亮。
     var hovering = false
+    /// 「已缓存到本地」那个方框：减弱动态效果时不淡入、直接出现（`CCReplyCacheRules.fade`）。
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let s = slot
@@ -784,13 +786,21 @@ private struct CCReplyControls: View {
             HStack(spacing: Self.spacing) {
                 controlButton("gobackward.10", "后退") { Task { await local.perform(.seek(-10), slot: s, fid: fid) } }
                     .disabled(!canSeek)
-                if audible {
-                    controlButton("pause.fill", "暂停") { Task { await local.perform(.pause, slot: s, fid: fid) } }
-                } else if isLocal || remoteLive {
-                    controlButton("play.fill", "继续") { Task { await local.perform(.resume, slot: s, fid: fid) } }
-                } else {
-                    controlButton("play.fill", "播放") { Task { await local.perform(.resume, slot: s, fid: fid) } }
+                // 播放 / 暂停这一颗：本地有这段的完整音频就外加一个圆角方框（Chris 12-14 22:23）。
+                // 外观只看「在不在本地」（`CCReplyCacheRules.look`），读的是 `CCReplyAudioStore` 那一份索引 ——
+                // 预合成写盘、直播段整段到达、历史取回、淘汰，那一刻这里就重画。
+                let cache = CCReplyCacheRules.look(cached: CCReplyAudioStore.shared.has(room: s.name, fid: fid))
+                Group {
+                    if audible {
+                        controlButton("pause.fill", "暂停") { Task { await local.perform(.pause, slot: s, fid: fid) } }
+                    } else if isLocal || remoteLive {
+                        controlButton("play.fill", "继续") { Task { await local.perform(.resume, slot: s, fid: fid) } }
+                    } else {
+                        controlButton("play.fill", "播放") { Task { await local.perform(.resume, slot: s, fid: fid) } }
+                    }
                 }
+                .modifier(CCCachedFrame(look: cache, tint: Self.tint, size: Self.cacheFrameSize,
+                                        radius: Self.cacheFrameRadius, reduceMotion: reduceMotion))
                 controlButton("goforward.10", "前进") { Task { await local.perform(.seek(10), slot: s, fid: fid) } }
                     .disabled(!canSeek)
                 // 重播放在前进后面：后退 · 播放 · 前进 三颗一组，播放夹在中间（Chris 2026-12-10）
@@ -836,6 +846,10 @@ private struct CCReplyControls: View {
         private static let iconWeight: Font.Weight = .regular
         private static let tint: Color = CCMacLook.icon
         private static let dimsWhenIdle = true
+        /// 「已缓存」方框：Mac 上图标 12 号、按钮没有撑大的点击区，框比图标四周各宽出 4～5 pt，
+        /// 不撑开这一行（overlay 不参与布局），也不碰到两边的 ±10 秒。
+        private static let cacheFrameSize = CGSize(width: 22, height: 19)
+        private static let cacheFrameRadius: CGFloat = 5
     #else
         private static let localSymbol = "iphone"
         /// 手机上按钮放大、点击区域撑到 40×36：15 号图标总按不到（Chris 2026-12-10），进度条右边本来就有空。
@@ -846,6 +860,9 @@ private struct CCReplyControls: View {
         private static let tint: Color = .fg2
         /// 触屏没有悬停（iPad 两栏也一样），压淡了就再也亮不起来 —— iOS 一律不压。
         private static let dimsWhenIdle = false
+        /// 「已缓存」方框：手机上图标 21 号、点击区 40×36，框画在点击区里面一圈（不撑开这一行）。
+        private static let cacheFrameSize = CGSize(width: 34, height: 30)
+        private static let cacheFrameRadius: CGFloat = 8
     #endif
 
     private func controlButton(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {
@@ -856,6 +873,38 @@ private struct CCReplyControls: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// 播放 / 暂停那颗按钮外面「已缓存到本地」的圆角方框（Chris 2026-12-14 22:23），加读屏文字和 Mac 悬停提示。
+///
+/// 外观、文字、淡入时长全在 `CCReplyCacheRules`（离线可测），这里只画。
+/// 方框是 overlay：**不参与布局**，有没有框这一行都不挪；也不接点击（`allowsHitTesting(false)`）。
+private struct CCCachedFrame: ViewModifier {
+    let look: CCReplyCacheRules.Look
+    let tint: Color
+    let size: CGSize
+    let radius: CGFloat
+    let reduceMotion: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .stroke(tint.opacity(CCReplyCacheRules.strokeOpacity), lineWidth: CCReplyCacheRules.strokeWidth)
+                    .frame(width: size.width, height: size.height)
+                    .opacity(look.framed ? 1 : 0)
+                    .animation(CCReplyCacheRules.fade(reduceMotion: reduceMotion).map { Animation.easeOut(duration: $0) },
+                               value: look.framed)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            // 读屏：「播放，已缓存到本地」/「播放，在线」—— 名字来自按钮自己的 Label，这里补后半句。
+            .accessibilityValue(Text(verbatim: look.accessibilityValue))
+        #if os(macOS)
+            // ⚠️ `.help` 同时会被当成读屏的提示（hint）念出来；只在 Mac 上加，手机 / iPad 不念两遍。
+            .help(Text(verbatim: look.tooltip))
+        #endif
     }
 }
 

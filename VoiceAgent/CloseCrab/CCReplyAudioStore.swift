@@ -24,6 +24,9 @@ import Observation
 ///
 /// 文件是在直播途中（整段生成完）才到的：到了那一刻，气泡上第五颗「切到本地」才该出现，
 /// 暂停 / 重播也从那一刻起改走本地。`ChatView` 读 `has(room:fid:)`，`index` 一变它就重画。
+///
+/// 气泡上播放 / 暂停那颗的方框（「已缓存到本地」，Chris 12-14 22:23）也读这一份 —— 这是「本地有没有完整音频」
+/// **唯一的来源**，规则在 `CCReplyCacheRules`（离线可测）。
 @MainActor
 @Observable
 final class CCReplyAudioStore {
@@ -33,14 +36,18 @@ final class CCReplyAudioStore {
     /// Chris 12-09：只留最近 20 段。
     nonisolated static let keep = 20
 
-    /// 每个房间本地有哪些段。**只在 `register` 和收到新文件时写** ——
+    /// 每个房间本地有哪些段。**只在 `register`、写盘 / 淘汰之后、发现文件没了时写** ——
     /// 不在 `has()` 里懒加载：那是界面 body 里调的，body 里改被观察的状态会循环重画。
-    private var index: [String: Set<String>] = [:]
+    private var index: CCReplyCacheRules.Index = [:]
+
+    /// 换一份索引。一样就不写：写了 `@Observable` 就让所有读 `has` 的气泡重算一遍。
+    private func apply(_ next: CCReplyCacheRules.Index) {
+        if next != index { index = next }
+    }
 
     /// 这段本地有没有完整音频。
     func has(room: String, fid: String?) -> Bool {
-        guard let fid else { return false }
-        return index[room]?.contains(fid) ?? false
+        CCReplyCacheRules.isCached(index, room: room, fid: fid)
     }
 
     /// 本地文件地址；没有（或被删了）返回 nil。
@@ -48,7 +55,7 @@ final class CCReplyAudioStore {
         guard has(room: room, fid: fid) else { return nil }
         let u = Self.dir(room).appendingPathComponent("\(fid).m4a")
         guard FileManager.default.fileExists(atPath: u.path) else {
-            index[room]?.remove(fid)
+            apply(CCReplyCacheRules.missing(index, room: room, fid: fid))
             return nil
         }
         return u
@@ -59,7 +66,7 @@ final class CCReplyAudioStore {
     /// 挂一次就够：SDK 的 handler 表跨断线重连保留（2.17.0 `Room.cleanUp` 只 `reset()` 掉
     /// 正在收的流，不清 handler）；同一 topic 重复注册会抛 `handlerAlreadyRegistered`。
     func register(on room: Room, roomName: String) {
-        index[roomName] = Self.scan(Self.dir(roomName))
+        apply(CCReplyCacheRules.reconciled(index, room: roomName, onDisk: Self.scan(Self.dir(roomName))))
         let handler = Self.makeHandler(roomName)
         Task {
             do {
@@ -70,14 +77,18 @@ final class CCReplyAudioStore {
         }
     }
 
-    private func didStore(room: String, kept: Set<String>) {
-        index[room] = kept
+    /// 后台写完盘（并淘汰过）：照盘上**现在**的样子重扫这个房间。
+    ///
+    /// 不用后台带回来的「留下了哪些」：两段几乎同时到时，两次回主线程的先后不保证，旧的那份会把新的盖掉
+    /// （详见 `CCReplyCacheRules` 文档）。重扫最多 21 个文件名，主线程上可以忽略。
+    private func didStore(room: String) {
+        apply(CCReplyCacheRules.reconciled(index, room: room, onDisk: Self.scan(Self.dir(room))))
     }
 
     /// 别的路（`CCHistoryAudio` 用 `cc.audio` 取回历史回复）已经把 `<fid>.m4a` 写进这个目录了：记进索引、照样只留 20 段。
     func adopt(room: String, fid: String) {
         guard Self.validFID(fid) else { return }
-        index[room] = Self.prune(Self.dir(room))
+        apply(CCReplyCacheRules.reconciled(index, room: room, onDisk: Self.prune(Self.dir(room))))
     }
 
     /// 本地放了一次：把这段的修改时间改成现在 —— 20 段上限按「最后取回 / 播放时间」排（Chris 12-10）。
@@ -112,13 +123,13 @@ final class CCReplyAudioStore {
             }
             let folder = dir(roomName)
             try data.write(to: folder.appendingPathComponent("\(fid).m4a"), options: .atomic)
-            let kept = prune(folder)
+            _ = prune(folder)
             print("[CCReplyAudioStore] 收到 \(roomName)/\(fid).m4a \(data.count / 1024) KB（\(info.attributes["duration"] ?? "?") 秒）")
             // `pre=1`：服务端合成完就提前推来的（还没轮到播）—— 写完盘回 `cc.reply.got`，服务端轮到它时才敢让本地放
             // （`CCReplyQueue`，2026-12-14）。
             let pre = info.attributes["pre"] == "1"
             await MainActor.run {
-                CCReplyAudioStore.shared.didStore(room: roomName, kept: kept)
+                CCReplyAudioStore.shared.didStore(room: roomName)
                 CCReplyQueue.shared.didStore(room: roomName, fid: fid, pre: pre)
             }
         }
@@ -140,8 +151,8 @@ final class CCReplyAudioStore {
 
     /// 目录里现有的 fid。
     nonisolated private static func scan(_ dir: URL) -> Set<String> {
-        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        return Set(files.filter { $0.pathExtension == "m4a" }.map { $0.deletingPathExtension().lastPathComponent })
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        return CCReplyCacheRules.fids(fileNames: names)
     }
 
     /// 只留最新 `keep` 段（按修改时间 ＝ 最后收到 / 取回 / 本地播放的时间），返回留下来的 fid。
@@ -157,6 +168,6 @@ final class CCReplyAudioStore {
         }
         let drop = Set(CCHistoryAudioRules.evict(entries, keep: keep))
         for name in drop { try? FileManager.default.removeItem(at: dir.appendingPathComponent(name)) }
-        return Set(entries.filter { !drop.contains($0.name) }.map { ($0.name as NSString).deletingPathExtension })
+        return CCReplyCacheRules.fids(fileNames: entries.map(\.name).filter { !drop.contains($0) })
     }
 }
