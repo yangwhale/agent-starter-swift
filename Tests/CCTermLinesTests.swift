@@ -7,7 +7,8 @@
 //      省略行之后不再往前配、配不上的单独画；状态（没结果 / 成功 / 出错）；
 //   ③ 出错认法：Exit code N、<tool_use_error> 壳去掉、普通输出不算错；
 //   ④ 折叠照 CLI b()：留 3 行、只多 1 行不折、按宽度软折、中文两格；「… +N lines」单复数；
-//   ⑤ 节拍：转圈 12 帧 120 ms、圆点 600 ms。
+//   ⑤ 节拍：转圈 12 帧 120 ms、圆点 600 ms；
+//   ⑥ 行内标记（12-15）：`代码` / **粗体** 拆段、去标记，配不上的原样留。
 //
 // 跑法见 Tests/README.md：
 //
@@ -173,8 +174,27 @@ check("一轮结束后的后台子 agent 包接在它自己的页里", lateOK &&
       "\(lateE.last.map { "\($0)" } ?? "-")")
 check("主 agent 页不受影响", L.entries(late.items(for: ""), spawned: realSpawned).count == 3)
 
-nonisolated func fromNonisolated() -> Int { L.entries([], spawned: []).count }
-check("从 nonisolated 上下文能用（编译过就算过）", fromNonisolated() == 0)
+// ⑥ 行内标记（12-15）：`代码` 柔蓝、**粗体** 亮白，标记本身不画；配不上的原样留着
+func sp(_ s: String) -> [String] {
+    L.spans(s).map { ($0.kind == .code ? "C:" : $0.kind == .bold ? "B:" : "P:") + $0.text }
+}
+check("纯文本一段", sp("就一句话") == ["P:就一句话"])
+check("空串没有段", L.spans("").isEmpty)
+check("代码去反引号", sp("读 `assistant` 字段") == ["P:读 ", "C:assistant", "P: 字段"], "\(sp("读 `assistant` 字段"))")
+check("粗体去星号", sp("问题在**服务端**，不是") == ["P:问题在", "B:服务端", "P:，不是"])
+check("代码里不认粗体", sp("`a**b**c`") == ["C:a**b**c"])
+check("开头结尾都能是标记", sp("**27 轮**用到 `x`") == ["B:27 轮", "P:用到 ", "C:x"])
+check("单个反引号原样留", sp("it`s ok") == ["P:it`s ok"])
+check("空反引号原样留", sp("a `` b") == ["P:a `` b"], "\(sp("a `` b"))")
+check("没配上的双星号原样留", sp("2**10 很大") == ["P:2**10 很大"])
+check("空粗体原样留", sp("a **** b") == ["P:a **** b"], "\(sp("a **** b"))")
+check("单星号不当粗体", sp("a *b* c") == ["P:a *b* c"])
+check("标记不跨行", sp("`a\nb`") == ["P:`a\nb`"] && sp("**a\nb**") == ["P:**a\nb**"])
+check("两段代码分开", sp("`a` 和 `b`") == ["C:a", "P: 和 ", "C:b"])
+check("拼回去不丢字（去掉标记后）", L.spans("x `y` **z** w").map(\.text).joined() == "x y z w")
+
+nonisolated func fromNonisolated() -> Int { L.entries([], spawned: []).count + L.spans("`a`").count }
+check("从 nonisolated 上下文能用（编译过就算过）", fromNonisolated() == 1)
 
 print("CCTermLines: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

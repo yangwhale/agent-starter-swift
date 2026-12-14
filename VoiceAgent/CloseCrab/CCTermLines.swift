@@ -253,6 +253,62 @@ nonisolated enum CCTermLines {
         }
     }
 
+    // MARK: - 行内标记（CLI 的 markdown 渲染）
+
+    /// 一段字的样子：普通、`代码`（CLI 用 `permission` 色画、去掉反引号）、**粗体**（亮白、去掉星号）。
+    enum SpanKind: Equatable, Sendable {
+        case plain, code, bold
+    }
+
+    struct Span: Equatable, Sendable {
+        var text: String
+        var kind: SpanKind
+    }
+
+    /// 把说的话里的行内标记拆开（12-15，Chris：页面里还露着 `**服务端**` 的星号，Claude Code 里是粗体，代码是柔蓝）。
+    /// 规则只认最常见的两种，配不上的照原样留着（不吞字）：
+    /// - `` `x` ``：同一行里成对的反引号，中间非空；里面不再认粗体；
+    /// - `**x**`：同一行里成对的双星号，中间非空；
+    /// 空段不出。
+    static func spans(_ s: String) -> [Span] {
+        let cs = Array(s)
+        var out: [Span] = []
+        var plain = ""
+        func push(_ t: String, _ k: SpanKind) {
+            if !t.isEmpty { out.append(Span(text: t, kind: k)) }
+        }
+        /// 从 `from` 起找同一行里的 `marker`，返回它的起点。
+        func find(_ marker: [Character], from: Int) -> Int? {
+            var j = from
+            while j + marker.count <= cs.count {
+                if cs[j] == "\n" { return nil }
+                if Array(cs[j ..< j + marker.count]) == marker { return j }
+                j += 1
+            }
+            return nil
+        }
+        var i = 0
+        while i < cs.count {
+            if cs[i] == "`", let end = find(["`"], from: i + 1), end > i + 1 {
+                push(plain, .plain)
+                plain = ""
+                push(String(cs[i + 1 ..< end]), .code)
+                i = end + 1
+            } else if cs[i] == "*", i + 1 < cs.count, cs[i + 1] == "*",
+                      let end = find(["*", "*"], from: i + 2), end > i + 2 {
+                push(plain, .plain)
+                plain = ""
+                push(String(cs[i + 2 ..< end]), .bold)
+                i = end + 2
+            } else {
+                plain.append(cs[i])
+                i += 1
+            }
+        }
+        push(plain, .plain)
+        return out
+    }
+
     // MARK: - 动的东西（CLI 的节拍）
 
     /// 圆点闪：600 ms 切一次（CLI `FS=600`）。

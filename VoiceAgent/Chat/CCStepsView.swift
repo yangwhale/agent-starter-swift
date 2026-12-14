@@ -14,6 +14,9 @@ import SwiftUI
 // 只有**步骤列表那一块**换成终端窗口（深色底、等宽字、CLI 的 ⏺ / ⎿ / 配色 / 写法），导航栏、面包屑、信息条、
 // 子助手胶囊照旧是原生浅色。写法和出处见 `CCTermLines`（纯逻辑，离线测过），配色见 `CCTermLook`。
 //
+// 12-15 第四版（Chris：「页面有点儿素」「terminal 的字对比度太高，刺眼」「字体不够圆润」）：终端改偏蓝深灰底、浅灰正文、
+// SF Mono＋苹方、行距放宽，说的话里的 `代码` 柔蓝 / **粗体** 亮白；浅色那部分加一点 Claude 珊瑚色点缀（`CCStepsLook.accent`）。
+//
 // ```
 //  ‹  本轮 · 9 步                 ⧉  ✕      ← Mac / iPad：inspector 顶上一行（返回 / 标题 / 复制 / 关闭）
 //                                            iPhone：同一个 NavigationStack 再推一层，导航栏同底色
@@ -24,7 +27,7 @@ import SwiftUI
 //  ╰─────────────────────────────────────╯
 //  2 个子助手 · 0 在跑 · 2 完成
 //  (✓ 1 数代码行数) (✓ 2 看提交历史)         ← 系统胶囊按钮
-//  ╭─────────────────────────────────────╮  ← 终端窗口（#1E1E1E、SF Mono）
+//  ╭─────────────────────────────────────╮  ← 终端窗口（偏蓝深灰 #1B1E24、SF Mono＋苹方）
 //  │ ⏺ Bash(ls ~/CloseCrab)               │  ← 圆点：绿＝有结果、红＝出错、暗＝还没结果（跑着时闪）；名字粗体
 //  │   ⎿  __init__.py                     │  ← 结果：⎿ 灰、正文常规色、出错红；超 3 行「… +N lines」点开
 //  │ ⏺ Agent(数代码行数)                  │  ← 子 agent：点这两行进它自己的页
@@ -96,6 +99,12 @@ enum CCStepsLook {
     static let notice = Color(red: 250 / 255, green: 157 / 255, blue: 59 / 255)
     static let noticeBg = Color.ccAdaptive(light: Color(red: 1, green: 0.96, blue: 0.9),
                                            dark: Color(red: 0.25, green: 0.17, blue: 0.08))
+    /// 点缀色：Claude 的珊瑚橘（12-15，Chris：「这个页面有点儿素，少点儿颜色」）。只用在小地方 ——
+    /// 信息条的时钟、「任务」两个字、子助手那排胶囊的底和标题图标；大面积还是微信那套浅色。
+    /// 浅色 = CLI 深色 / 浅色主题共用的 `claude: rgb(215,119,87)`；深色 = CLI 深色主题 `claudeShimmer: rgb(235,159,127)`
+    /// （深底上原色发闷，用它自带的亮一档）。
+    static let accent = Color.ccAdaptive(light: Color(red: 215 / 255, green: 119 / 255, blue: 87 / 255),
+                                         dark: Color(red: 235 / 255, green: 159 / 255, blue: 127 / 255))
 
     static func copy(_ s: String) {
         #if os(macOS)
@@ -269,7 +278,7 @@ struct CCStepsPage: View {
                 Label { Text(verbatim: "被打断") } icon: { Image(systemName: "stop.circle.fill") }
                     .foregroundStyle(CCStepsLook.notice)
             } else {
-                Image(systemName: "clock")
+                Image(systemName: "clock").foregroundStyle(CCStepsLook.accent)
             }
             elapsedView
             if !metaLine.isEmpty {
@@ -297,8 +306,8 @@ struct CCStepsPage: View {
     private func taskRow(_ task: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(verbatim: "任务")
-                .font(.system(size: 12))
-                .foregroundStyle(CCStepsLook.secondary)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(CCStepsLook.accent)
             Text(verbatim: task)
                 .font(.system(size: 13))
                 .foregroundStyle(CCStepsLook.primary)
@@ -433,10 +442,14 @@ struct CCStepsPage: View {
         let running = kids.filter { (js[$0.sub]?.st ?? (isLive ? "running" : "")) == "running" }.count
         let done = kids.filter { js[$0.sub]?.st == "completed" }.count
         return VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: "\(kids.count) 个\(childNoun) · \(running) 在跑 · \(done) 完成")
-                .font(.system(size: 12))
-                .foregroundStyle(CCStepsLook.secondary)
-                .padding(.leading, 4)
+            Label {
+                Text(verbatim: "\(kids.count) 个\(childNoun) · \(running) 在跑 · \(done) 完成")
+                    .foregroundStyle(CCStepsLook.secondary)
+            } icon: {
+                Image(systemName: "person.2.fill").foregroundStyle(CCStepsLook.accent)
+            }
+            .font(.system(size: 12))
+            .padding(.leading, 4)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(Array(kids.enumerated()), id: \.element.sub) { i, k in
@@ -454,6 +467,7 @@ struct CCStepsPage: View {
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.capsule)
                         .controlSize(.small)
+                        .tint(CCStepsLook.accent)   // 胶囊底是淡珊瑚（bordered 按 tint 上一层浅底）
                         .help(Text(verbatim: cardTitle(k) + " · " + badge.text))
                     }
                 }
@@ -534,10 +548,12 @@ struct CCStepsPage: View {
                 }
                 .font(CCTermLook.font)
                 .foregroundStyle(CCTermLook.text)
+                .lineSpacing(CCTermLook.lineSpacing)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(CCTermLook.bg))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(CCTermLook.border, lineWidth: 0.5))
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { termWidth = $0 }
                 .padding(.horizontal, Self.inset)
                 .padding(.bottom, 12)
@@ -618,7 +634,7 @@ struct CCStepsPage: View {
                 ? (text, 0) : CCTermLines.fold(text, columns: termColumns - 2, keep: 6)
             dotRow(color: CCTermLook.text, blink: false) {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: f.shown)
+                    inlineText(f.shown)
                     if f.hidden > 0 { Text(verbatim: CCTermLines.moreLines(f.hidden)).foregroundStyle(CCTermLook.dim) }
                 }
             }
@@ -656,11 +672,30 @@ struct CCStepsPage: View {
         }
     }
 
-    /// `Bash(ls -la)`：名字粗体、括号和参数常规，括号后面的说明（Update 的「(3→5 行)」）灰字。没参数就不带括号（CLI 同）。
+    /// 说的话：`代码` 柔蓝、**粗体** 亮白，标记本身不画（CLI 的 markdown 渲染；拆法见 `CCTermLines.spans`）。
+    private func inlineText(_ s: String) -> Text {
+        var out = AttributedString()
+        for sp in CCTermLines.spans(s) {
+            var a = AttributedString(sp.text)
+            switch sp.kind {
+            case .plain:
+                a.foregroundColor = CCTermLook.text
+            case .code:
+                a.foregroundColor = CCTermLook.code
+            case .bold:
+                a.font = CCTermLook.bold
+                a.foregroundColor = CCTermLook.bright
+            }
+            out += a
+        }
+        return Text(out)
+    }
+
+    /// `Bash(ls -la)`：名字粗体（亮白）、括号和参数常规，括号后面的说明（Update 的「(3→5 行)」）灰字。没参数就不带括号（CLI 同）。
     private func toolHead(name: String, args: String, note: String) -> Text {
         var a = AttributedString(name)
         a.font = CCTermLook.bold
-        a.foregroundColor = CCTermLook.text
+        a.foregroundColor = CCTermLook.bright
         if !args.isEmpty {
             var b = AttributedString("(" + args + ")")
             b.font = CCTermLook.font
@@ -782,42 +817,71 @@ struct CCStepsPage: View {
 
 /// 终端窗口的配色和字。
 ///
-/// 颜色照 Claude Code **深色主题**（CLI 2.1.280 `bin/claude.exe` 里的主题表 `B={…}`，`function dO(r)` 的 default 分支 ——
-/// 也就是 `/theme` 里的「Dark mode」）。深浅色模式都用这一套：终端窗口本来就不跟浅色界面走，
-/// 而且 Chris 的参照是深色终端；CLI 的浅色主题（`v={…}`，success 是深绿 rgb(44,122,57)）放在白底上是另一种观感。
+/// 12-15 第二版（Chris：「terminal 的字对比度太高，刺眼。你看看人家 Claude Code 的配色就不那么刺眼。
+/// 字体是不是跟别人不一样？感觉不够圆润」）。第一版把 CLI 深色主题的 `text: rgb(255,255,255)` 直接当正文色 ——
+/// 但 CLI 画正文时**不传颜色**，用的是终端自己的前景色；只有加粗标题才亮到接近纯白。所以这一版：
 ///
-/// 底色 CLI 不管（跟终端走），用 Chris 指定的 #1E1E1E。
+/// | 用途 | 旧 | 新 | 出处 |
+/// |---|---|---|---|
+/// | 底 | #1E1E1E 中性黑 | #1B1E24 偏蓝深灰 | Chris 终端截图取色 #15181D，放在浅色页上略提亮 |
+/// | 正文 | #FFFFFF | #DCDFE3 | 截图取色（正文中文笔画中位） |
+/// | 工具名 / 粗体 | #FFFFFF bold | #F3F5F8 semibold | 截图里粗体是纯白；压一点、字重降一档，不再「又粗又硬」 |
+/// | `代码` / 路径 | （无） | #B5D4F0 | 截图取色；CLI 深色主题原值 `permission: rgb(177,185,249)`，终端上画出来偏这个色 |
+/// | 成功 | #4EBA65 | #83CC95 | 截图取色（✔ 行）；CLI 原值 `success: rgb(78,186,101)` |
+/// | 出错 | #FF6B80 | #F08C98 | 截图里没有红，按「同一亮度的柔红」从 CLI `error: rgb(255,107,128)` 推的 |
+/// | 中断 | #FFC107 | #E8C27C | 同上，从 CLI `warning: rgb(255,193,7)` 压饱和度推的 |
+/// | 转圈 | #D77757 | #E38A73 | CLI `claude: rgb(215,119,87)`；截图里 logo 画出来 #E38384，取两者之间 |
+/// | 次要 | 白 50% | #96989D | 截图取色（「Ran 4 shell commands」）；CLI 原值 `inactive: rgb(153,153,153)` |
+///
+/// 字：拉丁字母仍是 SF Mono（系统等宽，常规字重）；中文**显式回落到苹方 PingFang SC 常规体**
+/// （系统字体自带的回落在不同系统 / 语言设置下不一定是苹方），粗体配苹方中粗（Semibold）不配 Bold。
+/// 行距放宽 3 pt。深浅色模式都用这一套（终端窗口本来就不跟浅色界面走）。
 enum CCTermLook {
     private static func rgb(_ r: Double, _ g: Double, _ b: Double) -> Color {
         Color(red: r / 255, green: g / 255, blue: b / 255)
     }
 
-    static let bg = rgb(30, 30, 30)
-    /// 主题 `text: rgb(255,255,255)`
-    static let text = rgb(255, 255, 255)
-    /// 主题 `success: rgb(78,186,101)` —— 工具跑完的圆点
-    static let success = rgb(78, 186, 101)
-    /// 主题 `error: rgb(255,107,128)` —— 出错的圆点和结果
-    static let error = rgb(255, 107, 128)
-    /// 主题 `warning: rgb(255,193,7)` —— 子 agent 被中断
-    static let warning = rgb(255, 193, 7)
-    /// 主题 `claude: rgb(215,119,87)` —— 底下那个转圈
-    static let claude = rgb(215, 119, 87)
-    /// CLI 的 `dimColor`（⎿、`… +N lines`、还没结果的圆点）是终端的 SGR 2「暗淡」，不是主题里的某个颜色 ——
-    /// 终端各家画法不同，常见是前景色压一半亮度。这里取正文白 50%。
-    static let dim = Color.white.opacity(0.5)
+    static let bg = rgb(27, 30, 36)
+    /// 浅一点的描边：深色模式下页底也是深的，靠它分出终端那块
+    static let border = Color.white.opacity(0.07)
+    static let text = rgb(220, 223, 227)
+    /// 工具名、**粗体**
+    static let bright = rgb(243, 245, 248)
+    /// `代码`、路径
+    static let code = rgb(181, 212, 240)
+    static let success = rgb(131, 204, 149)
+    static let error = rgb(240, 140, 152)
+    static let warning = rgb(232, 194, 124)
+    static let claude = rgb(227, 138, 115)
+    static let dim = rgb(150, 152, 157)
     /// 「↓ N 条新步骤」那颗胶囊
-    static let pill = rgb(48, 48, 48)
-    static let pillBorder = Color.white.opacity(0.15)
+    static let pill = rgb(42, 46, 54)
+    static let pillBorder = Color.white.opacity(0.12)
 
     #if os(macOS)
         static let size: CGFloat = 12
     #else
         static let size: CGFloat = 12.5
     #endif
-    /// SF Mono（系统等宽）
-    static let font = Font.system(size: size, design: .monospaced)
-    static let bold = Font.system(size: size, weight: .bold, design: .monospaced)
+    /// 行距（在字体自带行高上再加）
+    static let lineSpacing: CGFloat = 3
+    /// SF Mono ＋ 苹方
+    static let font = termFont(bold: false)
+    static let bold = termFont(bold: true)
+
+    /// SF Mono 打底，中文走苹方（cascade list：SF Mono 没有的字先找苹方）。
+    private static func termFont(bold: Bool) -> Font {
+        let cjk = bold ? "PingFangSC-Semibold" : "PingFangSC-Regular"
+        #if os(macOS)
+            let base = NSFont.monospacedSystemFont(ofSize: size, weight: bold ? .semibold : .regular)
+            let d = base.fontDescriptor.addingAttributes([.cascadeList: [NSFontDescriptor(name: cjk, size: size)]])
+            return Font((NSFont(descriptor: d, size: size) ?? base) as CTFont)
+        #else
+            let base = UIFont.monospacedSystemFont(ofSize: size, weight: bold ? .semibold : .regular)
+            let d = base.fontDescriptor.addingAttributes([.cascadeList: [UIFontDescriptor(name: cjk, size: size)]])
+            return Font(UIFont(descriptor: d, size: size) as CTFont)
+        #endif
+    }
     /// 一格多宽（等宽字一个半角字的宽度），算「一行放几格」用。
     static let advance: CGFloat = {
         #if os(macOS)
