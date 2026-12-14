@@ -115,6 +115,31 @@ final class CCBotStatus {
     /// 界面那层只看得到当前值，在那里判边沿要另存一份旧值，而且分页时两页各判一次。
     @ObservationIgnored var onFaceEvent: ((CCFaceEvent) -> Void)?
 
+    // MARK: 步骤详情页（2026-12-14，设计稿 MVP）
+    //
+    // 一轮的全部步骤（不只是卡片上那 4 条）、最近几轮的缓存、回复 ↔ 哪一轮的本地账。
+    // 规则全在纯 Foundation 的 `CCTurnSteps`（离线测过），这里只管存、收、拉。
+    // 放这里的理由同上面那几样：跟 `cc.bot.state` / `cc.bot.step` 同一个 delegate、同一个房间，
+    // 退出聊天页再进来不能丢。
+
+    /// 正在跑（或刚跑完）的那一轮的日志 id（`cc.bot.state.log`）。老服务端没有 ⇒ nil ⇒ 卡片不可点。
+    private(set) var currentLog: String?
+    /// 最近几轮的步骤，按日志 id。正在跑那一轮实时攒，结束后拿 `cc.turn.steps` 换成完整版。
+    private(set) var records: [String: CCTurnSteps.Record] = [:]
+    /// `records` 的先后（最旧在前），超过上限丢最旧的。
+    @ObservationIgnored private var recordOrder: [String] = []
+    /// 最近 20 轮的「哪一轮、几步、多久」，存 UserDefaults —— 回复下面挂「N 步 · 耗时 ›」靠它按先后推断。
+    private(set) var turnRefs: [CCTurnSteps.TurnRef] = []
+    /// 正在拉完整版的日志 id（详情页顶上转个小圈）。
+    private(set) var fetching: Set<String> = []
+    /// 拉过但拉不到（服务端没有 / 回包看不懂）。详情页如实写「服务端没有这一轮的记录」。
+    private(set) var fetchFailed: Set<String> = []
+    /// 最近一次收到 `cc.bot.state` 的时刻 —— 子 agent 卡片上的耗时拿 `sec` 加上这之后过去的秒数本地走。
+    private(set) var snapAt: Date?
+
+    private static let maxRecords = 30
+    private var refsKey: String { "cc.turnRefs.\(roomName)" }
+
     private static let maxSteps = 4
 
     /// **强持有，而且一辈子只有这一个。** 换掉它就是上面 ⛔ 那条里的 bug。
@@ -140,6 +165,10 @@ final class CCBotStatus {
             })
         delegate = fwd
         room.add(delegate: fwd)
+        if let d = UserDefaults.standard.data(forKey: refsKey),
+           let refs = try? JSONDecoder().decode([CCTurnSteps.TurnRef].self, from: d) {
+            turnRefs = refs
+        }
     }
 
     /// 把房间里现有的属性值扫一遍读进来。
@@ -206,6 +235,8 @@ final class CCBotStatus {
         lastRaw = raw
         let prev = snap
         trackRound(prev: prev, next: s)
+        trackTurnSteps(prev: prev, next: s)
+        snapAt = Date()
         snap = s
         // 边沿判定在 `CCFaceEvent.detect`（纯函数，离线测过）。
         // `prev == nil`（刚连上 / 断线清空后的第一份）不算事件 —— 规则写在那边。
@@ -231,7 +262,7 @@ final class CCBotStatus {
     }
 
     private func ingestStep(_ data: Data) {
-        guard let s = try? JSONDecoder().decode(StepPacket.self, from: data) else { return }
+        guard let s = CCTurnSteps.Packet.parse(data) else { return }
         for line in s.lines where !line.isEmpty {
             steps.append(line)
             roundSteps += 1
@@ -240,6 +271,128 @@ final class CCBotStatus {
         if steps.count > Self.maxSteps {
             steps.removeFirst(steps.count - Self.maxSteps)
         }
+        // 详情页那份：带日志 id 的包才收（老服务端没有 ⇒ 什么都不做，卡片照旧只画最后 4 条）。
+        guard let log = s.log else { return }
+        if records[log] == nil {
+            // 快照还没到、步骤先到了：认它是这一轮（当前没有别的轮次，或者上一轮已经结束了）。
+            if let cur = currentLog, cur != log, records[cur]?.endedAt == nil { return }
+            currentLog = log
+            beginRecord(log, startedAt: busySince ?? Date())
+        }
+        records[log]?.ingest(s)
+    }
+
+    // MARK: - 步骤详情页：一轮的开始 / 结束、拉完整版
+
+    /// 一轮开始建 `Record`、结束记一笔 `TurnRef` 并拉一次完整版。**在 `snap = s` 之前调**（要看新旧两份）。
+    private func trackTurnSteps(prev: Snapshot?, next s: Snapshot) {
+        let log = (s.log ?? "").isEmpty ? nil : s.log
+        if s.on, let log {
+            if currentLog != log {
+                // 新的一轮（含两轮紧挨着、中间那份「不忙」被合并掉的情况）：上一轮先收尾。
+                if let old = currentLog, old != log, records[old]?.endedAt == nil { finishRecord(old, seconds: nil) }
+                currentLog = log
+            }
+            if records[log] == nil {
+                beginRecord(log, startedAt: Date().addingTimeInterval(-max(0, s.sec)))
+            }
+            if records[log]?.task.isEmpty == true { records[log]?.task = s.task }
+            return
+        }
+        // 忙 → 不忙：这一轮结束
+        if prev?.on == true, let log = log ?? currentLog, records[log]?.endedAt == nil {
+            finishRecord(log, seconds: s.sec)
+        }
+    }
+
+    private func beginRecord(_ log: String, startedAt: Date) {
+        var r = CCTurnSteps.Record(log: log, startedAt: startedAt)
+        r.task = snap?.task ?? ""
+        records[log] = r
+        recordOrder.removeAll { $0 == log }
+        recordOrder.append(log)
+        while recordOrder.count > Self.maxRecords {
+            let old = recordOrder.removeFirst()
+            if old != currentLog { records[old] = nil }
+        }
+    }
+
+    private func finishRecord(_ log: String, seconds: Double?) {
+        guard var r = records[log] else { return }
+        let now = Date()
+        r.endedAt = now
+        if r.status == "running" { r.status = "" }     // 「已结束」，等完整版来了再写准确的
+        let dur = seconds ?? r.startedAt.map { now.timeIntervalSince($0) } ?? 0
+        if r.duration == nil { r.duration = dur }
+        records[log] = r
+        rememberRef(r, duration: dur)
+        Task { @MainActor in await self.fetch(log: log) }
+    }
+
+    private func rememberRef(_ r: CCTurnSteps.Record, duration: Double) {
+        let ref = CCTurnSteps.TurnRef(log: r.log, start: r.startedAt ?? Date(), end: r.endedAt ?? Date(),
+                                      tools: r.totalTools, duration: r.duration ?? duration)
+        turnRefs = CCTurnSteps.remember(turnRefs, adding: ref)
+        if let d = try? JSONEncoder().encode(turnRefs) { UserDefaults.standard.set(d, forKey: refsKey) }
+    }
+
+    /// 按日志 id 拉完整版（`cc.turn.steps`，翻页拼好）换掉本地那份。拉不到只记一笔、本地那份不动。
+    /// 进历史轮次的详情页、一轮结束时各调一次；同一轮正在拉就不重复拉。
+    func fetch(log: String) async {
+        guard let room, !fetching.contains(log) else { return }
+        fetching.insert(log)
+        defer { fetching.remove(log) }
+        let target = Participant.Identity(from: "\(roomName)-speaker")
+        guard room.remoteParticipants[target] != nil else { return }
+        var steps: [String] = []
+        var subs: [String] = []
+        var anySubs = false
+        var first: CCTurnSteps.Page?
+        var since = 0
+        for _ in 0 ..< CCTurnSteps.maxPages {
+            let reply: String
+            do {
+                reply = try await room.localParticipant.performRpc(
+                    destinationIdentity: target,
+                    method: CCTurnSteps.rpcMethod,
+                    payload: CCTurnSteps.request(log: log, since: since),
+                    responseTimeout: 8
+                )
+            } catch {
+                print("[CCBotStatus] \(roomName) 拉步骤失败 \(log)：\(error.localizedDescription)")
+                return
+            }
+            guard let page = CCTurnSteps.Page.parse(reply), page.ok else {
+                print("[CCBotStatus] \(roomName) 服务端没有这一轮的步骤 \(log)：\(reply.prefix(120))")
+                fetchFailed.insert(log)
+                return
+            }
+            if first == nil { first = page }
+            steps += page.steps
+            if let s = page.subs { subs += s; anySubs = true } else { subs += Array(repeating: "", count: page.steps.count) }
+            if !page.more || page.next <= since { break }
+            since = page.next
+        }
+        guard let first else { return }
+        fetchFailed.remove(log)
+        if records[log] == nil {
+            var r = CCTurnSteps.Record(log: log)
+            r.endedAt = first.status == "running" ? nil : Date()
+            records[log] = r
+            recordOrder.removeAll { $0 == log }
+            recordOrder.append(log)
+        }
+        // 这一轮还在跑（拉的是中途的一份）：只在实时那份丢过行时才换，否则留着实时那份接着收。
+        if first.status == "running", let r = records[log], r.missing == 0, !r.rows.isEmpty { return }
+        records[log]?.replace(steps: steps, subs: anySubs ? subs : nil, spawns: first.spawns, meta: first)
+        if let r = records[log], let ref = turnRefs.first(where: { $0.log == log }) {
+            rememberRef(r, duration: r.duration ?? ref.duration)
+        }
+    }
+
+    /// 回复气泡 id → 它属于哪一轮（最近 20 轮，按先后推断，见 `CCTurnSteps.assign`）。
+    func turnsForReplies(_ replies: [(id: String, date: Date)]) -> [String: CCTurnSteps.TurnRef] {
+        CCTurnSteps.assign(turns: turnRefs, replies: replies)
     }
 
     /// 一轮的开始 / 结束。**在 `snap = s` 之前调** —— 结束那一下要把总结行先写进聊天记录，
@@ -303,8 +456,20 @@ final class CCBotStatus {
         var st: String = "running"  // running / completed / failed / unknown
         var sec: Double = 0
         var sum: String = ""        // 干完之后那一句
+        // ⑧ 2026-12-14：跟步骤对上的钥匙和卡片上那几格。**必须是可选的**（理由同 `Snapshot.opts`）：
+        // 没重启的旧服务端不发这几个键，合成的 Decodable 对非可选字段缺键直接抛错。
+        /// 派它的 Agent 调用 id 的短钥匙，跟 `cc.bot.step.sub` 同一把
+        var tu: String?
+        /// 后台跑的
+        var bg: Bool?
+        /// 已调几次工具
+        var n: Int?
+        /// 最新一步，原样那行
+        var last: String?
+        /// 父 agent 的短钥匙（孙 agent 才有）
+        var par: String?
 
-        enum CodingKeys: String, CodingKey { case id, sub, kind, what, act, st, sec, sum }
+        enum CodingKeys: String, CodingKey { case id, sub, kind, what, act, st, sec, sum, tu, bg, n, last, par }
     }
 
     struct Snapshot: Codable, Equatable {
@@ -332,6 +497,8 @@ final class CCBotStatus {
         var tasks: [Job] = []
         /// 挂不到任何任务上的子 agent 动作。**不为 0 就说明下面那份列表不完整。**
         var unlinked: Int = 0
+        /// 这一轮的日志 id（2026-12-14）。可选：老服务端不发。步骤详情页靠它认「这一轮」。
+        var log: String?
 
         /// 这一刻该怎么概括。界面顶部那行就是它。
         var headline: String {
@@ -339,12 +506,6 @@ final class CCBotStatus {
             if on { return act.isEmpty ? "在忙" : act }
             return "空闲"
         }
-    }
-
-    private struct StepPacket: Codable {
-        var v: Int = 1
-        var sub: String = ""
-        var lines: [String] = []
     }
 
     // MARK: - RoomDelegate 转发

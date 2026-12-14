@@ -11,6 +11,9 @@ struct ChatView: View {
     /// 其余 8 处订阅都已经拆掉了，理由见 `CCRoomSlot` 里那段 ⛔。
     @EnvironmentObject private var session: Session
     @Environment(CCRoomSlot.self) private var slot
+    /// 打开步骤详情页（手机 push / Mac 抽屉，见 `CCStepsView.swift`）。nil ＝ 这套布局没有详情页：
+    /// 「处理中」卡片不可点、回复下面不挂「N 步 ›」—— 跟原来一样。
+    @Environment(\.ccOpenSteps) private var openSteps
 
     /// 聊天框里的一行：一条文字（bot 回复 / 你打的字 / 语音助手转写），或者按住说话发出去的一段原声。
     ///
@@ -102,6 +105,7 @@ struct ChatView: View {
     var body: some View {
         let rows = rows
         let lastAgent = lastAgentID(rows)
+        let turns = stepTurns(rows)
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -122,7 +126,7 @@ struct ChatView: View {
                                         .foregroundStyle(timestampColor)
                                         .frame(maxWidth: .infinity)
                                 }
-                                view(for: row, lastAgent: lastAgent)
+                                view(for: row, lastAgent: lastAgent, turns: turns)
                             }
                             .upsideDown()
                             .id(row.id)
@@ -155,8 +159,19 @@ struct ChatView: View {
         .onDisappear { slot.playback.releasePolling("chat-view") }
     }
 
+    /// 回复气泡 id → 它属于哪一轮（最近 20 轮，按先后推断，规则见 `CCTurnSteps.assign`）。
+    /// 那些回复的播放控制那排最右挂「N 步 · 耗时 ›」。没有详情页的布局不算。
+    private func stepTurns(_ rows: [Row]) -> [String: CCTurnSteps.TurnRef] {
+        guard openSteps != nil, !slot.botStatus.turnRefs.isEmpty else { return [:] }
+        let replies = rows.compactMap { (r: Row) -> (id: String, date: Date)? in
+            if case let .line(l) = r, l.agent, !l.isTally, !l.isNotice { return (l.id, l.date) }
+            return nil
+        }
+        return slot.botStatus.turnsForReplies(replies)
+    }
+
     @ViewBuilder
-    private func view(for row: Row, lastAgent: String?) -> some View {
+    private func view(for row: Row, lastAgent: String?, turns: [String: CCTurnSteps.TurnRef]) -> some View {
         switch row {
         case let .line(l):
             if l.isTally {
@@ -164,7 +179,7 @@ struct ChatView: View {
             } else if l.isNotice {
                 noticeLine(l.text)
             } else if l.agent {
-                agentBubble(l, latest: l.id == lastAgent)
+                agentBubble(l, latest: l.id == lastAgent, turn: turns[l.id])
             } else if let ref = Self.voiceRef(of: l) {
                 CCRemoteVoiceBubble(slot: slot, ref: ref, text: CCHistoryAudioRules.transcript(l.text),
                                     avatarGap: Self.avatarGap, textSize: Self.textSize, mine: mine) { myAvatar }
@@ -282,15 +297,35 @@ struct ChatView: View {
     // MARK: - 气泡
 
     /// bot 在干活时最底下那张卡片：左边头像 ＋ 跟回复同一套灰气泡，里面是 `CCWorkingCard`。
+    ///
+    /// 整张可点（Chris 2026-12-14 批的步骤详情页，入口 A）：手机推进步骤详情、Mac 拉出右侧抽屉。
+    /// 只有服务端给了这一轮的日志 id、而且这套布局有详情页时才可点（老服务端照旧不可点）。
     private var workingCard: some View {
-        HStack(alignment: .top, spacing: Self.avatarGap) {
+        let st = slot.botStatus
+        let log = st.currentLog.flatMap { $0 == st.snap?.log ? $0 : nil }
+        return HStack(alignment: .top, spacing: Self.avatarGap) {
             botAvatar
-            CCWorkingCard(status: slot.botStatus)
-                .padding(.horizontal, 3 * .grid)
-                .padding(.vertical, 2 * .grid)
-                .ccBubble(theirs, tailLeft: true)
+            if let log, let openSteps {
+                Button {
+                    openSteps(CCStepsRoute(log: log, sub: "", title: "本轮"))
+                } label: {
+                    workingBubble(openable: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(Text(verbatim: "查看这一轮的全部步骤"))
+            } else {
+                workingBubble(openable: false)
+            }
             Spacer(minLength: 12 * .grid)
         }
+    }
+
+    private func workingBubble(openable: Bool) -> some View {
+        CCWorkingCard(status: slot.botStatus, openable: openable)
+            .padding(.horizontal, 3 * .grid)
+            .padding(.vertical, 2 * .grid)
+            .ccBubble(theirs, tailLeft: true)
+            .contentShape(Rectangle())
     }
 
     /// 一轮干完留下的「用时 45 秒 · 12 步」：居中小灰字，跟时间行一个样子，不画头像气泡、不挂播放控制。
@@ -346,7 +381,8 @@ struct ChatView: View {
 
     /// bot 的回复：左边头像 ＋ 灰气泡。每条带播放控制（暂停 / 继续 / 重播）。
     /// 外面包一层 `CCHoverReader`：Mac 上那排按钮平时压淡，鼠标移到这条上才亮（见 `CCReplyControls`）。
-    private func agentBubble(_ l: CCChatHistory.Line, latest: Bool) -> some View {
+    /// `turn`：这条回复属于哪一轮（有就在播放控制那排最右挂「N 步 · 耗时 ›」，点了看那一轮的过程）。
+    private func agentBubble(_ l: CCChatHistory.Line, latest: Bool, turn: CCTurnSteps.TurnRef? = nil) -> some View {
         CCHoverReader { hovering in
             HStack(alignment: .top, spacing: Self.avatarGap) {
                 botAvatar
@@ -357,7 +393,14 @@ struct ChatView: View {
                             .lineSpacing(Self.lineSpacing)
                             .foregroundStyle(bodyColor)
                             .textSelection(.enabled)
-                        CCReplyControls(slot: slot, fid: Self.fid(of: l), latest: latest, hovering: hovering)
+                        // 不另起一行：放在播放控制那一排的最右边（设计稿 §1 入口 B），回复不会因此变高。
+                        // 不用 Spacer 顶到最右 —— 那样短回复的气泡会被撑到最大宽度。
+                        HStack(spacing: 3 * .grid) {
+                            CCReplyControls(slot: slot, fid: Self.fid(of: l), latest: latest, hovering: hovering)
+                            if let turn {
+                                CCStepsEntry(slot: slot, turn: turn, hovering: hovering)
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 3 * .grid)

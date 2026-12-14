@@ -22,6 +22,8 @@ import SwiftUI
 ///   规则同 `CCBotStatusStrip.mainSummary`。
 struct CCWorkingCard: View {
     var status: CCBotStatus
+    /// 整张能点开步骤详情页（2026-12-14）。真的话顶上那行最右画一个「›」，告诉人这里能点。
+    var openable = false
 
     /// 定时器起点。**存下来，不每次写 `.now`** —— 理由见 `CCBotStatusStrip.epoch`。
     @State private var epoch = Date.now
@@ -66,6 +68,12 @@ struct CCWorkingCard: View {
                     .foregroundStyle(waiting.isEmpty ? Color.fg1 : Color.orange)
                     .monospacedDigit()
                     .lineLimit(1)
+            }
+            if openable {
+                Spacer(minLength: 2 * .grid)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(CCChatLook.timestamp)
             }
         }
     }

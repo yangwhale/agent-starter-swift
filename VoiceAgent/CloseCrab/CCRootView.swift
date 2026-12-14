@@ -555,10 +555,14 @@ private struct CCShell: View {
         }
 
         private func macChatPage(_ slot: CCRoomSlot) -> some View {
-            VStack(spacing: 0) {
-                CCMacChatHeader(rooms: rooms, slot: slot, localMedia: slot.localMedia)
-                page(slot, chat: true, showStatusStrip: false,
-                     inlineQuickReply: rooms.presence(for: slot))
+            // 步骤详情页：聊天页右侧抽屉（Chris 2026-12-14 拍板：宽 ≥1200 并排、窄时浮层），见 `CCStepsDrawer`。
+            // 包在标题栏 ＋ 聊天外面：抽屉占聊天区右侧整高（含标题栏那一行），聊天区连同标题栏一起让位。
+            CCStepsDrawer(slot: slot, leading: CCMacLook.railWidth + CCMacLook.listWidth) {
+                VStack(spacing: 0) {
+                    CCMacChatHeader(rooms: rooms, slot: slot, localMedia: slot.localMedia)
+                    page(slot, chat: true, showStatusStrip: false,
+                         inlineQuickReply: rooms.presence(for: slot))
+                }
             }
             // 换 bot 时整页重建：`ChatView` 的进度轮询挂号（onAppear / onDisappear）、滚动位置、输入框草稿都按房间来。
             .id(slot.name)
@@ -699,6 +703,8 @@ private struct CCShell: View {
         private func chatScreen(_ slot: CCRoomSlot) -> some View {
             page(slot, chat: true, showStatusStrip: false,
                  inlineQuickReply: rooms.presence(for: slot))
+                // 步骤详情页：在同一个导航栈里再推一层（会话列表 → 聊天 → 步骤），边缘右滑回来（2026-12-14）。
+                .modifier(CCStepsPhoneHost(slot: slot))
                 .background(CCChatLook.background)
                 .navigationBarTitleDisplayMode(.inline)
                 // 导航栏实色、跟底下输入行同一个底色，上下对称（微信那样），不透出、不模糊。
