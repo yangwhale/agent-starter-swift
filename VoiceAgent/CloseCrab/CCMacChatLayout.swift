@@ -78,9 +78,10 @@ enum CCMacLook {
     static let headerLine = Color.ccAdaptive(light: gray(242), dark: Color(white: 0.18))
     /// 正文 / 名字 / 标题的字色：微信量出来是中性的 #1A1A1A。原来 #141414 偏黑，
     /// bot 回复用的 `.fg0` 更是带紫调的 #14152B —— 并排看「我们的字更黑」主要是这个。
-    static let primary = Color.ccAdaptive(light: gray(26), dark: Color(white: 0.9))
-    static let secondary = Color.ccAdaptive(light: Color(red: 155 / 255, green: 155 / 255, blue: 157 / 255),
-                                            dark: Color(white: 0.5))
+    /// 2026-12-15 改照飞书：#1A1A1A → #1F2329（官方「一级正文」，截图取色 #202224）。见 `CCChatType`。
+    static let primary = Color.ccAdaptive(light: CCChatType.inkLight, dark: Color(white: 0.9))
+    /// 次要字（列表时间 / 预览 / 时间行）：#9B9B9D → #8F959E（飞书官方「次要信息」，截图时间取色 #939498）。
+    static let secondary = Color.ccAdaptive(light: CCChatType.mutedLight, dark: Color(white: 0.5))
     /// 图标栏 / 标题栏 / 输入框下面那排图标的灰。微信图标栏取色约 #676767（原来 #606060，略黑一档）。
     static let icon = Color.ccAdaptive(light: gray(103), dark: Color(white: 0.72))
     /// 自己的气泡：微信 Mac 版两张截图取色都是 #9DF29F（偏冷的薄荷绿）。
@@ -325,7 +326,7 @@ struct CCMacChatList: View {
     }
 }
 
-/// 列表一行：36pt 圆角方块头像（截图实量）、名字 14pt 黑、右上角时间 11pt 浅灰、
+/// 列表一行：36pt 圆角方块头像（截图实量）、名字 14pt、右上角时间 12pt 浅灰（字号字色见 `CCChatType`）、
 /// 第二行预览 12pt 灰单行截断、静音时右下角铃铛斜杠；行之间一条很淡的线（从文字处起）。
 /// 选中整行绿底、字变白（截图如此）。说话时头像换金属竖条 ＋ 绿框（`CCSpeakingAvatar`），跟手机同一套。
 private struct CCMacChatRow: View {
@@ -343,14 +344,14 @@ private struct CCMacChatRow: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text(verbatim: CCBotName.display(slot.name))
-                        .font(.system(size: 14))
+                        .font(.system(size: CCChatType.wideListName))
                         .foregroundStyle(selected ? Color.white : CCMacLook.primary)
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     if let d = preview.date {
                         // 24 小时制「21:27」「昨天 15:46」：微信 Mac 版就这么写，比「晚上 10:33」短一截、不抢名字的位置。
                         Text(verbatim: CCChatTime.label(d, twentyFourHour: true))
-                            .font(.system(size: 11))
+                            .font(.system(size: CCChatType.wideListTime))
                             .foregroundStyle(selected ? Color.white.opacity(0.75) : CCMacLook.secondary)
                             .lineLimit(1)
                             .layoutPriority(1)
@@ -358,7 +359,7 @@ private struct CCMacChatRow: View {
                 }
                 HStack(spacing: 6) {
                     previewText
-                        .font(.system(size: 12))
+                        .font(.system(size: CCChatType.wideListPreview))
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 0)
@@ -471,10 +472,10 @@ struct CCMacChatHeader: View {
                 // 跟名字挨着（HStack 的 18 太开），用负间距收回来
                 .padding(.trailing, -10)
             }
-            // 14 medium：微信标题「X」「L」大写高约 10pt（20px@2x），跟列表里的名字一样大，只是笔画粗一档；
-            // 原来 16 medium，比微信大两号。
+            // 16 medium（2026-12-15 照飞书「四级标题 16/24 Medium，用于群名称」；截图「Jarvis」宽 89px，
+            // 我们 14 时 77px）。12-12 照微信改成过 14，现在对照对象换成飞书。见 `CCChatType`。
             Text(verbatim: CCBotName.display(slot.name))
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: CCChatType.titleSize, weight: CCChatType.titleWeight))
                 .foregroundStyle(CCMacLook.primary)
                 .lineLimit(1)
                 // 窗口窄、放不下时先截右边的状态行，名字不让。

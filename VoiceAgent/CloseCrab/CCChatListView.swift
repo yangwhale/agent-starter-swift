@@ -263,18 +263,17 @@ struct CCChatListRow: View {
     let slot: CCRoomSlot
     let presence: CCPresenceDot
 
-    /// 头像边长和三行字号。手机照微信 iOS（48 / 17 / 14 / 12）；Mac 照微信 Mac 版左栏，小一号。
+    /// 头像边长。手机照微信 iOS 48；Mac 40。
     #if os(macOS)
         static let side: CGFloat = 40
-        private static let nameFont: CGFloat = 14
-        private static let previewFont: CGFloat = 12
-        private static let timeFont: CGFloat = 11
     #else
         static let side: CGFloat = 48
-        private static let nameFont: CGFloat = 17
-        private static let previewFont: CGFloat = 14
-        private static let timeFont: CGFloat = 12
     #endif
+    /// 三行字号：基准值见 `CCChatType`（飞书移动端 17 / 14 / 12，跟原来微信那套一样）；
+    /// iOS 跟系统「字体大小」走（动态字体），Mac 恒等于基准值。
+    @ScaledMetric(relativeTo: .body) private var nameFont = CCChatType.listName
+    @ScaledMetric(relativeTo: .subheadline) private var previewFont = CCChatType.listPreview
+    @ScaledMetric(relativeTo: .caption) private var timeFont = CCChatType.listTime
 
     var body: some View {
         HStack(spacing: 12) {
@@ -282,13 +281,13 @@ struct CCChatListRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(verbatim: CCBotName.display(slot.name))
-                        .font(.system(size: Self.nameFont))
+                        .font(.system(size: nameFont))
                         .foregroundStyle(CCChatLook.primaryText)
                         .lineLimit(1)
                     Spacer()
                     if let d = preview.date {
                         Text(verbatim: CCChatTime.label(d))
-                            .font(.system(size: Self.timeFont))
+                            .font(.system(size: timeFont))
                             .foregroundStyle(CCChatLook.secondaryText)
                             .lineLimit(1)
                             .layoutPriority(1)
@@ -296,7 +295,7 @@ struct CCChatListRow: View {
                 }
                 HStack(spacing: 6) {
                     Text(verbatim: preview.text)
-                        .font(.system(size: Self.previewFont))
+                        .font(.system(size: previewFont))
                         .foregroundStyle(preview.busy ? Color.orange : CCChatLook.secondaryText)
                         .lineLimit(1)
                     Spacer(minLength: 0)
@@ -367,7 +366,8 @@ extension CCChatListRow {
             let t = c.transcript?.text ?? ""
             best = (t.isEmpty ? "[语音]" : "[语音] \(t)", c.date)
         }
-        return best
+        // 飞书转来的带图消息：预览里也只写「[图片]」，不露服务端拼的文件名和路径（`CCChatText.attachments`）。
+        return best.map { (CCChatText.attachments($0.0), $0.1) }
     }
 
     static func lastMessageDate(_ slot: CCRoomSlot) -> Date? { lastMessage(slot)?.1 }

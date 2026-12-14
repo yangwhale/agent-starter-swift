@@ -14,6 +14,10 @@ struct ChatView: View {
     /// 打开步骤详情页（手机 push / Mac 抽屉，见 `CCStepsView.swift`）。nil ＝ 这套布局没有详情页：
     /// 「处理中」卡片不可点、回复下面不挂「N 步 ›」—— 跟原来一样。
     @Environment(\.ccOpenSteps) private var openSteps
+    /// 正文字号：iOS 跟系统「字体大小」走（动态字体，基准值是飞书移动端的 16）；Mac 恒等于 14。见 `CCChatType`。
+    @ScaledMetric(relativeTo: .body) private var bodySize = CCChatType.bodySize
+    /// 行高跟字号同比例长（飞书 PC 22/14、移动端 24/16）。
+    private var bodyLineSpacing: CGFloat { CCChatType.lineSpacing(for: bodySize) }
 
     /// 聊天框里的一行：一条文字（bot 回复 / 你打的字 / 语音助手转写），或者按住说话发出去的一段原声。
     ///
@@ -182,7 +186,7 @@ struct ChatView: View {
                 agentBubble(l, latest: l.id == lastAgent, turn: turns[l.id])
             } else if let ref = Self.voiceRef(of: l) {
                 CCRemoteVoiceBubble(slot: slot, ref: ref, text: CCHistoryAudioRules.transcript(l.text),
-                                    avatarGap: Self.avatarGap, textSize: Self.textSize, mine: mine) { myAvatar }
+                                    avatarGap: Self.avatarGap, textSize: bodySize, mine: mine) { myAvatar }
             } else {
                 userBubble(l.text)
             }
@@ -245,9 +249,9 @@ struct ChatView: View {
     /// `.fg0` 是带紫调的 #14152B，跟微信并排看又黑又偏色（2026-12-12 截图取色）。手机照旧。
     private var bodyColor: Color {
         #if os(macOS) || os(iOS)
-            wide ? CCMacLook.primary : .fg0
+            wide ? CCMacLook.primary : CCChatLook.body
         #else
-            .fg0
+            CCChatLook.body
         #endif
     }
     /// 时间行 / 「用时 · 步数」那行的灰。宽屏跟会话列表的次要字同一个灰（微信时间行取色约 #9D9DA0）。
@@ -273,21 +277,15 @@ struct ChatView: View {
     // 改的是头像到气泡 12 → 14（两张截图都是 28px@2x）和行距（见 `lineSpacing`）。
     #if os(macOS)
         private static let theirs = CCMacLook.theirs
-        private static let textSize: CGFloat = 14
         private static let avatarGap: CGFloat = 14
         private static let sideInset: CGFloat = 20
-        /// 多行正文的额外行距。SwiftUI 的系统字 14pt 中文行距实测只有 17pt（34px@2x，约 1.2 倍），
-        /// 长回复一大段挤成一块 —— 「看起来更黑更密」主要是这个。加 3 → 20pt（约 1.43 倍）。
-        /// ⚠️ 微信两张截图里都没有多行气泡，它的行距没量到；3 是按中文正文常用的 1.4 倍定的，要实机看。
-        private static let lineSpacing: CGFloat = 3
+        // 字号 / 行距 2026-12-15 起照飞书，挪进 `CCChatType`（14pt、行高 22，原来 lineSpacing 3 → 行高 20）。
         /// 气泡最宽多少（微信 Mac 版气泡大约占聊天区六成多，不会横贯整屏）。
         private static let bubbleMax: CGFloat = 560
     #else
         private static let theirs = CCChatLook.theirs
-        private static let textSize: CGFloat = 16
         private static let avatarGap: CGFloat = 2 * .grid
         private static let sideInset: CGFloat = 3 * .grid
-        private static let lineSpacing: CGFloat = 0
         private static let bubbleMax: CGFloat = .infinity
         /// iPad 两栏（宽屏）的聊天区有一千来 pt 宽，不封顶的话一条长回复横贯整屏、一行几十个字，
         /// 照 Mac 封到 560（2026-12-11）。iPhone 竖屏比这窄，等于没封。
@@ -351,14 +349,14 @@ struct ChatView: View {
                                              style: .continuous).fill(Color(white: 0.45)))
                 .accessibilityLabel(Text(verbatim: "收件箱"))
             CCMaxWidth(max: bubbleLimit) {
-                Text(Self.rendered(text))
-                    .font(.system(size: Self.textSize - 1))
-                    .lineSpacing(Self.lineSpacing)
+                Text(CCChatType.markdown(text, size: bodySize - 1))
+                    .font(.system(size: bodySize - 1))
+                    .lineSpacing(CCChatType.lineSpacing(for: bodySize - 1))
                     .foregroundStyle(wide ? bodyColor : .fg1)
                     .textSelection(.enabled)
             }
-            .padding(.horizontal, 3 * .grid)
-            .padding(.vertical, 2 * .grid)
+            .padding(.horizontal, CCChatType.bubblePadH)
+            .padding(.vertical, CCChatType.bubblePadV)
             .ccBubble(theirs, tailLeft: true)
             Spacer(minLength: 12 * .grid)
         }
@@ -371,13 +369,15 @@ struct ChatView: View {
     private func userBubble(_ text: String) -> some View {
         HStack(alignment: .top, spacing: Self.avatarGap) {
             Spacer(minLength: 12 * .grid)
-            Text(text)
-                .font(.system(size: Self.textSize))
-                .lineSpacing(Self.lineSpacing)
+            // 飞书转过来的带图消息，正文里是服务端给 bot 拼的「[Attached image: … (saved at /tmp/…)]」——
+            // 显示时换成「[图片]」，不露服务器路径（`CCChatText.attachments`；拷贝仍是原文）。
+            Text(CCChatText.attachments(text))
+                .font(.system(size: bodySize))
+                .lineSpacing(bodyLineSpacing)
                 .foregroundStyle(CCChatLook.onMine)
                 .textSelection(.enabled)
-                .padding(.horizontal, 3 * .grid)
-                .padding(.vertical, 2 * .grid)
+                .padding(.horizontal, CCChatType.bubblePadH)
+                .padding(.vertical, CCChatType.bubblePadV)
                 .ccBubble(mine, tailLeft: false)
             myAvatar
         }
@@ -392,9 +392,9 @@ struct ChatView: View {
                 botAvatar
                 CCMaxWidth(max: bubbleLimit) {
                     VStack(alignment: .leading, spacing: 2 * .grid) {
-                        Text(Self.rendered(l.text))
-                            .font(.system(size: Self.textSize))
-                            .lineSpacing(Self.lineSpacing)
+                        Text(CCChatType.markdown(l.text, size: bodySize))
+                            .font(.system(size: bodySize))
+                            .lineSpacing(bodyLineSpacing)
                             .foregroundStyle(bodyColor)
                             .textSelection(.enabled)
                         // 不另起一行：放在播放控制那一排的最右边（设计稿 §1 入口 B），回复不会因此变高。
@@ -407,20 +407,17 @@ struct ChatView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 3 * .grid)
-                .padding(.vertical, 2 * .grid)
+                .padding(.horizontal, CCChatType.bubblePadH)
+                .padding(.vertical, CCChatType.bubblePadV)
                 .ccBubble(theirs, tailLeft: true)
                 Spacer(minLength: 12 * .grid)
             }
         }
     }
 
-    /// bot 回复是 markdown（**粗体**、`代码`、列表）。`Text(String)` 不解析 markdown，原样显示星号 ——
-    /// Chris 12-09 11:34 Mac 截图里满屏 `**`。只解析行内语法、保留换行（列表的「- 」照原样显示，够读）。
-    static func rendered(_ s: String) -> AttributedString {
-        (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(s)
-    }
+    // bot 回复是 markdown（**粗体**、`代码`、列表）。`Text(String)` 不解析 markdown，原样显示星号 ——
+    // Chris 12-09 11:34 Mac 截图里满屏 `**`。解析挪到 `CCChatType.markdown`（2026-12-15）：只解析行内语法、
+    // 保留换行，另外行首「- 」换圆点、粗体用 Medium（照飞书）。
 
     /// 服务端发来、但其实是主人自己说的话（画右边）：飞书同步过来的 `ccu-`，另一台设备的打字 `cca-` / 语音转写 `ccv-`。
     static func isOwnerLine(_ id: String) -> Bool {
@@ -451,8 +448,8 @@ struct ChatView: View {
                 transcript: line,
                 transcriptDimmed: !ok,
                 copyText: CCCopyRules.voice(clip.transcript),
-                textSize: Self.textSize,
-                lineSpacing: Self.lineSpacing,
+                textSize: bodySize,
+                lineSpacing: bodyLineSpacing,
                 mine: mine,
                 toggle: { slot.voiceNote.clips.toggle(clip) }
             ) {
@@ -517,7 +514,7 @@ private struct CCRemoteVoiceBubble<Avatar: View>: View {
                 transcriptDimmed: false,
                 copyText: CCCopyRules.remoteVoice(text),
                 textSize: textSize,
-                lineSpacing: 0,
+                lineSpacing: CCChatType.lineSpacing(for: textSize),
                 mine: mine,
                 toggle: { Task { await audio.toggleVoice(slot, ref: ref) } }
             ) {
@@ -571,8 +568,8 @@ private struct CCVoiceBubbleBody<Header: View>: View {
                 transcriptText
                     .textSelection(.enabled)
             }
-            .padding(.horizontal, 3 * .grid)
-            .padding(.vertical, 2 * .grid)
+            .padding(.horizontal, CCChatType.bubblePadH)
+            .padding(.vertical, CCChatType.bubblePadV)
             .ccBubble(mine, tailLeft: false)
         #else
             Button(action: toggle) {
@@ -580,8 +577,8 @@ private struct CCVoiceBubbleBody<Header: View>: View {
                     styledHeader
                     transcriptText
                 }
-                .padding(.horizontal, 3 * .grid)
-                .padding(.vertical, 2 * .grid)
+                .padding(.horizontal, CCChatType.bubblePadH)
+                .padding(.vertical, CCChatType.bubblePadV)
                 .ccBubble(mine, tailLeft: false)
             }
             .buttonStyle(.plain)
@@ -783,7 +780,8 @@ enum CCChatLook {
     static let theirs = Color.ccAdaptive(light: .white, dark: Color(white: 0.17))
     static let mine = Color.ccAdaptive(light: Color(red: 149 / 255, green: 236 / 255, blue: 105 / 255),
                                        dark: Color(red: 0.24, green: 0.71, blue: 0.41))
-    static let onMine = Color.black.opacity(0.88)
+    /// 自己气泡（绿底）上的字：照飞书正文色 #1F2329（2026-12-15，原来是黑色 88% ≈ #1F1F1F 偏黑）。气泡绿不动。
+    static let onMine = CCChatType.inkLight
     /// 微信的品牌绿 #07C160：标签栏选中、开关、当前头像框用它。气泡那个浅绿（#95EC69）只用在气泡上 ——
     /// Chris 2026-12-08 11:25：「这个绿也太浅了，跟微信那个绿的色号不一样」（标签栏染的是气泡色）。
     static let brand = Color(red: 7 / 255, green: 193 / 255, blue: 96 / 255)
@@ -799,10 +797,13 @@ enum CCChatLook {
     static let row = Color.ccAdaptive(light: .white, dark: Color(white: 0.1))
     /// Mac 左栏里右边正打开着的那一行（微信 Mac 版的选中灰）。手机不用。
     static let selectedRow = Color.ccAdaptive(light: Color(white: 0.87), dark: Color(white: 0.2))
-    static let secondaryText = Color.ccAdaptive(light: Color(red: 178 / 255, green: 178 / 255, blue: 178 / 255),
-                                                dark: Color(white: 0.42))
-    static let primaryText = Color.ccAdaptive(light: Color(red: 25 / 255, green: 25 / 255, blue: 25 / 255),
-                                              dark: Color(white: 0.9))
+    /// 次要字（列表时间 / 预览）。2026-12-15 照飞书移动端 #8F959E（原来微信的 #B2B2B2，见 `CCChatType.mutedLight`）。
+    static let secondaryText = Color.ccAdaptive(light: CCChatType.mutedLight, dark: Color(white: 0.42))
+    /// 名字 / 标题。2026-12-15 照飞书 #1F2329（原来 #191919，见 `CCChatType.inkLight`）。
+    static let primaryText = Color.ccAdaptive(light: CCChatType.inkLight, dark: Color(white: 0.9))
+    /// 手机 bot 回复正文：浅色照飞书 #1F2329（原来 `.fg0` 带紫调的 #14152B），深色维持 `.fg0` 的深色值。
+    static let body = Color.ccAdaptive(light: CCChatType.inkLight,
+                                       dark: Color(red: 0.949, green: 0.953, blue: 0.980))
     static let separator = Color.ccAdaptive(light: Color(red: 229 / 255, green: 229 / 255, blue: 229 / 255),
                                             dark: Color(white: 0.17))
     static let tabBar = Color.ccAdaptive(light: Color(red: 247 / 255, green: 247 / 255, blue: 247 / 255),
