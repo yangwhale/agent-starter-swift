@@ -426,7 +426,7 @@ struct CCChatHeader: View {
                     #if os(macOS)
                     // ⚠️ Mac 上不挂双击静音：挂了双击，单击就得等双击判定窗口（约半秒）才认 ——
                     // Chris 2026-09-21 在 Mac 侧栏上明确否过这个（「单击切换增加了 1 秒的延迟，感觉卡顿」，
-                    // 见 `CCRoomSidebarRow`）。静音走右键菜单。
+                    // 见 `CCRoomListRow`）。静音走右键菜单。
                     .onTapGesture {
                         if slot.name != active.name { onSwitch(slot.name) }
                     }

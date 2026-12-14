@@ -422,7 +422,7 @@ private struct CCShell: View {
     @ViewBuilder
     private func wideLayout() -> some View {
         NavigationSplitView {
-            CCRoomSidebar(rooms: rooms, roomsPresented: $roomsPresented)
+            CCRoomList(rooms: rooms, roomsPresented: $roomsPresented)
         } detail: {
             pager()
                 // 说话条 ＋ 控制栏仍然在底部。

@@ -1,5 +1,8 @@
 import SwiftUI
 
+/// （2026-12-14 起叫 `CCRoomList`，原名 `CCRoomSidebar`：右边那一栏统一叫 sidebar 了，左边这个老房间栏改名免得混。
+/// 只改了代码里的名字，界面不变。见 `docs/sidebar-design.md` Q1。）
+///
 /// 宽屏的房间侧栏 —— 取代手机上那排横滚的小方块。
 ///
 /// **Mac 和 iPad 共用这一份。** 2026-09-22 之前它整个包在 `#if os(macOS)` 里，
@@ -38,7 +41,7 @@ import SwiftUI
 /// 空闲的房间**只显示「空闲」两个字**，不显示上一轮干了什么。
 /// 五行全是文字的话，侧栏会变成一面墙，而「谁在忙」这个信号
 /// 恰恰是靠**大部分行是安静的**才跳得出来。
-struct CCRoomSidebar: View {
+struct CCRoomList: View {
     let rooms: CCRooms
     /// 「管理房间」抽屉的开关。**由 `CCShell` 持有** —— Mac 上 ⌘K 走的也是它，
     /// 两个入口必须是同一个状态，否则会出现「菜单能开、按钮不能开」这种鬼。
@@ -48,7 +51,7 @@ struct CCRoomSidebar: View {
         List(selection: selection) {
             Section {
                 ForEach(rooms.slots) { slot in
-                    CCRoomSidebarRow(rooms: rooms,
+                    CCRoomListRow(rooms: rooms,
                                      slot: slot,
                                      isActive: slot.name == rooms.activeName,
                                      isConnecting: rooms.connecting.contains(slot.name))
@@ -114,7 +117,7 @@ struct CCRoomSidebar: View {
 }
 
 /// 侧栏里的一行。
-private struct CCRoomSidebarRow: View {
+private struct CCRoomListRow: View {
     /// **自己接管单击就要能切房间** —— 所以这一行需要 `rooms`。
     ///
     /// ⚠️ 当初自己接管是因为双击手势挡住了 `List` 的 selection。
