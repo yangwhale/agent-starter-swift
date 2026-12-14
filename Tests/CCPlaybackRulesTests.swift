@@ -14,6 +14,8 @@
 //   ⑦ 切换途中按的暂停 / 继续折进切换里
 //   ⑧ 不变量（全组合）：暂停绝不让任何东西开始出声；只有一个声源时暂停之后一定安静；继续绝不停掉在出声的那段
 //   ⑨ 重播 / 停止 / 切到本地 / 当前段的认法 / 比例换算
+//   ⑩ Chris 12-14 22:49 拍板：暂停 ＝ 整个队列停（不跳下一段）；继续接着往下；跳过本段 ＝ 这段结束、下一段立刻播，
+//      暂停着按 ＝ 跳过＋继续；耳机「下一曲」＝ 跳过；气泡 ⏭ 只画在当前段、后面没段时灰掉
 //
 // 跑法见 Tests/README.md：
 //
@@ -60,6 +62,9 @@ struct World {
     var serverResumed: [String] = []
     /// 服务端是新版（认 fid，只在播放器正放着这段时才动）。
     var fidAwareServer = true
+    /// 服务端队列里排在当前段后面的段（跳过 / 播完时依次轮到）。
+    var serverQueue: [String] = []
+    var serverSkipped: [String] = []
 
     var ducked: Bool { localPlaying || duckHeld }
     var localAudible: Bool { localPlaying }
@@ -69,7 +74,7 @@ struct World {
     var snapshot: R.Snapshot {
         R.Snapshot(localFid: localFid, localPlaying: localPlaying, remoteActive: remoteActive,
                    remotePaused: remotePaused, remoteFid: remoteFid, remoteTotal: remoteTotal,
-                   ducked: ducked, turnFid: turnFid)
+                   ducked: ducked, turnFid: turnFid, queued: serverQueue.count)
     }
 
     mutating func apply(_ a: A) {
@@ -102,6 +107,20 @@ struct World {
         case let .remoteReplay(f):
             if let f { remoteFid = f }
             remoteActive = true; remotePaused = false; remotePos = 0
+        case let .remoteSkip(f):
+            // 服务端：点名的是当前段（远程在推 / 轮到 App 本地播）或者不点名 ⇒ 这段结束，下一段开播（不停着），
+            // 「下一段先停住」也取消。
+            serverSkipped.append(f)
+            hold = false
+            let cur = turnFid ?? (remoteActive ? remoteFid : "")
+            guard f.isEmpty || f == cur else { return }
+            turnFid = nil
+            if let next = serverQueue.first {
+                serverQueue.removeFirst()
+                remoteActive = true; remotePaused = false; remoteFid = next; remotePos = 0
+            } else {
+                remoteActive = false
+            }
         case .holdNext:
             hold = true
         case .clearHold:
@@ -475,6 +494,84 @@ do {
     check("服务端在管：远程推着同一段", R.serverTracks(R.Snapshot(remoteActive: true, remoteFid: "F"), "F"))
     check("服务端在管：轮到 App 本地播的段", R.serverTracks(R.Snapshot(turnFid: "F"), "F"))
     check("服务端不管：远程播完了（active=false）", !R.serverTracks(R.Snapshot(remoteActive: false, remoteFid: "F"), "F"))
+}
+
+// MARK: - ⑩ 暂停 / 继续 / 跳过（Chris 12-14 22:49 拍板）
+
+do {
+    // 暂停 ＝ 整个队列停：只停这段，不让服务端往下走（原来「一按暂停就跳下一段」不要了）。
+    var w = liveF()
+    w.serverQueue = ["G", "H"]
+    let p = w.press(.pause, "F")
+    check("⑩ 暂停只停这段：不发跳过", p == [.remotePause("F")], "\(p)")
+    check("⑩ 暂停之后安静、还停在 F、后面的一段没动", w.silent && w.remoteFid == "F" && w.remotePaused
+          && w.serverQueue == ["G", "H"] && w.serverSkipped.isEmpty, "\(w)")
+    // 继续：从停住的位置接着放，队列不动。
+    let r = w.press(.resume, "F")
+    check("⑩ 继续：放开 F，接着往下", r == [.clearHold, .remoteResume("F")] && w.remoteAudible && w.remoteFid == "F"
+          && w.remotePos == 40 && w.serverQueue == ["G", "H"], "\(r) \(w)")
+}
+
+do {
+    // 跳过正在放的直播段 → 下一段立刻开播。
+    var w = liveF()
+    w.serverQueue = ["G"]
+    let a = w.press(.skip, "F")
+    check("⑩ 跳过在放的：告诉服务端跳 F", a == [.clearHold, .remoteSkip("F")], "\(a)")
+    check("⑩ 跳过之后下一段 G 在出声", w.remoteAudible && w.remoteFid == "G", "\(w)")
+}
+
+do {
+    // 暂停着跳过（直播段暂停时装到本地停住了）：本地那份停掉（按钮回到「播放」、可重播），下一段直接放、不停着。
+    var w = liveF()
+    w.files = ["F"]
+    w.serverQueue = ["G"]
+    w.press(.pause, "F")
+    check("前提：F 本地装着停着、服务端停着", w.localFid == "F" && !w.localPlaying && w.remotePaused)
+    let a = w.press(.skip, "F")
+    check("⑩ 暂停着跳过：停本地、跳服务端", a == [.clearHold, .localStop, .remoteSkip("F")], "\(a)")
+    check("⑩ 暂停着跳过 ＝ 跳过＋继续：G 在出声、不是停着", w.remoteAudible && w.remoteFid == "G" && !w.remotePaused, "\(w)")
+    check("⑩ F 不再装在本地（按钮回到「播放」），文件还在可重播", w.localFid == nil && w.files.contains("F"))
+}
+
+do {
+    // 轮到 App 本地播的段在放：跳过 ＝ 停本地 ＋ 告诉服务端（服务端那边不再等这段播完）。
+    var w = World()
+    w.files = ["F"]
+    w.localFid = "F"
+    w.localPlaying = true
+    w.turnFid = "F"
+    w.serverQueue = ["G"]
+    let a = w.press(.skip, "F")
+    check("⑩ 跳过本地播的段：停本地、跳服务端", a == [.clearHold, .localStop, .remoteSkip("F")], "\(a)")
+    check("⑩ 下一段 G 开播", w.remoteFid == "G" && w.remoteAudible && w.localFid == nil, "\(w)")
+}
+
+do {
+    // 一颗键（耳机「下一曲」/ AirPods 双击）：不点名 ＝ 当前段。
+    var w = liveF()
+    w.serverQueue = ["G"]
+    check("⑩ 一颗键跳过认当前段", w.press(.skip, nil) == [.clearHold, .remoteSkip("F")] && w.remoteFid == "G")
+    var e = World()
+    e.hold = true
+    let a = e.press(.skip, nil)
+    check("⑩ 什么都不知道（两段之间暂停着）：不点名跳 ＝ 取消「下一段先停住」",
+          a == [.clearHold, .remoteSkip("")] && !e.hold, "\(a)")
+    check("⑩ 跳过不折进切换（切换途中按的跳过照常排队）", R.fold(.skip, wantPaused: true) == nil)
+}
+
+do {
+    // 气泡上的 ⏭
+    let live = R.Snapshot(remoteActive: true, remoteFid: "F", queued: 2)
+    check("⏭ 当前直播段、后面有段：画、能按", R.skipButton(live, "F") == (true, true))
+    check("⏭ 当前直播段、后面没段：画、灰", R.skipButton(R.Snapshot(remoteActive: true, remoteFid: "F"), "F") == (true, false))
+    check("⏭ 暂停着也画（暂停着按 ＝ 跳过＋继续）",
+          R.skipButton(R.Snapshot(remoteActive: true, remotePaused: true, remoteFid: "F", queued: 1), "F") == (true, true))
+    check("⏭ 轮到 App 本地播的段：画", R.skipButton(R.Snapshot(localFid: "F", turnFid: "F", queued: 1), "F") == (true, true))
+    check("⏭ 别的气泡（旧段、本地重播）：不画", R.skipButton(live, "OLD") == (false, false)
+          && R.skipButton(R.Snapshot(localFid: "OLD", localPlaying: true, queued: 3), "OLD") == (false, false))
+    check("⏭ 播完了（active=false）：不画", R.skipButton(R.Snapshot(remoteFid: "F", queued: 1), "F") == (false, false))
+    check("⏭ 没 fid：不画", R.skipButton(live, nil) == (false, false))
 }
 
 // nonisolated 编译期断言：从非 MainActor 上下文能调（工程默认 MainActor 隔离）。

@@ -21,6 +21,8 @@ final class CCReplyQueue {
     /// 强持有 delegate（`Room.add(delegate:)` 是弱引用）。
     private var delegates: [String: Delegate] = [:]
     private var ticker: Task<Void, Never>?
+    /// 服务端说「用户暂停着，这段装好先停住」的段（`cc.reply.turn` 带 `paused`）。轮到放时取走。
+    private var heldStart: Set<String> = []
 
     private struct WeakSlot { weak var slot: CCRoomSlot? }
 
@@ -50,12 +52,16 @@ final class CCReplyQueue {
 
     private func ingestTurn(room: String, _ data: Data) {
         guard let t = CCReplyQueueRules.parseTurn(data) else { return }
-        // 合成失败：气泡上的「待播」撤掉（不会再有声音了）。
-        if t.mode == .none { slots[room]?.slot?.botStatus.clearQueued(fid: t.fid) }
+        // 合成失败 / 不播了（跳过、暂停着发了新消息）：气泡上的「待播」撤掉（这段不会自动响了；文件在的话点播放能听）。
+        if t.mode == .none || t.mode == .skip { slots[room]?.slot?.botStatus.clearQueued(fid: t.fid) }
+        if t.mode == .local, t.paused { heldStart.insert(t.fid) }
         var q = queues[room] ?? CCReplyQueueRules.Queue()
+        // 不播了（跳过本段 —— 可能是另一台设备按的；或者暂停着用户发了新消息）：正在放 / 停着的就是它就停掉。
+        let ended = t.mode == .skip ? q.skip(t.fid) : []
         q.receive(t, now: Date())
         queues[room] = q
-        CCPTTTrace.mark("回复语音轮到 \(t.fid)（\(t.mode.rawValue)）")
+        CCPTTTrace.mark("回复语音轮到 \(t.fid)（\(t.mode.rawValue)\(t.paused ? "，先停住" : "")）")
+        run(ended, room: room)
         pump(room)
     }
 
@@ -64,8 +70,13 @@ final class CCReplyQueue {
         var q = queues[room] ?? CCReplyQueueRules.Queue()
         let acts = q.stop()
         queues[room] = q
+        heldStart.removeAll()
         CCPTTTrace.mark("回复语音打断：\(room) 停本地、丢掉排着的")
         run(acts, room: room)
+        // 本地停着的那段（直播段暂停时装到本地停住的那份）也一并结束，按钮回到「播放」——
+        // 服务端发 stop 要么是用户开口打断，要么是暂停着用户发了新消息（12-14 22:49）：停着的都不该再留着。
+        let local = CCLocalReplyPlayer.shared
+        if local.isLoaded(room: room), !local.isPlaying { local.stop() }
     }
 
     // MARK: - 推进
@@ -98,7 +109,9 @@ final class CCReplyQueue {
             switch a {
             case let .play(fid):
                 // 暂停刚按在两段之间时，这段装好先停住（`startQueued`，Chris 12-14 21:51 之后）。
-                guard let slot = slots[room]?.slot, CCLocalReplyPlayer.shared.startQueued(slot: slot, fid: fid) else {
+                let held = heldStart.remove(fid) != nil
+                guard let slot = slots[room]?.slot,
+                      CCLocalReplyPlayer.shared.startQueued(slot: slot, fid: fid, serverHeld: held) else {
                     var q = queues[room] ?? CCReplyQueueRules.Queue()
                     let more = q.playFailed(fid)
                     queues[room] = q

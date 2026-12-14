@@ -377,7 +377,8 @@ extension CCLocalReplyPlayer {
         return CCPlaybackRules.Snapshot(
             localFid: mine ? fid : nil, localPlaying: mine && isPlaying,
             remoteActive: p.isActive, remotePaused: p.isPaused, remoteFid: p.fid, remoteTotal: p.total,
-            ducked: slot.speakerDucked, turnFid: CCReplyQueue.shared.currentFid(room: slot.name))
+            ducked: slot.speakerDucked, turnFid: CCReplyQueue.shared.currentFid(room: slot.name),
+            queued: p.queued)
     }
 
     /// 用户按了一颗播放控制。`fid` ＝ 气泡点名的那段；nil ＝ 一颗键不点名（耳机、锁屏、手表、实时活动），作用于当前段。
@@ -460,27 +461,32 @@ extension CCLocalReplyPlayer {
             await p.seek(r)
         case let .remoteReplay(f):
             if let f { await replayOrFetch(slot, fid: f) } else { await p.replay() }
+        case let .remoteSkip(f):
+            await p.skip(fid: f)
         case .holdNext:
             holdUntil[slot.name] = Date().addingTimeInterval(CCPlaybackRules.holdWindow)
             CCPTTTrace.mark("暂停按在两段之间：\(Int(CCPlaybackRules.holdWindow)) 秒内自动开播的那段先停住")
-            // 远程可能刚开始推新的一段（轮询还没看到）：拉一次，在出声就停掉。
+            // 远程可能刚开始推新的一段（轮询还没看到）：拉一次，在出声就停掉；没在出声就不点名地暂停 ——
+            // 服务端记下「下一段先停住」（12-14 22:49：暂停 ＝ 整个队列停，不只是 3 秒窗口里的那一段）。
             await p.refresh()
             let s = snapshot(slot)
-            if CCPlaybackRules.remoteAudible(s) { await p.pause(fid: s.remoteFid) }
+            if CCPlaybackRules.remoteAudible(s) { await p.pause(fid: s.remoteFid) } else { await p.pause() }
         case .clearHold:
             holdUntil[slot.name] = nil
         }
         return true
     }
 
-    /// `CCReplyQueue` 轮到一段本地播。暂停刚按在两段之间（`holdNext` 有效期内）就装好先停住，并告诉服务端这段停着。
-    func startQueued(slot: CCRoomSlot, fid: String) -> Bool {
-        let hold = CCPlaybackRules.startsPaused(now: Date(), holdUntil: holdUntil[slot.name])
-        if hold { holdUntil[slot.name] = nil }
+    /// `CCReplyQueue` 轮到一段本地播。用户暂停着就装好先停住：服务端说的（`serverHeld`，`cc.reply.turn paused`），
+    /// 或者暂停刚按在两段之间、服务端还没收到（`holdNext` 有效期内）—— 后者要告诉服务端这段停着。
+    func startQueued(slot: CCRoomSlot, fid: String, serverHeld: Bool = false) -> Bool {
+        let local = CCPlaybackRules.startsPaused(now: Date(), holdUntil: holdUntil[slot.name])
+        if local || serverHeld { holdUntil[slot.name] = nil }
+        let hold = local || serverHeld
         guard play(slot: slot, fid: fid, paused: hold) else { return false }
         if hold {
-            CCPTTTrace.mark("回复语音 \(fid) 轮到了，但刚按过暂停：先停住")
-            Task { await slot.playback.pause(fid: fid) }
+            CCPTTTrace.mark("回复语音 \(fid) 轮到了，但用户暂停着：先停住")
+            if !serverHeld { Task { await slot.playback.pause(fid: fid) } }
         }
         return true
     }

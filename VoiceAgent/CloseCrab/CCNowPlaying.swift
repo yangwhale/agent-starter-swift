@@ -252,7 +252,7 @@
             //    而那正是 Chris 要的唯一一个交互。
             // ⭐ 2026-12-07 17:56 起（耳机控制开着时）：**捏一下 = 按住说话的开关**——
             //    第一次开始录（等同按下说话条：变绿、震、耳机里一声短提示音），再捏一下结束并发送；
-            //    捏两下（nextTrack）＝ 暂停 / 继续播放；捏三下（previousTrack）＝ 重播。
+            //    捏两下（nextTrack）＝ 跳过本段（12-14 22:49 起；原来是暂停 / 继续）；捏三下（previousTrack）＝ 重播。
             //    映射是纯函数 `CCVoiceNoteRules.headsetAction`。下面 toggle / play / pause 三条
             //    都是「捏一下」（系统按它以为的播放状态挑一条发，见下面 play / pause 那段），
             //    一律按捏一下解释，不照字面执行。
@@ -334,6 +334,8 @@
             //    ⚠️ 没验证过的：锁屏同时启用了 skipForward（前进 15 秒）时，系统
             //    会不会把双击改发成 skipForward。所以两条都打日志 —— 双击后诊断页
             //    「耳机命令」里出现的是 `next` 还是 `skipForward`，一眼就知道。
+            // ⭐ 2026-12-14 22:49 起：「下一曲」（AirPods 双击、锁屏 ⏭）＝ 跳过本段（Chris 拍板），
+            //    映射在 `CCVoiceNoteRules.headsetAction(.double)`。上面「重播」那段是 09-24 的历史。
             center.nextTrackCommand.isEnabled = true
             center.nextTrackCommand.addTarget { [weak self] _ in
                 self?.headset(.double, via: "next") ?? .noActionableNowPlayingItem
@@ -384,6 +386,8 @@
                 return toggle(via: name)
             case .replay:
                 return route("\(name)→重播", .replay)
+            case .skip:
+                return route("\(name)→跳过本段", .skip)
             }
         }
 

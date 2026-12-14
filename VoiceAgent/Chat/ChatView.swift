@@ -803,6 +803,12 @@ private struct CCReplyControls: View {
                                         radius: Self.cacheFrameRadius, reduceMotion: reduceMotion))
                 controlButton("goforward.10", "前进") { Task { await local.perform(.seek(10), slot: s, fid: fid) } }
                     .disabled(!canSeek)
+                // 跳过本段（Chris 12-14 22:49）：只画在当前段上，后面没排着的段时灰掉（`CCPlaybackRules.skipButton`）。
+                let skip = CCPlaybackRules.skipButton(local.snapshot(s), fid)
+                if skip.show {
+                    controlButton("forward.end.fill", "跳过本段") { Task { await local.perform(.skip, slot: s, fid: fid) } }
+                        .disabled(!skip.enabled)
+                }
                 // 重播放在前进后面：后退 · 播放 · 前进 三颗一组，播放夹在中间（Chris 2026-12-10）
                 controlButton("arrow.counterclockwise", "重播") { Task { await local.perform(.replay, slot: s, fid: fid) } }
                 if let fid, local.canHandoff(s, fid: fid) {

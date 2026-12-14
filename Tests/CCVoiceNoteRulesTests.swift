@@ -160,7 +160,7 @@ check("气泡下：失败", R.transcriptLine(.init(id: "A", status: .failed, tex
 
 check("⭐ 捏一下、没在说 ⇒ 开始录", R.headsetAction(.single, talking: false) == .startTalking)
 check("⭐ 捏一下、正在说 ⇒ 结束并发送", R.headsetAction(.single, talking: true) == .stopTalking)
-check("捏两下 ⇒ 暂停 / 继续（不管在不在说）", R.headsetAction(.double, talking: false) == .togglePlayback && R.headsetAction(.double, talking: true) == .togglePlayback)
+check("⭐ 捏两下（下一曲）⇒ 跳过本段（Chris 12-14 22:49，不管在不在说）", R.headsetAction(.double, talking: false) == .skip && R.headsetAction(.double, talking: true) == .skip)
 check("捏三下 ⇒ 重播", R.headsetAction(.triple, talking: false) == .replay && R.headsetAction(.triple, talking: true) == .replay)
 
 // MARK: - ⑩ 回前台不挡按下（Chris 19:44）

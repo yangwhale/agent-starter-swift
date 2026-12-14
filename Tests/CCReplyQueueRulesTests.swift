@@ -45,6 +45,9 @@ do {
     check("解析 local", R.parseTurn(Data(s.utf8)) == R.Turn(fid: "1a27375d56c", seq: 1765700000123, mode: .local))
     check("解析 live", R.parseTurn(Data(#"{"v":1,"fid":"a","seq":2,"mode":"live"}"#.utf8))?.mode == .live)
     check("解析 none", R.parseTurn(Data(#"{"v":1,"fid":"a","seq":2,"mode":"none"}"#.utf8))?.mode == R.Mode.none)
+    check("解析 skip（12-14 22:49）", R.parseTurn(Data(#"{"v":1,"fid":"a","seq":2,"mode":"skip"}"#.utf8))?.mode == .skip)
+    check("解析 paused", R.parseTurn(Data(#"{"v":1,"fid":"a","seq":2,"mode":"local","paused":true}"#.utf8))?.paused == true)
+    check("不带 paused ＝ 不停", R.parseTurn(Data(#"{"v":1,"fid":"a","seq":2,"mode":"local"}"#.utf8))?.paused == false)
     check("不认识的 mode 不认", R.parseTurn(Data(#"{"v":1,"fid":"a","seq":2,"mode":"later"}"#.utf8)) == nil)
     check("没 fid 不认", R.parseTurn(Data(#"{"v":1,"seq":2,"mode":"local"}"#.utf8)) == nil)
     check("空 fid 不认", R.parseTurn(Data(#"{"v":1,"fid":"","seq":2,"mode":"local"}"#.utf8)) == nil)
@@ -154,6 +157,26 @@ do {
     q.receive(turn("b", 2), now: at(100))
     check("排了 120 秒（左闭）的丢掉，后面新的照放",
           q.step(now: at(120), playerBusy: false, loaded: nil, hasFile: { _ in true }) == [.done("a"), .play("b")])
+}
+
+// ⑧ 服务端说「不播了」（skip，12-14 22:49：跳过本段 / 暂停着发了新消息）
+do {
+    var q = R.Queue()
+    let all: (String) -> Bool = { _ in true }
+    q.receive(turn("a", 1), now: at(0))
+    _ = q.step(now: at(0), playerBusy: false, loaded: nil, hasFile: all)
+    check("前提：a 在放", q.current?.fid == "a")
+    check("暂停着：a 停着也等（暂停 ＝ 整个队列停，不自己往下走）",
+          q.step(now: at(1), playerBusy: false, loaded: "a", hasFile: all) == [])
+    check("skip 正在放（停着）的 a：停播放器、回 done", q.skip("a") == [.stopPlayer("a"), .done("a")] && q.current == nil)
+    q.receive(turn("b", 2), now: at(2))
+    check("之后下一段照常放", q.step(now: at(2), playerBusy: false, loaded: "a", hasFile: all) == [.play("b")])
+    q.receive(turn("c", 3), now: at(2))
+    check("skip 排着的 c：撤掉、不停在放的 b", q.skip("c") == [] && q.pending.isEmpty && q.current?.fid == "b")
+    var q2 = R.Queue()
+    q2.receive(turn("x", 1), now: at(0))
+    q2.receive(turn("x", 1, .skip), now: at(0))
+    check("skip 走 receive 也撤掉排着的同 fid", q2.pending.isEmpty)
 }
 
 // nonisolated 编译期断言：RoomDelegate 回调里要读 topic、解析

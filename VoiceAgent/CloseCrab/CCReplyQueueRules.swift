@@ -16,6 +16,9 @@ import Foundation
 /// - `local`：房间里每台 App 都回过 got —— 服务端这一路不推流，**App 播本地文件**，播完回 RPC `cc.reply.done`。
 /// - `live`：还在合成 / 有老 App —— 照旧听直播流，App 什么都不用做。
 /// - `none`：这段合成失败、没有语音，跳过。
+/// - `skip`（2026-12-14 22:49）：这段不播了 —— 用户跳过，或者暂停着发了新消息、旧的排队段作废。整段音频照样在本地，
+///   气泡上点播放能听；「待播」撤掉。
+/// - 带 `"paused": true`：用户暂停着（两段之间按的暂停），这段装好先停在 0 秒，等继续 / 跳过。
 ///
 /// 打断（新一轮输入 / 「停」）服务端发 `cc.reply.stop {"v":1,"seq":…}`：App 停掉本地播放、丢掉排着的段。
 ///
@@ -37,12 +40,14 @@ nonisolated enum CCReplyQueueRules {
     /// 收到指令后这么久还没开始放：当它过期了。
     static let maxAge: TimeInterval = 120
 
-    enum Mode: String { case local, live, none }
+    enum Mode: String { case local, live, none, skip }
 
     struct Turn: Equatable {
         let fid: String
         let seq: Int
         let mode: Mode
+        /// 装好先停住（服务端说用户暂停着）。
+        var paused = false
     }
 
     static func parseTurn(_ data: Data) -> Turn? {
@@ -51,7 +56,7 @@ nonisolated enum CCReplyQueueRules {
               let raw = obj["mode"] as? String, let mode = Mode(rawValue: raw)
         else { return nil }
         let seq = (obj["seq"] as? NSNumber)?.intValue ?? 0
-        return Turn(fid: fid, seq: seq, mode: mode)
+        return Turn(fid: fid, seq: seq, mode: mode, paused: (obj["paused"] as? Bool) == true)
     }
 
     /// `cc.reply.stop` 认得出来就返回它带的 seq（缺省 0）；不是 JSON 对象 nil。
@@ -108,7 +113,7 @@ nonisolated enum CCReplyQueueRules {
             var out: [Action] = []
             // 正在放的那段已经不在播放器里了（播完 / 用户停掉 / 用户换去放别的）⇒ 这段结束。
             if let c = current {
-                if loaded == c.fid { return out }          // 还在放或者暂停着：等
+                if loaded == c.fid { return out }          // 还在放或者暂停着：等（暂停 ＝ 整个队列停）
                 current = nil
                 out.append(.done(c.fid))
             }
@@ -135,6 +140,15 @@ nonisolated enum CCReplyQueueRules {
             current = head
             out.append(.play(head.fid))
             return out
+        }
+
+        /// 服务端说这段不播了（`cc.reply.turn skip`，2026-12-14 22:49）：正在放（含停着）的就是它 ⇒ 停播放器、结束；
+        /// 排着的同 fid 撤掉（`receive` 里做）。别的段不动。
+        mutating func skip(_ fid: String) -> [Action] {
+            pending.removeAll { $0.fid == fid }
+            guard current?.fid == fid else { return [] }
+            current = nil
+            return [.stopPlayer(fid), .done(fid)]
         }
 
         /// 本地播放器没起来（文件坏了之类）：这段算结束。

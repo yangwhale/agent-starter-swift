@@ -28,6 +28,17 @@ import Foundation
 ///   什么都没在出声 → `holdNext`，接下来自动开播的那段先停住。
 /// - 一颗键（耳机、锁屏、手表）不点名：按 `currentFid` 认当前段，再按出声没出声解释成暂停 / 继续。
 /// - 正在切到本地（`handoff` 还在拉进度）时按的暂停 / 继续，**当场记进切换里**（`fold`），切完按最后一次的意思停 / 放。
+///
+/// ## 暂停 / 继续 / 跳过（Chris 2026-12-14 22:49 拍板，服务端配套见 CloseCrab `docs/voice-reply-pipeline.md`）
+///
+/// - **暂停 ＝ 整个队列一起停**：当前段停住，后面排着的、暂停期间新到的回复都不出声（服务端排着，整段音频照样推过来）。
+///   两段之间按的暂停（`holdNext`）也告诉服务端（不点名的 `cc.playback.pause`）：下一段装好先停在 0 秒。
+/// - **继续** ＝ 从停住的位置接着放，队列按顺序往下。
+/// - **跳过本段**（`skip`，气泡上 ⏭、耳机「下一曲」/ AirPods 双击）＝ 这段结束（按钮回到「播放」，可重播），
+///   下一段立刻开播；暂停着按 ＝ 跳过＋继续。
+/// - 用户发了新消息而暂停着 ⇒ 服务端解除暂停、丢掉旧的排队段（`cc.reply.turn skip`）、发 `cc.reply.stop`
+///   让这边停掉停着的本地段，对新消息的回答立刻播 —— App 这边不用自己判。
+/// - 原来「一按暂停就跳到下一段」（09-16 起）不要了，不留开关（Chris 22:49 第 5 条）。
 nonisolated enum CCPlaybackRules {
     /// 用户的操作。
     enum Intent: Equatable {
@@ -42,6 +53,8 @@ nonisolated enum CCPlaybackRules {
         case replay
         /// 第五颗「切到本地」。
         case takeOver
+        /// 跳过本段：这段结束（可重播），队列里的下一段立刻开播（暂停着按也一样）。
+        case skip
     }
 
     /// 一个房间此刻的播放状态。**单一来源**：本地播放器、远程进度、远程在本端压没压、服务端说轮到谁，都从这里读。
@@ -58,10 +71,12 @@ nonisolated enum CCPlaybackRules {
         var ducked = false
         /// 服务端说轮到 App 本地播的那段（`CCReplyQueue` 正在放的）。
         var turnFid: String?
+        /// 服务端队列里排在当前段后面、还没轮到的段数（`cc.playback.progress` 的 `queued`；老服务端没有 ＝ 0）。
+        var queued = 0
 
         init(localFid: String? = nil, localPlaying: Bool = false, remoteActive: Bool = false,
              remotePaused: Bool = false, remoteFid: String = "", remoteTotal: Double? = nil,
-             ducked: Bool = false, turnFid: String? = nil) {
+             ducked: Bool = false, turnFid: String? = nil, queued: Int = 0) {
             self.localFid = localFid
             self.localPlaying = localPlaying
             self.remoteActive = remoteActive
@@ -70,6 +85,7 @@ nonisolated enum CCPlaybackRules {
             self.remoteTotal = remoteTotal
             self.ducked = ducked
             self.turnFid = turnFid
+            self.queued = queued
         }
     }
 
@@ -92,7 +108,9 @@ nonisolated enum CCPlaybackRules {
         case remoteSeek(Double)
         /// 远程重播；带 fid 时服务端重播不了再用 `cc.audio` 取回来本地放。nil ＝ 当前段。
         case remoteReplay(String?)
-        /// 什么都没在出声：接下来自动开播的那段先停住（`holdWindow` 秒内有效）。
+        /// 跳过本段（`cc.playback.skip`）。空串 ＝ 服务端的当前段。
+        case remoteSkip(String)
+        /// 什么都没在出声：接下来自动开播的那段先停住（`holdWindow` 秒内有效），并告诉服务端（不点名的暂停）。
         case holdNext
         case clearHold
     }
@@ -133,6 +151,13 @@ nonisolated enum CCPlaybackRules {
         return s.remoteFid.isEmpty ? nil : s.remoteFid
     }
 
+    /// 气泡上「跳过本段」那颗：只画在**当前段**上（服务端在推它、或者轮到 App 本地播它）；
+    /// 后面没有排着的段时画成灰的（按了也只是结束这段）。返回 (画不画, 能不能按)。
+    static func skipButton(_ s: Snapshot, _ fid: String?) -> (show: Bool, enabled: Bool) {
+        guard let fid, serverTracks(s, fid) else { return (false, false) }
+        return (true, s.queued > 0)
+    }
+
     /// 秒数换成服务端 seek 的比例。总长未知退回 ±15%。
     static func ratio(_ seconds: Double, total: Double?) -> Double {
         guard let total, total > 0 else { return seconds >= 0 ? unknownTotalRatio : -unknownTotalRatio }
@@ -154,7 +179,7 @@ nonisolated enum CCPlaybackRules {
         case .pause, .stop: true
         case .resume: false
         case .toggle: !wantPaused
-        case .seek, .replay, .takeOver: nil
+        case .seek, .replay, .takeOver, .skip: nil
         }
     }
 
@@ -194,6 +219,14 @@ nonisolated enum CCPlaybackRules {
         case .takeOver:
             guard let f, s.localFid != f, remoteOn(s, f), hasFile(f) else { return [] }
             return [.handoff(f, delta: 0, paused: s.remotePaused)]
+        case .skip:
+            // 本地装着这段（在放 / 停着都算）先停掉 —— 按钮回到「播放」，文件还在，点了从头放；
+            // 再告诉服务端结束这段、开播下一段（两段之间暂停着时，它顺带取消「下一段先停住」）。
+            var a: [Action] = [.clearHold]
+            guard let f else { return a + [.remoteSkip("")] }
+            if s.localFid == f { a.append(.localStop) }
+            a.append(.remoteSkip(f))
+            return a
         }
     }
 

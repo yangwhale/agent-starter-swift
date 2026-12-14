@@ -55,6 +55,9 @@ final class CCPlaybackRemote {
     private(set) var total: Double?
     /// 当前这段的 id。重播用得上，但一般不用自己传（不传就是重播当前段）。
     private(set) var fid = ""
+    /// 服务端队列里排在当前段后面还没轮到的段数（2026-12-14 22:49 起 `progress` 带；老服务端没有 ＝ 0）。
+    /// 气泡上「跳过本段」据此置灰（`CCPlaybackRules.skipButton`）。
+    private(set) var queued = 0
 
     /// **播完了，但还能再听一遍。**
     ///
@@ -105,6 +108,12 @@ final class CCPlaybackRemote {
     func pause(fid: String) async { await call("pause", payload: ["fid": fid]) }
     func resume(fid: String) async { await call("resume", payload: ["fid": fid]) }
     func stop() async { await call("stop") }
+
+    /// 跳过本段（2026-12-14 22:49）：`fid` 那段结束（可重播），服务端队列里的下一段立刻开播；暂停着按也一样。
+    /// 空串 ＝ 当前段。老服务端没有这个方法：报 unsupported method，写进 `lastError`。
+    func skip(fid: String) async {
+        await call("skip", payload: fid.isEmpty ? [:] : ["fid": fid])
+    }
 
     /// 重播当前这一段。**不传 fid** —— 服务端会自己查当前段，
     /// 让客户端先查一次进度再重播是没必要的往返（它注释里专门写了这点）。
@@ -163,6 +172,7 @@ final class CCPlaybackRemote {
         // `total` 可能是 JSON null ⇒ `as? Double` 自然得到 nil，正是我们要的。
         total = json["total"] as? Double
         fid = json["fid"] as? String ?? ""
+        queued = (json["queued"] as? NSNumber)?.intValue ?? 0
 
         // 本地在放的就是远程正在推的这段时，让直播时移丢掉重复的那份（Chris 12-09 10:19，见 `CCLocalReplyPlayer`）。
         // 同样挂在这里而不是按钮上：远程自己往前走（换段、播完）只有这一处看得到。

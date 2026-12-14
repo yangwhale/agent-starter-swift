@@ -125,15 +125,18 @@ public nonisolated enum CCVoiceNoteRules {
     public enum HeadsetAction: Equatable, Sendable {
         case startTalking       // 开始录（等同按下说话条）
         case stopTalking        // 结束并发送（等同松手）
-        case togglePlayback     // 暂停 / 继续 bot 的播放
+        case togglePlayback     // 暂停 / 继续 bot 的播放（12-14 22:49 起没有手势映射到它，留着好换回来）
         case replay             // 重播刚才那段
+        case skip               // 跳过本段：这段结束、下一段立刻开播（Chris 12-14 22:49）
     }
 
     /// - Parameter talking: 现在是不是正在按住说话（准备中或在录）。
     public static func headsetAction(_ press: HeadsetPress, talking: Bool) -> HeadsetAction {
         switch press {
         case .single: talking ? .stopTalking : .startTalking
-        case .double: .togglePlayback
+        // 捏两下（系统发「下一曲」）＝ 跳过本段（Chris 12-14 22:49：耳机「下一曲」或 AirPods 双击等同跳过本段）。
+        // ⚠️ 代价：捏一下是按住说话、捏三下是重播，耳机上从此**没有暂停 / 继续**的手势了 —— 要换回来改这一行。
+        case .double: .skip
         case .triple: .replay
         }
     }
