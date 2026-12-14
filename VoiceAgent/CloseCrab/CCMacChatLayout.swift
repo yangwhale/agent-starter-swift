@@ -557,7 +557,10 @@ struct CCMacComposer: View {
             // 选了 / 粘贴了 / 拖进来的附件：输入框上方一排缩略图（`CCAttachTray`）。发送用右下角那颗「发送」。
             CCAttachTray(sender: slot.attach)
             ZStack(alignment: .topLeading) {
-                CCMacTextView(text: $text, composing: $composing, fontSize: 14, onPaste: paste) { send() }
+                CCMacTextView(text: $text, composing: $composing, fontSize: 14,
+                              onPaste: { CCMacPasteboardIntake.take($0, into: slot.attach, prefix: "Pasted") },
+                              onDrop: { CCMacPasteboardIntake.take($0, into: slot.attach, prefix: "Dropped") },
+                              onDropTargeted: { slot.attach.dropHover = $0 }) { send() }
                 // 输入法还在拼字（候选没上屏）时 `text` 仍是空的，占位字要跟着藏起来，
                 // 不然会和输入法的拼音叠在一起（Chris 2026-12-10 截图）。
                 if text.isEmpty, !composing {
@@ -638,24 +641,6 @@ struct CCMacComposer: View {
         .modifier(CCAttachPickers(sender: slot.attach, pick: $attachPick))
     }
 
-    /// ⌘V：剪贴板里有 Finder 拷的文件 → 进托盘；只有图片（截图）→ 转 JPEG 进托盘；有文字照旧粘贴
-    /// （规则 `CCAttachRules.pasteAction`）。返回 true ＝ 这次粘贴被附件吃掉了，文本框别再粘。
-    private func paste(_ pb: NSPasteboard) -> Bool {
-        let urls = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
-        let image = pb.data(forType: .png) ?? pb.data(forType: .tiff)
-        let hasText = !(pb.string(forType: .string) ?? "").isEmpty
-        switch CCAttachRules.pasteAction(hasFileURLs: !urls.isEmpty, hasImage: image != nil, hasText: hasText) {
-        case .files:
-            slot.attach.addFiles(urls)
-            return true
-        case .image:
-            if let image { slot.attach.addImages([image], prefix: "Pasted") }
-            return true
-        case .text:
-            return false
-        }
-    }
-
     private func send() {
         // 托盘里有附件：输入框的字当说明，整组发（`CCAttachSender.send`）。
         if !slot.attach.tray.isEmpty {
@@ -731,16 +716,143 @@ private struct CCMacMicButton: View {
     }
 }
 
+/// 把一块剪贴板 / 拖放板交给附件托盘。判断规则是纯函数 `CCAttachRules.pasteAction(types:fileURLCount:text:)`
+/// （有测试）；这里只管从 AppKit 读出类型、文件地址、文字和图片字节。
+enum CCMacPasteboardIntake {
+    static func fileURLs(_ pb: NSPasteboard) -> [URL] {
+        (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+    }
+
+    static func action(_ pb: NSPasteboard) -> CCAttachRules.PasteAction {
+        let types = (pb.types ?? []).map(\.rawValue)
+        return CCAttachRules.pasteAction(types: types, fileURLCount: fileURLs(pb).count,
+                                         text: pb.string(forType: .string))
+    }
+
+    /// 进了托盘返回 true；剪贴板里是文字（或读不出图）返回 false，调用方照常粘字。
+    /// 数量、大小上限和超限提示都在 `CCAttachSender` 里（跟回形针、相册同一条路）。
+    static func take(_ pb: NSPasteboard, into sender: CCAttachSender, prefix: String) -> Bool {
+        switch action(pb) {
+        case .files:
+            let urls = fileURLs(pb)
+            guard !urls.isEmpty else { return false }
+            sender.addFiles(urls)
+            return true
+        case .image:
+            let types = (pb.types ?? []).map(\.rawValue)
+            guard let t = CCAttachRules.preferredImageType(types),
+                  let data = pb.data(forType: NSPasteboard.PasteboardType(t)) else { return false }
+            sender.addImages([data], prefix: prefix)
+            return true
+        case .text:
+            return false
+        }
+    }
+}
+
 /// 多行文本框（AppKit `NSTextView`）。回车 → `onSubmit`；Shift+回车 → 换行；输入法拼字时的回车归输入法。
 /// 拼字状态要单独报出来：输入法的 marked text 不触发 `textDidChange`，外面的 `text` 拼字期间一直是空的。
 final class CCComposingTextView: NSTextView {
     var onComposingChange: ((Bool) -> Void)?
     /// ⌘V 先问这里：返回 true ＝ 剪贴板里是图片 / 文件、已经进了附件托盘，不再按文字粘。
     var onPaste: ((NSPasteboard) -> Bool)?
+    /// 文件 / 图片拖到输入框上松手：进托盘（返回 true ＝ 收下了）。
+    var onDrop: ((NSPasteboard) -> Bool)?
+    /// 拖着文件 / 图片进出输入框：让聊天区那层「松开添加」亮 / 灭。
+    var onDropTargeted: ((Bool) -> Void)?
+    /// 这一趟拖放是附件（文件 / 图片），由我们收；false ＝ 拖来一段字，交给 NSTextView 照常插。
+    private var attachDrag = false
+    /// 刚收下的附件拖放：`concludeDragOperation` 别再让 NSTextView 收尾（它会去插字）。
+    private var attachConcluded = false
+
+    // MARK: ⌘V
+    //
+    // 第一版只重写了 `paste(_:)`，截图后 ⌘V 照样没反应：**Edit ▸ Paste 菜单项先过 NSTextView 的验证**，
+    // 纯文本框（`isRichText = false`、`importsGraphics = false`）只认文字类剪贴板，
+    // 剪贴板里只有 PNG / TIFF 时菜单项是灰的，⌘V 直接「嘟」一声、`paste(_:)` 根本不被调用。
+    // 所以剪贴板里有图片 / 文件地址时要先把菜单点亮（规则 `CCAttachRules.pasteEnabled`）。
+
+    private static func attachablePasteboard() -> Bool {
+        let types = (NSPasteboard.general.types ?? []).map(\.rawValue)
+        return CCAttachRules.pasteEnabled(types: types, hasFileURL: types.contains(NSPasteboard.PasteboardType.fileURL.rawValue))
+    }
+
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(paste(_:)), isEditable, onPaste != nil, Self.attachablePasteboard() { return true }
+        return super.validateMenuItem(menuItem)
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)), isEditable, onPaste != nil, Self.attachablePasteboard() { return true }
+        return super.validateUserInterfaceItem(item)
+    }
 
     override func paste(_ sender: Any?) {
         if let onPaste, onPaste(NSPasteboard.general) { return }
         super.paste(sender)
+    }
+
+    // ⌥⇧⌘V「粘贴并匹配样式」走的是另一个动作，剪贴板里是图 / 文件时同样进托盘。
+    override func pasteAsPlainText(_ sender: Any?) {
+        if let onPaste, onPaste(NSPasteboard.general) { return }
+        super.pasteAsPlainText(sender)
+    }
+
+    // MARK: 拖放
+    //
+    // NSTextView 自己就是拖放目标：Finder 拖来的文件它会把**路径当文字插进来**，
+    // 而且它在最里层，外面 SwiftUI 的 `.onDrop`（聊天区）在输入框上方收不到。
+    // 所以输入框自己接：文件 / 图片 → 托盘（高亮交给聊天区那层），一段字 → 照常插字。
+
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        var types = super.acceptableDragTypes
+        let extra = [NSPasteboard.PasteboardType.fileURL] + CCAttachRules.pasteImageTypes.map { NSPasteboard.PasteboardType($0) }
+        for t in extra where !types.contains(t) {
+            types.append(t)
+        }
+        return types
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        attachDrag = onDrop != nil && CCMacPasteboardIntake.action(sender.draggingPasteboard) != .text
+        if attachDrag {
+            onDropTargeted?(true)
+            return .copy
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        attachDrag ? .copy : super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        if attachDrag {
+            attachDrag = false
+            onDropTargeted?(false)
+            return
+        }
+        super.draggingExited(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        attachDrag ? true : super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        guard attachDrag else { return super.performDragOperation(sender) }
+        attachDrag = false
+        attachConcluded = true
+        onDropTargeted?(false)
+        return onDrop?(sender.draggingPasteboard) ?? false
+    }
+
+    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
+        if attachConcluded {
+            attachConcluded = false
+            return
+        }
+        super.concludeDragOperation(sender)
     }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
@@ -760,6 +872,10 @@ struct CCMacTextView: NSViewRepresentable {
     var fontSize: CGFloat
     /// ⌘V 先给它（附件托盘），返回 false 才照常粘文字。
     var onPaste: ((NSPasteboard) -> Bool)? = nil
+    /// 文件 / 图片拖到输入框上松手（附件托盘）。
+    var onDrop: ((NSPasteboard) -> Bool)? = nil
+    /// 附件拖进 / 拖出输入框（聊天区「松开添加」那层）。
+    var onDropTargeted: ((Bool) -> Void)? = nil
     var onSubmit: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -787,6 +903,8 @@ struct CCMacTextView: NSViewRepresentable {
                 coordinator.parent.composing = on
             }
             tv.onPaste = { [weak coordinator] pb in coordinator?.parent.onPaste?(pb) ?? false }
+            tv.onDrop = { [weak coordinator] pb in coordinator?.parent.onDrop?(pb) ?? false }
+            tv.onDropTargeted = { [weak coordinator] on in coordinator?.parent.onDropTargeted?(on) }
             tv.delegate = context.coordinator
             tv.drawsBackground = false
             tv.isRichText = false
@@ -798,6 +916,8 @@ struct CCMacTextView: NSViewRepresentable {
             tv.textColor = NSColor.labelColor
             tv.textContainerInset = NSSize(width: 0, height: 2)
             tv.string = text
+            // 子类加了文件 / 图片拖放类型（`acceptableDragTypes`），按新列表重新登记一次。
+            tv.updateDragTypeRegistration()
         }
         return scroll
     }

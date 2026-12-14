@@ -638,7 +638,10 @@ private struct CCShell: View {
                     CCMacChatHeader(rooms: rooms, slot: slot, localMedia: slot.localMedia, onBack: onBack)
                     page(slot, chat: true, showStatusStrip: false,
                          inlineQuickReply: rooms.presence(for: slot))
+                        .environment(\.ccAttachDropOuter, true)
                 }
+                // 文件 / 图片拖到右侧聊天页任何地方（标题栏、聊天列表、输入框）都进托盘、整块亮「松开添加」。
+                .modifier(CCAttachDropTarget(sender: slot.attach, botName: slot.name))
             }
             // 换 bot 时整页重建：`ChatView` 的进度轮询挂号（onAppear / onDisappear）、滚动位置、输入框草稿都按房间来。
             .id(slot.name)

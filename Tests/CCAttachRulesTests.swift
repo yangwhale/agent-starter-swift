@@ -392,6 +392,59 @@ check("⭐ 截图（只有图）→ 转 JPEG 进托盘", R.pasteAction(hasFileUR
 check("⭐ 纯文字照旧粘贴", R.pasteAction(hasFileURLs: false, hasImage: false, hasText: true) == .text)
 check("连图带字（网页）→ 按文字粘，不吞字", R.pasteAction(hasFileURLs: false, hasImage: true, hasText: true) == .text)
 
+// 按剪贴板里实际有的类型判（12-14 18:35「还不能贴剪切板里 copy 的图片，或者直接拖一个文件过来」）
+// 样本：Mac 截图（⌃⇧⌘4）只有 png / tiff；Finder 拷文件＝文件地址＋文件名文字＋图标 TIFF；
+// Safari「拷贝图像」＝ tiff ＋图片地址；iPhone「照片」拷图＝ jpeg / png，无文字。
+let shot = ["public.png", "public.tiff"]
+let finder = ["public.file-url", "NSFilenamesPboardType", "public.utf8-plain-text", "public.tiff"]
+let safari = ["public.tiff", "public.url", "public.utf8-plain-text"]
+let pageCopy = ["public.html", "public.utf8-plain-text", "public.tiff"]
+check("⭐ 截图（只有 png / tiff）→ 图", R.pasteAction(types: shot, fileURLCount: 0, text: nil) == .image)
+check("⭐ Finder 拷文件（文件名当文字、图标当 TIFF 都不算）→ 文件", R.pasteAction(types: finder, fileURLCount: 1, text: "报告.pdf") == .files)
+check("⭐ 浏览器拷图片（附带的文字只是图片地址）→ 图",
+      R.pasteAction(types: safari, fileURLCount: 0, text: " https://example.com/a.png\n") == .image)
+check("⭐ 纯文字照常粘", R.pasteAction(types: ["public.utf8-plain-text"], fileURLCount: 0, text: "你好") == .text)
+check("⭐ 只有一个网址、没有图 → 照常粘网址", R.pasteAction(types: ["public.utf8-plain-text"], fileURLCount: 0, text: "https://a.b") == .text)
+check("网页连图带字 → 按文字粘", R.pasteAction(types: pageCopy, fileURLCount: 0, text: "一段话 https://a.b") == .text)
+check("图 ＋ 只有空白的文字 → 图", R.pasteAction(types: shot, fileURLCount: 0, text: "  \n") == .image)
+check("文字是两个网址 → 按文字粘", R.pasteAction(types: safari, fileURLCount: 0, text: "https://a.b https://c.d") == .text)
+check("jpeg / heic / gif / webp 都认作图", ["public.jpeg", "public.heic", "com.compuserve.gif", "org.webmproject.webp"]
+      .allSatisfy { R.pasteAction(types: [$0], fileURLCount: 0, text: nil) == .image })
+check("AppKit 老名字也认", R.pasteAction(types: ["NSTIFFPboardType"], fileURLCount: 0, text: nil) == .image)
+check("什么都没有 → 文字（交给系统，什么都不粘）", R.pasteAction(types: [], fileURLCount: 0, text: nil) == .text)
+check("⭐ iPhone 拷图（hasImages、没文字）→ 图", R.pasteAction(hasImage: true, fileURLCount: 0, text: nil) == .image)
+check("⭐ iPhone Safari 拷图（文字只是图片地址）→ 图", R.pasteAction(hasImage: true, fileURLCount: 0, text: "https://x.y/z.jpg") == .image)
+check("iPhone 拷了一段字 → 照常粘", R.pasteAction(hasImage: false, fileURLCount: 0, text: "hello") == .text)
+check("iPhone 图 ＋ 正经文字 → 按文字粘", R.pasteAction(hasImage: true, fileURLCount: 0, text: "看这张") == .text)
+check("偏好：有 png 不用 tiff", R.preferredImageType(["public.tiff", "public.png"]) == "public.png")
+check("偏好：jpeg 先于 tiff", R.preferredImageType(["public.tiff", "public.jpeg"]) == "public.jpeg")
+check("没图 → nil", R.preferredImageType(["public.utf8-plain-text"]) == nil)
+check("网址判定：大小写不敏感、data:image 也算", R.isLoneURL("HTTPS://A.B/x") && R.isLoneURL("data:image/png;base64,AAAA"))
+check("网址判定：带字 / 空 / 非网址都不算", !R.isLoneURL("看 https://a.b") && !R.isLoneURL("") && !R.isLoneURL("ftp-ish"))
+check("⭐ 粘贴菜单：只有截图也要亮", R.pasteEnabled(types: shot, hasFileURL: false))
+check("⭐ 粘贴菜单：只有文件地址也要亮", R.pasteEnabled(types: ["public.file-url"], hasFileURL: true))
+check("粘贴菜单：纯文字由系统自己判（这里不额外点亮）", !R.pasteEnabled(types: ["public.utf8-plain-text"], hasFileURL: false))
+
+// 拖放一项怎么读
+let imageUTIs: Set<String> = ["public.png", "public.jpeg", "public.heic", "public.tiff", "public.image"]
+func plan(_ t: [String], name: Bool = false, mac: Bool) -> R.DropPlan {
+    R.dropPlan(types: t, hasName: name, isMac: mac, isImage: { imageUTIs.contains($0) })
+}
+check("⭐ Mac：Finder 拖文件 → 文件地址", plan(["public.file-url", "public.utf8-plain-text"], mac: true) == .fileURL)
+check("⭐ Mac：Finder 拖图片文件也走文件地址（保留原名原图）", plan(["public.file-url", "public.jpeg"], mac: true) == .fileURL)
+check("⭐ 网页拖图（无文件地址）→ 图片字节", plan(["public.url", "public.png"], mac: true) == .imageData("public.png"))
+check("⭐ iPad「照片」拖图 → 图片字节（取第一个图片类型）", plan(["public.heic", "public.jpeg"], name: true, mac: false) == .imageData("public.heic"))
+check("⭐ iPad「文件」拖 PDF → 拷临时副本", plan(["com.adobe.pdf"], name: true, mac: false) == .fileCopy("com.adobe.pdf"))
+check("iPad 带文件地址的图片 → 拷副本（不拿 file-url 去取）",
+      plan(["public.file-url", "public.jpeg"], name: true, mac: false) == .fileCopy("public.jpeg"))
+check("⭐ 拖一段字（没文件名）→ 不当附件", plan(["public.utf8-plain-text", "public.html"], mac: false) == .ignore)
+check("拖一个网址 → 不当附件", plan(["public.url"], mac: true) == .ignore)
+check("「文件」App 拖 .txt（带文件名）→ 当文件", plan(["public.plain-text"], name: true, mac: false) == .fileCopy("public.plain-text"))
+check("动态类型和占位类型跳过", plan(["com.apple.pasteboard.promised-file-url", "dyn.ah62d4", "public.mpeg-4"], name: true, mac: true)
+      == .fileCopy("public.mpeg-4"))
+check("只有占位类型 → 不接", plan(["com.apple.pasteboard.promised-file-url"], name: true, mac: true) == .ignore)
+check("空 → 不接", plan([], mac: false) == .ignore)
+
 // MARK: - ⑧ 影子行 atts、存盘、record
 
 let page = CCChatSyncRules.parse(#"{"ok":true,"lines":[{"id":"cca-c1","ts":1797000000,"side":"user","source":"app","text":"[图片] ×2 帮我看看这个报错","seq":5,"atts":[{"id":"a1","kind":"image","name":"IMG_1.jpg","mime":"image/jpeg","size":812345,"w":2576,"h":1932},{"id":"a2","kind":"image","name":"IMG_2.jpg","mime":"image/jpeg","size":700000,"w":1932,"h":2576}]},{"id":"ccf-b1","ts":1797000010,"side":"bot","source":"app","text":"[图片] chart.png","seq":6,"atts":[{"id":"a3","kind":"image","name":"chart.png","mime":"image/png","size":48213,"w":1200,"h":800,"cap":"本周 MFU 曲线"}]},{"id":"ccr-f1","ts":1797000011,"side":"bot","source":"app","text":"图里能看到…","seq":7}],"more":false,"last_seq":7}"#)
@@ -453,6 +506,8 @@ nonisolated func readFromNonisolatedContext() -> Int {
     _ = R.safeFileName("a")
     _ = R.evict([], budget: 1)
     _ = R.Variant(rawValue: "thumb")
+    _ = R.pasteAction(types: [], fileURLCount: 0, text: nil)
+    _ = R.dropPlan(types: [], hasName: false, isMac: false, isImage: { _ in false })
     _ = R.fileTopic + R.upTopic + R.ackTopic + R.lineAttsTopic
     return (a == nil ? 0 : 1) + (l == nil ? 0 : 1) + (m == nil ? 0 : 1)
 }

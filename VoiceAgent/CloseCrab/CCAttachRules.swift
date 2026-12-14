@@ -510,6 +510,90 @@ nonisolated enum CCAttachRules {
         return .text
     }
 
+    // MARK: - 剪贴板 / 拖放内容怎么认（12-14 18:35 Chris：「还不能贴剪切板里 copy 的图片，或者直接拖一个文件过来」）
+
+    /// 能直接当图片字节读的类型，**按偏好排**：先无损的 PNG，再原始压缩格式，最后 TIFF（截图 / 系统给的通用位图，
+    /// 体积大、最后才用）。后两个是 AppKit 老名字（有的 app 只写这两种）。
+    static let pasteImageTypes = [
+        "public.png", "public.jpeg", "public.heic", "public.heif", "com.compuserve.gif", "org.webmproject.webp",
+        "public.tiff", "Apple PNG pasteboard type", "NSTIFFPboardType",
+    ]
+
+    /// 剪贴板 / 拖放里能读的那种图片类型（`pasteImageTypes` 里排最前的），没有就 nil。
+    static func preferredImageType(_ types: [String]) -> String? {
+        pasteImageTypes.first { types.contains($0) }
+    }
+
+    /// 整段字只是一个网址（浏览器「拷贝图片」会顺手放一份图片地址当文字）。
+    static func isLoneURL(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, !t.contains(where: \.isWhitespace) else { return false }
+        let lower = t.lowercased()
+        return ["http://", "https://", "file://", "data:image/"].contains { lower.hasPrefix($0) }
+    }
+
+    /// 一次 ⌘V / 长按「粘贴」/ 拖到输入框上，按剪贴板（拖放板）里**实际有的类型**判：
+    /// - 有本地文件地址（Finder 拷的、拖来的）→ 文件进托盘（Finder 还会顺手放文件名当文字、文件图标当 TIFF，都不算）；
+    /// - 有图且没有正经文字 → 图进托盘。「正经文字」不含**只有一个网址**的那种（浏览器拷图片附带的图片地址）；
+    /// - 其余 → 照常粘文字（网页 / 文档里连图带字拷的，按文字粘，不吞掉要的字）。
+    /// `types`：剪贴板类型标识（UTI 或 AppKit 老名字）；`fileURLCount`：读到的本地文件个数；`text`：纯文字内容。
+    static func pasteAction(types: [String], fileURLCount: Int, text: String?) -> PasteAction {
+        pasteAction(hasImage: preferredImageType(types) != nil, fileURLCount: fileURLCount, text: text)
+    }
+
+    /// 同上，图片有没有由调用方判（iOS 用 `UIPasteboard.hasImages`：有的 app 只放 UIKit 自己的图片类型，按 UTI 认不全）。
+    static func pasteAction(hasImage: Bool, fileURLCount: Int, text: String?) -> PasteAction {
+        let t = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let realText = !t.isEmpty && !(hasImage && isLoneURL(t))
+        return pasteAction(hasFileURLs: fileURLCount > 0, hasImage: hasImage, hasText: realText)
+    }
+
+    /// 输入框「粘贴」菜单该不该亮：剪贴板里有文字时本来就亮；**只有图片 / 文件时也要亮**
+    /// （不然 Mac 截图后 ⌘V、iPhone 拷图后长按，菜单是灰的，粘贴的代码根本走不到 —— 第一版就栽在这）。
+    static func pasteEnabled(types: [String], hasFileURL: Bool) -> Bool {
+        hasFileURL || preferredImageType(types) != nil
+    }
+
+    /// 拖进聊天区的一项怎么读（`NSItemProvider`）。
+    enum DropPlan: Equatable {
+        /// Mac：Finder 拖来的文件，直接拿文件地址（拖放自带沙箱授权）。
+        case fileURL
+        /// 只有图片字节（网页、「照片」拖来的图）：按这个类型取数据。
+        case imageData(String)
+        /// 文件（iPad「文件」App、Mac 上别的 app 给的文件）：按这个类型取一份临时副本、当场拷走。
+        case fileCopy(String)
+        /// 不是附件（拖来一段字、一个网址）：不接，交给输入框照常插字。
+        case ignore
+    }
+
+    /// 只描述「放的是什么」、不代表内容的类型：拿它们去取文件取不到东西。
+    static let dropSkipTypes: Set<String> = [
+        "public.file-url", "public.url", "com.apple.pasteboard.promised-file-url",
+        "com.apple.NSFilePromiseItemMetaData", "com.apple.pasteboard.promised-file-content-type",
+    ]
+
+    /// 纯文字 / 网址类：没带文件名时当「拖来一段字」，不当附件。
+    static let dropTextTypes: Set<String> = [
+        "public.plain-text", "public.utf8-plain-text", "public.utf16-plain-text", "public.text",
+        "public.rtf", "public.html", "public.url", "public.file-url", "com.apple.webarchive",
+        "com.apple.flat-rtfd", "public.utf16-external-plain-text", "public.url-name",
+    ]
+
+    /// 一项拖放怎么读。`types`＝`registeredTypeIdentifiers`（顺序＝提供方的偏好）；`hasName`＝带 `suggestedName`
+    /// （「文件」App 拖来的都带；拖一段字不带）；`isMac`：只有 Mac 认文件地址；`isImage`：这个类型是不是图片
+    /// （App 里用 `UTType.conforms(to: .image)`，测试里传假的）。
+    static func dropPlan(types: [String], hasName: Bool, isMac: Bool, isImage: (String) -> Bool) -> DropPlan {
+        let hasFileURL = types.contains("public.file-url")
+        if isMac, hasFileURL { return .fileURL }
+        // 只有图片数据（没有文件地址）→ 按图片取字节。
+        if !hasFileURL, let t = types.first(where: isImage) { return .imageData(t) }
+        let content = types.filter { !dropSkipTypes.contains($0) && !$0.hasPrefix("dyn.") }
+        // 全是文字类、又没文件名 ＝ 拖来一段字：不是附件。
+        if !hasName, content.allSatisfy({ dropTextTypes.contains($0) }) { return .ignore }
+        guard let t = content.first else { return .ignore }
+        return .fileCopy(t)
+    }
+
     // MARK: - 本地缓存（拍板第 7 条：缩略图 200 MB ＋ 原件 1 GB，LRU）
 
     static let thumbBudget = 200_000_000

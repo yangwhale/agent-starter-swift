@@ -60,6 +60,9 @@ final class CCAttachSender {
     private(set) var messages: [String: Message] = [:]
     /// 托盘上方那行提示（超限、读不出来）。几秒后自己消失。
     private(set) var notice: String?
+    /// 文件 / 图片正拖在输入框上（输入框是 AppKit / UIKit 的文本框，自己接拖放，外面 SwiftUI 的 `.onDrop` 收不到）。
+    /// 聊天区那层「松开添加」看它和自己的 `isTargeted` 两样（`CCAttachDropTarget`）。
+    var dropHover = false
     /// 本机记了新的一行（发出去的那条）就加一 —— `ChatView` 读它重画（`CCChatHistory` 不可观察）。
     private(set) var revision = 0
 

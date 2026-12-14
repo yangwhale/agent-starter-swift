@@ -710,29 +710,48 @@ struct CCAttachPickers: ViewModifier {
 // MARK: - 拖进聊天区（设计 §4.1）
 
 /// 整个聊天区是拖放目标：拖进来时盖一层半透明「松开添加，发给 xx」。放下的东西进托盘（不直接发）。
+/// 拖到输入框上时是输入框自己接（Mac `CCComposingTextView`、iOS `CCPhoneTextView`，不然文本框会把路径当字插进去），
+/// 它们通过 `sender.dropHover` 让这层照样亮。
+///
+/// 宽屏（Mac / iPad）挂在整个右侧聊天页上（含标题栏，`CCRootView.macChatPage`），
+/// 里面那份（`AppView.chatStack`）看环境 `ccAttachDropOuter` 让位，免得两层各亮半块。
 struct CCAttachDropTarget: ViewModifier {
     let sender: CCAttachSender
     let botName: String
+    var enabled = true
     @State private var targeted = false
 
-    init(sender: CCAttachSender, botName: String) {
+    init(sender: CCAttachSender, botName: String, enabled: Bool = true) {
         self.sender = sender
         self.botName = botName
+        self.enabled = enabled
     }
 
+    @ViewBuilder
     func body(content: Content) -> some View {
+        if enabled {
+            target(content)
+        } else {
+            content
+        }
+    }
+
+    private func target(_ content: Content) -> some View {
         content
             .onDrop(of: [.item], isTargeted: $targeted) { providers in
                 let s = sender
-                for p in providers.prefix(CCAttachRules.maxPerMessage + 1) {
-                    CCAttachDrop.load(p,
+                let plans = providers.prefix(CCAttachRules.maxPerMessage + 1).map { ($0, CCAttachDrop.plan($0)) }
+                    .filter { $0.1 != .ignore }
+                guard !plans.isEmpty else { return false }
+                for (p, plan) in plans {
+                    CCAttachDrop.load(p, plan: plan,
                                       onFile: { url in Task { @MainActor in s.addFiles([url]) } },
                                       onImage: { data in Task { @MainActor in s.addImages([data], prefix: "Dropped") } })
                 }
                 return true
             }
             .overlay {
-                if targeted {
+                if targeted || sender.dropHover {
                     ZStack {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(Color.black.opacity(0.35))
@@ -754,39 +773,57 @@ struct CCAttachDropTarget: ViewModifier {
     }
 }
 
+extension EnvironmentValues {
+    /// 外层（宽屏整个聊天页）已经挂了 `CCAttachDropTarget`，里面那份别再挂。
+    @Entry var ccAttachDropOuter = false
+}
+
 /// 读拖进来的东西。**`nonisolated`**：`NSItemProvider` 的回调在后台线程，回调闭包必须在非隔离的上下文里构造
 /// （在 MainActor 方法里写的闭包会被推断成 MainActor 隔离，后台一调就是隔离断言崩溃，见 `CCReplyAudioStore.makeHandler`）。
 nonisolated enum CCAttachDrop {
-    static func load(_ p: NSItemProvider, onFile: @escaping @Sendable (URL) -> Void,
-                     onImage: @escaping @Sendable (Data) -> Void) {
+    /// 这一项怎么读（规则 `CCAttachRules.dropPlan`，有测试）。
+    static func plan(_ p: NSItemProvider) -> CCAttachRules.DropPlan {
         #if os(macOS)
-            // Finder 拖来的文件：直接拿文件地址（拖放自带沙箱访问权），不拷临时文件。
-            if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                _ = p.loadObject(ofClass: URL.self) { url, _ in
-                    if let url { onFile(url) }
-                }
-                return
-            }
+            let mac = true
+        #else
+            let mac = false
         #endif
-        // 只有图片数据（网页 / 相册里拖来的图）
-        if p.hasItemConformingToTypeIdentifier(UTType.image.identifier),
-           !p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            _ = p.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+        return CCAttachRules.dropPlan(types: p.registeredTypeIdentifiers, hasName: p.suggestedName != nil, isMac: mac,
+                                      isImage: { UTType($0)?.conforms(to: .image) ?? false })
+    }
+
+    /// 这批拖放里有没有附件（文件 / 图片）。全是一段字 ⇒ false，交给文本框照常插字。
+    static func hasAttachment(_ providers: [NSItemProvider]) -> Bool {
+        providers.contains { plan($0) != .ignore }
+    }
+
+    static func load(_ p: NSItemProvider, plan: CCAttachRules.DropPlan, onFile: @escaping @Sendable (URL) -> Void,
+                     onImage: @escaping @Sendable (Data) -> Void) {
+        switch plan {
+        case .ignore:
+            return
+        case .fileURL:
+            // Finder 拖来的文件：直接拿文件地址（拖放自带沙箱访问权），不拷临时文件。
+            _ = p.loadObject(ofClass: URL.self) { url, _ in
+                if let url { onFile(url) }
+            }
+        case let .imageData(type):
+            // 只有图片数据（网页 / 相册里拖来的图）
+            _ = p.loadDataRepresentation(forTypeIdentifier: type) { data, _ in
                 if let data { onImage(data) }
             }
-            return
-        }
-        // 其余（iPad「文件」App 拖来的文件）：系统给的临时副本只在回调里有效，当场拷一份。
-        guard let type = p.registeredTypeIdentifiers.first else { return }
-        let suggested = p.suggestedName
-        _ = p.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
-            guard let url else { return }
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ccdrop-\(UUID().uuidString)", isDirectory: true)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            var name = CCAttachRules.safeFileName(suggested ?? url.lastPathComponent)
-            if (name as NSString).pathExtension.isEmpty, !url.pathExtension.isEmpty { name += "." + url.pathExtension }
-            let dest = dir.appendingPathComponent(name)
-            if (try? FileManager.default.copyItem(at: url, to: dest)) != nil { onFile(dest) }
+        case let .fileCopy(type):
+            // 其余（iPad「文件」App 拖来的文件）：系统给的临时副本只在回调里有效，当场拷一份。
+            let suggested = p.suggestedName
+            _ = p.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
+                guard let url else { return }
+                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ccdrop-\(UUID().uuidString)", isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                var name = CCAttachRules.safeFileName(suggested ?? url.lastPathComponent)
+                if (name as NSString).pathExtension.isEmpty, !url.pathExtension.isEmpty { name += "." + url.pathExtension }
+                let dest = dir.appendingPathComponent(name)
+                if (try? FileManager.default.copyItem(at: url, to: dest)) != nil { onFile(dest) }
+            }
         }
     }
 }

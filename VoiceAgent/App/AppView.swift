@@ -19,6 +19,7 @@ struct AppView: View {
 
     /// 这块屏是宽屏形态吗。**由 `CCShell` 算好往下发** —— 判据见 `CCLayout.swift`。
     @Environment(\.ccWide) private var wide
+    @Environment(\.ccAttachDropOuter) private var attachDropOuter
 
     /// 字幕开关。**由 chrome 持有**，跨房间共享，所以这里是只读的值不是 `@State`。
     let chat: Bool
@@ -124,7 +125,11 @@ struct AppView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 #if os(iOS)
                 .contentShape(Rectangle())
-                .onTapGesture { keyboardFocus = false }
+                .onTapGesture {
+                    keyboardFocus = false
+                    // 输入框是 UIKit 的（`CCPhoneTextView`），`@FocusState` 收不了它的键盘，直接让第一响应者下台。
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
                 #endif
             if let presence = inlineQuickReply {
                 CCQuickReplyBar(slot: slot, presence: presence, compact: true)
@@ -139,7 +144,8 @@ struct AppView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         #if os(iOS) || os(macOS)
         // 把文件 / 图片拖进聊天区（含输入框）就进附件托盘（附件第一期，设计 §4.1：Mac、iPad）。
-        .modifier(CCAttachDropTarget(sender: slot.attach, botName: slot.name))
+        // 宽屏外层（整个聊天页含标题栏）已经挂了一份时让位（`ccAttachDropOuter`）。
+        .modifier(CCAttachDropTarget(sender: slot.attach, botName: slot.name, enabled: !attachDropOuter))
         #endif
     }
 

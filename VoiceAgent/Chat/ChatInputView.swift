@@ -14,6 +14,8 @@ struct ChatInputView: View {
 
     @FocusState.Binding var keyboardFocus: Bool
     @State private var messageText = ""
+    /// iOS 输入框（`CCPhoneTextView`，UIKit）有没有焦点。`@FocusState` 管不到 UIKit 文本框，单独一份、双向同步。
+    @State private var typing = false
     /// 这一行现在是「按住说话」还是打字框。默认语音（这个 app 主要靠说），记住上次的选择。
     @AppStorage("cc.chatInputVoice") private var voiceMode = true
     @State private var plusPresented = false
@@ -66,7 +68,7 @@ struct ChatInputView: View {
                     if voiceMode {
                         CCTalkBar(flat: true)
                     } else {
-                        textField()
+                        phoneTextField()
                             .frame(minHeight: 40)
                             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(CCChatLook.field))
                     }
@@ -147,7 +149,7 @@ struct ChatInputView: View {
         /// 常用短句（微信表情按钮那个位置）。Chris 2026-12-08 07:38。
         private func phrasesButton() -> some View {
             Button {
-                keyboardFocus = false
+                setTyping(false)
                 phrasesPresented = true
             } label: {
                 Image(systemName: "text.bubble")
@@ -165,7 +167,7 @@ struct ChatInputView: View {
     /// 「＋」：微信那样的功能面板（`CCPlusPanel`）。
     private func plusButton() -> some View {
         Button {
-            keyboardFocus = false
+            setTyping(false)
             plusPresented = true
         } label: {
             Image(systemName: "plus")
@@ -183,7 +185,7 @@ struct ChatInputView: View {
     private func modeButton() -> some View {
         Button {
             voiceMode.toggle()
-            keyboardFocus = !voiceMode
+            setTyping(!voiceMode)
         } label: {
             Image(systemName: voiceMode ? "keyboard" : "speaker.wave.2")
                 .font(.system(size: voiceMode ? 13 : 14, weight: .regular))
@@ -195,6 +197,33 @@ struct ChatInputView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: voiceMode ? "切到打字" : "切到语音"))
     }
+
+    /// 弹 / 收键盘。iOS 的输入框是 UIKit 的（`CCPhoneTextView`），`keyboardFocus` 管不到它，两样一起改。
+    private func setTyping(_ on: Bool) {
+        keyboardFocus = on
+        typing = on
+    }
+
+    #if os(iOS)
+        /// iOS 打字框：UIKit `UITextView`（`CCPhoneTextView`），为了长按「粘贴」能贴图片、iPad 拖文件到框上进托盘。
+        /// 外观跟原来的 `TextField` 一样（同字号、同内边距、占位字），最多三行。
+        private func phoneTextField() -> some View {
+            CCPhoneTextView(text: $messageText, focused: $typing, sender: slot.attach) {
+                Task { await sendMessage() }
+            }
+            .overlay(alignment: .topLeading) {
+                if messageText.isEmpty {
+                    Text("message.placeholder")
+                        .font(.body)
+                        .foregroundStyle(Color(uiColor: .placeholderText))
+                        .lineLimit(1)
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+        }
+    #endif
 
     @ViewBuilder
     private func textField() -> some View {
@@ -264,7 +293,7 @@ struct ChatInputView: View {
         guard !messageText.isEmpty else { return }
         let text = messageText
         messageText = ""
-        keyboardFocus = false
+        setTyping(false)
         // 按下轻震、发出去响「咻」（Chris 2026-12-14：发送要有反馈）。
         await CCSendFeedback.send(.typed) { await slot.session.send(text: text) != nil }
     }
@@ -274,7 +303,7 @@ struct ChatInputView: View {
         let caption = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
         if slot.attach.send(text: caption) {
             messageText = ""
-            keyboardFocus = false
+            setTyping(false)
         }
     }
 }
