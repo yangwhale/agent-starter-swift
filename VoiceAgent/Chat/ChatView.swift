@@ -364,7 +364,10 @@ struct ChatView: View {
         }
     }
 
-    /// 「我」打的字 / 语音助手转写的我的话。
+    /// 「我」打的字 / 语音助手转写的我的话 / 飞书同步过来的（`ccu-`）/ 另一台设备打的字（`cca-`）。
+    ///
+    /// 能选中、能拷贝（Chris 2026-12-15）：跟 bot 回复气泡一样挂 `.textSelection(.enabled)` ——
+    /// Mac 上拖选 ＋ ⌘C ＋ 右键「拷贝」，iOS 上长按出「拷贝」。原来这里漏了它，所以选不了。
     private func userBubble(_ text: String) -> some View {
         HStack(alignment: .top, spacing: Self.avatarGap) {
             Spacer(minLength: 12 * .grid)
@@ -372,6 +375,7 @@ struct ChatView: View {
                 .font(.system(size: Self.textSize))
                 .lineSpacing(Self.lineSpacing)
                 .foregroundStyle(CCChatLook.onMine)
+                .textSelection(.enabled)
                 .padding(.horizontal, 3 * .grid)
                 .padding(.vertical, 2 * .grid)
                 .ccBubble(mine, tailLeft: false)
@@ -437,36 +441,28 @@ struct ChatView: View {
         let playing = slot.voiceNote.clips.playingID == clip.id
         // 服务端转写（cc.voice.transcript）还没回来就只显示播放那一行。
         let line = CCVoiceNoteRules.transcriptLine(clip.transcript)
+        let ok = clip.transcript?.status == .ok
         return HStack(alignment: .top, spacing: Self.avatarGap) {
             Spacer(minLength: 12 * .grid)
             // 没发出去：气泡左边一个小三角，点一下按原 id 重发（跟微信那个红叹号一个位置）。
             if !clip.sent { retryButton(clip) }
-            Button {
-                slot.voiceNote.clips.toggle(clip)
-            } label: {
-                VStack(alignment: .leading, spacing: .grid) {
-                    HStack(spacing: 2 * .grid) {
-                        Image(systemName: playing ? "stop.fill" : "play.fill")
-                        Image(systemName: "waveform")
-                        Text(verbatim: String(format: "%.1f″", clip.duration))
-                            .monospacedDigit()
-                    }
-                    .font(.system(size: 14))
-                    .foregroundStyle(CCChatLook.onMine.opacity(0.7))
-                    if let line {
-                        Text(verbatim: line)
-                            .font(.system(size: Self.textSize))
-                            .lineSpacing(Self.lineSpacing)
-                            .foregroundStyle(clip.transcript?.status == .ok ? CCChatLook.onMine : CCChatLook.onMine.opacity(0.55))
-                            .multilineTextAlignment(.leading)
-                    }
+            CCVoiceBubbleBody(
+                playing: playing,
+                transcript: line,
+                transcriptDimmed: !ok,
+                copyText: CCCopyRules.voice(clip.transcript),
+                textSize: Self.textSize,
+                lineSpacing: Self.lineSpacing,
+                mine: mine,
+                toggle: { slot.voiceNote.clips.toggle(clip) }
+            ) {
+                HStack(spacing: 2 * .grid) {
+                    Image(systemName: playing ? "stop.fill" : "play.fill")
+                    Image(systemName: "waveform")
+                    Text(verbatim: String(format: "%.1f″", clip.duration))
+                        .monospacedDigit()
                 }
-                .padding(.horizontal, 3 * .grid)
-                .padding(.vertical, 2 * .grid)
-                .ccBubble(mine, tailLeft: false)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(verbatim: playing ? "停止回放" : "回放这段语音"))
             myAvatar
         }
     }
@@ -515,27 +511,74 @@ private struct CCRemoteVoiceBubble<Avatar: View>: View {
         let status = audio.status(room: slot.name, kind: .voice, ref: ref)
         return HStack(alignment: .top, spacing: avatarGap) {
             Spacer(minLength: 12 * .grid)
-            Button {
-                Task { await audio.toggleVoice(slot, ref: ref) }
-            } label: {
-                VStack(alignment: .leading, spacing: .grid) {
-                    HStack(spacing: 2 * .grid) {
-                        if status == .fetching {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: playing ? "stop.fill" : "play.fill")
-                        }
-                        Image(systemName: "waveform")
-                        if let note = CCHistoryAudioRules.label(status) {
-                            Text(verbatim: note).font(.system(size: 12))
-                        }
+            CCVoiceBubbleBody(
+                playing: playing,
+                transcript: text,
+                transcriptDimmed: false,
+                copyText: CCCopyRules.remoteVoice(text),
+                textSize: textSize,
+                lineSpacing: 0,
+                mine: mine,
+                toggle: { Task { await audio.toggleVoice(slot, ref: ref) } }
+            ) {
+                HStack(spacing: 2 * .grid) {
+                    if status == .fetching {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: playing ? "stop.fill" : "play.fill")
                     }
-                    .font(.system(size: 14))
-                    .foregroundStyle(CCChatLook.onMine.opacity(0.7))
-                    Text(verbatim: text)
-                        .font(.system(size: textSize))
-                        .foregroundStyle(CCChatLook.onMine)
-                        .multilineTextAlignment(.leading)
+                    Image(systemName: "waveform")
+                    if let note = CCHistoryAudioRules.label(status) {
+                        Text(verbatim: note).font(.system(size: 12))
+                    }
+                }
+            }
+            avatar()
+        }
+    }
+}
+
+/// 右边语音气泡的身子（本机按住说话的那段、另一台设备同步来的那段共用）：上面播放那一行，下面转写。
+///
+/// 转写要能选中、能拷贝（Chris 2026-12-15）。原来整个气泡是一个 `Button`，转写的 `Text` 在按钮的 label 里 ——
+/// 按钮把点按和拖动都吃掉了，挂 `.textSelection` 也没用。两个平台分开处理：
+/// - **Mac**：只有播放那一行是按钮；转写挪出按钮、`.textSelection(.enabled)`，
+///   跟 bot 回复一样拖选 ＋ ⌘C ＋ 右键「拷贝」。播放那一行右键也有「拷贝」（拷整段转写）。
+/// - **iOS**：照旧整个气泡点一下回放（手指点在字上也能放，不改老习惯），长按出「拷贝」菜单拷整段转写。
+///   iOS 上 SwiftUI `Text` 的 `.textSelection` 也是长按出菜单拷整段、不能拖选局部（文字气泡同样如此），两边效果一致。
+/// 转写还没回来 / 是占位符（「没听到声音」）时 `copyText` 为 nil，不出菜单（规则见 `CCCopyRules`）。
+private struct CCVoiceBubbleBody<Header: View>: View {
+    let playing: Bool
+    let transcript: String?
+    let transcriptDimmed: Bool
+    let copyText: String?
+    let textSize: CGFloat
+    let lineSpacing: CGFloat
+    let mine: Color
+    let toggle: () -> Void
+    @ViewBuilder let header: () -> Header
+
+    var body: some View {
+        #if os(macOS)
+            VStack(alignment: .leading, spacing: .grid) {
+                Button(action: toggle) {
+                    styledHeader
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: playing ? "停止回放" : "回放这段语音"))
+                .contextMenu { copyMenu }
+                transcriptText
+                    .textSelection(.enabled)
+            }
+            .padding(.horizontal, 3 * .grid)
+            .padding(.vertical, 2 * .grid)
+            .ccBubble(mine, tailLeft: false)
+        #else
+            Button(action: toggle) {
+                VStack(alignment: .leading, spacing: .grid) {
+                    styledHeader
+                    transcriptText
                 }
                 .padding(.horizontal, 3 * .grid)
                 .padding(.vertical, 2 * .grid)
@@ -543,7 +586,34 @@ private struct CCRemoteVoiceBubble<Avatar: View>: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: playing ? "停止回放" : "回放这段语音"))
-            avatar()
+            .contextMenu { copyMenu }
+        #endif
+    }
+
+    private var styledHeader: some View {
+        header()
+            .font(.system(size: 14))
+            .foregroundStyle(CCChatLook.onMine.opacity(0.7))
+    }
+
+    @ViewBuilder
+    private var transcriptText: some View {
+        if let transcript {
+            Text(verbatim: transcript)
+                .font(.system(size: textSize))
+                .lineSpacing(lineSpacing)
+                .foregroundStyle(transcriptDimmed ? CCChatLook.onMine.opacity(0.55) : CCChatLook.onMine)
+                .multilineTextAlignment(.leading)
+        }
+    }
+
+    /// 没有可拷的字就是空菜单 —— SwiftUI 不弹空的上下文菜单。
+    @ViewBuilder
+    private var copyMenu: some View {
+        if let copyText {
+            Button { CCStepsLook.copy(copyText) } label: {
+                Label { Text(verbatim: CCCopyRules.menuTitle) } icon: { Image(systemName: "doc.on.doc") }
+            }
         }
     }
 }
