@@ -33,6 +33,7 @@
 | `CCCopyRules.swift`（＋`CCVoiceNoteRules` `CCHistoryAudioRules` `CCChatSyncRules` `CCChatHistory`） | `CCCopyRulesTests.swift` | 24 | 右边绿气泡「拷贝」取哪段字（2026-12-15，Chris：「为啥不让我 select and copy 我这边发出的消息」）：打字 / 飞书同步 / 另一台设备打的字拷整条原文（只去首尾空白、markdown 符号原样、空的不给菜单）；本机语音**只拷转写成功的字，占位符「没听到声音」「没识别出来」不拷**、失败带残字也不拷、没回来不拷；另一台设备的语音去「🎤 」前缀、只有前缀不拷；菜单名「拷贝」；nonisolated 编译期断言；5 条变异 5 杀 |
 | `CCMacColumns.swift` | `CCMacColumnsTests.swift` | 20 | Mac / iPad 宽屏三栏随窗口宽度（2026-12-14，照微信 Mac 版缩小）：列表拖的宽度夹 180–380、先保聊天区 ≥ 360 再压列表、放不下就单栏（Mac 600 / iPad 612 左闭）、没量到不闪单栏、从宽拖到窄列表单调变窄且聊天区始终 ≥ 360；步骤详情页并排 ↔ 浮层带回差、边界附近来回拖不跳；窗口最小宽＝图标栏＋360 |
 | `CCChatText.swift` | `CCChatTextTests.swift` | 41 | 气泡显示前的纯文本处理（2026-12-15）：**飞书附件标记**（服务端 CloseCrab `channels/feishu.py` 拼给 bot 的 `[Attached image: 名 (saved at 路径)]` / `[Attached file: …]` / `[Failed to download image: …]`，样本照 f-string 抄、含截图原句）显示成「[图片]」，单发附件按扩展名分图 / 语音 / 视频 / 「[文件] 名」，**路径一字不露**、音视频后的 `[NOTE: …]` 一起吞、前后正文换行原样、半截 / 跨行不认；**列表圆点**行首「- 」「* 」「+ 」→「• 」、缩进保留、`---` / `-1` / 行内 `*斜体*` / 有序列表 / ``` 代码块里不动；nonisolated 编译期断言；6 条变异 6 杀 |
+| `CCSendFeedbackRules.swift` | `CCSendFeedbackRulesTests.swift` | 183 | 发送反馈（2026-12-14，Chris：「点击选择的时候没有音效」「手表发的语音经手机发出去时没有咻」）：7 种来源 × 按下 / 发出 / 失败 × 前台 × 耳机全表；打字和点选项按下轻震、**发出才响「咻」**、失败震错误；本机按住说话 / 重发发出「成功震＋咻」；**手表转发手机从不震，前台或戴耳机才响、后台外放不响**；锁屏 / 通知按钮全静；「咻」只在发出时出现；sent 不响的组合恰好 6 种；nonisolated 编译期断言；9 条变异 9 杀（1 条编译期） |
 
 > `CCVisibilityPolicy` 那条不对称最值得留意：**两个方向的代价完全不一样。**
 > 误判成「看不见」会让正在看的人画面断掉并重起（首帧 1.26 秒 + 重抢槽位），

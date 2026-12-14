@@ -131,7 +131,8 @@ final class CCWatchLink {
     /// 手表点了竖条上的选项：照手机快捷回复那条路发给 bot。
     private func quick(_ text: String) {
         guard let slot = target, !text.isEmpty else { return }
-        Task { await slot.quickReply.send(text) }
+        // 手机不震；前台或戴耳机时响「咻」（`CCSendFeedbackRules` 手表转发那段）。
+        Task { await CCSendFeedback.send(.watchChoice) { await slot.quickReply.send(text) } }
     }
 
     /// 手表角上的播放遥控：交给当前房间。
@@ -233,6 +234,9 @@ final class CCWatchLink {
         let err = await slot.voiceNote.upload(url, id: clipID)
         print("[CCWatchLink] 手表语音 \(id) → \(slot.name)：\(err ?? "已发出")")
         kept = slot.voiceNote.clips.add(from: url, duration: nil, sent: err == nil, id: clipID) != nil
+        // 原来手表这条转发成功是哑的，手机本机按住说话却有「咻」（Chris 2026-12-14 16:47）。
+        // 手机不震（人看着手表、手表收到回话自己 .success）；前台或戴耳机时响「咻」。
+        CCSendFeedback.fire(.watchVoice, err == nil ? .sent : .failed)
         replyVoice(id: id, error: err, room: slot.name)
     }
 

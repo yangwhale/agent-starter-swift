@@ -620,7 +620,7 @@ struct CCMacComposer: View {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         text = ""
-        Task { await slot.session.send(text: t) }
+        Task { await CCSendFeedback.send(.typed) { await slot.session.send(text: t) != nil } }
     }
 }
 

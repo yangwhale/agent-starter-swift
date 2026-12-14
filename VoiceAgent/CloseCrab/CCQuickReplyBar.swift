@@ -96,7 +96,8 @@ struct CCQuickReplyBar: View {
 
     private func button(_ c: CCQuickReply.Choice, icon: Bool) -> some View {
         Button {
-            Task { await slot.quickReply.send(c.text) }
+            // 按下轻震、发出去响「咻」（Chris 2026-12-14 16:47：「点击选择的时候没有音效」）。
+            Task { await CCSendFeedback.send(.choice) { await slot.quickReply.send(c.text) } }
         } label: {
             // 先试整句，放不下再用简写 —— 同高，换了不跳。
             // 最后一档不定宽、截断显示 —— bot 没给短标签（或短标签也放不下）时

@@ -83,6 +83,16 @@ enum CCHaptics {
         #endif
     }
 
+    /// 点了一颗会发消息的按钮（发送箭头、举手卡片的推荐答案、常用短句）：轻的一下，「按中了」。
+    /// 发出去以后再响「咻」—— 规则在 `CCSendFeedbackRules`，调用走 `CCSendFeedback`。
+    static func sendTap() {
+        #if os(iOS)
+            guard enabled else { return }
+            light.impactOccurred()
+            light.prepare()
+        #endif
+    }
+
     // MARK: - 按住说话（2026-12-07 Chris：「变绿时要震一下，现在只能用眼睛看」）
     //
     // 五种状态手上要分得开（跟手表 CCWatchModel 的震动一一对应）：
@@ -165,6 +175,7 @@ enum CCHaptics {
             selection.prepare()
             medium.prepare()
             soft.prepare()
+            light.prepare()
         #endif
     }
 
@@ -180,6 +191,7 @@ enum CCHaptics {
         private static let selection = UISelectionFeedbackGenerator()
         private static let medium = UIImpactFeedbackGenerator(style: .medium)
         private static let soft = UIImpactFeedbackGenerator(style: .soft)
+        private static let light = UIImpactFeedbackGenerator(style: .light)
         private static let heavy = UIImpactFeedbackGenerator(style: .heavy)
         private static let notice = UINotificationFeedbackGenerator()
     #endif

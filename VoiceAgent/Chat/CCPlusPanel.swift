@@ -162,7 +162,7 @@ struct CCPhrasesSheet: View {
 
     private func phraseButton(_ p: String) -> some View {
         Button {
-            Task { await slot.session.send(text: p) }
+            Task { await CCSendFeedback.send(.choice) { await slot.session.send(text: p) != nil } }
             dismiss()
         } label: {
             Text(verbatim: p).foregroundStyle(.fg0)

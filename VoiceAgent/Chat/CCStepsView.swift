@@ -349,7 +349,7 @@ struct CCStepsPage: View {
             HStack(spacing: 8) {
                 ForEach(Array(opts.enumerated()), id: \.offset) { i, opt in
                     Button {
-                        Task { await slot.quickReply.send(opt) }
+                        Task { await CCSendFeedback.send(.choice) { await slot.quickReply.send(opt) } }
                     } label: {
                         Text(verbatim: i < labels.count && !labels[i].isEmpty ? labels[i] : opt)
                             .lineLimit(1)

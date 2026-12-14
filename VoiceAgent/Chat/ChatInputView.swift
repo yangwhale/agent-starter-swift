@@ -246,7 +246,8 @@ struct ChatInputView: View {
         let text = messageText
         messageText = ""
         keyboardFocus = false
-        await slot.session.send(text: text)
+        // 按下轻震、发出去响「咻」（Chris 2026-12-14：发送要有反馈）。
+        await CCSendFeedback.send(.typed) { await slot.session.send(text: text) != nil }
     }
 }
 
