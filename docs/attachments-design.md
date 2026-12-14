@@ -1,7 +1,7 @@
 # CloseCrab App · 收发图片和文件设计（对标飞书）
 
 > 设计稿，只写文档、没改代码 · 2026-12-14 · 给 Chris 审，审完才动手
-> HTML 版（带链路图）：见文末「发布」一节
+> HTML 版（带链路图）：https://cc.higcp.com/pages/app-attachments-design-20261214-164147.html
 > 任务原话（Chris 12-14 16:31 HKT）：「你得能发图片、发文件，对标飞书的这个功能。」
 
 ## 一句话
