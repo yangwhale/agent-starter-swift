@@ -169,24 +169,35 @@ struct CCStepsPage: View {
         let snap = status.snap
         let st = CCTurnSteps.statusText(status: record?.status ?? "", on: isLive || !waiting.isEmpty,
                                         wait: waiting, act: isLive ? (snap?.act ?? "") : "")
-        HStack(spacing: 8) {
-            if isLive && waiting.isEmpty {
-                ProgressView().controlSize(.small)
-            } else if !waiting.isEmpty {
+        // 一行排完，跟飞书进度卡片底部同一个顺序：「⏱ 45秒 · 📊 ctx 82% · 🔄 T2 · 👷 CC · 🧠 Opus 5.5 · 5 步」。
+        // 原来上面还单独一行「已完成 / 在调工具…」＋右边耗时，Chris 12-14：多一行没必要，
+        // 时间放 ctx 前面，跑没跑完看时间走不走、前面有没有转圈就知道。
+        // 只有「等你批准 / 等你回答」这种要人动手的状态才单独占一行，用醒目的颜色。
+        if !waiting.isEmpty {
+            HStack(spacing: 8) {
                 Image(systemName: "hand.raised.fill").foregroundStyle(CCStepsLook.notice)
+                Text(verbatim: st)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(CCStepsLook.notice)
+                    .lineLimit(2)
             }
-            Text(verbatim: st)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(waiting.isEmpty ? CCStepsLook.infoStrong : CCStepsLook.notice)
-                .lineLimit(2)
-            Spacer(minLength: 8)
-            if status.fetching.contains(route.log) { ProgressView().controlSize(.mini) }
-            elapsedView
         }
-        Text(verbatim: metaLine)
-            .font(.system(size: 12))
-            .foregroundStyle(CCStepsLook.infoText)
-            .lineLimit(1)
+        HStack(spacing: 6) {
+            if isLive && waiting.isEmpty { ProgressView().controlSize(.mini) }
+            // 正常跑完不写字；出错 / 被打断这两种异常结局要能一眼看出来。
+            if !isLive, let tag = ["error": "❌ 出错 ·", "interrupted": "⏹ 被打断 ·"][record?.status ?? ""] {
+                Text(verbatim: tag).font(.system(size: 12)).foregroundStyle(CCStepsLook.notice)
+            }
+            elapsedView
+            if !metaLine.isEmpty {
+                Text(verbatim: "· " + metaLine)
+                    .font(.system(size: 12))
+                    .foregroundStyle(CCStepsLook.infoText)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if status.fetching.contains(route.log) { ProgressView().controlSize(.mini) }
+        }
         let task = isLive ? (snap?.task ?? "") : (record?.task ?? "")
         if !task.isEmpty {
             Text(verbatim: "任务：" + task)
@@ -217,13 +228,13 @@ struct CCStepsPage: View {
         if isLive, let since = status.busySince {
             TimelineView(.periodic(from: epoch, by: rendering ? 1 : 3600)) { ctx in
                 Text(verbatim: "⏱ " + CCTurnSteps.durationText(max(ctx.date, Date.now).timeIntervalSince(since)))
-                    .font(.system(size: 13).monospacedDigit())
+                    .font(.system(size: 12).monospacedDigit())
                     .foregroundStyle(CCStepsLook.infoStrong)
             }
         } else if let d = record?.duration {
             Text(verbatim: "⏱ " + CCTurnSteps.durationText(d))
-                .font(.system(size: 13).monospacedDigit())
-                .foregroundStyle(CCStepsLook.infoStrong)
+                .font(.system(size: 12).monospacedDigit())
+                .foregroundStyle(CCStepsLook.infoText)
         }
     }
 
