@@ -46,8 +46,8 @@ import SwiftUI
 //   只有步骤列表是终端深色（`CCTermLook`，深浅色模式都一样）。
 // - 数据和规则：`CCBotStatus`（存 / 收 / 拉）＋ `CCTurnSteps`（纯逻辑，离线测过）。
 // - 入口两个：「处理中」卡片整张（`ChatView.workingCard`）、回复气泡播放控制那排最右的列表图标（`CCStepsEntry`）。
-//   谁来打开由环境里的 `ccOpenSteps` 决定：手机是 `CCStepsPhoneHost`（push 一层）、Mac / iPad 宽屏是 `CCStepsInspectorHost`
-//   （聊天页够宽时系统 inspector 并排，窄时盖在聊天页上面）。
+//   谁来打开由环境里的 `ccOpenSteps` 决定：手机是 `CCPhonePageHost`（push 一层，一次一页）、Mac / iPad 宽屏是
+//   右侧 sidebar 的步骤 tab（2026-12-14 起，原来是系统 inspector，见 `CCSidebarHost.swift`）。
 //   环境里没有（visionOS 那套老布局）⇒ 入口不出现、卡片不可点，跟原来一样。
 // - 后台子 agent 在派它那一轮结束后的步骤：服务端 12-14 晚起接着记到派它的那一轮（`cc.bot.step` 的 `log` 指那一轮），
 //   这一页照常长出来（bot 重启后内存那份没了，只剩 Firestore 里那一轮结束前的部分）。
@@ -1022,24 +1022,9 @@ func ccStepsTitle(_ slot: CCRoomSlot, _ route: CCStepsRoute) -> String {
 
 // MARK: - 手机：同一个导航栈再推一层（原生右滑返回）
 
-/// 挂在手机聊天页上：注入「打开步骤页」，推进一层。子助手在页里切 tab，不再往下推（12-15）。
-///
-/// 为什么不用整条 `NavigationPath`：会话列表 → 聊天那一级是 `navigationDestination(item: $openRoom)` 推的，
-/// 改成一条 path 要动整个手机外壳。
-struct CCStepsPhoneHost: ViewModifier {
-    let slot: CCRoomSlot
-    @State private var root: CCStepsRoute?
-
-    func body(content: Content) -> some View {
-        content
-            .environment(\.ccOpenSteps, { root = $0 })
-            .navigationDestination(item: $root) { r in
-                CCStepsPhonePage(slot: slot, route: r)
-            }
-    }
-}
-
-private struct CCStepsPhonePage: View {
+/// iPhone 推入的步骤页。谁来推：`CCPhonePageHost`（2026-12-14 sidebar 第一期起，原来的 `CCStepsPhoneHost` 扩成
+/// 步骤 / 文件 / 浏览器三种页共用一个推入位置，一次只有一个，见 `CCSidebarContent.swift`）。
+struct CCStepsPhonePage: View {
     let slot: CCRoomSlot
     let route: CCStepsRoute
     @State private var tab: String
@@ -1074,132 +1059,11 @@ private struct CCStepsPhonePage: View {
     }
 }
 
-// MARK: - Mac / iPad 宽屏：系统 inspector（窄时盖在聊天页上）
+// MARK: - Mac / iPad 宽屏
 
-/// 把聊天页（标题栏 ＋ 聊天）包起来：步骤详情页放在系统 inspector 里（12-14 下午起，原来是自己画的右侧抽屉）。
-///
-/// - 聊天页够宽（`CCMacColumns.inspectorInline`：聊天区 360 ＋ inspector 320，带回差）⇒ inspector 并排，
-///   宽度 320–560 系统自己给拖把；
-/// - 不够宽 ⇒ 整块盖在聊天页上面（含标题栏），不挤没聊天区；顶上 ✕ / Esc 回聊天。
-/// - 子助手在页里切 tab（12-15 起，原来是同一块里一层层换内容、顶上有返回）。
-///
-/// **为什么换掉原来的抽屉**：Chris 12-14 截图「点的时候左侧聊天框有黑影飘过」—— 原来窄窗口时抽屉浮在聊天区上，
-/// 带一圈 12pt 的黑色投影，跟着 `.move(edge:)` 从右往左扫过去。
-/// 现在：inspector 由系统排版（并排、无投影）；浮层只淡入淡出、没有投影；换一轮直接换内容，不做转场。
-///
-/// `pageWidth` 由外面按三栏布局算好传进来（`CCMacColumns.layout`），**不在这里量自己**：
-/// inspector 一开，聊天区就变窄，拿变窄后的宽度判「够不够并排」会来回跳。
-struct CCStepsInspectorHost<Content: View>: View {
-    let slot: CCRoomSlot
-    /// 聊天页（含 inspector 那一栏）的宽度。≤ 0 ＝ 还没量到。
-    let pageWidth: CGFloat
-    @ViewBuilder let content: () -> Content
-
-    @State private var route: CCStepsRoute?
-    /// 关的那一下 inspector 还在往外滑，里面照旧画最后那一页，不闪成空白。
-    @State private var lastRoute: CCStepsRoute?
-    /// 选中的 tab（空 ＝ 主助手）；换一轮回到主助手。
-    @State private var tab = ""
-    @State private var inline = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        content()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .environment(\.ccOpenSteps, { open($0) })
-            .overlay {
-                if route != nil && !inline {
-                    panel.transition(.opacity)
-                }
-            }
-            .inspector(isPresented: inspectorShown) {
-                panel
-                    .inspectorColumnWidth(min: CGFloat(CCMacColumns.inspectorMin), ideal: 380, max: 560)
-            }
-            .onAppear { inline = CCMacColumns.inspectorInline(page: Double(pageWidth), wasInline: inline) }
-            .onChange(of: pageWidth) { _, w in
-                inline = CCMacColumns.inspectorInline(page: Double(w), wasInline: inline)
-            }
-    }
-
-    private var inspectorShown: Binding<Bool> {
-        Binding(
-            get: { inline && route != nil },
-            // 系统收起 inspector（iPad 上往外拖、Mac 上拖到最窄）才会走这里
-            set: { shown in if !shown, inline { setRoute(nil) } }
-        )
-    }
-
-    private func open(_ r: CCStepsRoute) {
-        // 开着时点同一个入口 ＝ 收起；点另一轮的入口 ＝ 直接换成那一轮。
-        setRoute(route == r ? nil : r)
-    }
-
-    /// 只在开 / 关的那一下做动画（inspector 滑进滑出、浮层淡入淡出）；换一轮直接换。
-    private func setRoute(_ next: CCStepsRoute?) {
-        if let next {
-            if next != lastRoute { tab = next.sub }
-            lastRoute = next
-        }
-        if (route == nil) != (next == nil), !reduceMotion {
-            withAnimation(.easeInOut(duration: 0.2)) { route = next }
-        } else {
-            route = next
-        }
-    }
-
-    @ViewBuilder
-    private var panel: some View {
-        VStack(spacing: 0) {
-            if let r = route ?? lastRoute {
-                header(r)
-                CCStepsPage(slot: slot, route: r, tab: $tab)
-                    .id(r.id)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(CCStepsLook.page)
-        #if os(macOS)
-        // 窗口藏了标题栏、三栏都顶到最上沿（`CCRootView.macChatLayout`），这一栏也一样，顶上那行跟聊天标题栏齐平。
-        .ignoresSafeArea(.container, edges: .top)
-        #endif
-    }
-
-    /// 顶上一行（高 52，跟聊天标题栏 `CCMacLook.headerHeight` 齐平）：标题 ｜ 复制 ｜ 关闭。
-    private func header(_ r: CCStepsRoute) -> some View {
-        HStack(spacing: 2) {
-            Text(verbatim: ccStepsTitle(slot, r))
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(CCStepsLook.primary)
-                .lineLimit(1)
-                .padding(.leading, 6)
-            Spacer(minLength: 8)
-            iconButton("doc.on.doc", help: "复制当前 tab 的全部步骤") {
-                CCStepsLook.copy(slot.botStatus.records[r.log]?.copyText(sub: tab) ?? "")
-            }
-            iconButton("xmark", help: "关闭（Esc）") { setRoute(nil) }
-                .keyboardShortcut(.cancelAction)
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 52)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(CCStepsLook.separator).frame(height: 0.5)
-        }
-    }
-
-    private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(CCStepsLook.secondary)
-                .frame(width: 28, height: 28)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        .help(Text(verbatim: help))
-        .accessibilityLabel(Text(verbatim: help))
-    }
-}
+// 原来这里是 `CCStepsInspectorHost`（系统 `.inspector`，窄时盖在聊天页上）。2026-12-14 sidebar 第一期换成自定义分栏
+// 里的步骤 tab（`CCSidebarPanel`，`CCRootView.macChatLayout` 排版）：`.inspector` 做不到不限宽、记宽度、全屏
+// （设计稿 `docs/sidebar-design.md` §3.0）。`ccOpenSteps` 环境值保留，入口代码不用动；行为改成「开 / 聚焦 tab，不收起」（Q3）。
 
 // MARK: - 回复气泡上的入口
 

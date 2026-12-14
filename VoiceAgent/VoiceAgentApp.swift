@@ -106,6 +106,9 @@ struct VoiceAgentApp: App {
             CommandMenu("房间") { CCRoomMenuCommands(rooms: rooms) }
             // 「通话」菜单：⌘T 字幕、⌘⌥D 诊断、⌘⇧H 挂断全部。
             CommandMenu("通话") { CCCallMenuCommands(rooms: rooms) }
+            // 右侧 sidebar（2026-12-14）：⌘⇧B / ⌘⌥T / ⌘⇧T / ⌃Tab / ⌘⌥M；⌘W 在 sidebar 开着时关 tab、关着时照旧关窗口。
+            CommandMenu("sidebar") { CCSidebarMenuCommands(rooms: rooms) }
+            CommandGroup(replacing: .saveItem) { CCCloseCommand(rooms: rooms) }
         }
         #endif
         #if os(visionOS)

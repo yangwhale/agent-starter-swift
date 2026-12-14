@@ -264,6 +264,14 @@ do {
     check("显示文字不像域名不报", d("点这里", "https://evil.example") == nil && d("设计稿 v2", "https://x.y") == nil)
     check("显示文字带路径", d("google.com/search", "https://evil.example") == "evil.example")
     check("大小写不敏感", d("Google.COM", "https://google.com") == nil)
+    let orig = URL(string: "https://evil.example/a?x=1&y=2#f")!
+    let w = R.warnURL(orig, realHost: "evil.example")!
+    check("改写成 ccwarn", w.scheme == "ccwarn")
+    let back = R.parseWarnURL(w)
+    check("改写往返无损（含 & # ?）", back?.url == orig && back?.host == "evil.example", "\(String(describing: back))")
+    check("普通链接不认", R.parseWarnURL(orig) == nil)
+    check("缺主机不认", R.parseWarnURL(URL(string: "ccwarn://open?u=https%3A%2F%2Fa.com")!) == nil)
+    check("改写后的链接不会被当成 http 在 App 里直接开", R.routeLink(w, device: .mac, commandKey: false) == .system)
 }
 
 // MARK: ⑤ 快捷键

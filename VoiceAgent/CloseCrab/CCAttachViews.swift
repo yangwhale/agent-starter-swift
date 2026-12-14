@@ -206,6 +206,8 @@ struct CCAttachImageBubble: View {
     let meta: CCAttachMeta
     let wide: Bool
     @State private var viewer: CCAttachViewerItem?
+    /// Mac / iPad：图片进 sidebar tab（带全屏按钮，Q6）；iPhone 照旧全屏（返回 false 走下面的老路）。
+    @Environment(\.ccOpenAttachment) private var openAttachment
 
     private var maxSize: (w: Double, h: Double) {
         #if os(macOS)
@@ -291,6 +293,7 @@ struct CCAttachImageBubble: View {
     }
 
     private func open() {
+        if let openAttachment, openAttachment(meta) { return }
         let store = CCFileStore.shared
         if let u = slot.attach.localFile(meta.id) ?? store.fullURL(room: slot.name, id: meta.id) {
             store.touch(u)
@@ -317,6 +320,9 @@ struct CCAttachFileCard: View {
     let meta: CCAttachMeta
     @State private var preview: URL?
     @State private var viewer: CCFileViewerItem?
+    /// 2026-12-14 sidebar 第一期：Mac / iPad 默认在 sidebar 开文件 tab、iPhone 推入单页，**都不再弹 sheet**；
+    /// 不归它们管的（iOS 的 Office / 表格）返回 false，照旧模态 Quick Look。环境里没有（visionOS）也走老路。
+    @Environment(\.ccOpenAttachment) private var openAttachment
 
     var body: some View {
         let status = CCFileStore.shared.status(room: slot.name, id: meta.id, variant: .full)
@@ -379,6 +385,7 @@ struct CCAttachFileCard: View {
     }
 
     private func open() {
+        if let openAttachment, openAttachment(meta) { return }
         let store = CCFileStore.shared
         if let u = slot.attach.localFile(meta.id) ?? store.fullURL(room: slot.name, id: meta.id) {
             store.touch(u)

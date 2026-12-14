@@ -138,6 +138,17 @@ extension CCChatType {
             if rest.contains(.code) { f = Font.system(size: size, weight: boldWeight, design: .monospaced) }
             a[range][FontAttr.self] = f
         }
+        #if os(macOS) || os(iOS)
+            // 链接文字看起来是一个域名、实际指向另一个域名（`[google.com](https://evil.example)`）⇒ 换成 ccwarn 链接，
+            // 点了先弹确认（sidebar 第一期，设计 §6 ③；`CCSidebarLinks.action` 认它）。
+            let fakes = a.runs.compactMap { run -> (Range<AttributedString.Index>, URL)? in
+                guard let link = run.link,
+                      let real = CCSidebarRules.deceptiveLink(text: String(a[run.range].characters), url: link),
+                      let warn = CCSidebarRules.warnURL(link, realHost: real) else { return nil }
+                return (run.range, warn)
+            }
+            for (range, warn) in fakes { a[range].link = warn }
+        #endif
         return a
     }
 }

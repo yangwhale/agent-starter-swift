@@ -1,6 +1,7 @@
 #if os(macOS)
 
     import SwiftUI
+    import AppKit
 
     /// 菜单命令要够得着窗口里的状态 —— 这是官方给的那条路。
     ///
@@ -22,7 +23,18 @@
         typealias Value = Binding<Bool>
     }
 
+    /// 右侧 sidebar 现在是不是浮层（2026-12-14）。**有值 ＝ 主窗口在前台**，sidebar 的菜单命令才可用；
+    /// 设置窗口 / 诊断窗口在前台时是 nil，⌘W 照旧关那个窗口。
+    struct CCSidebarOverlayKey: FocusedValueKey {
+        typealias Value = Bool
+    }
+
     extension FocusedValues {
+        var ccSidebarOverlay: Bool? {
+            get { self[CCSidebarOverlayKey.self] }
+            set { self[CCSidebarOverlayKey.self] = newValue }
+        }
+
         /// 「把房间抽屉打开」。当前窗口自己挂上来。
         var ccRoomDrawer: Binding<Bool>? {
             get { self[CCRoomDrawerKey.self] }
@@ -156,6 +168,71 @@
                 }
                 .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
             }
+        }
+    }
+
+    /// 「sidebar」菜单（2026-12-14 第一期，键位见 `CCSidebarRules.bindings`，设计 §1 / Q2）：
+    /// ⌘⇧B 显示 / 隐藏、⌘⌥T 新 tab（⌘T 留给字幕）、⌘⇧T 重开、⌃Tab / ⌃⇧Tab 切换、⌘⌥M 全屏（⌘⇧M 是静音）。
+    /// ⌘\（⌘⇧B 的别名）和 Esc 不进菜单（一个菜单项只能挂一个键；Esc 要看焦点），在窗口里挂（`CCSidebarKeyCatcher`）。
+    /// 我们不挂系统的 `InspectorCommands`（⌃⌘I），免得同一个 sidebar 有两套键。
+    struct CCSidebarMenuCommands: View {
+        let rooms: CCRooms
+        @FocusedValue(\.ccSidebarOverlay) private var overlay
+
+        private var store: CCSidebarStore { .shared }
+
+        private func run(_ a: CCSidebarRules.KeyAction) {
+            guard let overlay else { return }
+            let room = rooms.activeName
+            if let e = CCSidebarRules.effect(a, store.keyContext(room: room, overlay: overlay)) { store.perform(e, room: room) }
+        }
+
+        var body: some View {
+            let s = store.state(rooms.activeName)
+            let on = overlay != nil
+            Button(s.open ? "隐藏 sidebar" : "显示 sidebar") { run(.toggle) }
+                .keyboardShortcut("b", modifiers: [.command, .shift])
+                .disabled(!on)
+            Button("新建 tab") { run(.newTab) }
+                .keyboardShortcut("t", modifiers: [.command, .option])
+                .disabled(!on)
+            Button("重新打开关闭的 tab") { run(.reopenTab) }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+                .disabled(!on || s.closed.isEmpty)
+            Divider()
+            Button("下一个 tab") { run(.nextTab) }
+                .keyboardShortcut(.tab, modifiers: .control)
+                .disabled(!on || !s.open)
+            Button("上一个 tab") { run(.previousTab) }
+                .keyboardShortcut(.tab, modifiers: [.control, .shift])
+                .disabled(!on || !s.open)
+            Divider()
+            Button(s.open && s.fullScreen ? "退出 sidebar 全屏" : "sidebar 全屏") { run(.fullScreen) }
+                .keyboardShortcut("m", modifiers: [.command, .option])
+                .disabled(!on)
+        }
+    }
+
+    /// 接管「文件 › 关闭」（⌘W，`CommandGroup(replacing: .saveItem)`）：主窗口在前台、sidebar 开着 ⇒ 关当前 tab；
+    /// 否则照旧关窗口（`performClose`，跟系统那条一样会走窗口代理）。风险 R3：sidebar 关着时必须还是关窗口。
+    /// `.saveItem` 这组默认只有关闭 / 存储 / 另存 / 复原（Apple 文档），我们没有文档，后三条本来就是灰的。
+    struct CCCloseCommand: View {
+        let rooms: CCRooms
+        @FocusedValue(\.ccSidebarOverlay) private var overlay
+
+        private var store: CCSidebarStore { .shared }
+
+        var body: some View {
+            let open = overlay != nil && store.state(rooms.activeName).open
+            Button(open ? "关闭 tab" : "关闭") {
+                if let overlay,
+                   let e = CCSidebarRules.effect(.closeTab, store.keyContext(room: rooms.activeName, overlay: overlay)) {
+                    store.perform(e, room: rooms.activeName)
+                } else {
+                    NSApp.keyWindow?.performClose(nil)
+                }
+            }
+            .keyboardShortcut("w", modifiers: .command)
         }
     }
 

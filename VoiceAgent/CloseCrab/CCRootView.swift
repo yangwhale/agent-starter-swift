@@ -147,6 +147,10 @@ private struct CCShell: View {
     @State private var macListDragBase: Double?
     /// 单栏（窗口太窄、列表收起）时：正在看会话列表（点了聊天标题左边的「‹」）。
     @State private var macSingleShowsList = false
+    /// 右侧 sidebar 拖出来的宽度，存本机（没有上限，窗口窄时实际画的可能更窄，见 `CCMacColumns.split`）。
+    @AppStorage("cc.mac.sidebarWidth") private var macSidebarWidth: Double = CCMacColumns.sidebarDefault
+    /// sidebar 现在是不是浮层（并排 ↔ 浮层的回差要知道现状）。
+    @State private var macSidebarOverlay = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var keyboardFocus: Bool
 
@@ -543,39 +547,76 @@ private struct CCShell: View {
             // 三栏随窗口宽度怎么排（Chris 2026-12-14 下午：照微信 Mac 版，窗口能缩很小、布局动态切换），规则在 `CCMacColumns`：
             // 宽 ⇒ 列表照拖出来的宽度；中 ⇒ 先保聊天区 ≥ 360、再压列表（到 180 为止）；
             // 窄（Mac < 600、iPad < 612）⇒ 单栏：列表收起，聊天标题左边出「‹」，点了列表盖满聊天区，选一个会话再回聊天。
+            //
+            // 右侧 sidebar（2026-12-14 晚第一期，`CCMacColumns.split`）：不限宽、聊天至少 360；窗口窄了先压 sidebar 到 320、
+            // 再压 / 收会话列表、最后盖在聊天页上（浮层）；全屏盖住整个窗口（连图标栏，Q12）。
+            // ⚠️ sidebar 面板在并排 / 浮层 / 全屏三种状态下是 **ZStack 里同一个位置上的同一个视图**，只改宽度：
+            //    切换时不重建，浏览器 tab 的网页不重载（设计 §4.3 ⑥，风险 R2）。
             let rail = CCMacLook.railWidth
-            let cols = CCMacColumns.layout(total: Double(macLayoutWidth), rail: Double(rail), preferredList: macListWidth)
-            let pageWidth = max(0, macLayoutWidth - rail - (cols.single ? 0 : CGFloat(cols.list)))
-            return HStack(spacing: 0) {
-                CCMacRail(
-                    rooms: rooms,
-                    onRooms: { roomsPresented = true },
-                    onSettings: { openChatSettings() }
-                )
-                if !cols.single {
-                    macChatList()
-                        .frame(width: CGFloat(cols.list))
-                        .overlay(alignment: .trailing) { macListResizeHandle(current: cols.list) }
-                        .transition(.move(edge: .leading).combined(with: .opacity))
-                }
-                // ⚠️ 聊天页在两种模式下是**同一个位置上的同一个视图**（上面的列表是条件分支，不改它的结构身份）：
-                //    单栏 ↔ 两栏切换时聊天页不重建，滚动位置、输入框草稿都在。单栏看列表时列表盖在它上面。
-                macChatPage(active, pageWidth: pageWidth,
-                            onBack: cols.single ? { setMacSingleShowsList(true) } : nil)
-                    .overlay {
-                        if cols.single && macSingleShowsList {
-                            macChatList(onPicked: { setMacSingleShowsList(false) })
-                                .transition(.opacity)
-                        }
+            let room = active.name
+            let sb = CCSidebarStore.shared.state(room)
+            let split = CCMacColumns.split(total: Double(macLayoutWidth), rail: Double(rail), preferredList: macListWidth,
+                                           open: sb.open, fullScreen: sb.fullScreen,
+                                           preferredSidebar: macSidebarWidth, wasOverlay: macSidebarOverlay)
+            #if os(macOS)
+                let device = CCSidebarRules.Device.mac
+            #else
+                let device = CCSidebarRules.Device.pad
+            #endif
+            return ZStack(alignment: .topTrailing) {
+                HStack(spacing: 0) {
+                    CCMacRail(
+                        rooms: rooms,
+                        onRooms: { roomsPresented = true },
+                        onSettings: { openChatSettings() }
+                    )
+                    if !split.single {
+                        macChatList()
+                            .frame(width: CGFloat(split.list))
+                            .overlay(alignment: .trailing) { macListResizeHandle(current: split.list) }
+                            .transition(.move(edge: .leading).combined(with: .opacity))
                     }
+                    // ⚠️ 聊天页在两种模式下是**同一个位置上的同一个视图**（上面的列表是条件分支，不改它的结构身份）：
+                    //    单栏 ↔ 两栏切换时聊天页不重建，滚动位置、输入框草稿都在。单栏看列表时列表盖在它上面。
+                    macChatPage(active, sidebarButton: split.mode == .closed,
+                                onBack: split.single ? { setMacSingleShowsList(true) } : nil)
+                        .overlay {
+                            if split.single && macSingleShowsList {
+                                macChatList(onPicked: { setMacSingleShowsList(false) })
+                                    .transition(.opacity)
+                            }
+                        }
+                    // 并排时给 sidebar 让出位置（面板本身画在 ZStack 上层，见下）。
+                    Color.clear.frame(width: split.mode == .inline ? CGFloat(split.sidebar) : 0)
+                }
+                if split.mode != .closed {
+                    CCSidebarPanel(slot: active, mode: split.mode, device: device)
+                        .frame(width: CGFloat(split.sidebar))
+                        .frame(maxHeight: .infinity)
+                        .overlay(alignment: .leading) {
+                            if split.mode == .inline {
+                                CCSidebarSplitHandle(current: split.sidebar, page: split.chat + split.sidebar,
+                                                     device: device) { macSidebarWidth = $0 }
+                            }
+                        }
+                        .transition(.opacity)
+                        .zIndex(1)
+                }
             }
+            // 聊天里点步骤图标 / 附件 / 链接：开或聚焦 sidebar 的 tab（Mac / iPad，规则见 `CCSidebarRules.route*`）、
+            // 冒充域名确认框、快捷键。拆成一个修饰器（`CCSidebarWiring`）：这条链太长，编译器类型检查可能超时。
+            .modifier(CCSidebarWiring(room: room, device: device, overlay: split.mode == .overlay))
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { macLayoutWidth = $0 }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: cols.single)
-            .onChange(of: cols.single) { _, single in
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: split.single)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: split.mode)
+            .onChange(of: split.single) { _, single in
                 // 回到两栏：列表又常驻了，下次再窄下来先给聊天页
                 if !single { macSingleShowsList = false }
             }
+            .onChange(of: split.mode) { _, m in macSidebarOverlay = m == .overlay }
             #if os(macOS)
+            // 菜单里的 sidebar 命令（⌘⇧B / ⌘⌥T / ⌘W …）跟着焦点窗口走；值是「现在是不是浮层」，nil ＝ 主窗口不在前台。
+            .focusedSceneValue(\.ccSidebarOverlay, split.mode == .overlay)
             // 标题栏藏起来以后内容顶到窗口最上沿，红黄绿浮在图标栏顶上（截图那样）。
             .ignoresSafeArea(.container, edges: .top)
             // 窗口最小尺寸：原来照微信写死 900 × 600；12-14 下午起能缩到「图标栏 ＋ 最窄聊天」420 宽、500 高
@@ -630,19 +671,17 @@ private struct CCShell: View {
                 .offset(x: 3)
         }
 
-        private func macChatPage(_ slot: CCRoomSlot, pageWidth: CGFloat, onBack: (() -> Void)?) -> some View {
-            // 步骤详情页：聊天页够宽时系统 inspector 并排、窄时盖在聊天页上（12-14 下午起，原来是自己画的抽屉），
-            // 见 `CCStepsInspectorHost`。包在标题栏 ＋ 聊天外面：inspector 占聊天区右侧整高（含标题栏那一行）。
-            CCStepsInspectorHost(slot: slot, pageWidth: pageWidth) {
-                VStack(spacing: 0) {
-                    CCMacChatHeader(rooms: rooms, slot: slot, localMedia: slot.localMedia, onBack: onBack)
-                    page(slot, chat: true, showStatusStrip: false,
-                         inlineQuickReply: rooms.presence(for: slot))
-                        .environment(\.ccAttachDropOuter, true)
-                }
-                // 文件 / 图片拖到右侧聊天页任何地方（标题栏、聊天列表、输入框）都进托盘、整块亮「松开添加」。
-                .modifier(CCAttachDropTarget(sender: slot.attach, botName: slot.name))
+        private func macChatPage(_ slot: CCRoomSlot, sidebarButton: Bool, onBack: (() -> Void)?) -> some View {
+            // 步骤详情页 12-14 晚起是右侧 sidebar 的步骤 tab（`macChatLayout` 排版，原来是系统 inspector 包在这里）。
+            VStack(spacing: 0) {
+                CCMacChatHeader(rooms: rooms, slot: slot, localMedia: slot.localMedia, onBack: onBack,
+                                sidebarButton: sidebarButton)
+                page(slot, chat: true, showStatusStrip: false,
+                     inlineQuickReply: rooms.presence(for: slot))
+                    .environment(\.ccAttachDropOuter, true)
             }
+            // 文件 / 图片拖到右侧聊天页任何地方（标题栏、聊天列表、输入框）都进托盘、整块亮「松开添加」。
+            .modifier(CCAttachDropTarget(sender: slot.attach, botName: slot.name))
             // 换 bot 时整页重建：`ChatView` 的进度轮询挂号（onAppear / onDisappear）、滚动位置、输入框草稿都按房间来。
             .id(slot.name)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -782,8 +821,9 @@ private struct CCShell: View {
         private func chatScreen(_ slot: CCRoomSlot) -> some View {
             page(slot, chat: true, showStatusStrip: false,
                  inlineQuickReply: rooms.presence(for: slot))
-                // 步骤详情页：在同一个导航栈里再推一层（会话列表 → 聊天 → 步骤），边缘右滑回来（2026-12-14）。
-                .modifier(CCStepsPhoneHost(slot: slot))
+                // 步骤 / 文件 / 浏览器单页：在同一个导航栈里再推一层（会话列表 → 聊天 → 单页），边缘右滑回来。
+                // 一次只有一个页面，页里再点开别的就替换（2026-12-14 sidebar 第一期，拍板「iPhone 一次一页」）。
+                .modifier(CCPhonePageHost(slot: slot))
                 .background(CCChatLook.background)
                 .navigationBarTitleDisplayMode(.inline)
                 // 导航栏实色、跟底下输入行同一个底色，上下对称（微信那样），不透出、不模糊。

@@ -450,6 +450,26 @@ nonisolated extension CCSidebarRules {
         if a == b || b.hasSuffix("." + a) { return nil }
         return real
     }
+
+    /// 冒充域名的链接在渲染时改写成这个（`ccwarn://open?u=<原网址>&h=<实际主机>`），点了先弹确认，确认后才按原网址走。
+    static let warnScheme = "ccwarn"
+
+    static func warnURL(_ url: URL, realHost: String) -> URL? {
+        var c = URLComponents()
+        c.scheme = warnScheme
+        c.host = "open"
+        c.queryItems = [URLQueryItem(name: "u", value: url.absoluteString), URLQueryItem(name: "h", value: realHost)]
+        return c.url
+    }
+
+    /// 认出改写过的链接，取回原网址和实际主机。不是 / 坏的 ⇒ nil。
+    static func parseWarnURL(_ url: URL) -> (url: URL, host: String)? {
+        guard url.scheme?.lowercased() == warnScheme,
+              let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let u = c.queryItems?.first(where: { $0.name == "u" })?.value.flatMap(URL.init(string:)),
+              let h = c.queryItems?.first(where: { $0.name == "h" })?.value, !h.isEmpty else { return nil }
+        return (u, h)
+    }
 }
 
 // MARK: - 快捷键

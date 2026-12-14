@@ -1,6 +1,6 @@
 # CloseCrab App · 右侧 sidebar 设计（参考 Antigravity）
 
-> 设计稿：只写了文档，没改代码。2026-12-14，等 Chris 审完再动手。
+> 设计稿 2026-12-14。**Chris 已拍板：Q1–Q12 全按推荐，外加文首三条。第一期已实现**（实现跟本文不一致的地方见文末「第一期实现备注」）。
 > HTML 版（带三端线框图）：https://cc.higcp.com/pages/app-sidebar-design-20261214-184739.html
 > 任务原话（Chris 12-14 18:42 HKT）：「咱们右边的部分统一就叫 sidebar。App 头部放一个 sidebar 的开关，就是 Antigravity App 那种。sidebar 里可以显示现在的 sub agent 和 steps，也可以打开文件，比如 md、pdf、表格，或者直接打开一个 Chrome 浏览器也行。你看看好不好弄。sidebar 上面可以有多个 tab，还能挨个关掉。」
 
@@ -405,6 +405,35 @@ ViewState               // 每种 tab 自己记，§4.1
 （已拍板、不在此表：iPhone 一次一页、sidebar 不限宽、sidebar 全屏。见文首「已拍板」。）
 
 ---
+
+## 第一期实现备注（2026-12-14 晚）
+
+代码：`CCSidebarRules.swift`（纯逻辑，离线测过）、`CCMacColumns.split`、`CCSidebarStore.swift`（状态 ＋ WKWebView 池）、
+`CCSidebarHost.swift`（面板、tab 栏、分隔条、快捷键、启动页、后台任务）、`CCSidebarContent.swift`（文件 / 浏览器 tab、iPhone 单页）。
+跟上文不一致、或者上文没写死、实现时定下来的：
+
+| # | 上文 | 实现 | 为什么 |
+|---|---|---|---|
+| 1 | §2.3 iOS 的 Office / 表格：tab 里放卡片 ＋「预览」按钮 | 聊天里点 iOS 的 Office / 表格**直接弹模态 Quick Look**，不开 tab；卡片 ＋「预览」只在启动页「打开文件…」选到时出现 | 任务单原话「iOS 上的 Office 和表格文件照旧弹出来看」；少一步 |
+| 2 | §1 / §2.1 预览 tab「替换步骤预览 tab」 | **全会话只有一个预览位**，步骤和附件共用：点下一个步骤或附件替换它（原位、新 id） | §1 的说法（「再点另一轮的步骤或另一个附件，就替换这个预览 tab」）跟 Antigravity 一致 |
+| 3 | §1「在 tab 里滚动或操作过 ⇒ 固定」 | 固定：双击 tab、右键「固定」、**步骤 tab 里换子助手**。滚动不算 | 滚动要逐个内容视图接，第一期先不做 |
+| 4 | §1 快捷键表 Esc 只写了全屏 / 浮层 | 并排时 Esc 也收起 sidebar | 跟原来步骤页 ✕ / Esc 的行为一样（§2.1 也说「收起交给 … Esc」）；sidebar 关着时不挂 Esc，不吃掉别处的 Esc |
+| 5 | §4.1 每个 tab 的滚动位置挂在 ViewState 上 | 步骤 / 后台任务 tab 切走只是藏起来（视图不销毁，终端位置都在）；文件 tab 切回来重新排版（滚动回顶）；浏览器 tab 靠网页视图池，位置都在 | 文件查看器记位置依赖 T2；PDF 页码第一期也没记 |
+| 6 | §2.4 从聊天点链接 | 开的是**普通 tab**（不是预览），同一网址已开着就聚焦 | 网页常要来回看，被下一个链接替换掉反而丢 |
+| 7 | §1 ⌘W 仅 sidebar 开着时关 tab | Mac 用 `CommandGroup(replacing: .saveItem)` 接管「关闭」：主窗口在前台且 sidebar 开着 ⇒ 关 tab，否则 `performClose` 关窗口（设置 / 诊断窗口也是） | R3；`saveItem` 这组默认就是关闭 / 存储 / 另存 / 复原（Apple 文档） |
+| 8 | — | ⌘\ 和 Esc 不进菜单，挂在窗口里的隐藏按钮上；iPad 没有我们的菜单，**全部快捷键**都挂在窗口里（外接键盘） | 一个菜单项只能挂一个键 |
+| 9 | §6 ② 国际化域名显示 punycode | 地址栏显示的是 `URL.host`，没有自己再转 punycode | 没核实 Foundation 对非 ASCII 主机名怎么编码，留作风险 |
+| 10 | §2.5 「打开文件 › 从本机选…」 | 选中的文件拷一份进临时目录再开（不长期持有安全作用域） | 简单；只看不发 |
+| 11 | §3.3 iPhone ⋯ 菜单里「后台任务」 | 没做 | 文档写的是「可选，Chris 不要就不做」 |
+| 12 | §4.3 ② 休眠截图当占位 | 做了：恢复期间垫着截图，加载完撤掉 | — |
+| 13 | §3.1 全屏时 tab 栏左边给红黄绿让位 | 让 64pt（红黄绿挤紧后约 60pt，`CCMacWindowControls`）；iPad 不让 | iPad 红黄绿的位置没量过，留给真机验收 |
+| 14 | T3：SwiftUI `WebView` / `WebPage` | 照推荐先用 WKWebView，T3 交给真机实测，结果回来再决定换不换 | — |
+
+真机实测项 T1–T4 跟第一批安装一起派给 tommy，结果回报 jarvis。代码按推荐路线写，兜底：
+- T1（iPad 分隔条 20pt 热区和横滑 / 网页手势冲突）：冲突的话把 `CCSidebarSplitHandle` 的热区改窄、或者只在 tab 栏那一段高度上响应；
+- T2（禁 JS 的 WKWebView 里 `evaluateJavaScript` 读写 `scrollY`）：第一期文件 tab 没依赖它，切回来回顶部；行就加记位置，不行退回记「第几个标题」；
+- T3：见上；
+- T4（内存）：上限 `CCWebPoolRules.maxAlive = 3`、`CCSidebarRules.maxTabs = 20` 都是一处常数，按实测调。
 
 ## 来源
 

@@ -96,7 +96,7 @@ enum CCMacLook {
 
 /// 拖动窗口：标题栏藏起来以后（`.windowStyle(.hiddenTitleBar)`），顶上那条空白要自己接住拖动。
 /// iPad 没有可拖的窗口（`WindowDragGesture` 也只有 macOS 有），给个透明占位，调用处不用分平台。
-private struct CCWindowDragArea: View {
+struct CCWindowDragArea: View {
     var body: some View {
         #if os(macOS)
             Color.clear
@@ -455,6 +455,8 @@ struct CCMacChatHeader: View {
     @ObservedObject var localMedia: LocalMedia
     /// 单栏（窗口窄、会话列表收起）时名字左边的「‹」：点了回会话列表（12-14 下午，照微信 Mac 版窄窗口）。nil ＝ 不画。
     var onBack: (() -> Void)? = nil
+    /// 最右边画 sidebar 开关（sidebar 关着时；开着时它在 sidebar 的 tab 栏最右，2026-12-14 sidebar 第一期）。
+    var sidebarButton = false
 
     var body: some View {
         HStack(spacing: 18) {
@@ -508,6 +510,7 @@ struct CCMacChatHeader: View {
                 .menuStyle(.button)
                 .buttonStyle(.plain)
                 .fixedSize()
+            if sidebarButton { CCSidebarToggleButton(slot: slot) }
         }
         // 16：微信标题字左沿离聊天区左边约 16.5–17pt（两张截图），原来 20。有「‹」时往左让一点，箭头贴近边。
         .padding(.leading, onBack == nil ? 16 : 8)

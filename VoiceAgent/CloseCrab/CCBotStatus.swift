@@ -135,6 +135,8 @@ final class CCBotStatus {
     /// 「等你回话」快照冲掉过 tasks。原来只认「快照说的是这一轮」，换轮那一刻起卡片就只剩「状态不明」。
     private(set) var jobsByTu: [String: Job] = [:]
     @ObservationIgnored private var jobOrder: [String] = []
+    /// `jobsByTu` 按第一次见到的先后（旧 → 新）。sidebar 后台任务 tab 的「已完成」按它排（新的在前）。
+    var jobsInOrder: [Job] { jobOrder.compactMap { jobsByTu[$0] } }
     /// `records` 的先后（最旧在前），超过上限丢最旧的。
     @ObservationIgnored private var recordOrder: [String] = []
     /// 最近 20 轮的「哪一轮、几步、多久」，存 UserDefaults —— 回复下面挂「N 步 · 耗时 ›」靠它按先后推断。
