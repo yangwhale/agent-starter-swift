@@ -784,7 +784,7 @@ struct CCStepsDrawer<Content: View>: View {
 
 // MARK: - 回复气泡上的入口
 
-/// 回复气泡播放控制那排最右：「18 步 · 1分12秒 ›」。只有调过工具的轮次才有（没有过程可看就不挂）。
+/// 回复气泡播放控制那排最右：一颗「列表」图标（12-14 起，原来是「18 步 · 1分12秒 ›」文字）。只有调过工具的轮次才有（没有过程可看就不挂）。
 /// Mac 上跟播放控制一样平时压淡、鼠标移上去才亮。
 struct CCStepsEntry: View {
     let slot: CCRoomSlot
@@ -800,16 +800,19 @@ struct CCStepsEntry: View {
             Button {
                 openSteps(CCStepsRoute(log: turn.log, sub: "", title: "这一轮"))
             } label: {
-                Text(verbatim: CCTurnSteps.entryLabel(tools: tools, duration: dur))
-                    .font(.system(size: 12))
-                    .monospacedDigit()
+                // 只放一颗图标，跟左边播放控制同大小同点击区。原来写「18 步 · 1分12秒 ›」，
+                // 手机上气泡窄，排在五颗播放键后面被截成「1 步 · 1…」（Chris 2026-12-14 截图）。
+                // 步数和耗时进详情页顶上的信息条看；Mac 悬停提示、读屏标签里也带着。
+                Image(systemName: "list.bullet.rectangle")
+                    .font(.system(size: 20, weight: .regular))
                     .foregroundStyle(Self.tint)
-                    .lineLimit(1)
+                    .frame(width: 40, height: 36)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .opacity(Self.dimsWhenIdle && !hovering ? 0.3 : 1)
-            .accessibilityLabel(Text(verbatim: "查看这一轮的过程，\(tools) 步"))
+            .help(Text(verbatim: CCTurnSteps.entryLabel(tools: tools, duration: dur)))
+            .accessibilityLabel(Text(verbatim: "查看这一轮的过程，\(tools) 步，\(CCTurnSteps.durationText(dur))"))
         }
     }
 
