@@ -10,6 +10,10 @@ import SwiftUI
 // 12-14 下午第二版（Chris：深色代码风抽屉「土」、跟左边微信式浅色聊天页不搭、点开时左边有黑影飘过）：
 // 整页改成浅色分组列表的样子，Mac / iPad 改用系统 inspector。
 //
+// 12-14 晚第三版（Chris：「整体控件效果不错」，但步骤列表要跟他平时在终端里看 Claude Code 的输出一样）：
+// 只有**步骤列表那一块**换成终端窗口（深色底、等宽字、CLI 的 ⏺ / ⎿ / 配色 / 写法），导航栏、面包屑、信息条、
+// 子助手胶囊照旧是原生浅色。写法和出处见 `CCTermLines`（纯逻辑，离线测过），配色见 `CCTermLook`。
+//
 // ```
 //  ‹  本轮 · 9 步                 ⧉  ✕      ← Mac / iPad：inspector 顶上一行（返回 / 标题 / 复制 / 关闭）
 //                                            iPhone：同一个 NavigationStack 再推一层，导航栏同底色
@@ -20,24 +24,26 @@ import SwiftUI
 //  ╰─────────────────────────────────────╯
 //  2 个子助手 · 0 在跑 · 2 完成
 //  (✓ 1 数代码行数) (✓ 2 看提交历史)         ← 系统胶囊按钮
-//  ╭─────────────────────────────────────╮
-//  │ ⌨ Bash  [ls ~/CloseCrab]             │  ← SF Symbol ＋ 工具名 ＋ 浅灰底等宽小字的行内块
-//  │         ↳ __init__.py                │
-//  │ ┌ ✓ 1 · 数代码行数                 › ┐│  ← 子 agent：一行列表行（状态图标 / 标题 / 「5 步 · 12秒 · 最新一步」/ ›）
-//  │ └ 5 步 · 12秒 · livekit.py 680 行    ┘│
-//  │ 💬 两个子助手都跑完了…               │
+//  ╭─────────────────────────────────────╮  ← 终端窗口（#1E1E1E、SF Mono）
+//  │ ⏺ Bash(ls ~/CloseCrab)               │  ← 圆点：绿＝有结果、红＝出错、暗＝还没结果（跑着时闪）；名字粗体
+//  │   ⎿  __init__.py                     │  ← 结果：⎿ 灰、正文常规色、出错红；超 3 行「… +N lines」点开
+//  │ ⏺ Agent(数代码行数)                  │  ← 子 agent：点这两行进它自己的页
+//  │   ⎿  子助手 1 · 完成 · 5 步 · 12秒 · … › │
+//  │ ⏺ 两个子助手都跑完了…                │  ← 说的话（去掉 [casually] 这种语气标签）
+//  │ ✶ 思考中… (31秒)                     │  ← 还在跑：CLI 的转圈（橘色）
 //  ╰─────────────────────────────────────╯
-//               ( ↓ 3 条新步骤 )              ← 往上翻就停止跟随，点胶囊回到底部
+//               ( ↓ 3 条新步骤 )              ← 往上翻就停止跟随，点胶囊回到底部（深色胶囊）
 // ```
 //
 // - 配色跟聊天页一家：页底浅灰、分组白底、正文中性近黑 #1A1A1A、次要灰；深色模式跟系统走（`CCStepsLook`）。
+//   只有步骤列表是终端深色（`CCTermLook`，深浅色模式都一样）。
 // - 数据和规则：`CCBotStatus`（存 / 收 / 拉）＋ `CCTurnSteps`（纯逻辑，离线测过）。
 // - 入口两个：「处理中」卡片整张（`ChatView.workingCard`）、回复气泡播放控制那排最右的列表图标（`CCStepsEntry`）。
 //   谁来打开由环境里的 `ccOpenSteps` 决定：手机是 `CCStepsPhoneHost`（push）、Mac / iPad 宽屏是 `CCStepsInspectorHost`
 //   （聊天页够宽时系统 inspector 并排，窄时盖在聊天页上面）。
 //   环境里没有（visionOS 那套老布局）⇒ 入口不出现、卡片不可点，跟原来一样。
 // - MVP 不做（第二步）：后台子 agent 在派它那一轮结束后的步骤（卡片标「后台继续中 · 详情待第二步」）、
-//   停止按钮、每步时间、出错标红、历史回复跨设备（现在按先后顺序在本机推断最近 20 轮）。
+//   停止按钮、每步时间、历史回复跨设备（现在按先后顺序在本机推断最近 20 轮）。
 
 /// 详情页的一层：哪一轮（日志 id）、谁的步骤（`sub` 空＝主 agent）、导航栏 / 面包屑上叫什么。
 nonisolated struct CCStepsRoute: Hashable, Identifiable, Sendable {
@@ -53,7 +59,8 @@ extension EnvironmentValues {
 }
 
 /// 配色。跟聊天页一家（Mac 那套取色见 `CCMacLook`，手机见 `CCChatLook`）：页底浅灰、分组白底、
-/// 正文 #1A1A1A、次要灰。**不再有深色面板** —— 原来 #1E1E2E 的代码底在近白的聊天页旁边像另一个 App。
+/// 正文 #1A1A1A、次要灰。外框不用深色面板 —— 原来整个抽屉 #1E1E2E 的代码底在近白的聊天页旁边像另一个 App；
+/// 12-14 晚起只有步骤列表那一块是终端深色（`CCTermLook`）。
 /// 这里自己写一份不直接引 `CCMacLook`：那个文件不编进 visionOS。
 enum CCStepsLook {
     private static func gray(_ v: Double) -> Color { Color(red: v / 255, green: v / 255, blue: v / 255) }
@@ -75,10 +82,6 @@ enum CCStepsLook {
     /// ↳ 结果、chevron、省略行：微信次要字 #9B9B9D
     static let tertiary = Color.ccAdaptive(light: Color(red: 155 / 255, green: 155 / 255, blue: 157 / 255),
                                            dark: Color(white: 0.45))
-    /// 命令 / 文件名那个行内块的浅灰底
-    static let code = Color.ccAdaptive(light: gray(242), dark: Color(white: 0.24))
-    /// 子 agent 那一行的底（白底分组里再浅一档灰）
-    static let row = Color.ccAdaptive(light: gray(246), dark: Color(white: 0.23))
     static let separator = Color.ccAdaptive(light: gray(229), dark: Color(white: 0.24))
     /// 「展开全部」、面包屑能点的那几级：微信的链接蓝 #576B95
     static let link = Color.ccAdaptive(light: Color(red: 87 / 255, green: 107 / 255, blue: 149 / 255),
@@ -99,22 +102,6 @@ enum CCStepsLook {
         #else
             UIPasteboard.general.string = s
         #endif
-    }
-
-    /// 工具名 → SF Symbol（原来是 emoji，在浅色页上花花绿绿）。认不出的给一把扳手。
-    static func symbol(tool name: String) -> String {
-        switch name {
-        case "Bash", "BashOutput", "KillShell": "terminal"
-        case "Read", "NotebookRead": "doc.text"
-        case "Write": "square.and.pencil"
-        case "Edit", "MultiEdit", "NotebookEdit": "pencil"
-        case "Grep", "Glob", "ToolSearch": "magnifyingglass"
-        case "WebSearch", "WebFetch": "globe"
-        case "Agent", "Task", "SendMessage": "person.2"
-        case "TodoWrite", "TodoRead": "checklist"
-        case "Skill": "sparkles"
-        default: name.hasPrefix("mcp__") ? "puzzlepiece.extension" : "wrench.and.screwdriver"
-        }
     }
 
     /// 子 agent 状态（`CCTurnSteps.taskBadge` 那个符号）→ SF Symbol ＋ 颜色。
@@ -164,6 +151,8 @@ struct CCStepsPage: View {
     @State private var following = true
     @State private var userScrolling = false
     @State private var unread = 0
+    /// 终端那块量出来的宽度（算一行放几格、长结果折不折）
+    @State private var termWidth: CGFloat = 0
 
     private var status: CCBotStatus { slot.botStatus }
     private var record: CCTurnSteps.Record? { status.records[route.log] }
@@ -529,31 +518,25 @@ struct CCStepsPage: View {
         return ("这一层没有步骤", "list.bullet", "")
     }
 
+    /// 步骤列表：一块终端窗口（12-14 晚，Chris：「跟我平时在终端里看 Claude Code 的输出一样」）。
+    /// 行的写法 / 符号 / 节拍见 `CCTermLines`（每条都注了 CLI 包里的出处），配色见 `CCTermLook`。
     private func stepsList(_ items: [CCTurnSteps.Item], kids: [CCTurnSteps.Spawn]) -> some View {
-        ScrollViewReader { proxy in
+        let entries = CCTermLines.entries(items, spawned: Set((record?.spawns ?? []).map(\.sub)))
+        return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
-                        VStack(alignment: .leading, spacing: 0) {
-                            // 分隔线只画在每一组（工具 ＋ 它的 ↳ 结果）之间，结果跟它的工具贴着。
-                            if i > 0, Self.startsGroup(item) {
-                                Rectangle()
-                                    .fill(CCStepsLook.separator)
-                                    .frame(height: 0.5)
-                                    .padding(.leading, 36)
-                            }
-                            switch item {
-                            case let .line(r): lineView(r)
-                            case let .card(s):
-                                let ordinal = (kids.firstIndex { $0.sub == s.sub } ?? 0) + 1
-                                card(s, ordinal: ordinal)
-                            }
-                        }
-                        .id(item.id)
+                LazyVStack(alignment: .leading, spacing: CCTermLook.gap) {
+                    ForEach(entries) { e in
+                        entryView(e, kids: kids).id(e.id)
                     }
+                    if isLive { spinnerRow }
                 }
-                .padding(.vertical, 4)
-                .ccStepsGroup()
+                .font(CCTermLook.font)
+                .foregroundStyle(CCTermLook.text)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(CCTermLook.bg))
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { termWidth = $0 }
                 .padding(.horizontal, Self.inset)
                 .padding(.bottom, 12)
                 Color.clear.frame(height: 1).id(Self.bottomID)
@@ -574,28 +557,33 @@ struct CCStepsPage: View {
                     following = false
                 }
             }
-            .onChange(of: items.count) { old, new in
-                if following {
-                    proxy.scrollTo(Self.bottomID, anchor: .bottom)
-                } else if new > old {
-                    unread += new - old
-                }
+            // 结果并进了它的工具那一项，所以「跟到底」看原始行数（结果来了也要往下跟），「N 条新步骤」看终端里多了几项。
+            .onChange(of: items.count) { _, _ in
+                if following { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            }
+            .onChange(of: entries.count) { old, new in
+                if !following, new > old { unread += new - old }
             }
             .onAppear { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
             .overlay(alignment: .bottom) {
                 if unread > 0 {
+                    // 终端里的提示：深色胶囊、等宽字，跟终端窗口一家
                     Button {
                         following = true
                         unread = 0
                         withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
                     } label: {
-                        Label { Text(verbatim: "\(unread) 条新步骤") } icon: { Image(systemName: "arrow.down") }
-                            .font(.system(size: 13, weight: .medium))
+                        Text(verbatim: "↓ \(unread) 条新步骤")
+                            .font(CCTermLook.font)
+                            .foregroundStyle(CCTermLook.text)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(CCTermLook.pill))
+                            .overlay(Capsule().strokeBorder(CCTermLook.pillBorder, lineWidth: 0.5))
+                            .contentShape(Capsule())
                     }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .tint(CCStepsLook.green)
-                    .padding(.bottom, 12)
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 20)
                     .transition(.opacity)
                 }
             }
@@ -604,120 +592,152 @@ struct CCStepsPage: View {
 
     private static let bottomID = "cc-steps-bottom"
 
-    /// 这一项是不是新的一组的开头（↳ 结果不是，它跟着上面那个工具）。
-    private static func startsGroup(_ item: CCTurnSteps.Item) -> Bool {
-        guard case let .line(r) = item else { return true }
-        if case .result = CCTurnSteps.kind(r.text) { return false }
-        return true
+    /// 终端里一行能放几格（量出来的宽度 ÷ 一格宽）。还没量到给 0（折叠只按换行符数）。
+    private var termColumns: Int {
+        guard termWidth > 24 else { return 0 }
+        return Int(((termWidth - 24) / CCTermLook.advance).rounded(.down))
     }
 
     @ViewBuilder
-    private func lineView(_ r: CCTurnSteps.Row) -> some View {
-        let folded = CCTurnSteps.foldable(r.text) && !expanded.contains(r.idx)
-        Group {
-            switch CCTurnSteps.kind(r.text) {
-            case let .tool(_, name, body):
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: CCStepsLook.symbol(tool: name))
-                        .font(.system(size: 12))
-                        .foregroundStyle(CCStepsLook.secondary)
-                        .frame(width: 16)
-                    Text(verbatim: name)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(CCStepsLook.primary)
-                        .lineLimit(1)
+    private func entryView(_ e: CCTermLines.Entry, kids: [CCTurnSteps.Spawn]) -> some View {
+        switch e {
+        case let .tool(row, name, args, note, state, result):
+            VStack(alignment: .leading, spacing: 0) {
+                dotRow(color: CCTermLook.dotColor(state), blink: state == .pending && isLive) {
+                    toolHead(name: name, args: args, note: note)
+                }
+                if let result { resultRow(result) }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { if let result { toggle(result.idx) } }
+            .contextMenu { copyMenu(row.text, result: result?.text) }
+        case let .say(row, text):
+            let f: (shown: String, hidden: Int) = expanded.contains(row.idx)
+                ? (text, 0) : CCTermLines.fold(text, columns: termColumns - 2, keep: 6)
+            dotRow(color: CCTermLook.text, blink: false) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: f.shown)
+                    if f.hidden > 0 { Text(verbatim: CCTermLines.moreLines(f.hidden)).foregroundStyle(CCTermLook.dim) }
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { if f.hidden > 0 || expanded.contains(row.idx) { toggle(row.idx) } }
+            .contextMenu { copyMenu(row.text, result: nil) }
+        case let .card(s):
+            let ordinal = (kids.firstIndex { $0.sub == s.sub } ?? 0) + 1
+            card(s, ordinal: ordinal)
+        case let .orphan(r):
+            resultRow(r)
+                .contentShape(Rectangle())
+                .onTapGesture { toggle(r.idx) }
+                .contextMenu { copyMenu(r.text, result: nil) }
+        case let .omitted(_, n):
+            // CLI 里系统提示那种灰字（「✻ Conversation compacted」同款：`✻ ` ＋ dimColor）
+            Text(verbatim: "✻ 中间 \(n) 行没存下来").foregroundStyle(CCTermLook.dim)
+        case let .other(row):
+            Text(verbatim: row.text)
+                .contextMenu { copyMenu(row.text, result: nil) }
+        }
+    }
+
+    private func toggle(_ idx: Int) {
+        if expanded.contains(idx) { expanded.remove(idx) } else { expanded.insert(idx) }
+    }
+
+    /// `⏺ 内容`：圆点占两格（CLI `minWidth:2`），内容折行时跟内容第一个字对齐（不回到圆点底下）。
+    private func dotRow<C: View>(color: Color, blink: Bool, @ViewBuilder content: () -> C) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            CCTermDot(color: color, blink: blink)
+                .frame(width: CCTermLook.advance * 2, alignment: .leading)
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// `Bash(ls -la)`：名字粗体、括号和参数常规，括号后面的说明（Update 的「(3→5 行)」）灰字。没参数就不带括号（CLI 同）。
+    private func toolHead(name: String, args: String, note: String) -> Text {
+        var a = AttributedString(name)
+        a.font = CCTermLook.bold
+        a.foregroundColor = CCTermLook.text
+        if !args.isEmpty {
+            var b = AttributedString("(" + args + ")")
+            b.font = CCTermLook.font
+            b.foregroundColor = CCTermLook.text
+            a += b
+        }
+        if !note.isEmpty {
+            var c = AttributedString(" " + note)
+            c.font = CCTermLook.font
+            c.foregroundColor = CCTermLook.dim
+            a += c
+        }
+        return Text(a)
+    }
+
+    /// `  ⎿  结果`：⎿ 那截灰、占五格；结果正文常规色（CLI `UE`：只有出错红、警告黄，平常不上色），出错红；
+    /// 超过 3 行折成「… +N lines」（灰），点一下展开。
+    private func resultRow(_ r: CCTermLines.Result) -> some View {
+        let f: (shown: String, hidden: Int) = expanded.contains(r.idx)
+            ? (r.text, 0) : CCTermLines.fold(r.text, columns: termColumns - 5)
+        return HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Text(verbatim: "  ⎿")
+                .foregroundStyle(CCTermLook.dim)
+                .frame(width: CCTermLook.advance * 5, alignment: .leading)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(verbatim: f.shown)
+                    .foregroundStyle(r.error ? CCTermLook.error : CCTermLook.text)
+                if f.hidden > 0 {
+                    Text(verbatim: CCTermLines.moreLines(f.hidden)).foregroundStyle(CCTermLook.dim)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// 还在跑时最底下那行：CLI 的转圈（`✻ 思考中…`，字和符号都是 "claude" 那个橘色）＋灰字耗时。
+    private var spinnerRow: some View {
+        let act = CCTurnSteps.statusText(status: "", on: true, wait: waiting, act: status.snap?.act ?? "")
+        return TimelineView(.periodic(from: epoch, by: rendering ? CCTermLines.spinnerInterval : 3600)) { ctx in
+            let now = max(ctx.date, Date.now)
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text(verbatim: CCTermLines.spinnerFrame(at: now.timeIntervalSince(epoch)))
+                    .foregroundStyle(CCTermLook.claude)
+                    .frame(width: CCTermLook.advance * 2, alignment: .leading)
+                Text(verbatim: act + "…").foregroundStyle(CCTermLook.claude).lineLimit(1)
+                if let since = status.busySince {
+                    Text(verbatim: " (" + CCTurnSteps.durationText(now.timeIntervalSince(since)) + ")")
+                        .foregroundStyle(CCTermLook.dim)
                         .fixedSize()
-                    if !body.isEmpty {
-                        let parts = CCTurnSteps.codeSplit(body)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: parts.code)
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(CCStepsLook.primary)
-                                .lineLimit(folded ? 2 : nil)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(CCStepsLook.code))
-                            if !parts.rest.isEmpty {
-                                Text(verbatim: parts.rest)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(CCStepsLook.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
                 }
-                .padding(.vertical, 8)
-            case let .result(t):
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Color.clear.frame(width: 16, height: 1)
-                    Text(verbatim: "↳ " + t)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(CCStepsLook.tertiary)
-                        .lineLimit(folded ? 2 : nil)
-                }
-                .padding(.top, -4)
-                .padding(.bottom, 8)
-            case let .say(t):
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: "text.bubble")
-                        .font(.system(size: 12))
-                        .foregroundStyle(CCStepsLook.secondary)
-                        .frame(width: 16)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: CCTurnSteps.sayText(t))
-                            .font(.system(size: 13))
-                            .lineSpacing(2)
-                            .foregroundStyle(CCStepsLook.primary)
-                            .lineLimit(folded ? 3 : nil)
-                        if folded {
-                            Text(verbatim: "展开全部").font(.system(size: 12)).foregroundStyle(CCStepsLook.link)
-                        }
-                    }
-                }
-                .padding(.vertical, 8)
-            case let .omitted(n):
-                Label { Text(verbatim: "中间 \(n) 行没存下来") } icon: { Image(systemName: "ellipsis") }
-                    .font(.system(size: 11))
-                    .foregroundStyle(CCStepsLook.tertiary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-            case let .other(t):
-                Text(verbatim: t)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(CCStepsLook.primary)
-                    .padding(.leading, 24)
-                    .padding(.vertical, 8)
+                Spacer(minLength: 0)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            guard CCTurnSteps.foldable(r.text) else { return }
-            if expanded.contains(r.idx) { expanded.remove(r.idx) } else { expanded.insert(r.idx) }
-        }
-        .contextMenu { copyMenu(r.text) }
     }
 
     @ViewBuilder
-    private func copyMenu(_ line: String) -> some View {
+    private func copyMenu(_ line: String, result: String?) -> some View {
         Button { CCStepsLook.copy(line) } label: { Label { Text(verbatim: "复制这行") } icon: { Image(systemName: "doc.on.doc") } }
         if case let .tool(_, name, body) = CCTurnSteps.kind(line), let q = CCTurnSteps.quoted(body) {
             Button { CCStepsLook.copy(q) } label: {
                 Label { Text(verbatim: name == "Bash" ? "复制命令" : "复制路径") } icon: { Image(systemName: "terminal") }
             }
         }
+        if let result, !result.isEmpty {
+            Button { CCStepsLook.copy(result) } label: {
+                Label { Text(verbatim: "复制结果") } icon: { Image(systemName: "text.alignleft") }
+            }
+        }
     }
 
-    // MARK: 子 agent 一行（列表行：状态图标 / 标题 / 「5 步 · 12秒 · 最新一步」/ ›）
+    // MARK: 子 agent 一行（终端里：`⏺ Agent(描述)` ＋ `  ⎿  子助手 1 · 5 步 · 12秒 · 最新一步  ›`）
 
     private func card(_ s: CCTurnSteps.Spawn, ordinal: Int) -> some View {
         let job = jobs[s.sub]
         let bg = s.bg || job?.bg == true
         let badge = CCTurnSteps.taskBadge(st: job?.st, bg: bg, turnOver: !isLive)
-        let look = CCStepsLook.status(badge.symbol)
         let n = job?.n ?? record?.toolCount(sub: s.sub) ?? 0
         let done = job?.st == "completed" || job?.st == "failed"
+        let kind = (job?.kind.isEmpty == false ? job?.kind : s.kind) ?? ""
         let tail: String = {
             if done, let sum = job?.sum, !sum.isEmpty { return sum }
             if bg, !isLive, !done { return "后台继续中 · 详情待第二步" }
@@ -726,59 +746,126 @@ struct CCStepsPage: View {
         return Button {
             onPush(childRoute(s, ordinal: ordinal))
         } label: {
-            HStack(spacing: 10) {
-                Group {
-                    if badge.symbol == "●" && isLive {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: look.name)
-                            .font(.system(size: 17))
-                            .foregroundStyle(look.color)
-                    }
+            VStack(alignment: .leading, spacing: 0) {
+                dotRow(color: CCTermLook.badgeColor(badge.symbol), blink: badge.symbol == "●" && isLive) {
+                    toolHead(name: CCTermLines.agentName(kind: kind), args: cardTitle(s), note: bg ? "· 后台" : "")
                 }
-                .frame(width: 20)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(verbatim: "\(ordinal) · " + cardTitle(s))
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(CCStepsLook.primary)
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    Text(verbatim: "  ⎿")
+                        .foregroundStyle(CCTermLook.dim)
+                        .frame(width: CCTermLook.advance * 5, alignment: .leading)
+                    Text(verbatim: "\(childNoun) \(ordinal) · \(badge.text) · \(n) 步")
+                        .foregroundStyle(CCTermLook.dim)
+                        .fixedSize()
+                    if let job {
+                        Text(verbatim: " · ").foregroundStyle(CCTermLook.dim).fixedSize()
+                        jobElapsed(job, live: isLive, font: CCTermLook.font, color: CCTermLook.dim)
+                            .fixedSize()
+                    }
+                    if !tail.isEmpty {
+                        Text(verbatim: " · " + CCTurnSteps.sayText(tail))
+                            .foregroundStyle(CCTermLook.dim)
                             .lineLimit(1)
-                        if bg {
-                            Text(verbatim: "后台")
-                                .font(.system(size: 10))
-                                .foregroundStyle(CCStepsLook.secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(CCStepsLook.code))
-                        }
+                            .truncationMode(.tail)
                     }
-                    HStack(spacing: 4) {
-                        Text(verbatim: "\(n) 步")
-                        if let job {
-                            Text(verbatim: "·")
-                            jobElapsed(job, live: isLive, font: .system(size: 11).monospacedDigit(), color: CCStepsLook.secondary)
-                        }
-                        if !tail.isEmpty {
-                            Text(verbatim: "· " + CCTurnSteps.sayText(tail)).lineLimit(1).truncationMode(.tail)
-                        }
-                    }
-                    .font(.system(size: 11))
-                    .foregroundStyle(CCStepsLook.secondary)
+                    Spacer(minLength: 6)
+                    Text(verbatim: "›").foregroundStyle(CCTermLook.dim)
                 }
-                Spacer(minLength: 6)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(CCStepsLook.tertiary)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(CCStepsLook.row))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(Text(verbatim: "查看\(childNoun) \(ordinal) 的步骤 · " + badge.text))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+    }
+}
+
+/// 终端窗口的配色和字。
+///
+/// 颜色照 Claude Code **深色主题**（CLI 2.1.280 `bin/claude.exe` 里的主题表 `B={…}`，`function dO(r)` 的 default 分支 ——
+/// 也就是 `/theme` 里的「Dark mode」）。深浅色模式都用这一套：终端窗口本来就不跟浅色界面走，
+/// 而且 Chris 的参照是深色终端；CLI 的浅色主题（`v={…}`，success 是深绿 rgb(44,122,57)）放在白底上是另一种观感。
+///
+/// 底色 CLI 不管（跟终端走），用 Chris 指定的 #1E1E1E。
+enum CCTermLook {
+    private static func rgb(_ r: Double, _ g: Double, _ b: Double) -> Color {
+        Color(red: r / 255, green: g / 255, blue: b / 255)
+    }
+
+    static let bg = rgb(30, 30, 30)
+    /// 主题 `text: rgb(255,255,255)`
+    static let text = rgb(255, 255, 255)
+    /// 主题 `success: rgb(78,186,101)` —— 工具跑完的圆点
+    static let success = rgb(78, 186, 101)
+    /// 主题 `error: rgb(255,107,128)` —— 出错的圆点和结果
+    static let error = rgb(255, 107, 128)
+    /// 主题 `warning: rgb(255,193,7)` —— 子 agent 被中断
+    static let warning = rgb(255, 193, 7)
+    /// 主题 `claude: rgb(215,119,87)` —— 底下那个转圈
+    static let claude = rgb(215, 119, 87)
+    /// CLI 的 `dimColor`（⎿、`… +N lines`、还没结果的圆点）是终端的 SGR 2「暗淡」，不是主题里的某个颜色 ——
+    /// 终端各家画法不同，常见是前景色压一半亮度。这里取正文白 50%。
+    static let dim = Color.white.opacity(0.5)
+    /// 「↓ N 条新步骤」那颗胶囊
+    static let pill = rgb(48, 48, 48)
+    static let pillBorder = Color.white.opacity(0.15)
+
+    #if os(macOS)
+        static let size: CGFloat = 12
+    #else
+        static let size: CGFloat = 12.5
+    #endif
+    /// SF Mono（系统等宽）
+    static let font = Font.system(size: size, design: .monospaced)
+    static let bold = Font.system(size: size, weight: .bold, design: .monospaced)
+    /// 一格多宽（等宽字一个半角字的宽度），算「一行放几格」用。
+    static let advance: CGFloat = {
+        #if os(macOS)
+            let f = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        #else
+            let f = UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        #endif
+        return max(1, ("0" as NSString).size(withAttributes: [.font: f]).width)
+    }()
+    /// 项与项之间的空：CLI 每条消息前空一整行（`marginTop:1`）；手机上一整行太松，取大半行。
+    static let gap: CGFloat = 9
+
+    /// 圆点：CLI 在 macOS 上用 ⏺（别的系统 ●）。带 U+FE0E 强制文字样式 —— ⏺ 也是个 emoji，不加在 iOS 上可能画成彩色按钮。
+    static let dot = "\u{23FA}\u{FE0E}"
+
+    static func dotColor(_ s: CCTermLines.State) -> Color {
+        switch s {
+        case .pending: dim
+        case .ok: success
+        case .failed: error
+        }
+    }
+
+    /// 子 agent 状态（`CCTurnSteps.taskBadge` 那个符号）→ 圆点颜色。
+    static func badgeColor(_ symbol: String) -> Color {
+        switch symbol {
+        case "✓": success
+        case "✕": error
+        case "⏸": warning
+        default: dim
+        }
+    }
+}
+
+/// 圆点：有颜色就上色；还没结果、这一轮还在跑时每 600 ms 在 ⏺ 和空白之间切（CLI ToolUseLoader）。
+private struct CCTermDot: View {
+    let color: Color
+    let blink: Bool
+    @Environment(\.ccRendering) private var rendering
+
+    var body: some View {
+        if blink {
+            TimelineView(.periodic(from: .now, by: rendering ? CCTermLines.blinkInterval : 3600)) { ctx in
+                Text(verbatim: CCTermLines.dotLit(at: ctx.date.timeIntervalSinceReferenceDate) ? CCTermLook.dot : " ")
+                    .foregroundStyle(color)
+            }
+        } else {
+            Text(verbatim: CCTermLook.dot).foregroundStyle(color)
+        }
     }
 }
 
