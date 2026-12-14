@@ -215,11 +215,13 @@ nonisolated enum CCTurnSteps {
         var worker: String?
         var model: String?
         var task: String?
+        /// 这一轮的概括式短标题（服务端 12-14 晚起；老服务端 / 还没生成好就不带）
+        var title: String?
         var error: String?
 
         enum K: String, CodingKey {
             case ok, log, src, status, total, steps, subs, spawns, more, next, started, duration
-            case worker, model, task, error
+            case worker, model, task, title, error
             case ctxPct = "ctx_pct"
             case turnNo = "turn_no"
         }
@@ -243,6 +245,7 @@ nonisolated enum CCTurnSteps {
             worker = try? c.decodeIfPresent(String.self, forKey: .worker)
             model = try? c.decodeIfPresent(String.self, forKey: .model)
             task = try? c.decodeIfPresent(String.self, forKey: .task)
+            title = try? c.decodeIfPresent(String.self, forKey: .title)
             error = try? c.decodeIfPresent(String.self, forKey: .error)
         }
 
@@ -301,6 +304,8 @@ nonisolated enum CCTurnSteps {
         var worker = ""
         var model = ""
         var task = ""
+        /// 服务端给的概括式短标题（`cc.bot.state.title` / `cc.turn.steps.title`）。空＝还没有，标题用截断兜底。
+        var title = ""
 
         init(log: String, startedAt: Date? = nil) {
             self.log = log
@@ -313,17 +318,24 @@ nonisolated enum CCTurnSteps {
         /// 下一轮开始那一刻 App 手上还是上一轮的快照（新快照还没到、或者步骤包比属性先到）——
         /// 原来不看 log 直接抄，详情页「任务：」就挂上了上一句话（Chris 2026-12-14 11:34 截图：
         /// 这一轮是「启动两个 sub agent 试试」，显示的是 11:32 那句「多这一行有必要吗…」）。
-        static func begin(log: String, startedAt: Date?, stateLog: String?, stateTask: String) -> Record {
+        static func begin(log: String, startedAt: Date?, stateLog: String?, stateTask: String,
+                          stateTitle: String? = nil) -> Record {
             var r = Record(log: log, startedAt: startedAt)
-            if stateLog == log { r.task = CCTurnSteps.pureTask(stateTask) }
+            if stateLog == log {
+                r.task = CCTurnSteps.pureTask(stateTask)
+                r.title = (stateTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             return r
         }
 
         /// 收到一份 `cc.bot.state`：说的是这一轮、而且带了任务 ⇒ 以它为准（服务端一轮开始就定死，不会中途变）。
-        mutating func noteState(log stateLog: String?, task t: String) {
+        /// 标题同理：说的是这一轮、带了非空 `title` 就记下（它比任务晚到 1 秒左右；空串不清掉已有的）。
+        mutating func noteState(log stateLog: String?, task t: String, title tt: String? = nil) {
             guard stateLog == log else { return }
             let clean = CCTurnSteps.pureTask(t)
             if !clean.isEmpty { task = clean }
+            let ct = (tt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !ct.isEmpty { title = ct }
         }
 
         /// 收一包实时步骤。返回这一包是不是带来了新行。
@@ -403,6 +415,7 @@ nonisolated enum CCTurnSteps {
                 let clean = CCTurnSteps.pureTask(t)
                 if !clean.isEmpty { task = clean }
             }
+            if let t = meta.title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { title = t }
             if startedAt == nil, let s = meta.started { startedAt = Date(timeIntervalSince1970: s) }
         }
 

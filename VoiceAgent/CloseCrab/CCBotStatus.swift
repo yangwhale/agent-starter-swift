@@ -326,10 +326,10 @@ final class CCBotStatus {
                 beginRecord(log, startedAt: Date().addingTimeInterval(-max(0, s.sec)))
             }
             // 任务以「说的是这一轮」的快照为准（规则和 12-14 那次串轮的来龙去脉见 `Record.begin`）。
-            records[log]?.noteState(log: log, task: s.task)
+            records[log]?.noteState(log: log, task: s.task, title: s.title)
             return
         }
-        if let log { records[log]?.noteState(log: log, task: s.task) }
+        if let log { records[log]?.noteState(log: log, task: s.task, title: s.title) }
         // 忙 → 不忙：这一轮结束
         if prev?.on == true, let log = log ?? currentLog, records[log]?.endedAt == nil {
             finishRecord(log, seconds: s.sec)
@@ -353,7 +353,8 @@ final class CCBotStatus {
     private func beginRecord(_ log: String, startedAt: Date) {
         // `snap` 此刻还是**旧的**那份（调用点都在 `snap = s` 之前，或者是步骤包先到）——
         // 多半是上一轮的，任务只在它说的就是这一轮时才抄（`Record.begin`）。
-        let r = CCTurnSteps.Record.begin(log: log, startedAt: startedAt, stateLog: snap?.log, stateTask: snap?.task ?? "")
+        let r = CCTurnSteps.Record.begin(log: log, startedAt: startedAt, stateLog: snap?.log, stateTask: snap?.task ?? "",
+                                                 stateTitle: snap?.title)
         records[log] = r
         recordOrder.removeAll { $0 == log }
         recordOrder.append(log)
@@ -605,6 +606,9 @@ final class CCBotStatus {
         var unlinked: Int = 0
         /// 这一轮的日志 id（2026-12-14）。可选：老服务端不发。步骤详情页靠它认「这一轮」。
         var log: String?
+        /// 这一轮的概括式短标题（2026-12-14 晚，服务端 Haiku 生成，比 `task` 晚到 1 秒左右）。可选：老服务端不发；
+        /// 空串＝还没生成好 / 失败，标题用截断兜底（`CCTurnTitle.pick`）。
+        var title: String?
 
         /// 这一刻该怎么概括。界面顶部那行就是它。
         var headline: String {

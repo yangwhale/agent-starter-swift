@@ -5,6 +5,7 @@
 //   ② 不是人说的话：`<task-notification>`、结束了还没任务 ⇒「后台汇报」；没结束、任务没到 ⇒「这一轮」；
 //      自重启续接留言 ⇒「重启后续接」；
 //   ③ 标题里没有步数（「N 步」只留在信息卡片）；
+//   ⑤ 服务端给了概括式标题（`title`）就用它，tab 上也不再截；没有（老服务端 / 还没回来 / 失败）才用截断兜底；
 //   ④ 开始时刻：今天「21:51」、昨天「昨天 21:51」、今年「12-13 21:51」、往年带年份；跨零点按日历日算。
 //
 // 样本照 jarvis 12-14 的 Firestore 日志 `user` 原文抄（带标记的老格式）。
@@ -134,6 +135,54 @@ check("时区跟着日历走（UTC 下是 13:51）", {
     var u = Calendar(identifier: .gregorian); u.timeZone = TimeZone(identifier: "UTC")!
     return T.startText(hk("2026-12-14 21:51"), now: now, calendar: u) == "13:51"
 }())
+
+// MARK: ⑤ 服务端概括式标题优先（12-14 晚，Chris 22:07「这标题也不够短呢」）
+
+let tommy2204 = "[channel: text]\n[from: Inbox · jarvis]\n请安装 CloseCrab App（仓库 ~/agent-starter-swift，main 分支，提交 73992c3：步骤页标题改成「这一轮在干什么」"
+check("有 title 用 title", T.pick(title: "装 App 73992c3", task: tommy2204, settled: false) == "装 App 73992c3")
+check("tab 上也用 title、不再截到 9 个汉字",
+      T.pick(title: "允许选中复制发出的消息", task: tommy2204, settled: true, columns: T.tabColumns) == "允许选中复制发出的消息")
+check("title 前后空白去掉", T.pick(title: "  修语音暂停 bug \n", task: "x", settled: true) == "修语音暂停 bug")
+let fb = T.pick(title: nil, task: tommy2204, settled: false)
+check("没 title（老服务端）⇒ 截断兜底", fb == T.short(task: tommy2204, settled: false) && fb.hasPrefix("jarvis：请安装"), fb)
+check("title 空串（模型还没回来 / 失败）⇒ 截断兜底", T.pick(title: "", task: tommy2204, settled: false) == fb)
+check("title 只有空白 ⇒ 兜底", T.pick(title: "   ", task: "看到了", settled: true) == "看到了")
+check("没 title、没任务、结束了 ⇒ 后台汇报", T.pick(title: nil, task: "", settled: true) == "后台汇报")
+check("服务端标题「后台汇报」照用", T.pick(title: "后台汇报", task: "<task-notification>", settled: false) == "后台汇报")
+let weird = T.pick(title: String(repeating: "长", count: 30), task: "x", settled: true, columns: T.tabColumns)
+check("异常长的 title 也兜一手（26 格）", CCTermLines.width(weird) <= T.serverColumns && weird.hasSuffix("…"), weird)
+
+// Record：标题跟任务同一套「说的是这一轮才收」
+typealias R = CCTurnSteps.Record
+var rec = R.begin(log: "L2", startedAt: nil, stateLog: "L1", stateTask: "上一句", stateTitle: "上一轮的标题")
+check("开始时快照是上一轮的：不抄它的 title", rec.title == "" && rec.task == "")
+rec.noteState(log: "L2", task: "请安装 CloseCrab App", title: "")
+check("快照到了、title 还没生成：空", rec.title == "" && rec.task == "请安装 CloseCrab App")
+rec.noteState(log: "L2", task: "请安装 CloseCrab App", title: "装 App 73992c3")
+check("title 晚到：记下", rec.title == "装 App 73992c3")
+rec.noteState(log: "L2", task: "请安装 CloseCrab App", title: nil)
+check("后面的快照不带 title（老字段缺键）：不清掉", rec.title == "装 App 73992c3")
+rec.noteState(log: "L9", task: "别的", title: "别的轮")
+check("说的不是这一轮：不收", rec.title == "装 App 73992c3")
+let same = R.begin(log: "L3", startedAt: nil, stateLog: "L3", stateTask: "这一句", stateTitle: "查卡预定情况")
+check("开始时快照就是这一轮：抄它的 title", same.title == "查卡预定情况")
+
+// cc.turn.steps 回包带 title（历史轮次）
+let pj = #"{"ok":true,"log":"L4","src":"db","status":"done","total":1,"steps":["a"],"more":false,"next":1,"task":"请装","title":"装 App 6168635"}"#
+if let pg = CCTurnSteps.Page.parse(pj) {
+    check("Page 解出 title", pg.title == "装 App 6168635")
+    var r4 = R(log: "L4")
+    r4.replace(steps: pg.steps, subs: pg.subs, spawns: pg.spawns, meta: pg)
+    check("完整版替换带上 title", r4.title == "装 App 6168635" && r4.task == "请装")
+    var r5 = R(log: "L4")
+    r5.title = "已有的"
+    let old = CCTurnSteps.Page.parse(#"{"ok":true,"log":"L4","steps":[],"total":0,"next":0}"#)!
+    check("老服务端回包没 title：Page.title 为 nil", old.title == nil)
+    r5.replace(steps: [], subs: nil, spawns: nil, meta: old)
+    check("老回包不清掉已有的 title", r5.title == "已有的")
+} else {
+    check("Page 解析", false)
+}
 
 // nonisolated 编译期断言：从非隔离上下文调用
 nonisolated func offMain() -> String { CCTurnTitle.short(task: "x", settled: true) + CCTurnTitle.startText(.now, now: .now) }

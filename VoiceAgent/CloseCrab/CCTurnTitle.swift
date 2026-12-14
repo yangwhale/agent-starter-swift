@@ -7,6 +7,9 @@ import Foundation
 // 现在标题是从这一轮用户说的话里提炼的一句短话（页面约 16 个汉字、tab 约 9 个），右边是开始时刻；
 // 步数只留在信息卡片里，完整原话还在「任务」那一行。
 //
+// 12-14 晚起服务端每轮调 Haiku 生成一个 4–10 字的概括式标题（`title`，「装 App 73992c3」），有就用它（`pick`）；
+// 下面的截断规则只在没有时兜底（老服务端、模型还没回来、生成失败）。
+//
 // 提炼规则（`short`）：
 //   1. 认出两种「不是人说的话」：CLI 注入的 `<task-notification>`、或者这一轮已经结束却没有任务 ⇒「后台汇报」；
 //      `[系统事件]` 自重启续接留言 ⇒「重启后续接」。还没结束、任务还没到 ⇒「这一轮」（占位，任务一到就换）。
@@ -27,7 +30,19 @@ nonisolated enum CCTurnTitle {
     static let restart = "重启后续接"
     static let placeholder = "这一轮"
 
-    /// 这一轮的短标题。
+    /// 服务端给的概括式短标题（`cc.bot.state.title` / `cc.turn.steps.title`）最多多宽：服务端自己卡在 26 格，
+    /// 这里只防一手异常长的（老服务端不会给、新服务端不该给）。tab 上**不再按 `tabColumns` 截** —— 它本来就够短。
+    static let serverColumns = 26
+
+    /// 标题：服务端给了概括式短标题（Haiku 生成，「装 App 73992c3」）就用它；没给（老服务端、模型还没回来、
+    /// 生成失败）用 `short` 的截断规则兜底。12-14 晚，Chris 22:07：「这标题也不够短呢」。
+    static func pick(title: String?, task: String, settled: Bool, columns: Int = pageColumns) -> String {
+        let t = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty { return clip(t, columns: max(columns, serverColumns)) }
+        return short(task: task, settled: settled, columns: columns)
+    }
+
+    /// 这一轮的短标题（截断规则，服务端没给概括式标题时的兜底）。
     /// - task: 这一轮的任务（用户那句话，可能带标记）。
     /// - settled: 任务已经是定论了（这一轮结束了 / 拿到服务端完整版了）—— 这时还没有任务才算「后台汇报」。
     static func short(task: String, settled: Bool, columns: Int = pageColumns) -> String {

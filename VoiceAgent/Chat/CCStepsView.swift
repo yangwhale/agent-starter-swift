@@ -1032,7 +1032,10 @@ struct CCTurnHeading {
         let liveTask = snap?.log == log ? (snap?.task ?? "") : ""
         let task = (r?.task.isEmpty == false ? r?.task : nil) ?? liveTask
         let settled = !live && (r?.complete == true || r?.endedAt != nil)
-        title = CCTurnTitle.short(task: task, settled: settled, columns: columns)
+        // 服务端的概括式短标题优先（`Record.title`，按日志 id 记的；还没记上时看说的是这一轮的快照），没有就截断兜底。
+        let liveTitle = snap?.log == log ? snap?.title : nil
+        let serverTitle = (r?.title.isEmpty == false ? r?.title : nil) ?? liveTitle
+        title = CCTurnTitle.pick(title: serverTitle, task: task, settled: settled, columns: columns)
         dot = r == nil && !live ? .unknown : CCStepsTabs.mainDot(status: r?.status ?? "", live: live)
         start = r?.startedAt
     }
@@ -1091,6 +1094,8 @@ struct CCTurnTitleLine: View {
                             .font(.headline)
                             .lineLimit(1)
                             .truncationMode(.tail)
+                            // 服务端标题晚到 1 秒左右：原地换字，不淡入淡出
+                            .transaction { $0.animation = nil }
                     }
                     if let t = heading.startText {
                         Text(verbatim: t)
@@ -1106,6 +1111,7 @@ struct CCTurnTitleLine: View {
                         .foregroundStyle(CCStepsLook.primary)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                        .transaction { $0.animation = nil }
                     Spacer(minLength: 8)
                     if let t = heading.startText {
                         Text(verbatim: t)
