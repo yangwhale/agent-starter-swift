@@ -565,6 +565,9 @@ struct CCChatMenu: View {
     let rooms: CCRooms
     let slot: CCRoomSlot
     @ObservedObject var localMedia: LocalMedia
+    /// 放在宽屏标题栏（`CCMacChatHeader`，Mac ＋ iPad）里：label 撑成标题栏图标的点击区（`CCHitRules.Header`）。
+    /// 手机导航栏那颗交给系统的工具栏按钮管点击区，不撑。
+    var inHeader = false
     #if os(iOS)
         private var policy: CCAudioSessionPolicy { .shared }
     #endif
@@ -613,9 +616,18 @@ struct CCChatMenu: View {
                 Label("挂断全部", systemImage: "phone.down.fill")
             }
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.fg0)
+            // 原来 label 就是这一个没给 frame 的符号：ellipsis 的外框只包住三个点（扁扁一长条），
+            // 标题栏又是 `.buttonStyle(.plain)` ＋ `.fixedSize()` ⇒ 必须点中点点本身（Chris 12-15 12:48）。
+            if inHeader {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.fg0)
+                    .ccHitArea(CCHitRules.Header.layout, hover: true)
+            } else {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.fg0)
+            }
         }
         #if os(macOS)
         .menuIndicator(.hidden)

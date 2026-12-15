@@ -459,14 +459,13 @@ struct CCMacChatHeader: View {
     var sidebarButton = false
 
     var body: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: CCHitRules.Header.spacing) {
             if let onBack {
                 Button(action: onBack) {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(CCMacLook.icon)
-                        .frame(width: 26, height: 26)
-                        .contentShape(Rectangle())
+                        .ccHitArea(CCHitRules.Header.layout, hover: true)
                 }
                 .buttonStyle(.plain)
                 .help(Text(verbatim: "返回会话列表"))
@@ -499,14 +498,14 @@ struct CCMacChatHeader: View {
                     Image(systemName: localMedia.isMicrophoneEnabled ? "phone.down.fill" : "phone")
                         .font(.system(size: 16, weight: .regular))
                         .foregroundStyle(localMedia.isMicrophoneEnabled ? Color.red : CCMacLook.icon)
-                        .frame(width: 26, height: 26)
-                        .contentShape(Rectangle())
+                        .ccHitArea(CCHitRules.Header.layout, hover: true)
                 }
                 .buttonStyle(.plain)
                 .help(Text(verbatim: localMedia.isMicrophoneEnabled ? "挂断语音通话" : "语音通话"))
             }
 
-            CCChatMenu(rooms: rooms, slot: slot, localMedia: localMedia)
+            // 点击区在 label 上撑（`inHeader`）：Menu 外面套 frame / contentShape 管不到 plain 风格按钮的点击区。
+            CCChatMenu(rooms: rooms, slot: slot, localMedia: localMedia, inHeader: true)
                 .menuStyle(.button)
                 .buttonStyle(.plain)
                 .fixedSize()
@@ -578,7 +577,8 @@ struct CCMacComposer: View {
             .padding(.horizontal, 12)
             .padding(.top, 12)
 
-            HStack(spacing: 16) {
+            // 间距 16 → 14、图标布局框 26 → 28（`CCHitRules.Composer`）：点击区大了，图标中心一点没挪。
+            HStack(spacing: CCHitRules.Composer.spacing) {
                 // 第一颗原来是「常用短句」，2026-12-14 22:28 换成「在跑的任务」（Chris：「从来都没用过，还占着一个好位置」）；
                 // Mac 没有「＋」面板，常用短句挪到回形针右边。
                 CCActiveTurnsButton(style: .mac)
@@ -590,8 +590,7 @@ struct CCMacComposer: View {
                     Image(systemName: "paperclip")
                         .font(.system(size: 17, weight: .regular))
                         .foregroundStyle(CCMacLook.icon)
-                        .frame(width: 26, height: 26)
-                        .contentShape(Rectangle())
+                        .ccHitArea(CCHitRules.Composer.layout, hover: true)
                 }
                 .buttonStyle(.plain)
                 .help(Text(verbatim: "发送文件或图片（也可以 ⌘V 粘贴、拖进聊天区）"))
@@ -603,8 +602,7 @@ struct CCMacComposer: View {
                     Image(systemName: "face.smiling")
                         .font(.system(size: 18, weight: .regular))
                         .foregroundStyle(CCMacLook.icon)
-                        .frame(width: 26, height: 26)
-                        .contentShape(Rectangle())
+                        .ccHitArea(CCHitRules.Composer.layout, hover: true)
                 }
                 .buttonStyle(.plain)
                 .help(Text(verbatim: "常用短句"))
@@ -694,7 +692,7 @@ private struct CCMacMicButton: View {
                 .font(.system(size: 18, weight: .regular))
                 .foregroundStyle(tint)
                 .contentTransition(.symbolEffect(.replace))
-                .frame(width: 26, height: 26)
+                .frame(width: CCHitRules.Composer.layout, height: CCHitRules.Composer.layout)
             if look.tone != .idle {
                 Text(verbatim: look.label)
                     .font(.system(size: 12, weight: .medium))
@@ -703,7 +701,7 @@ private struct CCMacMicButton: View {
                     .transition(.opacity)
             }
         }
-        .contentShape(Rectangle())
+        .ccHitArea(CCHitRules.Composer.layout, hover: true)
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { v in

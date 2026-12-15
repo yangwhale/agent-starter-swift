@@ -128,8 +128,8 @@ private struct CCSidebarTabBar: View {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(CCStepsLook.secondary)
-                .frame(width: CCSidebarLook.hit(device), height: CCSidebarLook.hit(device))
-                .contentShape(Rectangle())
+                // 尺寸原来就够（Mac 28 / iPad 44）；补上悬停底色，跟聊天标题栏那几颗（⋯、sidebar 开关）一个样。
+                .ccHitArea(CCSidebarLook.hit(device), min: CCSidebarLook.hit(device), hover: true)
         }
         .buttonStyle(.borderless)
         .help(Text(verbatim: help))
@@ -366,8 +366,7 @@ struct CCSidebarToggleButton: View {
             Image(systemName: "sidebar.right")
                 .font(.system(size: 16, weight: .regular))
                 .foregroundStyle(CCStepsLook.secondary)
-                .frame(width: 26, height: 26)
-                .contentShape(Rectangle())
+                .ccHitArea(CCHitRules.Header.layout, hover: true)
         }
         .buttonStyle(.plain)
         .help(Text(verbatim: "显示 sidebar（⌘⇧B）"))

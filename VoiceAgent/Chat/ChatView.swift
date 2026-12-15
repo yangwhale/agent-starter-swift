@@ -499,7 +499,8 @@ struct ChatView: View {
                             .textSelection(.enabled)
                         // 不另起一行：放在播放控制那一排的最右边（设计稿 §1 入口 B），回复不会因此变高。
                         // 不用 Spacer 顶到最右 —— 那样短回复的气泡会被撑到最大宽度。
-                        HStack(spacing: 3 * .grid) {
+                        // 间距就是 `CCHitRules.Reply.tailGap`：重播键往右、步骤图标往左各吃一半，中间没有死区。
+                        HStack(spacing: CCHitRules.Reply.tailGap(CCHitRules.current)) {
                             CCReplyControls(slot: slot, fid: Self.fid(of: l), latest: latest, hovering: hovering)
                             if let turn {
                                 CCStepsEntry(slot: slot, turn: turn, hovering: hovering)
@@ -809,33 +810,36 @@ private struct CCReplyControls: View {
             .accessibilityLabel(Text(verbatim: "语音排队中，轮到了会自动播放"))
         } else if fid != nil || (latest && (p.isActive || p.canReplay || s.isSpeaking)) {
             HStack(spacing: Self.spacing) {
-                controlButton("gobackward.10", "后退") { Task { await local.perform(.seek(-10), slot: s, fid: fid) } }
-                    .disabled(!canSeek)
-                // 播放 / 暂停这一颗：本地有这段的完整音频就外加一个圆角方框（Chris 12-14 22:23）。
-                // 外观只看「在不在本地」（`CCReplyCacheRules.look`），读的是 `CCReplyAudioStore` 那一份索引 ——
-                // 预合成写盘、直播段整段到达、历史取回、淘汰，那一刻这里就重画。
-                let cache = CCReplyCacheRules.look(cached: CCReplyAudioStore.shared.has(room: s.name, fid: fid))
-                Group {
-                    if audible {
-                        controlButton("pause.fill", "暂停") { Task { await local.perform(.pause, slot: s, fid: fid) } }
-                    } else if isLocal || remoteLive {
-                        controlButton("play.fill", "继续") { Task { await local.perform(.resume, slot: s, fid: fid) } }
-                    } else {
-                        controlButton("play.fill", "播放") { Task { await local.perform(.resume, slot: s, fid: fid) } }
+                // 播放键之间间距 0、每颗宽度就是点击区宽度（`CCHitRules.Reply`）：挨着但不重叠、不留缝。
+                HStack(spacing: CCHitRules.Reply.keySpacing) {
+                    controlButton("gobackward.10", "后退") { Task { await local.perform(.seek(-10), slot: s, fid: fid) } }
+                        .disabled(!canSeek)
+                    // 播放 / 暂停这一颗：本地有这段的完整音频就外加一个圆角方框（Chris 12-14 22:23）。
+                    // 外观只看「在不在本地」（`CCReplyCacheRules.look`），读的是 `CCReplyAudioStore` 那一份索引 ——
+                    // 预合成写盘、直播段整段到达、历史取回、淘汰，那一刻这里就重画。
+                    let cache = CCReplyCacheRules.look(cached: CCReplyAudioStore.shared.has(room: s.name, fid: fid))
+                    Group {
+                        if audible {
+                            controlButton("pause.fill", "暂停") { Task { await local.perform(.pause, slot: s, fid: fid) } }
+                        } else if isLocal || remoteLive {
+                            controlButton("play.fill", "继续") { Task { await local.perform(.resume, slot: s, fid: fid) } }
+                        } else {
+                            controlButton("play.fill", "播放") { Task { await local.perform(.resume, slot: s, fid: fid) } }
+                        }
                     }
+                    .modifier(CCCachedFrame(look: cache, tint: Self.tint, size: Self.cacheFrameSize,
+                                            radius: Self.cacheFrameRadius, reduceMotion: reduceMotion))
+                    controlButton("goforward.10", "前进") { Task { await local.perform(.seek(10), slot: s, fid: fid) } }
+                        .disabled(!canSeek)
+                    // 跳过本段（Chris 12-14 22:49）：只画在当前段上，后面没排着的段时灰掉（`CCPlaybackRules.skipButton`）。
+                    let skip = CCPlaybackRules.skipButton(local.snapshot(s), fid)
+                    if skip.show {
+                        controlButton("forward.end.fill", "跳过本段") { Task { await local.perform(.skip, slot: s, fid: fid) } }
+                            .disabled(!skip.enabled)
+                    }
+                    // 重播放在前进后面：后退 · 播放 · 前进 三颗一组，播放夹在中间（Chris 2026-12-10）
+                    controlButton("arrow.counterclockwise", "重播", last: true) { Task { await local.perform(.replay, slot: s, fid: fid) } }
                 }
-                .modifier(CCCachedFrame(look: cache, tint: Self.tint, size: Self.cacheFrameSize,
-                                        radius: Self.cacheFrameRadius, reduceMotion: reduceMotion))
-                controlButton("goforward.10", "前进") { Task { await local.perform(.seek(10), slot: s, fid: fid) } }
-                    .disabled(!canSeek)
-                // 跳过本段（Chris 12-14 22:49）：只画在当前段上，后面没排着的段时灰掉（`CCPlaybackRules.skipButton`）。
-                let skip = CCPlaybackRules.skipButton(local.snapshot(s), fid)
-                if skip.show {
-                    controlButton("forward.end.fill", "跳过本段") { Task { await local.perform(.skip, slot: s, fid: fid) } }
-                        .disabled(!skip.enabled)
-                }
-                // 重播放在前进后面：后退 · 播放 · 前进 三颗一组，播放夹在中间（Chris 2026-12-10）
-                controlButton("arrow.counterclockwise", "重播") { Task { await local.perform(.replay, slot: s, fid: fid) } }
                 // 服务端重播不了、`cc.audio` 也取不到（历史回复，服务端重播缓存 7 天）：如实写出来（12-10）。
                 if let fid, !isLocal,
                    let note = CCHistoryAudioRules.label(CCHistoryAudio.shared.status(room: s.name, kind: .reply, ref: fid)) {
@@ -864,37 +868,42 @@ private struct CCReplyControls: View {
     /// Mac 上整行小一号，别抢眼（Chris 2026-12-09）。
     #if os(macOS)
         private static let iconSize: CGFloat = 12
+        /// 播放键那组和后面的「音频已过期」/ 进度条之间（播放键之间是 0，见 `CCHitRules.Reply`）。
         private static let spacing: CGFloat = 3 * .grid
-        private static let hitSize = CGSize(width: 0, height: 0)
         /// Mac：笔画 medium → regular、颜色从带紫调的 `.fg2`（#5A5E7A）换成图标栏那个中性灰，
         /// 跟微信图标一个粗细一个灰（2026-12-12）。
         private static let iconWeight: Font.Weight = .regular
         private static let tint: Color = CCMacLook.icon
         private static let dimsWhenIdle = true
-        /// 「已缓存」方框：Mac 上图标 12 号、按钮没有撑大的点击区，框比图标四周各宽出 4～5 pt，
-        /// 不撑开这一行（overlay 不参与布局），也不碰到两边的 ±10 秒。
+        /// 「已缓存」方框：Mac 上图标 12 号，框比图标四周各宽出 4～5 pt，
+        /// 不撑开这一行（overlay 不参与布局），也不碰到两边的 ±10 秒（按钮布局框 28 宽，框 22 宽画在里面）。
         private static let cacheFrameSize = CGSize(width: 22, height: 19)
         private static let cacheFrameRadius: CGFloat = 5
     #else
-        /// 手机上按钮放大、点击区域撑到 40×36：15 号图标总按不到（Chris 2026-12-10），进度条右边本来就有空。
+        /// 手机上按钮放大：15 号图标总按不到（Chris 2026-12-10）。点击区 2026-12-15 起 44×44（`CCHitRules.Reply`）。
         private static let iconSize: CGFloat = 21
         private static let spacing: CGFloat = 1 * .grid
-        private static let hitSize = CGSize(width: 40, height: 36)
         private static let iconWeight: Font.Weight = .medium
         private static let tint: Color = .fg2
         /// 触屏没有悬停（iPad 两栏也一样），压淡了就再也亮不起来 —— iOS 一律不压。
         private static let dimsWhenIdle = false
-        /// 「已缓存」方框：手机上图标 21 号、点击区 40×36，框画在点击区里面一圈（不撑开这一行）。
+        /// 「已缓存」方框：手机上图标 21 号、布局框 44×36，框画在里面一圈（不撑开这一行）。
         private static let cacheFrameSize = CGSize(width: 34, height: 30)
         private static let cacheFrameRadius: CGFloat = 8
     #endif
 
-    private func controlButton(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    /// 点击区（2026-12-15）：原来 Mac 上只有字形本身（约 13×14 pt，键间 12 pt 全是死区），手机 40×36、键间 4 pt 死区。
+    /// 现在布局框取 `CCHitRules.Reply.key`（Mac 28×16、手机 44×36）、键间 0，上下再用 contentShape 外扩到 28 / 44 ——
+    /// 气泡不变高。`last`（重播）往右再吃掉和步骤图标之间空隙的一半。
+    private func controlButton(_ symbol: String, _ title: String, last: Bool = false,
+                               _ action: @escaping () -> Void) -> some View {
+        let p = CCHitRules.current
+        let size = CCHitRules.Reply.key(p)
+        return Button(action: action) {
             Label(title, systemImage: symbol)
                 .labelStyle(.iconOnly)   // 四颗齐了放不下字，只留图标（读屏仍念标题）
-                .frame(minWidth: Self.hitSize.width, minHeight: Self.hitSize.height)
-                .contentShape(Rectangle())
+                .frame(width: size.width, height: size.height)
+                .ccHitOutset(CCHitRules.Reply.keyOutset(p, last: last))
         }
         .buttonStyle(.plain)
     }

@@ -1302,8 +1302,9 @@ struct CCStepsEntry: View {
                         CCStepsEntryBadge(badge: badge)
                             .offset(x: 7, y: -6)
                     }
-                    .frame(width: 40, height: 36)
-                    .contentShape(Rectangle())
+                    .frame(width: CCHitRules.Reply.entry.width, height: CCHitRules.Reply.entry.height)
+                    // 往左吃掉跟重播键之间空隙的一半（不留死区、不抢重播的点），手机上下再补到 44（`CCHitRules.Reply`）。
+                    .ccHitOutset(CCHitRules.Reply.entryOutset(CCHitRules.current))
             }
             .buttonStyle(.plain)
             // Mac 上平时压淡；有子助手在跑 / 有红点时不压，不然角标也跟着淡得看不见。

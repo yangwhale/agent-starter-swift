@@ -65,7 +65,7 @@ struct ChatInputView: View {
             // 选了附件：输入行上方出一排缩略图托盘（`CCAttachTray`，设计 §4.2），托盘空时不占高度。
             VStack(spacing: 0) {
                 CCAttachTray(sender: slot.attach, onSend: { sendAttachments() })
-                HStack(alignment: .center, spacing: 10) {
+                HStack(alignment: .center, spacing: CCHitRules.Phone.spacing) {
                     modeButton()
                     if voiceMode {
                         CCTalkBar(flat: true)
@@ -164,7 +164,8 @@ struct ChatInputView: View {
                 .foregroundStyle(.fg0)
                 .frame(width: 30, height: 30)
                 .overlay(Circle().strokeBorder(Color.fg0, lineWidth: 1.4))
-                .contentShape(Rectangle().inset(by: -7))
+                // 左边跟「在跑的任务」对半分空隙（原来各扩 7 重叠 4pt），右边扩到行尾内边距里补回 44（`CCHitRules.Phone`）。
+                .ccHitOutset(CCHitRules.Phone.plus)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: "更多功能"))
@@ -181,7 +182,7 @@ struct ChatInputView: View {
                 .foregroundStyle(.fg0)
                 .frame(width: 30, height: 30)
                 .overlay(Circle().strokeBorder(Color.fg0, lineWidth: 1.4))
-                .contentShape(Rectangle().inset(by: -7))
+                .ccHitOutset(CCHitRules.Phone.mode)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: voiceMode ? "切到打字" : "切到语音"))

@@ -74,14 +74,14 @@ struct CCActiveTurnsButton: View {
                 .foregroundStyle(tint)
                 .frame(width: 30, height: 30)
                 .overlay(Circle().strokeBorder(tint, lineWidth: 1.4))
-                .contentShape(Rectangle().inset(by: -7))
+                // 原来 inset -7（44×44），跟右边「＋」只隔 10 ⇒ 重叠 4pt 抢点；现在两颗中间对半分（`CCHitRules.Phone`）。
+                .ccHitOutset(CCHitRules.Phone.activeTurns)
         case .mac:
             #if os(macOS)
                 Image(systemName: "square.stack.3d.up")
                     .font(.system(size: 17, weight: .regular))
                     .foregroundStyle(busy ? CCStepsLook.blue : CCMacLook.icon)
-                    .frame(width: 26, height: 26)
-                    .contentShape(Rectangle())
+                    .ccHitArea(CCHitRules.Composer.layout, hover: true)
             #else
                 EmptyView()
             #endif
