@@ -131,6 +131,9 @@ final class CCRoomSlot: Identifiable {
         CCHistoryAudio.shared.register(on: session.room, roomName: name)
         // 回复语音本地按序播放（服务端 `cc.reply.turn` / `cc.reply.stop`，2026-12-14）。同样一个 Room 只挂一次。
         CCReplyQueue.shared.register(slot: self)
+        // 服务端播放状态（`cc.playback.state`，2026-12-15）：所有设备跟着它走。同样一个 Room 只挂一次。
+        playback.owner = self
+        CCPlaySyncDriver.shared.register(slot: self)
         // 附件的收（cc.file 字节流 → 缓存，附件第一期）；发在上面的 `attach`（顺带收 cc.file.ack 和 cc.line.atts）。
         // 同样一个 Room 只挂一次。
         CCFileStore.shared.register(on: session.room, roomName: name)
@@ -508,6 +511,8 @@ final class CCRoomSlot: Identifiable {
         CCStore.setMuted(muted, room: name)
         handledTracks.removeAll()         // 目标变了，所有轨道都要重新处理一遍
         enforceMute()
+        // 跟服务端状态走的房间：静音 ＝ 本地不放（只同步状态），取消静音 ＝ 按状态接着放。
+        CCPlaySyncDriver.shared.reconcile(name)
     }
 
     /// 把静音**维持住**，不只是「按下那一刻做一次」。

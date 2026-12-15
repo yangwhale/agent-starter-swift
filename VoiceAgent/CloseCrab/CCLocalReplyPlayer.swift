@@ -82,6 +82,8 @@ final class CCLocalReplyPlayer {
     @ObservationIgnored private var holdUntil: [String: Date] = [:]
     /// 每个房间的播放操作排成一串依次做（`perform`）：后按的看到的是前一下做完以后的状态。
     @ObservationIgnored private var chains: [String: Task<Void, Never>] = [:]
+    /// 这次装段出声时压不压远程那路（`play(duck:)`）。
+    @ObservationIgnored private var ducks = true
 
     private static let pollOwner = "local-reply"
 
@@ -108,8 +110,11 @@ final class CCLocalReplyPlayer {
 
     /// 从 `offset` 秒开始本地放这一段。`paused` ＝ 装好、定好位置，但先不出声（直播时按「暂停」切过来）。
     /// 本地没有这段的文件返回 false —— 调用方退回远程 RPC。
+    ///
+    /// `duck` ＝ 出声时把远程那路压住（老路：本地和直播可能同时有声）。跟服务端状态走时给 false（2026-12-15）：
+    /// 那时服务端说 local 就不推流，没有要压的；压了反而会让直播时移把下一段的流攒起来晚放。
     @discardableResult
-    func play(slot: CCRoomSlot, fid: String, at offset: Double = 0, paused: Bool = false) -> Bool {
+    func play(slot: CCRoomSlot, fid: String, at offset: Double = 0, paused: Bool = false, duck: Bool = true) -> Bool {
         guard let url = CCReplyAudioStore.shared.url(room: slot.name, fid: fid) else { return false }
         // 整段读进内存再放：ALAC 约 43 KB/s，几分钟也就十来 MB，换来「文件被 20 段上限删掉也不影响正在放的」。
         guard let data = try? Data(contentsOf: url) else { return false }
@@ -146,8 +151,9 @@ final class CCLocalReplyPlayer {
         duration = p.duration
         played = p.currentTime
         isPlaying = !paused
+        ducks = duck
         // 只有真在出声才占住远程那路；暂停着装段不占（Chris 12-09 10:00：不播就别占着）。
-        slot.setSpeakerDucked(!paused)
+        if duck { slot.setSpeakerDucked(!paused) }
         slot.playback.acquirePolling(Self.pollOwner)
         startTicker()
         // 本地只留 20 段，按「最后取回 / 播放时间」排（Chris 12-10）：放了一次就算新用过。
@@ -173,9 +179,23 @@ final class CCLocalReplyPlayer {
         guard let p = player, !isPlaying else { return }
         if p.currentTime >= p.duration - 0.05 { p.currentTime = 0 }
         isPlaying = p.play()
-        if isPlaying { slot?.setSpeakerDucked(true) }
+        if isPlaying, ducks { slot?.setSpeakerDucked(true) }
         played = p.currentTime
         startTicker()
+    }
+
+    /// 播放器此刻的位置（秒，现读 `AVAudioPlayer`，不等 0.2 秒一次的 `played`）。没装 0。
+    var currentPosition: Double { player?.currentTime ?? 0 }
+
+    /// 定到 `t` 秒（跟服务端状态对齐用，2026-12-15）。在放的接着放，停着的停在那儿。超过结尾夹在结尾前一点。
+    func setPosition(_ t: Double) {
+        guard let p = player else { return }
+        p.currentTime = max(0, min(t, max(p.duration - 0.05, 0)))
+        played = p.currentTime
+        if isPlaying, !p.isPlaying {
+            isPlaying = p.play()
+            if !isPlaying { startTicker() }
+        }
     }
 
     /// 前后拖 `seconds` 秒（负数往回）。拖过结尾 ＝ 播完。
@@ -384,6 +404,15 @@ extension CCLocalReplyPlayer {
     /// - Parameter refreshFirst: 先拉一次远程进度再判断。一颗键（锁屏时轮询可能停着、本地状态是旧的）必须给 true，
     ///   理由见 `CCNowPlaying.toggle(via:)`；气泡上点的、本地没装着这段时也会自动先拉。
     func perform(_ intent: CCPlaybackRules.Intent, slot: CCRoomSlot, fid: String?, refreshFirst: Bool = false) async {
+        // 服务端支持播放状态（2026-12-15）：每颗键都只改服务端状态，本机跟着状态走（`CCPlaySyncDriver`）——
+        // Mac 上点重播，戴着耳机的手机一起响（Chris 11:07）。老服务端才走下面那套本地 / 远程分开判的老路。
+        let driver = CCPlaySyncDriver.shared
+        var synced = driver.synced(slot.name)
+        if !synced { synced = await driver.pull(slot) }      // 还没收到过状态：先拉一次（老服务端只试一次）
+        if synced {
+            await driver.perform(intent, slot: slot, fid: fid, refreshFirst: refreshFirst)
+            return
+        }
         var intent = intent
         let name = slot.name
         if let h = pendingHandoff, h.room == name, let want = CCPlaybackRules.fold(intent, wantPaused: h.wantPaused) {

@@ -44,7 +44,12 @@ final class CCReplyQueue {
 
     /// 完整音频写完盘了（`CCReplyAudioStore` 调）。提前推来的（`pre`）回 got，再看能不能接着放。
     func didStore(room: String, fid: String, pre: Bool) {
-        if pre { rpc(room: room, method: CCReplyQueueRules.rpcGot, fid: fid) }
+        let synced = CCPlaySyncDriver.shared.synced(room)
+        if pre || synced { rpc(room: room, method: CCReplyQueueRules.rpcGot, fid: fid) }
+        if synced {
+            CCPlaySyncDriver.shared.reconcile(room)     // 服务端状态说本地放、就等这个文件
+            return
+        }
         pump(room)
     }
 
@@ -54,6 +59,11 @@ final class CCReplyQueue {
         guard let t = CCReplyQueueRules.parseTurn(data) else { return }
         // 合成失败 / 不播了（跳过、暂停着发了新消息）：气泡上的「待播」撤掉（这段不会自动响了；文件在的话点播放能听）。
         if t.mode == .none || t.mode == .skip { slots[room]?.slot?.botStatus.clearQueued(fid: t.fid) }
+        // 跟服务端状态走的房间（2026-12-15）：本地放不放、从哪放只看 `cc.playback.state`（`CCPlaySyncDriver`），这条只留日志。
+        if CCPlaySyncDriver.shared.synced(room) {
+            CCPTTTrace.mark("回复语音轮到 \(t.fid)（\(t.mode.rawValue)，跟服务端状态走）")
+            return
+        }
         if t.mode == .local, t.paused { heldStart.insert(t.fid) }
         var q = queues[room] ?? CCReplyQueueRules.Queue()
         // 不播了（跳过本段 —— 可能是另一台设备按的；或者暂停着用户发了新消息）：正在放 / 停着的就是它就停掉。
@@ -67,6 +77,7 @@ final class CCReplyQueue {
 
     private func ingestStop(room: String, _ data: Data) {
         guard CCReplyQueueRules.parseStop(data) != nil else { return }
+        if CCPlaySyncDriver.shared.synced(room) { return }     // 状态会变成空闲，本地跟着停
         var q = queues[room] ?? CCReplyQueueRules.Queue()
         let acts = q.stop()
         queues[room] = q

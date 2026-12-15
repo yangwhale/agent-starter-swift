@@ -87,6 +87,8 @@ final class CCPlaybackRemote {
     /// 房间名。本地播放器（`CCLocalReplyPlayer`）靠它认出进度是哪个房间的。
     private let roomName: String
     @ObservationIgnored private var poller: Task<Void, Never>?
+    /// 自己所在的槽位（`CCRoomSlot.init` 里挂上）。拉服务端播放状态要它（2026-12-15）。
+    @ObservationIgnored weak var owner: CCRoomSlot?
 
     /// - Parameter roomName: 房间名 ＝ bot 名。服务端那个参与者的 identity
     ///   是 `<bot>-speaker`（`livekit_out.py:690`，`f"{bot_name}-speaker"`）。
@@ -164,7 +166,11 @@ final class CCPlaybackRemote {
 
     /// 拉一次进度。**失败时不清空已有状态** ——
     /// 一次网络抖动把进度条清零，看起来像播放中断了。
+    ///
+    /// 2026-12-15：服务端支持「服务端播放状态」（`cc.playback.state`）时改拉状态 —— 字段由 `applySynced` 从状态算出来，
+    /// 本地播放器也跟着状态对齐（`CCPlaySyncDriver`）。老服务端回 unsupported，退回下面的 `progress`。
     func refresh() async {
+        if let slot = owner, await CCPlaySyncDriver.shared.pull(slot) { return }
         guard let json = await invoke("progress") else { return }
         isActive = json["active"] as? Bool ?? false
         isPaused = json["paused"] as? Bool ?? false
@@ -190,6 +196,28 @@ final class CCPlaybackRemote {
             // 这个调用对非当前房间是空操作（`publish` 自己校验身份）。
             CCNowPlaying.shared.publish(from: self)
         #endif
+    }
+
+    /// 服务端播放状态算出来的远程进度（`CCPlaySyncDriver` 调；收到推送、拉到状态、在放时每秒一次）。
+    func applySynced(_ v: CCPlaySync.RemoteView) {
+        if isActive != v.active { isActive = v.active }
+        if isPaused != v.paused { isPaused = v.paused }
+        if fid != v.fid { fid = v.fid }
+        if abs(played - v.played) > 0.05 { played = v.played }
+        if total != v.total { total = v.total }
+        if queued != v.queued { queued = v.queued }
+        reachable = true
+        #if os(iOS)
+            CCNowPlaying.shared.publish(from: self)
+        #endif
+    }
+
+    /// 发一个 `cc.playback.<method>`，返回回执 JSON（`CCPlaySyncDriver` 用：改状态的 RPC、拉状态）。
+    /// `refresh` ＝ 调完再拉一次进度（老路的习惯）。
+    func command(_ method: String, payload: [String: Any], refresh doRefresh: Bool = true) async -> [String: Any]? {
+        let json = await invoke(method, payload: payload)
+        if json != nil, doRefresh { await refresh() }
+        return json
     }
 
     /// 谁在要进度。**引用计数，不是一个开关**（2026-10-05 起）。

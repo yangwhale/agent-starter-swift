@@ -50,6 +50,9 @@ final class CCReplyAudioStore {
         CCReplyCacheRules.isCached(index, room: room, fid: fid)
     }
 
+    /// 这个房间本地有哪些段（连上服务端时报一遍，`CCPlaySyncDriver.reportInventory`）。
+    func fids(room: String) -> [String] { Array(index[room] ?? []) }
+
     /// 本地文件地址；没有（或被删了）返回 nil。
     func url(room: String, fid: String) -> URL? {
         guard has(room: room, fid: fid) else { return nil }
@@ -90,6 +93,8 @@ final class CCReplyAudioStore {
     func adopt(room: String, fid: String) {
         guard Self.validFID(fid) else { return }
         apply(CCReplyCacheRules.reconciled(index, room: room, onDisk: Self.prune(Self.dir(room))))
+        // 跟服务端状态走时：告诉服务端这台也有它了（以后重播能本地放），并看看正等着它的段能不能放了。
+        CCReplyQueue.shared.didStore(room: room, fid: fid, pre: false)
     }
 
     /// 本地放了一次：把这段的修改时间改成现在 —— 20 段上限按「最后取回 / 播放时间」排（Chris 12-10）。
