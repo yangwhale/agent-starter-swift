@@ -191,6 +191,36 @@ class Node:
         await self._ctrl({"t": "result", **r})
 
 
+async def ice_path(room: rtc.Room) -> dict:
+    """数据通道实际走哪条 ICE 路径（选中的候选对）。只回协议和类型，地址另行打到 stderr。"""
+    out = {}
+    try:
+        st = await room.get_rtc_stats()
+    except Exception as e:
+        return {"err": type(e).__name__}
+    for side, lst in (("pub", st.publisher_stats), ("sub", st.subscriber_stats)):
+        cands, pairs = {}, []
+        for x in lst:
+            k = x.WhichOneof("stats")
+            if k in ("local_candidate", "remote_candidate"):
+                c = getattr(x, k)
+                cands[c.rtc.id] = c.candidate
+            elif k == "candidate_pair":
+                pairs.append(x.candidate_pair.candidate_pair)
+        best = max((p for p in pairs if p.nominated), default=None,
+                   key=lambda p: p.bytes_sent + p.bytes_received)
+        if best is None:
+            continue
+        loc, rem = cands.get(best.local_candidate_id), cands.get(best.remote_candidate_id)
+        from livekit.rtc._proto import stats_pb2
+        tname = lambda c: stats_pb2.IceCandidateType.Name(c.candidate_type) if c else None  # noqa
+        out[side] = {"proto": rem.protocol if rem else None,
+                     "local_type": tname(loc), "remote_type": tname(rem)}
+        if rem:
+            print(f"# ice {side}: {rem.protocol} -> {rem.address}:{rem.port}", file=sys.stderr)
+    return out
+
+
 async def connect(url: str, token: str) -> rtc.Room:
     room = rtc.Room()
     await room.connect(url, token, rtc.RoomOptions(auto_subscribe=False))
@@ -206,6 +236,10 @@ async def peer_main():
     room = await connect(cfg["url"], cfg["token"])
     node = Node(room, cfg["other"])
     print(json.dumps({"peer": "ready", "identity": room.local_participant.identity}), flush=True)
+
+    async def _ice(_d):
+        return json.dumps(await ice_path(room))
+    room.local_participant.register_rpc_method("bench.ice", _ice)
     # RTT 探针
     room.local_participant.register_rpc_method("bench.ping", lambda d: d.payload)
     try:
@@ -254,7 +288,7 @@ async def run_main(a):
         cmd = ["ssh", "-o", "ConnectTimeout=15", host, remote]
     proc = await asyncio.create_subprocess_exec(
         *cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    proc.stdin.write((json.dumps({"url": url, "token": mint(cfg, room_name, id_b),
+    proc.stdin.write((json.dumps({"url": a.peer_url or url, "token": mint(cfg, room_name, id_b),
                                   "other": id_a, "trace_heap": a.trace_heap}) + "\n").encode())
     await proc.stdin.drain()
     line = await asyncio.wait_for(proc.stdout.readline(), 60)
@@ -273,7 +307,16 @@ async def run_main(a):
             await room.local_participant.perform_rpc(destination_identity=id_b,
                                                      method="bench.ping", payload="x")
             rtts.append((time.monotonic() - t0) * 1000)
+        await asyncio.sleep(1)  # 等两条 PeerConnection 都选定候选对
+        try:
+            ice_b = json.loads(await room.local_participant.perform_rpc(
+                destination_identity=id_b, method="bench.ice", payload=""))
+        except Exception as e:
+            ice_b = {"err": type(e).__name__}
         meta = {"room": room_name, "url": url, "peer": a.peer,
+                "peer_url": "same" if not a.peer_url else "custom",
+                "ice_a": await ice_path(room), "ice_b": ice_b,
+                "sdk": rtc.__version__,
                 "rpc_rtt_ms_median": round(statistics.median(rtts), 1),
                 "parallel": a.parallel, "chunk": a.chunk or 15000}
         print(json.dumps({"meta": meta}), flush=True)
@@ -350,6 +393,8 @@ def main():
     r.add_argument("--timeout", type=float, default=600, help="单次传输超时秒数")
     r.add_argument("--room", default="")
     r.add_argument("--url", default="", help="默认用 config/livekit.url")
+    r.add_argument("--peer-url", default="",
+                   help="B 用的信令地址（默认同 A）。B 放在 SFU 本机时填 ws://127.0.0.1:7880")
     r.add_argument("--keep-room", action="store_true")
     r.add_argument("--trace-heap", action="store_true",
                    help="诊断：B 端开 tracemalloc，回执里带 Python 堆大小")
