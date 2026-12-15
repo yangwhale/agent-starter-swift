@@ -194,28 +194,23 @@ if let d = R.fade(reduceMotion: false) {
     check("平常：要有淡入", false)
 }
 
-// MARK: - ⑥ 音频不完整（2026-12-15：服务端合成截断、补也没补全，`cc.reply-audio` 带 incomplete=1）
+// MARK: - ⑥ 不完整的音频一律不收（2026-12-15 09:08：补不全服务端不推；老服务端带 incomplete=1 的丢掉）
 
-check("⭐ <fid>.partial ＋ <fid>.m4a → 不完整", R.partialFids(fileNames: ["f1.m4a", "f1.partial", "f2.m4a"]) == ["f1"])
-check("⭐ 光有标记、音频被淘汰了 → 不算", R.partialFids(fileNames: ["f1.partial"]).isEmpty)
+check("⭐ 老服务端 incomplete=1 → 不收", !R.accepts(attributes: ["fid": "f1", "pre": "1", "incomplete": "1"]))
+check("⭐ 正常的（没有 incomplete）照收", R.accepts(attributes: ["fid": "f1", "duration": "3.0", "pre": "1", "seq": "5"]))
+check("incomplete 不是 1 照收", R.accepts(attributes: ["fid": "f1", "incomplete": "0"]))
+check("⭐ 遗留标记：标记和旁边那份半截 m4a 一起删",
+      R.leftoverPartials(fileNames: ["f1.m4a", "f1.partial", "f2.m4a"]) == ["f1.m4a", "f1.partial"])
+check("没标记什么都不删", R.leftoverPartials(fileNames: ["f1.m4a", "f2.m4a"]).isEmpty)
+check("非法 fid 的标记不认（防路径穿越）", R.leftoverPartials(fileNames: ["../x.partial", "../x.m4a"]).isEmpty)
 check("标记不算成音频文件", R.fids(fileNames: ["f1.partial"]).isEmpty)
-check("非法 fid 的标记不认", R.partialFids(fileNames: ["../x.m4a", "../x.partial"]).isEmpty)
-check("⭐ incomplete=1 留标记", R.keepsPartialMarker(attributes: ["fid": "f1", "incomplete": "1"]))
-check("⭐ 完整版（没有 incomplete）删标记", !R.keepsPartialMarker(attributes: ["fid": "f1", "pre": "1"]))
-check("incomplete 不是 1 不算", !R.keepsPartialMarker(attributes: ["incomplete": "0"]))
-check("⭐ 不完整才有小字", R.partialNote(true) == "音频不完整" && R.partialNote(false) == nil)
-let part = R.look(cached: true, partial: true)
-check("⭐ 不完整也画框（文件确实在本地）", part.framed)
-check("⭐ 不完整：读屏 / 悬停跟完整的不一样", part.accessibilityValue != on.accessibilityValue && part.tooltip != on.tooltip
-    && part.accessibilityValue.contains("不完整") && part.tooltip.contains("不完整"))
-check("完整 / 没缓存时跟老的一样", R.look(cached: true, partial: false) == on && R.look(cached: false, partial: true) == off)
 
 // MARK: - ⑤ nonisolated
 
 nonisolated func useFromNonisolated() -> Bool {
     R.fids(fileNames: ["a.m4a"]) == ["a"] && R.isCached(["r": ["a"]], room: "r", fid: "a")
         && R.look(cached: true).framed && R.fade(reduceMotion: true) == nil
-        && R.partialFids(fileNames: ["a.m4a", "a.partial"]) == ["a"]
+        && R.accepts(attributes: [:]) && R.leftoverPartials(fileNames: []).isEmpty
 }
 check("nonisolated 上下文可用（编译期断言）", useFromNonisolated())
 

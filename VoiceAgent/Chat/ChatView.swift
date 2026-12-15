@@ -789,10 +789,7 @@ private struct CCReplyControls: View {
                 // 播放 / 暂停这一颗：本地有这段的完整音频就外加一个圆角方框（Chris 12-14 22:23）。
                 // 外观只看「在不在本地」（`CCReplyCacheRules.look`），读的是 `CCReplyAudioStore` 那一份索引 ——
                 // 预合成写盘、直播段整段到达、历史取回、淘汰，那一刻这里就重画。
-                // 本地那份缺后半截（服务端合成截断、补也没补全，2026-12-15）：框照画，读屏 / 悬停说不完整，后面再标一行小字。
-                let partial = CCReplyAudioStore.shared.isPartial(room: s.name, fid: fid)
-                let cache = CCReplyCacheRules.look(cached: CCReplyAudioStore.shared.has(room: s.name, fid: fid),
-                                                   partial: partial)
+                let cache = CCReplyCacheRules.look(cached: CCReplyAudioStore.shared.has(room: s.name, fid: fid))
                 Group {
                     if audible {
                         controlButton("pause.fill", "暂停") { Task { await local.perform(.pause, slot: s, fid: fid) } }
@@ -814,11 +811,6 @@ private struct CCReplyControls: View {
                 }
                 // 重播放在前进后面：后退 · 播放 · 前进 三颗一组，播放夹在中间（Chris 2026-12-10）
                 controlButton("arrow.counterclockwise", "重播") { Task { await local.perform(.replay, slot: s, fid: fid) } }
-                if let note = CCReplyCacheRules.partialNote(partial) {
-                    Text(verbatim: note)
-                        .font(.system(size: 12))
-                        .accessibilityLabel(Text(verbatim: "这段语音不完整，后半截没有合成出来，文字是全的"))
-                }
                 // 服务端重播不了、`cc.audio` 也取不到（历史回复，服务端重播缓存 7 天）：如实写出来（12-10）。
                 if let fid, !isLocal,
                    let note = CCHistoryAudioRules.label(CCHistoryAudio.shared.status(room: s.name, kind: .reply, ref: fid)) {

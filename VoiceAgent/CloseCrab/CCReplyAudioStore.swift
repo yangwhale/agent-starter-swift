@@ -39,23 +39,10 @@ final class CCReplyAudioStore {
     /// 每个房间本地有哪些段。**只在 `register`、写盘 / 淘汰之后、发现文件没了时写** ——
     /// 不在 `has()` 里懒加载：那是界面 body 里调的，body 里改被观察的状态会循环重画。
     private var index: CCReplyCacheRules.Index = [:]
-    /// 每个房间哪些段本地那份**不完整**（`<fid>.partial` 标记，2026-12-15）。跟 `index` 一起重扫。
-    private var partialIndex: CCReplyCacheRules.Index = [:]
 
     /// 换一份索引。一样就不写：写了 `@Observable` 就让所有读 `has` 的气泡重算一遍。
     private func apply(_ next: CCReplyCacheRules.Index) {
         if next != index { index = next }
-    }
-
-    /// 这段本地那份是不是缺后半截（服务端标了 `incomplete`）。
-    func isPartial(room: String, fid: String?) -> Bool {
-        CCReplyCacheRules.isCached(partialIndex, room: room, fid: fid)
-    }
-
-    /// 照盘上重扫一个房间的「不完整」标记。
-    private func rescanPartial(_ room: String) {
-        let next = CCReplyCacheRules.reconciled(partialIndex, room: room, onDisk: Self.scanPartial(Self.dir(room)))
-        if next != partialIndex { partialIndex = next }
     }
 
     /// 这段本地有没有完整音频。
@@ -79,8 +66,8 @@ final class CCReplyAudioStore {
     /// 挂一次就够：SDK 的 handler 表跨断线重连保留（2.17.0 `Room.cleanUp` 只 `reset()` 掉
     /// 正在收的流，不清 handler）；同一 topic 重复注册会抛 `handlerAlreadyRegistered`。
     func register(on room: Room, roomName: String) {
+        Self.removeLeftoverPartials(Self.dir(roomName))
         apply(CCReplyCacheRules.reconciled(index, room: roomName, onDisk: Self.scan(Self.dir(roomName))))
-        rescanPartial(roomName)
         let handler = Self.makeHandler(roomName)
         Task {
             do {
@@ -97,7 +84,6 @@ final class CCReplyAudioStore {
     /// （详见 `CCReplyCacheRules` 文档）。重扫最多 21 个文件名，主线程上可以忽略。
     private func didStore(room: String) {
         apply(CCReplyCacheRules.reconciled(index, room: room, onDisk: Self.scan(Self.dir(room))))
-        rescanPartial(room)
     }
 
     /// 别的路（`CCHistoryAudio` 用 `cc.audio` 取回历史回复）已经把 `<fid>.m4a` 写进这个目录了：记进索引、照样只留 20 段。
@@ -132,19 +118,17 @@ final class CCReplyAudioStore {
                 return
             }
             let data = try await reader.readAll()
+            // 老服务端推来的缺后半截的那份（`incomplete=1`）：丢掉，不写盘、不回 got、不加框（2026-12-15 09:08）。
+            guard CCReplyCacheRules.accepts(attributes: info.attributes) else {
+                print("[CCReplyAudioStore] \(fid) 服务端标了音频不完整，丢掉（\(data.count / 1024) KB）")
+                return
+            }
             guard data.count > 512 else {
                 print("[CCReplyAudioStore] \(fid) 只有 \(data.count) 字节，丢掉")
                 return
             }
             let folder = dir(roomName)
             try data.write(to: folder.appendingPathComponent("\(fid).m4a"), options: .atomic)
-            // 不完整标记：这份带 `incomplete=1` 就留 `<fid>.partial`，完整版到了就删（2026-12-15）。
-            let marker = folder.appendingPathComponent("\(fid).\(CCReplyCacheRules.partialSuffix)")
-            if CCReplyCacheRules.keepsPartialMarker(attributes: info.attributes) {
-                try? Data().write(to: marker, options: .atomic)
-            } else {
-                try? FileManager.default.removeItem(at: marker)
-            }
             _ = prune(folder)
             print("[CCReplyAudioStore] 收到 \(roomName)/\(fid).m4a \(data.count / 1024) KB（\(info.attributes["duration"] ?? "?") 秒）")
             // `pre=1`：服务端合成完就提前推来的（还没轮到播）—— 写完盘回 `cc.reply.got`，服务端轮到它时才敢让本地放
@@ -171,10 +155,12 @@ final class CCReplyAudioStore {
         return d
     }
 
-    /// 目录里本地那份不完整的 fid。
-    nonisolated private static func scanPartial(_ dir: URL) -> Set<String> {
+    /// 删掉 7545ce2 那一版留下的「不完整」标记和它旁边那份半截 m4a（见 `CCReplyCacheRules.leftoverPartials`）。
+    nonisolated private static func removeLeftoverPartials(_ dir: URL) {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
-        return CCReplyCacheRules.partialFids(fileNames: names)
+        for name in CCReplyCacheRules.leftoverPartials(fileNames: names) {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
+        }
     }
 
     /// 目录里现有的 fid。
@@ -195,12 +181,7 @@ final class CCReplyAudioStore {
             (name: u.lastPathComponent, lastUsed: (try? u.resourceValues(forKeys: [key]).contentModificationDate) ?? .distantPast)
         }
         let drop = Set(CCHistoryAudioRules.evict(entries, keep: keep))
-        for name in drop {
-            try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
-            // 跟着删它的「不完整」标记
-            let fid = (name as NSString).deletingPathExtension
-            try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(fid).\(CCReplyCacheRules.partialSuffix)"))
-        }
+        for name in drop { try? FileManager.default.removeItem(at: dir.appendingPathComponent(name)) }
         return CCReplyCacheRules.fids(fileNames: entries.map(\.name).filter { !drop.contains($0) })
     }
 }
