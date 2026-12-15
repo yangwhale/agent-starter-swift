@@ -406,10 +406,18 @@ extension CCLocalReplyPlayer {
     func perform(_ intent: CCPlaybackRules.Intent, slot: CCRoomSlot, fid: String?, refreshFirst: Bool = false) async {
         // 服务端支持播放状态（2026-12-15）：每颗键都只改服务端状态，本机跟着状态走（`CCPlaySyncDriver`）——
         // Mac 上点重播，戴着耳机的手机一起响（Chris 11:07）。老服务端才走下面那套本地 / 远程分开判的老路。
+        //
+        // ⚠️ 老路只留给**明确**的老服务端（拉 `cc.playback.state` 回「没这个方法」）。拉不到状态（超时、bot 正在重启）照样走
+        // 改状态的 RPC —— 12-15 13:23 iPhone 拉状态撞上 jarvis 重启，被当成老服务端锁在老路上，之后手机上的重播 / 暂停
+        // 全是 `localPlay` / `localPause`：只动手机自己、一个 RPC 都没发，Mac 当然跟不上（Chris 13:27）。
+        // Chris 14:21：「手机上那几个控制键一点，就把播放抢到手机本地去了……缓存条一直在那儿跳」—— 就是这条老路：
+        // `localPlay` / `.handoff` 用 duck 压住远程那路去放本地文件，服务端状态没变、直播流照推，直播时移把推来的流攒进
+        // 积压（`CCTimeshiftBar`「积压 N 秒」那条就是缓存条）。统一状态模式下这条路走不到：按键只有 RPC 一条，
+        // 本机放不放、从哪一秒放只听服务端广播（`CCPlaySyncDriver.reconcile`，duck: false）。
         let driver = CCPlaySyncDriver.shared
         var synced = driver.synced(slot.name)
-        if !synced { synced = await driver.pull(slot) }      // 还没收到过状态：先拉一次（老服务端只试一次）
-        if synced {
+        if !synced { synced = await driver.pull(slot) }      // 还没收到过状态：先拉一次
+        if CCPlaySync.route(synced: synced, legacy: driver.isLegacy(slot.name)) == .state {
             await driver.perform(intent, slot: slot, fid: fid, refreshFirst: refreshFirst)
             return
         }

@@ -782,13 +782,20 @@ private struct CCReplyControls: View {
         let s = slot
         let p = s.playback
         let local = CCLocalReplyPlayer.shared
-        let isLocal = local.isLoaded(room: s.name, fid: fid)
+        // 跟服务端状态走（2026-12-15 13:27 起）：这一行**只从服务端状态算**（`p` 的字段这时全由状态推出来，
+        // `CCPlaySync.bubble`）—— 不看本地播放器、不看远程那路压没压。谁按的都一样：本机、另一台设备、飞书。
+        // 老服务端才用下面那套本地 / 远程分开看的老判断。
+        let synced = CCPlaySyncDriver.shared.synced(s.name)
+        let b = CCPlaySync.bubble(CCPlaySync.RemoteView(active: p.isActive, paused: p.isPaused, fid: p.fid,
+                                                        played: p.played, total: p.total, queued: p.queued),
+                                  fid: fid, latest: latest)
+        let isLocal = !synced && local.isLoaded(room: s.name, fid: fid)
         let isCurrent = fid != nil ? (fid == p.fid) : latest
         // 远程那边：这条正在放（暂停也算）、而且听得见。本地装着这条时远程那套状态不看。
-        let remoteLive = !isLocal && isCurrent && p.isActive && !s.speakerDucked
-        let canSeek = isLocal || remoteLive
+        let remoteLive = synced ? b.current : (!isLocal && isCurrent && p.isActive && !s.speakerDucked)
+        let canSeek = synced ? b.canSeek : (isLocal || remoteLive)
         // 播放 / 暂停图标跟实际出声走：本地看 `local.isPlaying`，远程看 `isPaused`。
-        let audible = isLocal ? local.isPlaying : (remoteLive && !p.isPaused)
+        let audible = synced ? b.audible : (isLocal ? local.isPlaying : (remoteLive && !p.isPaused))
         // Mac：平时压淡到 0.3，鼠标移到这条回复上、或者正在放的就是这条（本地装着 / 远程在放）才全亮。
         // 微信气泡里没有这种常驻按钮，每条回复底下一排四颗深色图标是并排看最抢眼的一处（2026-12-12）。
         // 不整个藏掉：藏了每个气泡底下留一截空白，而且第一次用的人不知道那里有东西。

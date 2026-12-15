@@ -263,6 +263,155 @@ nonisolated enum CCPlaySync {
                    played: position(s, serverNow: serverNow), total: s.dur, queued: s.queued)
     }
 
+    /// 气泡那一行（播放 / 暂停图标、进度、±10 秒能不能按）。**跟服务端状态走时只从状态算**（2026-12-15 13:27）：
+    /// 不看本地播放器、不看远程那路在本端压没压 —— 不管这一下是谁按的（本机、另一台、飞书），两台设备画出来一样。
+    struct Bubble: Equatable {
+        /// 这条就是服务端此刻在管的那段（在放或停着）。
+        var current: Bool
+        /// 在出声：画「暂停」；否则画「继续」（current）/「播放」。
+        var audible: Bool
+        var canSeek: Bool
+        var played: Double
+        var total: Double?
+    }
+
+    /// `fid` ＝ 这条气泡是哪段（nil ＝ 认不出的老记录，只有 `latest` 那条算当前段）。
+    static func bubble(_ v: RemoteView, fid: String?, latest: Bool) -> Bubble {
+        let current = v.active && (fid.map { $0 == v.fid } ?? latest)
+        return Bubble(current: current, audible: current && !v.paused, canSeek: current,
+                      played: current ? v.played : 0, total: current ? v.total : nil)
+    }
+
+    // MARK: - 收推送
+
+    /// 这包数据是不是服务端播放状态：topic 对、而且是 bot 那张嘴（`<房间>-speaker`）发的。
+    static func isStatePacket(topic: String, sender: String?, room: String) -> Bool {
+        topic == Self.topic && sender == "\(room)-speaker"
+    }
+
+    // MARK: - 走哪条路（2026-12-15 13:27：手机上点了 Mac 不跟）
+
+    /// 按键走哪条路。`state` ＝ 只发改服务端状态的 RPC，本机跟着状态走；`legacy` ＝ 12-14 的老路（本地 / 远程分开判，
+    /// 本地有文件就只动本地播放器 —— 别的设备看不见）。
+    enum Route: Equatable { case state, legacy }
+
+    /// **只有服务端明确说过「没有 `cc.playback.state` 这个方法」（老服务端）才走老路。**
+    /// 拉不到状态（超时、bot 正在重启、speaker 还没进房间）不算 —— 13:23:44 手机那次拉状态撞上 jarvis 重启，被当成
+    /// 老服务端锁死在老路上，之后手机上每一下暂停 / 重播都只动了手机自己的播放器、一个 RPC 都没发。
+    static func route(synced: Bool, legacy: Bool) -> Route {
+        (synced || !legacy) ? .state : .legacy
+    }
+
+    /// 什么时候再试着拉状态。原来按「这次连接的 identity」锁死：判过一次老服务端，identity 不变就永不再试 ——
+    /// 可 bot 重启时 App 不重连、identity 不变，于是新服务端起来以后这台也永远不知道。
+    /// 现在：明确不支持才记一笔，**15 秒后再试**；bot 那张嘴（`<房间>-speaker`）重新进房间 ＝ 服务端换过进程，立刻作废。
+    struct Probe: Equatable {
+        /// 服务端明确回「没这个方法」的本机时刻（毫秒）。nil ＝ 没说过 / 已作废。
+        private(set) var unsupportedAt: Double?
+        static let retryMs: Double = 15000
+
+        mutating func noteUnsupported(at t: Double) { unsupportedAt = t }
+        mutating func noteSupported() { unsupportedAt = nil }
+        mutating func speakerRejoined() { unsupportedAt = nil }
+
+        /// 此刻按老服务端对待吗（明确说过不支持、还没过重试间隔）。
+        func legacy(now: Double) -> Bool {
+            guard let u = unsupportedAt else { return false }
+            return now - u >= 0 && now - u < Self.retryMs
+        }
+    }
+
+    /// 拉状态失败的报错文字是不是「服务端没这个方法」（LiveKit RpcError 1400「Method not supported at destination」）。
+    /// 超时、连接断开、speaker 不在都不是。
+    static func isUnsupportedError(_ err: String) -> Bool {
+        let e = err.lowercased()
+        return e.contains("not supported") || e.contains("unsupported") || e.contains("1400")
+    }
+
+    /// 还没拉到过状态（拉状态暂时失败）时按键用的状态：从最近一次远程进度凑一份，按同一套 `command` 换算成同一条 RPC ——
+    /// 宁可按旧一拍的状态发 RPC，也不退回只动本机播放器的老路。
+    static func fallbackState(_ v: RemoteView) -> State {
+        let st: Status = v.active ? (v.paused ? .paused : .playing) : .idle
+        return State(ver: 0, now: 0, fid: v.fid, seq: 0, st: st, pos: v.played, at: 0, dur: v.total, mode: "",
+                     hold: false, queue: [], queued: v.queued)
+    }
+
+    // MARK: - 一个房间的收发账（`CCPlaySyncDriver` 每个房间一份，纯逻辑；两台设备的对称性测试直接用它）
+
+    /// 收推送、拉状态、要不要再试、要不要报到 —— 原来散在 `CCPlaySyncDriver` 里，挪到这里才测得到（2026-12-15 13:27）。
+    struct Link: Equatable {
+        private(set) var state: State?
+        var clock = Clock()
+        private(set) var probe = Probe()
+        /// 给哪个本机 identity 报过到。
+        private(set) var announcedFor = ""
+
+        /// 跟服务端状态走（这台收到 / 拉到过状态）。
+        var synced: Bool { state != nil }
+
+        enum Took: Equatable {
+            /// 新的一版，收下了。
+            case accepted(State)
+            /// 版本号不比手里的大（拉回来的同一版、晚到的旧包）：只校一下位置。
+            case stale
+            /// 看不懂（不是状态包）。
+            case garbage
+        }
+
+        /// 收到一包推送（`cc.playback.state` 数据包）。`t1` ＝ 本机收到的时刻（毫秒）。
+        mutating func pushed(_ data: Data, receivedAt t1: Double) -> Took {
+            guard let s = CCPlaySync.parse(data) else { return .garbage }
+            clock.addPush(server: s.now, received: t1)
+            probe.noteSupported()
+            return take(s)
+        }
+
+        /// 拉状态（RPC `cc.playback.state`）回来了。`t0` / `t1` ＝ 发出 / 收到的本机时刻。
+        mutating func pulled(_ json: [String: Any], sent t0: Double, received t1: Double) -> Took {
+            guard json["ok"] as? Bool == true, let obj = json["state"] as? [String: Any],
+                  let s = CCPlaySync.parse(object: obj) else { return .garbage }
+            probe.noteSupported()
+            clock.add(sent: t0, server: (json["now"] as? NSNumber)?.doubleValue ?? s.now, received: t1)
+            return take(s)
+        }
+
+        /// 拉状态没回音。只有服务端明确说「没这个方法」才记成老服务端（返回 true ＝ 记了）。
+        @discardableResult
+        mutating func pullFailed(error: String?, reachable: Bool, now: Double) -> Bool {
+            guard let error, reachable, CCPlaySync.isUnsupportedError(error) else { return false }
+            probe.noteUnsupported(at: now)
+            return true
+        }
+
+        /// bot 那张嘴（`<房间>-speaker`）重新进房间 ＝ 服务端换了进程：「不支持」作废、要重新报到。
+        mutating func speakerJoined() {
+            probe.speakerRejoined()
+            announcedFor = ""
+        }
+
+        /// 现在该拉状态吗（不是明确的老服务端）。
+        func shouldPull(now: Double) -> Bool { !probe.legacy(now: now) }
+
+        /// 这次连接（`me` ＝ 本机 identity）还没报到：返回 true 并记下（调用方去报 `cc.reply.got {fids, sync}`）。
+        mutating func claimAnnounce(me: String) -> Bool {
+            guard announcedFor != me else { return false }
+            announcedFor = me
+            return true
+        }
+
+        /// 按键走哪条路（`CCPlaySync.route`）。
+        func route(now: Double) -> Route { CCPlaySync.route(synced: synced, legacy: probe.legacy(now: now)) }
+
+        /// 按键时拿哪份状态换算 RPC：收到过就用它，没有就用最近的远程进度凑一份（照样发 RPC）。
+        func commandState(fallback v: RemoteView) -> State { state ?? CCPlaySync.fallbackState(v) }
+
+        private mutating func take(_ s: State) -> Took {
+            guard CCPlaySync.accept(s, over: state) else { return .stale }
+            state = s
+            return .accepted(s)
+        }
+    }
+
     /// 连上后报一遍本机有哪些段（`cc.reply.got {fids, sync}`）：identity 每次连接都换，不报的话服务端以为这台没文件。
     static func inventoryPayload(_ fids: [String]) -> String {
         let obj: [String: Any] = ["fids": Array(fids.sorted().prefix(100)), "sync": true]

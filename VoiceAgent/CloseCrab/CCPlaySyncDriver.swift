@@ -13,110 +13,127 @@ import LiveKit
 ///
 /// 操作走 `perform`：每颗键都只发「改状态」的 RPC，本地跟着状态动（`CCLocalReplyPlayer.perform` 在 synced 时转到这里）。
 ///
-/// 老服务端：拉 `cc.playback.state` 报 unsupported method、也不推状态 ⇒ 永远不进 synced，App 照 12-14 的老路走
-/// （`CCPlaybackRules` ＋ `CCReplyQueue`）。
+/// 老服务端：拉 `cc.playback.state` **明确**报 unsupported method、也不推状态 ⇒ 不进 synced，App 照 12-14 的老路走
+/// （`CCPlaybackRules` ＋ `CCReplyQueue`）。拉不到（超时、bot 正在重启）不算老服务端，15 秒后再试，
+/// bot 那张嘴重新进房间就立刻再试（`CCPlaySync.Probe`，2026-12-15 13:27 的教训）。
+///
+/// ## 2026-12-15 13:27 Chris：「手机点了以后，MacBook 那边体现不出来」—— 两处一起造成
+///
+/// 1. **推送一直没收到（两台都是）。** 下面那个 RoomDelegate 方法原来写成 `func room(_ room: Room, ...)`，
+///    而本类里有个同名的嵌套 `private struct Room`（房间账本）把 `LiveKit.Room` 遮住了 —— 参数类型不对，
+///    这个方法就**不是** `RoomDelegate` 的那条可选要求，SDK 一次都没调过它；协议方法全是可选的，所以编译照过。
+///    Mac 能跟上全靠聊天页每秒一次的拉状态（日志里收到状态的延迟 0.1–1 秒不等、tiemu 那段晚了 21 秒，都是轮询的样子）。
+///    现在账本改名 `Entry`，委托方法写全 `LiveKit.Room`；`Tests/CCPlaySyncSymmetryTests.swift` 外加
+///    `tools/check-room-delegates.py` 钉住「实现 RoomDelegate 的文件里不许有遮住 `Room` 的类型」。
+/// 2. **手机被锁在老路上。** iPhone 13:23:34 装好拉起，13:23:44 拉状态撞上 jarvis 重启失败，被记成「老服务端」，
+///    而且按这次连接的 identity 锁死 —— bot 重启 App 不重连、identity 不变，新服务端起来以后手机也永不再试；
+///    推送又收不到（第 1 条），手机就一直没进「跟状态走」。之后手机上的重播 / 暂停全走老路 `localPlay` / `localPause`：
+///    只动手机自己的播放器，一个 RPC 都没发，服务端状态没变、Mac 当然没反应（iPhone 日志 13:24:00–13:26:26 六下）。
 @MainActor
 final class CCPlaySyncDriver {
     static let shared = CCPlaySyncDriver()
 
-    private struct Room {
+    /// 一个房间的账。⚠️ **别叫 `Room`**：会遮住 `LiveKit.Room`，下面委托方法的签名就对不上了（见类注释第 1 条）。
+    private struct Entry {
         weak var slot: CCRoomSlot?
-        var state: CCPlaySync.State?
-        var clock = CCPlaySync.Clock()
-        /// 拉状态 RPC 回「没这个方法」时本机的 identity：老服务端，这次连接不再试（identity 变了再试）。
-        var unsupportedFor = ""
-        /// 给哪个本机 identity 报过到（连接换了要重报）。
-        var announcedFor = ""
+        /// 收推送 / 拉状态 / 要不要再试 / 要不要报到（纯逻辑，`CCPlaySync.Link`）。
+        var link = CCPlaySync.Link()
         /// 正在取文件的段（别每秒发一次 `cc.audio`）。
         var fetching: Set<String> = []
-        /// 连着拉不到状态的次数。
-        var failures = 0
     }
 
-    private var rooms: [String: Room] = [:]
+    private var rooms: [String: Entry] = [:]
     private var delegates: [String: Delegate] = [:]
+    /// 委托挂在哪个 `LiveKit.Room` 上。槽位重建（Mac 侧栏里把房间勾掉再勾上）会换一个新的 Room 对象，要挂到新的上。
+    private var attached: [String: ObjectIdentifier] = [:]
     private var ticker: Task<Void, Never>?
 
     /// 一个房间挂一次（`CCRoomSlot.init` → `CCReplyQueue.register` 里调）。
     func register(slot: CCRoomSlot) {
         let name = slot.name
-        rooms[name, default: Room()].slot = slot
-        guard delegates[name] == nil else { return }
-        let d = Delegate(speaker: "\(name)-speaker") { data in
-            let t1 = CCPlaySyncDriver.nowMs()
-            Task { @MainActor in CCPlaySyncDriver.shared.ingestPush(room: name, data, receivedAt: t1) }
-        }
+        rooms[name, default: Entry()].slot = slot
+        let room = slot.session.room
+        if attached[name] == ObjectIdentifier(room) { return }
+        let d = delegates[name] ?? Delegate(
+            room: name,
+            onState: { data in
+                let t1 = CCPlaySyncDriver.nowMs()
+                Task { @MainActor in CCPlaySyncDriver.shared.ingestPush(room: name, data, receivedAt: t1) }
+            },
+            onSpeakerJoined: { Task { @MainActor in CCPlaySyncDriver.shared.speakerJoined(room: name) } })
         delegates[name] = d
-        slot.session.room.add(delegate: d)
+        attached[name] = ObjectIdentifier(room)
+        room.add(delegate: d)
     }
 
     /// 这个房间跟服务端状态走（服务端支持，而且这次连接收到过状态）。
-    func synced(_ room: String) -> Bool { rooms[room]?.state != nil }
+    func synced(_ room: String) -> Bool { rooms[room]?.link.synced ?? false }
 
-    func state(_ room: String) -> CCPlaySync.State? { rooms[room]?.state }
+    func state(_ room: String) -> CCPlaySync.State? { rooms[room]?.link.state }
+
+    /// 服务端此刻按老服务端对待吗（明确说过没有 `cc.playback.state`、还没到重试时间）。只有这时按键才走老路。
+    func isLegacy(_ room: String) -> Bool {
+        rooms[room]?.link.route(now: Self.nowMs()) == .legacy
+    }
 
     // MARK: - 收
 
     private func ingestPush(room name: String, _ data: Data, receivedAt t1: Double) {
-        guard let s = CCPlaySync.parse(data) else { return }
-        rooms[name, default: Room()].clock.addPush(server: s.now, received: t1)
-        rooms[name]?.unsupportedFor = ""
-        apply(room: name, s)
+        let took = rooms[name, default: Entry()].link.pushed(data, receivedAt: t1)
+        if took == .garbage { CCPTTTrace.mark("播放状态推送 \(name)：看不懂，丢掉（\(data.count) 字节）") }
+        adopt(name, took, via: "推送")
         if let slot = rooms[name]?.slot { Task { await self.ensureAnnounced(slot) } }
+    }
+
+    /// bot 那张嘴（`<房间>-speaker`）重新进了房间 ＝ 服务端换过进程（重启 / 升级）：之前「不支持」的结论作废、
+    /// 服务端那边「谁认状态、谁有哪些文件」的账也没了 —— 马上重拉一次、重新报到（App 没重连，identity 没变，不然没人报）。
+    private func speakerJoined(room name: String) {
+        rooms[name, default: Entry()].link.speakerJoined()
+        CCPTTTrace.mark("播放状态 \(name)：bot 重新进了房间，重拉状态、重新报到")
+        if let slot = rooms[name]?.slot { Task { await self.pull(slot) } }
     }
 
     /// 拉一次状态（`CCPlaybackRemote.refresh` 调）。返回 false ＝ 服务端不支持 / 拉不到，调用方走老的 `progress`。
     @discardableResult
     func pull(_ slot: CCRoomSlot) async -> Bool {
         let name = slot.name
-        if rooms[name] == nil { rooms[name] = Room(slot: slot) }
-        let me = Self.myIdentity(slot)
-        if let u = rooms[name]?.unsupportedFor, !u.isEmpty {
-            if u == me { return false }
-            rooms[name]?.unsupportedFor = ""      // 连接换了（bot 可能升级过）：再试一次
-            rooms[name]?.failures = 0
-        }
+        if rooms[name] == nil { rooms[name] = Entry(slot: slot) }
         let t0 = Self.nowMs()
+        guard rooms[name]?.link.shouldPull(now: t0) == true else { return false }
         guard let json = await slot.playback.command(CCPlaySync.rpcState, payload: [:], refresh: false) else {
-            // LiveKit 对没注册的方法回 RpcError 1400「Method not supported at destination」（老服务端）。
-            // 报错文字认不出来时（SDK 的 localizedDescription 不一定带原文）：同一次连接连着 3 次拉不到也当老服务端。
-            rooms[name]?.failures += 1
-            if let err = slot.playback.lastError, Self.looksUnsupported(err) || (rooms[name]?.failures ?? 0) >= 3,
-               slot.playback.reachable {
-                rooms[name]?.unsupportedFor = me
+            // 只有服务端**明确**回「没这个方法」（LiveKit RpcError 1400）才记成老服务端，而且 15 秒后再试。
+            // 超时、bot 正在重启、speaker 不在都不算 —— 原来「连着 3 次拉不到也当老服务端、这次连接不再试」
+            // 把 13:23:44 撞上 jarvis 重启的 iPhone 锁死在老路上（见类注释第 2 条）。
+            let err = slot.playback.lastError
+            if rooms[name]?.link.pullFailed(error: err, reachable: slot.playback.reachable, now: Self.nowMs()) == true {
+                CCPTTTrace.mark("播放状态 \(name)：服务端说没有 cc.playback.state（\(err ?? "")），按老服务端走，15 秒后再试")
             }
             return false
         }
         let t1 = Self.nowMs()
-        rooms[name]?.failures = 0
-        guard json["ok"] as? Bool == true, let obj = json["state"] as? [String: Any],
-              let s = CCPlaySync.parse(object: obj) else {
-            rooms[name]?.unsupportedFor = me
+        guard let tk = rooms[name]?.link.pulled(json, sent: t0, received: t1), tk != .garbage else {
+            CCPTTTrace.mark("播放状态 \(name)：拉回来的看不懂，下次再试")
             return false
         }
-        let server = (json["now"] as? NSNumber)?.doubleValue ?? s.now
-        rooms[name]?.clock.add(sent: t0, server: server, received: t1)
-        apply(room: name, s)
-        if rooms[name]?.announcedFor != me {
-            rooms[name]?.announcedFor = me
-            reportInventory(slot)
-        }
+        adopt(name, tk, via: "拉取")
+        if rooms[name]?.link.claimAnnounce(me: Self.myIdentity(slot)) == true { reportInventory(slot) }
         return true
     }
 
     /// 收到推送但这次连接还没报到：拉一次（顺带报到 ＋ 校时）。
     private func ensureAnnounced(_ slot: CCRoomSlot) async {
-        guard rooms[slot.name]?.announcedFor != Self.myIdentity(slot) else { return }
+        guard rooms[slot.name]?.link.announcedFor != Self.myIdentity(slot) else { return }
         await pull(slot)
     }
 
-    private func apply(room name: String, _ s: CCPlaySync.State) {
-        guard CCPlaySync.accept(s, over: rooms[name]?.state) else {
-            reconcile(name)               // 同一版（拉回来的）：只校一下位置
+    /// 收下一版（推送或拉取）之后：界面、「待播」、本地播放器跟着走。
+    private func adopt(_ name: String, _ tk: CCPlaySync.Link.Took, via: String) {
+        guard case let .accepted(s) = tk else {
+            if tk == .stale { reconcile(name) }       // 同一版（拉回来的）：只校一下位置
             return
         }
-        rooms[name]?.state = s
-        CCPTTTrace.mark("播放状态 \(name) v\(s.ver)：\(s.fid.isEmpty ? "-" : s.fid) \(s.st.rawValue) \(s.mode)"
+        // 「推送 / 拉取」一起记：推送收不收得到，看这一栏就知道（13:27 那次查了半天才发现推送从没进来过）。
+        CCPTTTrace.mark("播放状态 \(name) v\(s.ver)（\(via)）：\(s.fid.isEmpty ? "-" : s.fid) \(s.st.rawValue) \(s.mode)"
             + String(format: " @%.2fs", s.pos) + (s.hold ? " 下一段先停住" : "") + " 排着 \(s.queued)")
         if let slot = rooms[name]?.slot {
             slot.playback.applySynced(view(name) ?? CCPlaySync.remoteView(s, serverNow: s.now))
@@ -129,21 +146,21 @@ final class CCPlaySyncDriver {
 
     /// 界面用的远程进度（按本机校过的钟往前推）。
     func view(_ room: String) -> CCPlaySync.RemoteView? {
-        guard let r = rooms[room], let s = r.state else { return nil }
-        return CCPlaySync.remoteView(s, serverNow: r.clock.serverNow(local: Self.nowMs()))
+        guard let r = rooms[room], let s = r.link.state else { return nil }
+        return CCPlaySync.remoteView(s, serverNow: r.link.clock.serverNow(local: Self.nowMs()))
     }
 
     // MARK: - 对齐
 
     /// 文件到了（`CCReplyQueue.didStore`）/ 静音切换 / 每秒一次。
     func reconcile(_ name: String) {
-        guard let r = rooms[name], let s = r.state, let slot = r.slot else { return }
+        guard let r = rooms[name], let s = r.link.state, let slot = r.slot else { return }
         let local = CCLocalReplyPlayer.shared
         let mine = local.room == name
         let l = CCPlaySync.Local(fid: mine ? local.fid : nil, playing: mine && local.isPlaying,
                                  pos: mine ? local.currentPosition : 0)
         let acts = CCPlaySync.reconcile(s, local: l, hasFile: CCReplyAudioStore.shared.has(room: name, fid: s.fid),
-                                        muted: slot.isMuted, serverNow: r.clock.serverNow(local: Self.nowMs()),
+                                        muted: slot.isMuted, serverNow: r.link.clock.serverNow(local: Self.nowMs()),
                                         lead: Self.outputLatency())
         guard !acts.isEmpty else { return }
         CCPTTTrace.mark("对齐 \(name)：\(acts)")
@@ -182,7 +199,7 @@ final class CCPlaySyncDriver {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self else { return }
-                let busy = self.rooms.filter { $0.value.state?.st == .playing || CCLocalReplyPlayer.shared.room == $0.key }
+                let busy = self.rooms.filter { $0.value.link.state?.st == .playing || CCLocalReplyPlayer.shared.room == $0.key }
                 if busy.isEmpty {
                     self.ticker = nil
                     return
@@ -197,11 +214,14 @@ final class CCPlaySyncDriver {
 
     // MARK: - 操作
 
-    /// 用户按了一颗播放控制（synced 时 `CCLocalReplyPlayer.perform` 转过来）：发改状态的 RPC，本地等状态回来再动。
+    /// 用户按了一颗播放控制（`CCLocalReplyPlayer.perform` 转过来；只有服务端明确是老的才不来这里）：
+    /// 发改状态的 RPC，本地等状态回来再动。还没拉到过状态时按最近的远程进度换算 —— 照样发 RPC，**不退回只动本机的老路**。
     func perform(_ intent: CCPlaybackRules.Intent, slot: CCRoomSlot, fid: String?, refreshFirst: Bool) async {
         let name = slot.name
-        if refreshFirst || rooms[name]?.state == nil { await pull(slot) }
-        guard let s = rooms[name]?.state else { return }
+        if refreshFirst || rooms[name]?.link.state == nil { await pull(slot) }
+        let p = slot.playback
+        let s = (rooms[name]?.link ?? CCPlaySync.Link()).commandState(fallback: CCPlaySync.RemoteView(
+            active: p.isActive, paused: p.isPaused, fid: p.fid, played: p.played, total: p.total, queued: p.queued))
         guard let cmd = CCPlaySync.command(intent, fid: fid, s) else {
             CCPTTTrace.mark("播放控制 \(intent) \(fid ?? "当前段")：状态 \(s.fid) \(s.st.rawValue)，没事可做")
             return
@@ -209,9 +229,13 @@ final class CCPlaySyncDriver {
         let (method, payload) = CCPlaySync.rpc(cmd)
         CCPTTTrace.mark("播放控制 \(intent) \(fid ?? "当前段") → \(method) \(payload)")
         let json = await slot.playback.command(method, payload: payload, refresh: false)
-        if case let .replay(f) = cmd, json?["ok"] as? Bool != true {
-            // 服务端重播缓存没了、也不是每台都有文件：退回老路 —— 本机有就本机放，没有就 `cc.audio` 取回来放（只这台响）。
-            CCPTTTrace.mark("重播 \(f)：服务端放不了，退回本机自己放")
+        if json == nil {
+            CCPTTTrace.mark("播放控制 \(method)：没发成（\(slot.playback.lastError ?? "?")）—— 本机不自己动，等状态")
+        }
+        if case let .replay(f) = cmd, let json, json["ok"] as? Bool == false {
+            // 服务端**明确**说重播不了（重播缓存过了 7 天）：只有这时退回本机自己放 —— 服务端手里没这段音频，别的设备本来也放不了。
+            // 没回音（超时、断线）不算：那时本机自己放就又成了「只有这台响」。
+            CCPTTTrace.mark("重播 \(f)：服务端放不了（\(json["error"] as? String ?? "")），退回本机自己放")
             if CCLocalReplyPlayer.shared.play(slot: slot, fid: f) { return }
             if await CCHistoryAudio.shared.fetch(slot, kind: .reply, ref: f) != nil {
                 CCLocalReplyPlayer.shared.play(slot: slot, fid: f)
@@ -219,7 +243,7 @@ final class CCPlaySyncDriver {
             return
         }
         // 推送一般比这一步先到；没到的话拉一次，界面别等。
-        if let s2 = rooms[name]?.state, s2.ver == s.ver { await pull(slot) }
+        if rooms[name]?.link.state?.ver ?? 0 == s.ver { await pull(slot) }
     }
 
     // MARK: - 报到
@@ -245,11 +269,6 @@ final class CCPlaySyncDriver {
 
     nonisolated static func nowMs() -> Double { Date().timeIntervalSince1970 * 1000 }
 
-    private static func looksUnsupported(_ err: String) -> Bool {
-        let e = err.lowercased()
-        return e.contains("not supported") || e.contains("unsupported") || e.contains("1400")
-    }
-
     private static func myIdentity(_ slot: CCRoomSlot) -> String {
         slot.session.room.localParticipant.identity?.stringValue ?? ""
     }
@@ -263,21 +282,31 @@ final class CCPlaySyncDriver {
         #endif
     }
 
+    /// ⚠️ 参数类型一律写全 `LiveKit.Room`：RoomDelegate 的方法全是可选的，类型对不上不报错，只是 SDK 永远不调（类注释第 1 条）。
     private final class Delegate: NSObject, RoomDelegate, @unchecked Sendable {
-        private let speaker: String
+        private let roomName: String
         private let onState: @Sendable (Data) -> Void
+        private let onSpeakerJoined: @Sendable () -> Void
 
-        init(speaker: String, onState: @escaping @Sendable (Data) -> Void) {
-            self.speaker = speaker
+        init(room: String, onState: @escaping @Sendable (Data) -> Void,
+             onSpeakerJoined: @escaping @Sendable () -> Void) {
+            roomName = room
             self.onState = onState
+            self.onSpeakerJoined = onSpeakerJoined
             super.init()
         }
 
-        nonisolated func room(_ room: Room, participant: RemoteParticipant?,
+        nonisolated func room(_ room: LiveKit.Room, participant: RemoteParticipant?,
                               didReceiveData data: Data, forTopic topic: String,
                               encryptionType: EncryptionType) {
-            guard topic == CCPlaySync.topic, participant?.identity?.stringValue == speaker else { return }
+            guard CCPlaySync.isStatePacket(topic: topic, sender: participant?.identity?.stringValue, room: roomName)
+            else { return }
             onState(data)
+        }
+
+        nonisolated func room(_ room: LiveKit.Room, participantDidConnect participant: RemoteParticipant) {
+            guard participant.identity?.stringValue == "\(roomName)-speaker" else { return }
+            onSpeakerJoined()
         }
     }
 }

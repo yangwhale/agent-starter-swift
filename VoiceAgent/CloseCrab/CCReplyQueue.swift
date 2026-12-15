@@ -20,6 +20,8 @@ final class CCReplyQueue {
     private var slots: [String: WeakSlot] = [:]
     /// 强持有 delegate（`Room.add(delegate:)` 是弱引用）。
     private var delegates: [String: Delegate] = [:]
+    /// 委托挂在哪个 `LiveKit.Room` 上（槽位重建会换 Room）。
+    private var attached: [String: ObjectIdentifier] = [:]
     private var ticker: Task<Void, Never>?
     /// 服务端说「用户暂停着，这段装好先停住」的段（`cc.reply.turn` 带 `paused`）。轮到放时取走。
     private var heldStart: Set<String> = []
@@ -30,13 +32,16 @@ final class CCReplyQueue {
     func register(slot: CCRoomSlot) {
         let name = slot.name
         slots[name] = WeakSlot(slot: slot)
-        guard delegates[name] == nil else { return }
-        let d = Delegate(
+        // 槽位重建（Mac 侧栏里把房间勾掉再勾上）会换一个新的 Room 对象：委托要挂到新的上，不能只看「挂过没有」（2026-12-15）。
+        let room = slot.session.room
+        if attached[name] == ObjectIdentifier(room) { return }
+        let d = delegates[name] ?? Delegate(
             speaker: "\(name)-speaker",
             onTurn: { data in Task { @MainActor in CCReplyQueue.shared.ingestTurn(room: name, data) } },
             onStop: { data in Task { @MainActor in CCReplyQueue.shared.ingestStop(room: name, data) } })
         delegates[name] = d
-        slot.session.room.add(delegate: d)
+        attached[name] = ObjectIdentifier(room)
+        room.add(delegate: d)
     }
 
     /// 服务端说轮到 App 本地播、此刻在放（含暂停）的那段。播放控制据此知道「服务端也在等这段」（`CCPlaybackRules.serverTracks`）。
