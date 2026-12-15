@@ -72,6 +72,23 @@ nonisolated enum CCChatType {
     static let bubblePadH: CGFloat = 12
     static let bubblePadV: CGFloat = 10
 
+    // MARK: - 气泡最大宽度（宽屏左右同一个数，规则见 `CCBubbleWidth`）
+
+    /// 气泡（含内边距）最宽占聊天区的比例。量自 Chris 2026-12-15 给的飞书宽窗口截图（2318×776，2x）：
+    /// 聊天区 x 10–2308px ＝ 1149pt；左边对方气泡 150–1623px ＝ 737pt，右边自己气泡 700–2155px ＝ 728pt，
+    /// 两条都折了行、是顶到上限的宽度 ⇒ 737 ÷ 1149 ＝ 0.641、728 ÷ 1149 ＝ 0.634，取 0.64。
+    static let bubbleMaxRatio: CGFloat = 0.64
+    /// 气泡（含内边距）最宽多少 pt：同一张截图两条满宽气泡 728 / 737pt，取 730 ——
+    /// Chris 原话「差不多就是微信那么宽，限宽到那个程度就够了」，窗口再宽也不跟着长。
+    /// 截图只有一个窗口宽度，比例和上限分不开量；在那个宽度上两者给出同一个数（1149 × 0.64 ＝ 735 ≈ 730）。
+    static let bubbleMaxCap: CGFloat = 730
+
+    /// 气泡**内容**最宽多少（已减左右内边距）。`wide` 为 false（手机）时是 `.infinity`，不封顶。
+    static func bubbleContentMax(chatWidth: CGFloat, wide: Bool) -> CGFloat {
+        CGFloat(CCBubbleWidth.content(chatWidth: Double(chatWidth), wide: wide, ratio: Double(bubbleMaxRatio),
+                                      cap: Double(bubbleMaxCap), padH: Double(bubblePadH)))
+    }
+
     // MARK: - 会话列表
 
     #if os(macOS)

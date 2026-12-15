@@ -161,6 +161,7 @@ struct ChatView: View {
             CCTimeshiftBar(room: slot.name)
         }
         .padding(.horizontal, Self.sideInset)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chatWidth = $0 }
         .ccAnimation(.default, value: rows.count)
         // 干完那一下卡片淡出、原位冒出「用时 · 步数」那行（同一帧写进了聊天记录，见 `CCBotStatus.trackRound`）。
         .ccAnimation(.easeOut(duration: 0.3), value: working)
@@ -197,7 +198,8 @@ struct ChatView: View {
                 agentBubble(l, latest: l.id == lastAgent, turn: turns[l.id])
             } else if let ref = Self.voiceRef(of: l) {
                 CCRemoteVoiceBubble(slot: slot, ref: ref, text: CCHistoryAudioRules.transcript(l.text),
-                                    avatarGap: Self.avatarGap, textSize: bodySize, mine: mine) { myAvatar }
+                                    avatarGap: Self.avatarGap, textSize: bodySize, maxContent: bubbleLimit,
+                                    mine: mine) { myAvatar }
             } else {
                 userBubble(l.text)
             }
@@ -237,16 +239,28 @@ struct ChatView: View {
 
     private static let avatarSide: CGFloat = 36
 
-    /// 宽屏标记（`CCShell` 算好往下发）。只拿来给 iPad 的气泡封顶，见 `bubbleLimit`。
+    /// 宽屏标记（`CCShell` 算好往下发）。决定气泡封不封顶（见 `bubbleLimit`）和配色。
     @Environment(\.ccWide) private var wide
 
-    /// 气泡最宽多少：Mac 固定 560；iOS 宽屏（iPad 两栏）封 560，手机不封。
-    private var bubbleLimit: CGFloat {
-        #if os(iOS)
-            wide ? Self.bubbleMaxWide : Self.bubbleMax
+    /// 聊天区宽度（含左右边距），`body` 最外层量出来的。气泡上限按它算。
+    @State private var chatWidth: CGFloat = 0
+
+    /// 气泡封顶算不算宽屏：Mac 永远算；iOS 看 `wide`（iPad 两栏）；visionOS 跟原来一样不封。
+    private var capsBubbles: Bool {
+        #if os(macOS)
+            true
+        #elseif os(iOS)
+            wide
         #else
-            Self.bubbleMax
+            false
         #endif
+    }
+
+    /// 气泡**内容**最宽多少（已减内边距）。左右两边、文字 / 语音 / 附件配字 / 提示 / 处理中卡片**全用这一个数**：
+    /// 宽屏 `min(聊天区 × 0.64, 730) − 24`，手机 `.infinity`（不封，交给行尾 Spacer）。数和来源见 `CCChatType`。
+    /// 原来只有 bot 那边封了 560、自己那边没封，宽窗口里绿气泡横贯整屏（Chris 2026-12-15 11:19）。
+    private var bubbleLimit: CGFloat {
+        CCChatType.bubbleContentMax(chatWidth: chatWidth, wide: capsBubbles)
     }
     /// 自己的气泡。宽屏用微信 Mac 版实测的 #9DF29F（`CCMacLook.mine`），手机照旧 #95EC69。
     private var mine: Color {
@@ -291,16 +305,12 @@ struct ChatView: View {
         private static let avatarGap: CGFloat = 14
         private static let sideInset: CGFloat = 20
         // 字号 / 行距 2026-12-15 起照飞书，挪进 `CCChatType`（14pt、行高 22，原来 lineSpacing 3 → 行高 20）。
-        /// 气泡最宽多少（微信 Mac 版气泡大约占聊天区六成多，不会横贯整屏）。
-        private static let bubbleMax: CGFloat = 560
+        // 气泡最大宽度也挪进 `CCChatType`（原来 Mac 固定 560、只管 bot 那边）。
     #else
         private static let theirs = CCChatLook.theirs
         private static let avatarGap: CGFloat = 2 * .grid
         private static let sideInset: CGFloat = 3 * .grid
-        private static let bubbleMax: CGFloat = .infinity
-        /// iPad 两栏（宽屏）的聊天区有一千来 pt 宽，不封顶的话一条长回复横贯整屏、一行几十个字，
-        /// 照 Mac 封到 560（2026-12-11）。iPhone 竖屏比这窄，等于没封。
-        private static let bubbleMaxWide: CGFloat = 560
+        // iPad 两栏（宽屏）原来封 560（2026-12-11），现在跟 Mac 同一条规则；iPhone 照旧不封（`bubbleLimit`）。
     #endif
 
     // MARK: - 气泡
@@ -330,11 +340,13 @@ struct ChatView: View {
     }
 
     private func workingBubble(openable: Bool) -> some View {
-        CCWorkingCard(status: slot.botStatus, openable: openable)
-            .padding(.horizontal, 3 * .grid)
-            .padding(.vertical, 2 * .grid)
-            .ccBubble(theirs, tailLeft: true)
-            .contentShape(Rectangle())
+        CCMaxWidth(max: bubbleLimit) {
+            CCWorkingCard(status: slot.botStatus, openable: openable)
+        }
+        .padding(.horizontal, 3 * .grid)
+        .padding(.vertical, 2 * .grid)
+        .ccBubble(theirs, tailLeft: true)
+        .contentShape(Rectangle())
     }
 
     /// 一轮干完留下的「用时 45 秒 · 12 步」：居中小灰字，跟时间行一个样子，不画头像气泡、不挂播放控制。
@@ -382,14 +394,17 @@ struct ChatView: View {
             Spacer(minLength: 12 * .grid)
             // 飞书转过来的带图消息，正文里是服务端给 bot 拼的「[Attached image: … (saved at /tmp/…)]」——
             // 显示时换成「[图片]」，不露服务器路径（`CCChatText.attachments`；拷贝仍是原文）。
-            Text(CCChatText.attachments(text))
-                .font(.system(size: bodySize))
-                .lineSpacing(bodyLineSpacing)
-                .foregroundStyle(CCChatLook.onMine)
-                .textSelection(.enabled)
-                .padding(.horizontal, CCChatType.bubblePadH)
-                .padding(.vertical, CCChatType.bubblePadV)
-                .ccBubble(mine, tailLeft: false)
+            // 跟 bot 回复同一个上限（`bubbleLimit`）—— 原来这里没封，宽窗口里横贯整屏。
+            CCMaxWidth(max: bubbleLimit) {
+                Text(CCChatText.attachments(text))
+                    .font(.system(size: bodySize))
+                    .lineSpacing(bodyLineSpacing)
+                    .foregroundStyle(CCChatLook.onMine)
+                    .textSelection(.enabled)
+            }
+            .padding(.horizontal, CCChatType.bubblePadH)
+            .padding(.vertical, CCChatType.bubblePadV)
+            .ccBubble(mine, tailLeft: false)
             myAvatar
         }
     }
@@ -410,7 +425,7 @@ struct ChatView: View {
                 botAvatar
             }
             VStack(alignment: mineSide ? .trailing : .leading, spacing: 2 * .grid) {
-                CCAttachPieces(slot: slot, pieces: d.pieces, mine: mineSide, wide: wide)
+                CCAttachPieces(slot: slot, pieces: d.pieces, mine: mineSide, wide: wide, maxWidth: bubbleLimit)
                 if let cap = d.caption {
                     CCMaxWidth(max: bubbleLimit) {
                         if mineSide {
@@ -535,6 +550,7 @@ struct ChatView: View {
                 copyText: CCCopyRules.voice(clip.transcript),
                 textSize: bodySize,
                 lineSpacing: bodyLineSpacing,
+                maxContent: bubbleLimit,
                 mine: mine,
                 toggle: { slot.voiceNote.clips.toggle(clip) }
             ) {
@@ -584,6 +600,8 @@ private struct CCRemoteVoiceBubble<Avatar: View>: View {
     let text: String
     let avatarGap: CGFloat
     let textSize: CGFloat
+    /// 气泡内容上限（`ChatView.bubbleLimit`，跟文字气泡同一个数）。
+    let maxContent: CGFloat
     let mine: Color
     @ViewBuilder let avatar: () -> Avatar
 
@@ -600,6 +618,7 @@ private struct CCRemoteVoiceBubble<Avatar: View>: View {
                 copyText: CCCopyRules.remoteVoice(text),
                 textSize: textSize,
                 lineSpacing: CCChatType.lineSpacing(for: textSize),
+                maxContent: maxContent,
                 mine: mine,
                 toggle: { Task { await audio.toggleVoice(slot, ref: ref) } }
             ) {
@@ -636,31 +655,37 @@ private struct CCVoiceBubbleBody<Header: View>: View {
     let copyText: String?
     let textSize: CGFloat
     let lineSpacing: CGFloat
+    /// 内容上限（跟文字气泡同一个数），转写长了照样折行，不比文字气泡宽。
+    let maxContent: CGFloat
     let mine: Color
     let toggle: () -> Void
     @ViewBuilder let header: () -> Header
 
     var body: some View {
         #if os(macOS)
-            VStack(alignment: .leading, spacing: .grid) {
-                Button(action: toggle) {
-                    styledHeader
-                        .contentShape(Rectangle())
+            CCMaxWidth(max: maxContent) {
+                VStack(alignment: .leading, spacing: .grid) {
+                    Button(action: toggle) {
+                        styledHeader
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: playing ? "停止回放" : "回放这段语音"))
+                    .contextMenu { copyMenu }
+                    transcriptText
+                        .textSelection(.enabled)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: playing ? "停止回放" : "回放这段语音"))
-                .contextMenu { copyMenu }
-                transcriptText
-                    .textSelection(.enabled)
             }
             .padding(.horizontal, CCChatType.bubblePadH)
             .padding(.vertical, CCChatType.bubblePadV)
             .ccBubble(mine, tailLeft: false)
         #else
             Button(action: toggle) {
-                VStack(alignment: .leading, spacing: .grid) {
-                    styledHeader
-                    transcriptText
+                CCMaxWidth(max: maxContent) {
+                    VStack(alignment: .leading, spacing: .grid) {
+                        styledHeader
+                        transcriptText
+                    }
                 }
                 .padding(.horizontal, CCChatType.bubblePadH)
                 .padding(.vertical, CCChatType.bubblePadV)

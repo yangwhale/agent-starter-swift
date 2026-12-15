@@ -178,12 +178,15 @@ struct CCAttachPieces: View {
     let mine: Bool
     /// 宽屏（Mac / iPad 两栏）用 280×360 的上限，手机 220×300。
     let wide: Bool
+    /// 聊天气泡的内容上限（`ChatView.bubbleLimit`，左右同一个数）。图片宽度再按它封一道：
+    /// 平时 280 远小于它，只有很窄的 Mac 窗口才起作用，免得图比旁边的文字气泡还宽。
+    var maxWidth: CGFloat = .infinity
 
     var body: some View {
         VStack(alignment: mine ? .trailing : .leading, spacing: 2 * .grid) {
             ForEach(pieces) { p in
                 switch p {
-                case let .image(m): CCAttachImageBubble(slot: slot, meta: m, wide: wide)
+                case let .image(m): CCAttachImageBubble(slot: slot, meta: m, wide: wide, maxWidth: maxWidth)
                 case let .file(m): CCAttachFileCard(slot: slot, meta: m)
                 }
             }
@@ -205,16 +208,19 @@ struct CCAttachImageBubble: View {
     let slot: CCRoomSlot
     let meta: CCAttachMeta
     let wide: Bool
+    /// 聊天气泡的内容上限（见 `CCAttachPieces.maxWidth`）。
+    var maxWidth: CGFloat = .infinity
     @State private var viewer: CCAttachViewerItem?
     /// Mac / iPad：图片进 sidebar tab（带全屏按钮，Q6）；iPhone 照旧全屏（返回 false 走下面的老路）。
     @Environment(\.ccOpenAttachment) private var openAttachment
 
     private var maxSize: (w: Double, h: Double) {
         #if os(macOS)
-            CCAttachRules.bubbleMaxMac
+            let base = CCAttachRules.bubbleMaxMac
         #else
-            wide ? CCAttachRules.bubbleMaxMac : CCAttachRules.bubbleMaxPhone
+            let base = wide ? CCAttachRules.bubbleMaxMac : CCAttachRules.bubbleMaxPhone
         #endif
+        return (w: min(base.w, Double(maxWidth)), h: base.h)
     }
 
     var body: some View {
