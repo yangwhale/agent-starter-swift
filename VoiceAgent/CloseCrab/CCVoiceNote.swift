@@ -88,6 +88,10 @@ final class CCVoiceNote {
 
     @ObservationIgnored private let session: Session
     @ObservationIgnored let roomName: String
+    /// 松手发送时取「这段带不带引用」（App 引用第一期，`CCRoomSlot` 接上：输入框挂着引用条、服务端支持才给）。
+    @ObservationIgnored var quoteSource: (() -> CCQuoteRef?)?
+    /// 带引用的那段发出去了（引用条收起）。
+    @ObservationIgnored var onQuoteSent: ((CCQuoteRef) -> Void)?
     /// 发出去的原声，聊天框里回放（Chris 12-07 17:30）。
     let clips: CCVoiceClips
     @ObservationIgnored private var recorder: AVAudioRecorder?
@@ -455,7 +459,11 @@ final class CCVoiceNote {
         CCPTTTrace.mark("字节流：开始发")
         // 这段的 id 同时是字节流 id：服务端转写完按它回传（cc.voice.transcript），气泡按它对上。
         let clipID = UUID().uuidString
-        let why = await upload(url, id: clipID)
+        // 带引用（R6）：attribute `cc.quote` 跟着字节流头走；本机语音气泡下的引用块、重发都从 `CCQuoteBook` 取。
+        let quote = quoteSource?()
+        if let quote { CCQuoteBook.shared.note(room: roomName, lineID: "ccv-\(clipID)", quote: quote) }
+        let why = await upload(url, id: clipID, quote: quote)
+        if why == nil, let quote { onQuoteSent?(quote) }
         CCPTTTrace.mark("字节流：\(why == nil ? "发完" : "失败 \(why!)")")
         // 这期间用户可能已经又按下开始了下一段：结果只震一下 / 记日志，不去改按钮。
         let stillShowing = phase == .sending
@@ -482,7 +490,8 @@ final class CCVoiceNote {
         guard !clip.sent, !resending.contains(clip.id) else { return }
         resending.insert(clip.id)
         Task {
-            let why = await upload(clip.url, id: clip.id)
+            let quote = CCQuoteBook.shared.quote(room: roomName, lineID: "ccv-\(clip.id)")
+            let why = await upload(clip.url, id: clip.id, quote: quote)
             resending.remove(clip.id)
             if let why {
                 print("[CCVoiceNote] \(roomName) 补发失败：\(why)")
@@ -497,7 +506,7 @@ final class CCVoiceNote {
     /// 把一段录好的 m4a 发给这个房间的 bot。成功返回 nil，失败返回原因。**不碰 `phase`、不删文件。**
     ///
     /// 手机说话条（`send`）和手表录的那段（`CCWatchLink` 收到 `transferFile` 后）共用这一个出口。
-    func upload(_ url: URL, id: String? = nil) async -> String? {
+    func upload(_ url: URL, id: String? = nil, quote: CCQuoteRef? = nil) async -> String? {
         let target = Participant.Identity(from: CCVoiceNoteRules.speakerIdentity(room: roomName))
         // 房间可能还在重连（刚回前台）、bot 可能还没进来：先等一会儿，等不到再明说失败 ——
         // 不在的话字节流发给一个不存在的人，SDK 不一定报错，界面会显示「已发出」而其实没人收。
@@ -515,6 +524,7 @@ final class CCVoiceNote {
                 url,
                 options: StreamByteOptions(
                     topic: CCVoiceNoteRules.topic,
+                    attributes: quote.map { [CCQuoteRules.voiceAttr: CCQuoteRules.voiceAttribute($0)] } ?? [:],
                     destinationIdentities: [target],
                     id: id,
                     mimeType: CCVoiceNoteRules.mimeType,

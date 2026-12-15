@@ -51,6 +51,8 @@ final class CCAttachSender {
         var atts: [CCAttachMeta]
         var state: SendState
         var error: String?
+        /// 带的引用（App 引用第一期，2026-12-15）。重发时照样带着。老发件箱没有这个键 ⇒ nil。
+        var quote: CCQuoteRef? = nil
         var id: String { cid }
     }
 
@@ -88,6 +90,9 @@ final class CCAttachSender {
                 Task { @MainActor in self?.receivedAck(ack) }
             } else if topic == CCAttachRules.lineAttsTopic, let la = CCAttachRules.parseLineAtts(data) {
                 Task { @MainActor in CCFileStore.shared.noteLineAtts(room: room, lineID: la.id, atts: la.atts) }
+            } else if topic == CCQuoteRules.lineTopic, let lq = CCQuoteRules.parseLine(data) {
+                // 另一台设备发的带引用的一行（App 引用第一期）：紧挨在那行 lk.transcription 之前到，同 cc.line.atts
+                Task { @MainActor in CCQuoteBook.shared.note(room: room, lineID: lq.id, quote: lq.quote) }
             }
         }
         delegate = d
@@ -104,7 +109,8 @@ final class CCAttachSender {
         nonisolated func room(_ room: Room, participant: RemoteParticipant?,
                               didReceiveData data: Data, forTopic topic: String,
                               encryptionType: EncryptionType) {
-            guard topic == CCAttachRules.ackTopic || topic == CCAttachRules.lineAttsTopic else { return }
+            guard topic == CCAttachRules.ackTopic || topic == CCAttachRules.lineAttsTopic
+                || topic == CCQuoteRules.lineTopic else { return }
             onData(topic, data)
         }
     }
@@ -284,10 +290,15 @@ final class CCAttachSender {
     // MARK: - 发送
 
     /// 点发送：托盘整组 ＋ 说明作为一条发出去。托盘空 / 还在压缩 / 说明太长 → false（不清托盘）。
+    ///
+    /// `quote`（App 引用第一期，2026-12-15）：带引用的消息也走这里 —— 托盘空着也能发（只要有字），
+    /// `cc.post` 多一个 `quote` 字段（R7）。调用方（`CCRoomSlot.sendQuoted`）已经看过服务端支不支持。
     @discardableResult
-    func send(text: String) -> Bool {
-        guard canSend else { return false }
-        if let why = CCAttachRules.captionError(text) {
+    func send(text: String, quote: CCQuoteRef? = nil) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let quotedTextOnly = quote != nil && tray.isEmpty && !trimmed.isEmpty
+        guard canSend || quotedTextOnly else { return false }
+        if let why = CCAttachRules.captionError(trimmed) {
             showNotice(why)
             return false
         }
@@ -295,14 +306,15 @@ final class CCAttachSender {
         tray = []
         let cid = Self.newID()
         let atts = items.map(\.meta)
-        let msg = Message(cid: cid, date: Date(), text: text.trimmingCharacters(in: .whitespacesAndNewlines),
-                          atts: atts, state: .sending, error: nil)
+        let msg = Message(cid: cid, date: Date(), text: trimmed,
+                          atts: atts, state: .sending, error: nil, quote: quote)
         messages[cid] = msg
         saveOutbox()
-        // 聊天里立刻出现自己的气泡（段 id 跟服务端那份一样，见类注释）。
+        // 聊天里立刻出现自己的气泡（段 id 跟服务端那份一样，见类注释）。只有字（带引用）的就是一条普通的字。
         CCChatHistory.shared.record(room: roomName, [CCChatHistory.Line(
             id: CCAttachRules.lineID(cid: cid), date: msg.date, agent: false,
-            text: CCAttachRules.fallbackText(atts: atts, text: msg.text), atts: atts)])
+            text: atts.isEmpty ? msg.text : CCAttachRules.fallbackText(atts: atts, text: msg.text),
+            atts: atts.isEmpty ? nil : atts, quote: quote)])
         revision += 1
         CCSendFeedback.fire(.typed, .tapped)
         Task { await deliver(cid, source: .typed) }
@@ -378,7 +390,8 @@ final class CCAttachSender {
             let raw = try await session.room.localParticipant.performRpc(
                 destinationIdentity: target,
                 method: CCAttachRules.postRPC,
-                payload: CCAttachRules.postRequest(cid: msg.cid, text: msg.text, atts: msg.atts.map(\.id)),
+                payload: CCAttachRules.postRequest(cid: msg.cid, text: msg.text, atts: msg.atts.map(\.id),
+                                                   quote: msg.quote.map { CCQuoteRules.payload($0) }),
                 responseTimeout: CCAttachRules.postTimeout
             )
             return CCAttachRules.outcome(CCAttachRules.parsePost(raw), attempt: attempt)

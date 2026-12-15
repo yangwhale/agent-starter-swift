@@ -36,6 +36,8 @@ enum CCChatSyncRules {
         var log: String? = nil
         /// 这一行挂的附件（影子行 `atts`，附件第一期 2026-12-14）。nil ＝ 没有 / 老服务端。
         var atts: [CCAttachMeta]? = nil
+        /// 这一行引用了哪条（影子行 `quote`，App 引用第一期 2026-12-15）。nil ＝ 没有 / 老服务端。
+        var quote: CCQuoteRef? = nil
     }
 
     struct Page: Equatable {
@@ -69,7 +71,8 @@ enum CCChatSyncRules {
                        seq: seq,
                        cut: d["cut"] as? Bool ?? false,
                        log: d["log"] as? String,
-                       atts: CCAttachMeta.parseList(d["atts"]))
+                       atts: CCAttachMeta.parseList(d["atts"]),
+                       quote: CCQuoteRef.parse(d["quote"]))
         }
         return Page(ok: obj["ok"] as? Bool ?? false,
                     rows: rows,
@@ -111,11 +114,12 @@ enum CCChatSyncRules {
             var text = r.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let atts = r.atts
             if text.isEmpty && atts == nil { continue }
+            // 本机 `cc.post` 发的那条（带附件 / 带引用，段 id `cca-<cid>`）：发送时已经记了一行同 id 的，跳过。
+            if r.id.hasPrefix("cca-"), ownCIDs.contains(String(r.id.dropFirst(4))) { continue }
             if let atts {
-                if r.id.hasPrefix("cca-"), ownCIDs.contains(String(r.id.dropFirst(4))) { continue }
                 if r.cut { text += "…" }
                 out.append(.init(id: r.id, date: Date(timeIntervalSince1970: r.ts),
-                                 agent: r.side != "user", text: text, atts: atts))
+                                 agent: r.side != "user", text: text, atts: atts, quote: r.quote))
                 continue
             }
             if r.cut { text += "…" }
@@ -125,14 +129,15 @@ enum CCChatSyncRules {
                 if r.source == "voice" && !r.voiceRef.isEmpty {
                     if clipIDs.contains(r.voiceRef) { continue }
                     // 带上 clip id：聊天页画成语音气泡（播放键 ＋ 转写），点了才用 `cc.audio` 取音频（`CCHistoryAudio`）。
-                    out.append(.init(id: r.id, date: date, agent: false, text: "🎤 " + text, voiceRef: r.voiceRef))
+                    out.append(.init(id: r.id, date: date, agent: false, text: "🎤 " + text, voiceRef: r.voiceRef,
+                                     quote: r.quote))
                     continue
                 }
                 if r.source == "app" && local.contains(where: { l in
                     !l.agent && l.id != r.id && l.text == text
                         && abs(l.date.timeIntervalSince(date)) <= appEchoWindow
                 }) { continue }
-                out.append(.init(id: r.id, date: date, agent: false, text: text))
+                out.append(.init(id: r.id, date: date, agent: false, text: text, quote: r.quote))
             case "notice":
                 out.append(.init(id: r.id, date: date, agent: true, text: text,
                                  kind: CCChatHistory.Line.noticeKind))

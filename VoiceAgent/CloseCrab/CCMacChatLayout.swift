@@ -549,7 +549,7 @@ struct CCMacComposer: View {
     /// 回形针选文件（附件第一期）。
     @State private var attachPick: CCAttachPick?
 
-    /// 有字，或者托盘里有能发的附件（不在压缩中）。
+    /// 有字，或者托盘里有能发的附件（不在压缩中）。挂着引用时同样要有字或附件（引用本身不算一条消息）。
     private var canSend: Bool {
         slot.attach.tray.isEmpty ? !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : slot.attach.canSend
     }
@@ -558,6 +558,10 @@ struct CCMacComposer: View {
         VStack(spacing: 0) {
             // 选了 / 粘贴了 / 拖进来的附件：输入框上方一排缩略图（`CCAttachTray`）。发送用右下角那颗「发送」。
             CCAttachTray(sender: slot.attach)
+            // 引用条（App 引用第一期）：Mac 放在输入框里、文字区上方（拍板第 2 条 —— 下面一排是工具按钮，放下面会挤）。
+            CCQuoteBar(slot: slot, inComposer: true)
+                .padding(.horizontal, 12)
+                .padding(.top, slot.quote == nil ? 0 : 10)
             ZStack(alignment: .topLeading) {
                 CCMacTextView(text: $text, composing: $composing, fontSize: 14,
                               onPaste: { CCMacPasteboardIntake.take($0, into: slot.attach, prefix: "Pasted") },
@@ -639,6 +643,11 @@ struct CCMacComposer: View {
         .padding(.bottom, 8)
         // 约占窗口高度的 1/4（截图里输入框从 68% 高处开始），窗口很矮时至少 140。
         .containerRelativeFrame(.vertical) { h, _ in max(140, (h * 0.25).rounded()) }
+        // 输入框空着时按 Esc 取消引用（§2）。焦点在 NSTextView 里时 Esc 可能先被它吃掉 —— 那样就只能点 ✕（待实测）。
+        .onExitCommand {
+            if text.isEmpty, slot.quote != nil { slot.quote = nil }
+        }
+        .ccAnimation(.easeOut(duration: 0.15), value: slot.quote)
         .sheet(isPresented: $phrasesPresented) {
             CCPhrasesSheet()
                 .frame(minWidth: 380, idealWidth: 420, minHeight: 440, idealHeight: 520)
@@ -647,6 +656,11 @@ struct CCMacComposer: View {
     }
 
     private func send() {
+        // 挂着引用：整条走 `cc.post` 带 quote（老服务端折进正文），跟托盘里的附件合成一条（App 引用第一期）。
+        if slot.quote != nil {
+            if slot.sendQuoted(text: text) { text = "" }
+            return
+        }
         // 托盘里有附件：输入框的字当说明，整组发（`CCAttachSender.send`）。
         if !slot.attach.tray.isEmpty {
             if slot.attach.send(text: text) { text = "" }

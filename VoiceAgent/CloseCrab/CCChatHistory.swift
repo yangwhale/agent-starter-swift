@@ -54,6 +54,60 @@ nonisolated struct CCAttachMeta: Codable, Equatable, Hashable, Sendable, Identif
     }
 }
 
+/// 一条聊天引用了哪条消息（App「引用」第一期，2026-12-15，设计稿 `docs/quote-design.md`）。
+///
+/// 跟服务端逐字对齐：`cc.post` 的 `quote` 字段、`cc.voice` 的 attribute `cc.quote`、数据包 `cc.line.quote`、
+/// 影子行的 `quote` 字段都是这个形状（CloseCrab `voice/app_quote.py`）：
+///
+///     {"v":1,"id":"ccr-1a27375d56c","from":"bot","name":"jarvis","kind":"text","part":false,"text":"方案 B …"}
+///     {"v":1,"id":"ccf-…","from":"bot","name":"jarvis","kind":"file","att":{"id":"…","kind":"file","name":"report.md"}}
+///
+/// 放在这个文件（不放 `CCQuoteRules`）的理由同 `CCAttachMeta`：`CCChatHistory.Line` 要带上它，
+/// 又不让所有编聊天记录的离线测试多编一个文件。规则（怎么生成、截断、显示、折进正文）在 `CCQuoteRules`。
+nonisolated struct CCQuoteRef: Codable, Equatable, Hashable, Sendable {
+    struct Att: Codable, Equatable, Hashable, Sendable {
+        let id: String
+        let kind: String
+        let name: String
+    }
+
+    /// 被引用那行的段 id（`ccr-` / `cca-` / `ccv-` / `ccu-` / `ccm-` / `ccf-` / `ccn-`，或本机 UUID）。
+    /// 从飞书引用前缀里认出来的（`CCQuoteRules.splitPrefixed`）没有 id，是空串。
+    let id: String
+    /// `bot` / `me` / `notice`。
+    let from: String
+    /// 显示名（bot 一侧用房间名，「我」一侧写「我」）。
+    let name: String
+    /// `text` / `voice` / `image` / `file`。
+    let kind: String
+    /// true ＝ 选中的一段。老数据 / 服务端没带 ⇒ nil ＝ 整条。
+    var part: Bool? = nil
+    /// 原文或选中的一段（文件 / 图片没有）。
+    var text: String? = nil
+    var att: Att? = nil
+
+    var isPart: Bool { part == true }
+    var body: String { text ?? "" }
+    var isAttachment: Bool { kind == "image" || kind == "file" }
+
+    /// 从 JSON 对象解（影子行 / `cc.line.quote`）。缺必填键 / 种类不认识 → nil。
+    static func parse(_ any: Any?) -> CCQuoteRef? {
+        guard let d = any as? [String: Any],
+              let id = d["id"] as? String,
+              let from = d["from"] as? String, ["bot", "me", "notice"].contains(from),
+              let kind = d["kind"] as? String, ["text", "voice", "image", "file"].contains(kind)
+        else { return nil }
+        var att: Att?
+        if let a = d["att"] as? [String: Any], let aid = a["id"] as? String, CCAttachMeta.validID(aid) {
+            att = Att(id: aid, kind: a["kind"] as? String ?? kind, name: a["name"] as? String ?? "")
+        }
+        let text = (d["text"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if kind == "image" || kind == "file" { if att == nil { return nil } } else if text == nil { return nil }
+        return CCQuoteRef(id: id, from: from, name: d["name"] as? String ?? "", kind: kind,
+                          part: (d["part"] as? Bool) == true ? true : nil, text: text, att: att)
+    }
+}
+
 /// 聊天框里的文字消息（bot 的回复、你打的字）**落一份到本地**，重启 / 重装后还在。
 ///
 /// Chris 2026-12-07 23:27：一长串语音条后面没有 bot 的回复 —— 语音条存在手机上，
@@ -96,6 +150,10 @@ final class CCChatHistory {
         var atts: [CCAttachMeta]? = nil
 
         var hasAtts: Bool { !(atts?.isEmpty ?? true) }
+
+        /// 这一行引用了哪条（App「引用」第一期，2026-12-15）。nil ＝ 没引用（老数据没有这个键，照样能读）。
+        /// 来源：本机发送时记下的、影子行 `quote`（补拉）、数据包 `cc.line.quote`（`CCQuoteBook`）。
+        var quote: CCQuoteRef? = nil
     }
 
     private static let keep = 200
@@ -132,10 +190,12 @@ final class CCChatHistory {
                 // 新来的这版没带附件（实时那条 `lk.transcription` 没赶上 `cc.line.atts`）就沿用存下的那份，
                 // 不让一张图退回成「[图片]」三个字。
                 if l.atts == nil, let old = all[i].atts { l.atts = old }
+                // 引用同理：实时那条（`lk.transcription`）不带引用，别把本机 / 补拉记下的那份冲掉。
+                if l.quote == nil, let old = all[i].quote { l.quote = old }
                 // 文字变了覆盖；同一行后来知道了 clip id（实时那条和补拉那条）也覆盖，好画成语音气泡。
                 // 附件元数据变了（后来才知道）同样覆盖。
                 if all[i].text != l.text || (l.voiceRef != nil && all[i].voiceRef != l.voiceRef)
-                    || all[i].atts != l.atts {
+                    || all[i].atts != l.atts || all[i].quote != l.quote {
                     all[i] = l
                     changed = true
                 }

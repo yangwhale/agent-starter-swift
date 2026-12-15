@@ -33,6 +33,12 @@ final class CCRoomSlot: Identifiable {
     /// 发图片和文件（托盘、上传、`cc.post`，附件第一期 2026-12-14）。**一个槽位一份**：发给谁由房间名决定。
     let attach: CCAttachSender
 
+    /// 输入框上挂着的引用（App「引用」第一期，2026-12-15，`docs/quote-design.md` §2）。**跟着会话走**：
+    /// 一个槽位一条，切出去再切回来还在，不会带到别的会话；再点别的「引用」就替换；App 重启不保留（第一期只在内存里）。
+    var quote: CCQuoteRef?
+    /// 「跳到原消息」的请求：引用条 / 气泡下的引用块点了写它，聊天页（`ChatView`）滚过去后清掉。
+    var quoteJump: CCQuoteRef?
+
     /// 手指正按着说话 —— 不管走的是哪条路：说话条录一段（`voiceNote`），
     /// 还是 Mac 热键（以及旧版手表）那条开麦（`micPolicy`）。脸摆「在听」、快捷回复收起、
     /// 「在等你」不算，都认这一个。
@@ -133,6 +139,15 @@ final class CCRoomSlot: Identifiable {
         CCReplyQueue.shared.register(slot: self)
         // 服务端播放状态（`cc.playback.state`，2026-12-15）：所有设备跟着它走。同样一个 Room 只挂一次。
         playback.owner = self
+        // 按住说话带引用（R6）：松手那一刻取输入框上挂着的引用；服务端不支持（老服务端）就不带、引用条留着。
+        // 发出去了引用条收起。重发时从 `CCQuoteBook` 取回同一条。
+        voiceNote.quoteSource = { [weak self] in
+            guard let self, let q = self.quote, self.serverSupportsQuote else { return nil }
+            return q
+        }
+        voiceNote.onQuoteSent = { [weak self] q in
+            if self?.quote == q { self?.quote = nil }
+        }
         CCPlaySyncDriver.shared.register(slot: self)
         // 附件的收（cc.file 字节流 → 缓存，附件第一期）；发在上面的 `attach`（顺带收 cc.file.ack 和 cc.line.atts）。
         // 同样一个 Room 只挂一次。

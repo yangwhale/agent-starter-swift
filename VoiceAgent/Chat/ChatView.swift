@@ -59,7 +59,9 @@ struct ChatView: View {
                                    text: t.trimmingCharacters(in: .whitespacesAndNewlines),
                                    kind: m.id.hasPrefix("ccn-") ? CCChatHistory.Line.noticeKind : nil,
                                    voiceRef: CCHistoryAudioRules.voiceRef(lineID: m.id),
-                                   atts: CCFileStore.shared.atts(room: slot.name, lineID: m.id))
+                                   atts: CCFileStore.shared.atts(room: slot.name, lineID: m.id),
+                                   // 另一台设备发的带引用的一行：服务端紧挨着先发了 `cc.line.quote`（`CCQuoteBook` 记着）
+                                   quote: CCQuoteBook.shared.quote(room: slot.name, lineID: m.id))
             case let .userTranscript(t), let .userInput(t):
                 CCChatHistory.Line(id: m.id, date: m.timestamp, agent: false,
                                    text: t.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -78,6 +80,7 @@ struct ChatView: View {
         for l in CCChatHistory.shared.lines(room: slot.name) { byID[l.id] = l }
         for var l in liveLines where !l.text.isEmpty {
             if l.atts == nil { l.atts = byID[l.id]?.atts }
+            if l.quote == nil { l.quote = byID[l.id]?.quote }
             byID[l.id] = l
         }
         // 本机录过的那段（`CCVoiceClips` 里有）已经画成本机的语音气泡了，同一段的转写行不再画一遍。
@@ -141,6 +144,8 @@ struct ChatView: View {
                                 }
                                 view(for: row, lastAgent: lastAgent, turns: turns)
                             }
+                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.yellow.opacity(flashRow == row.id ? 0.25 : 0)))
                             .upsideDown()
                             .id(row.id)
                         }
@@ -155,6 +160,17 @@ struct ChatView: View {
                 .onChange(of: working) { _, on in
                     if on { proxy.scrollTo(Self.workingID) }
                 }
+                // 点了引用条 / 气泡下的引用块：滚到原消息、闪一下；本机没有就弹小页（§4.2 / §4.3）。
+                .onChange(of: slot.quoteJump) { _, q in
+                    guard let q else { return }
+                    slot.quoteJump = nil
+                    guard let id = CCQuoteRules.target(q, in: quoteCandidates(rows)) else {
+                        missingQuote = CCQuoteSheetItem(quote: q)
+                        return
+                    }
+                    withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
+                    flash(id)
+                }
                 .upsideDown()
             }
             // 直播时移的积压控制条：最底下、输入栏上方，有积压才出现（Chris 12-09 10:19，见 `CCLiveTimeshift`）。
@@ -167,6 +183,12 @@ struct ChatView: View {
         .ccAnimation(.easeOut(duration: 0.3), value: working)
         .onChange(of: recordKey, initial: true) { _, _ in
             CCChatHistory.shared.record(room: slot.name, liveLines)
+        }
+        .sheet(item: $selectItem) { item in
+            CCQuoteSelectSheet(slot: slot, item: item)
+        }
+        .sheet(item: $missingQuote) { item in
+            CCQuoteMissingSheet(slot: slot, quote: item.quote)
         }
         // 气泡上的播放控制要知道播到哪 —— 聊天开着就挂号轮询（原来是那条浮着的播放栏挂号）。
         .onAppear { slot.playback.acquirePolling("chat-view") }
@@ -191,17 +213,21 @@ struct ChatView: View {
             if l.isTally {
                 tallyLine(l.text)
             } else if l.isNotice {
-                noticeLine(l.text)
+                noticeLine(l)
             } else if l.hasAtts {
                 attachLine(l)
             } else if l.agent {
                 agentBubble(l, latest: l.id == lastAgent, turn: turns[l.id])
             } else if let ref = Self.voiceRef(of: l) {
-                CCRemoteVoiceBubble(slot: slot, ref: ref, text: CCHistoryAudioRules.transcript(l.text),
-                                    avatarGap: Self.avatarGap, textSize: bodySize, maxContent: bubbleLimit,
-                                    mine: mine) { myAvatar }
+                VStack(alignment: .trailing, spacing: .grid) {
+                    CCRemoteVoiceBubble(slot: slot, ref: ref, text: CCHistoryAudioRules.transcript(l.text),
+                                        avatarGap: Self.avatarGap, textSize: bodySize, maxContent: bubbleLimit,
+                                        mine: mine, quote: quoteAction(CCQuoteRules.make(line: l, botName: slot.name))) { myAvatar }
+                    quoteBlock(l.quote)
+                        .padding(.trailing, Self.avatarSide + Self.avatarGap)
+                }
             } else {
-                userBubble(l.text)
+                userBubble(l)
             }
         case let .clip(c): voiceBubble(c)
         }
@@ -226,6 +252,49 @@ struct ChatView: View {
         return "\(cal.component(.month, from: d))月\(cal.component(.day, from: d))日 " + hm
     }
 
+    // MARK: - 引用（App「引用」第一期，2026-12-15）
+
+    /// 菜单里「引用」那一项：挂到输入框上（再点别的就替换，R5）。不能引的（nil）不出这一项。
+    private func quoteAction(_ q: CCQuoteRef?) -> (() -> Void)? {
+        guard let q else { return nil }
+        return { slot.quote = q }
+    }
+
+    /// 菜单里「选择文字」：弹「选择文字」页（第一期选一段只走这一页，拍板第 1 条）。附件 / 不能引的不出。
+    private func selectAction(_ q: CCQuoteRef?) -> (() -> Void)? {
+        guard let q, !q.isAttachment, !q.body.isEmpty else { return nil }
+        return { selectItem = CCQuoteSelectItem(base: q) }
+    }
+
+    /// 气泡下面那块引用（右边气泡用；bot 一侧第一期不会出现引用）。
+    @ViewBuilder
+    private func quoteBlock(_ q: CCQuoteRef?) -> some View {
+        if let q {
+            CCQuoteBlock(slot: slot, quote: q, textSize: bodySize, maxWidth: bubbleLimit)
+        }
+    }
+
+    /// 跳回原消息时能落脚的行：文字行按段 id，本机语音按 `ccv-<clip id>`（服务端影子同一个 id）。
+    private func quoteCandidates(_ rows: [Row]) -> [CCQuoteRules.Candidate] {
+        rows.map { r in
+            switch r {
+            case let .line(l):
+                CCQuoteRules.Candidate(rowID: r.id, lineID: l.id, mine: !l.agent,
+                                       text: CCQuoteRules.splitPrefixed(l.text)?.body ?? l.text)
+            case let .clip(c):
+                CCQuoteRules.Candidate(rowID: r.id, lineID: "ccv-\(c.id)", mine: true, text: c.transcript?.text ?? "")
+            }
+        }
+    }
+
+    private func flash(_ rowID: String) {
+        withAnimation(.easeOut(duration: 0.15)) { flashRow = rowID }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            withAnimation(.easeOut(duration: 1.2)) { if flashRow == rowID { flashRow = nil } }
+        }
+    }
+
     // MARK: - 头像
 
     /// bot 头像：跟会话列表 / 房间方块同一张图（传过图用图，否则 emoji / 首字母）。
@@ -244,6 +313,14 @@ struct ChatView: View {
 
     /// 聊天区宽度（含左右边距），`body` 最外层量出来的。气泡上限按它算。
     @State private var chatWidth: CGFloat = 0
+
+    // App「引用」第一期（2026-12-15，`docs/quote-design.md`）：
+    /// 「选择文字」页（长按菜单 / Mac 右键「选择文字…」）。
+    @State private var selectItem: CCQuoteSelectItem?
+    /// 点引用时原消息不在本机记录里（本地只留 200 行）弹的小页。
+    @State private var missingQuote: CCQuoteSheetItem?
+    /// 跳回原消息后闪一下底色的那一行（1.2 秒淡出）。
+    @State private var flashRow: String?
 
     /// 气泡封顶算不算宽屏：Mac 永远算；iOS 看 `wide`（iPad 两栏）；visionOS 跟原来一样不封。
     private var capsBubbles: Bool {
@@ -362,8 +439,10 @@ struct ChatView: View {
     /// 放进左边一个气泡、按 markdown 渲染（Chris 2026-12-10：飞书里它在一张卡片里，App 里原来是居中灰字，
     /// 长回报铺满屏、`**` 原样露出来）。头像位放一个收件箱图标 —— 这不是当前 bot 说的话，不挂它的头像，
     /// 也不挂播放控制。
-    private func noticeLine(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: Self.avatarGap) {
+    private func noticeLine(_ l: CCChatHistory.Line) -> some View {
+        let text = l.text
+        let q = CCQuoteRules.make(line: l, botName: slot.name)
+        return HStack(alignment: .top, spacing: Self.avatarGap) {
             Image(systemName: "tray.and.arrow.down.fill")
                 .font(.system(size: Self.avatarSide * 0.42))
                 .foregroundStyle(.white.opacity(0.9))
@@ -376,7 +455,8 @@ struct ChatView: View {
                     .font(.system(size: bodySize - 1))
                     .lineSpacing(CCChatType.lineSpacing(for: bodySize - 1))
                     .foregroundStyle(wide ? bodyColor : .fg1)
-                    .textSelection(.enabled)
+                    .ccMacTextSelection()
+                    .contextMenu { CCQuoteMenuItems(copy: CCCopyRules.text(text), quote: quoteAction(q), select: selectAction(q)) }
             }
             .padding(.horizontal, CCChatType.bubblePadH)
             .padding(.vertical, CCChatType.bubblePadV)
@@ -389,22 +469,43 @@ struct ChatView: View {
     ///
     /// 能选中、能拷贝（Chris 2026-12-15）：跟 bot 回复气泡一样挂 `.textSelection(.enabled)` ——
     /// Mac 上拖选 ＋ ⌘C ＋ 右键「拷贝」，iOS 上长按出「拷贝」。原来这里漏了它，所以选不了。
-    private func userBubble(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: Self.avatarGap) {
+    ///
+    /// 引用（2026-12-15）：带引用的（本机 `cc.post` 发的、补拉 / 另一台设备同步来的）气泡下面挂一块引用；
+    /// 正文开头是 `[引用消息…]` 块的（飞书引用回复同步过来的、老服务端降级发的）拆开画（`CCQuoteRules.splitPrefixed`）。
+    /// 本机 `cc.post` 发的纯文字（带引用）跟附件消息一样挂发送状态：转圈 / 红色感叹号（点了重发）。
+    private func userBubble(_ l: CCChatHistory.Line) -> some View {
+        let split = CCQuoteRules.splitPrefixed(l.text)
+        let text = split?.body ?? l.text
+        let quote = l.quote ?? split?.quote
+        let msg: CCAttachSender.Message? = l.id.hasPrefix("cca-") ? slot.attach.state(cid: String(l.id.dropFirst(4))) : nil
+        // 没发出去的不能引（R2）
+        let q = msg?.state == .failed ? nil : CCQuoteRules.make(line: l, botName: slot.name)
+        return HStack(alignment: .top, spacing: Self.avatarGap) {
             Spacer(minLength: 12 * .grid)
-            // 飞书转过来的带图消息，正文里是服务端给 bot 拼的「[Attached image: … (saved at /tmp/…)]」——
-            // 显示时换成「[图片]」，不露服务器路径（`CCChatText.attachments`；拷贝仍是原文）。
-            // 跟 bot 回复同一个上限（`bubbleLimit`）—— 原来这里没封，宽窗口里横贯整屏。
-            CCMaxWidth(max: bubbleLimit) {
-                Text(CCChatText.attachments(text))
-                    .font(.system(size: bodySize))
-                    .lineSpacing(bodyLineSpacing)
-                    .foregroundStyle(CCChatLook.onMine)
-                    .textSelection(.enabled)
+            if let msg { attachStatus(msg) }
+            VStack(alignment: .trailing, spacing: .grid) {
+                // 飞书转过来的带图消息，正文里是服务端给 bot 拼的「[Attached image: … (saved at /tmp/…)]」——
+                // 显示时换成「[图片]」，不露服务器路径（`CCChatText.attachments`；拷贝仍是原文）。
+                // 跟 bot 回复同一个上限（`bubbleLimit`）—— 原来这里没封，宽窗口里横贯整屏。
+                CCMaxWidth(max: bubbleLimit) {
+                    Text(CCChatText.attachments(text))
+                        .font(.system(size: bodySize))
+                        .lineSpacing(bodyLineSpacing)
+                        .foregroundStyle(CCChatLook.onMine)
+                        .ccMacTextSelection()
+                }
+                .padding(.horizontal, CCChatType.bubblePadH)
+                .padding(.vertical, CCChatType.bubblePadV)
+                .ccBubble(mine, tailLeft: false)
+                .contextMenu { CCQuoteMenuItems(copy: CCCopyRules.text(text), quote: quoteAction(q), select: selectAction(q)) }
+                quoteBlock(quote)
+                if let msg, msg.state == .failed, let why = msg.error {
+                    Text(verbatim: why)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.trailing)
+                }
             }
-            .padding(.horizontal, CCChatType.bubblePadH)
-            .padding(.vertical, CCChatType.bubblePadV)
-            .ccBubble(mine, tailLeft: false)
             myAvatar
         }
     }
@@ -426,26 +527,36 @@ struct ChatView: View {
             }
             VStack(alignment: mineSide ? .trailing : .leading, spacing: 2 * .grid) {
                 CCAttachPieces(slot: slot, pieces: d.pieces, mine: mineSide, wide: wide, maxWidth: bubbleLimit)
+                    // 附件长按 / 右键菜单里的「引用」（引单个附件）。没发出去的不能引。
+                    .environment(\.ccQuoteAttachment, msg?.state == .failed ? nil : { (meta: CCAttachMeta) in
+                        slot.quote = CCQuoteRules.make(att: meta, lineID: l.id, agent: l.agent, botName: slot.name)
+                    })
                 if let cap = d.caption {
+                    let capQuote = msg?.state == .failed ? nil : CCQuoteRules.make(line: l, botName: slot.name, caption: cap)
                     CCMaxWidth(max: bubbleLimit) {
                         if mineSide {
                             Text(verbatim: cap)
                                 .font(.system(size: bodySize))
                                 .lineSpacing(bodyLineSpacing)
                                 .foregroundStyle(CCChatLook.onMine)
-                                .textSelection(.enabled)
+                                .ccMacTextSelection()
                         } else {
                             Text(CCChatType.markdown(cap, size: bodySize))
                                 .font(.system(size: bodySize))
                                 .lineSpacing(bodyLineSpacing)
                                 .foregroundStyle(bodyColor)
-                                .textSelection(.enabled)
+                                .ccMacTextSelection()
                         }
                     }
                     .padding(.horizontal, CCChatType.bubblePadH)
                     .padding(.vertical, CCChatType.bubblePadV)
                     .ccBubble(mineSide ? mine : theirs, tailLeft: !mineSide)
+                    .contextMenu {
+                        CCQuoteMenuItems(copy: CCCopyRules.text(cap), quote: quoteAction(capQuote),
+                                         select: selectAction(capQuote))
+                    }
                 }
+                if mineSide { quoteBlock(l.quote) }
                 if let msg, msg.state == .failed, let why = msg.error {
                     Text(verbatim: why)
                         .font(.system(size: 12))
@@ -492,11 +603,16 @@ struct ChatView: View {
                 botAvatar
                 CCMaxWidth(max: bubbleLimit) {
                     VStack(alignment: .leading, spacing: 2 * .grid) {
+                        let q = CCQuoteRules.make(line: l, botName: slot.name)
                         Text(CCChatType.markdown(l.text, size: bodySize))
                             .font(.system(size: bodySize))
                             .lineSpacing(bodyLineSpacing)
                             .foregroundStyle(bodyColor)
-                            .textSelection(.enabled)
+                            .ccMacTextSelection()
+                            // 拷贝 · 引用 · 选择文字（R1）。挂在正文上，不挂整个气泡 —— 下面那排播放键照常点。
+                            .contextMenu {
+                                CCQuoteMenuItems(copy: CCCopyRules.text(l.text), quote: quoteAction(q), select: selectAction(q))
+                            }
                         // 不另起一行：放在播放控制那一排的最右边（设计稿 §1 入口 B），回复不会因此变高。
                         // 不用 Spacer 顶到最右 —— 那样短回复的气泡会被撑到最大宽度。
                         // 间距就是 `CCHitRules.Reply.tailGap`：重播键往右、步骤图标往左各吃一半，中间没有死区。
@@ -540,15 +656,20 @@ struct ChatView: View {
         // 服务端转写（cc.voice.transcript）还没回来就只显示播放那一行。
         let line = CCVoiceNoteRules.transcriptLine(clip.transcript)
         let ok = clip.transcript?.status == .ok
+        // 引用（2026-12-15）：转写成功、发出去了才能引；这段自己带的引用记在 `CCQuoteBook`（`ccv-<clip id>`）。
+        let q = clip.sent && ok ? CCQuoteRules.make(clipID: clip.id, transcript: clip.transcript?.text) : nil
+        let own = CCQuoteBook.shared.quote(room: slot.name, lineID: "ccv-\(clip.id)")
         return HStack(alignment: .top, spacing: Self.avatarGap) {
             Spacer(minLength: 12 * .grid)
             // 没发出去：气泡左边一个小三角，点一下按原 id 重发（跟微信那个红叹号一个位置）。
             if !clip.sent { retryButton(clip) }
+            VStack(alignment: .trailing, spacing: .grid) {
             CCVoiceBubbleBody(
                 playing: playing,
                 transcript: line,
                 transcriptDimmed: !ok,
                 copyText: CCCopyRules.voice(clip.transcript),
+                quote: quoteAction(q),
                 textSize: bodySize,
                 lineSpacing: bodyLineSpacing,
                 maxContent: bubbleLimit,
@@ -561,6 +682,8 @@ struct ChatView: View {
                     Text(verbatim: String(format: "%.1f″", clip.duration))
                         .monospacedDigit()
                 }
+            }
+            quoteBlock(own)
             }
             myAvatar
         }
@@ -604,6 +727,8 @@ private struct CCRemoteVoiceBubble<Avatar: View>: View {
     /// 气泡内容上限（`ChatView.bubbleLimit`，跟文字气泡同一个数）。
     let maxContent: CGFloat
     let mine: Color
+    /// 菜单里「引用」（引转写，App 引用第一期）。nil 不出。
+    let quote: (() -> Void)?
     @ViewBuilder let avatar: () -> Avatar
 
     var body: some View {
@@ -617,6 +742,7 @@ private struct CCRemoteVoiceBubble<Avatar: View>: View {
                 transcript: text,
                 transcriptDimmed: false,
                 copyText: CCCopyRules.remoteVoice(text),
+                quote: quote,
                 textSize: textSize,
                 lineSpacing: CCChatType.lineSpacing(for: textSize),
                 maxContent: maxContent,
@@ -654,6 +780,8 @@ private struct CCVoiceBubbleBody<Header: View>: View {
     let transcript: String?
     let transcriptDimmed: Bool
     let copyText: String?
+    /// 菜单里「引用」（引转写，App 引用第一期 2026-12-15）。转写没回来 / 占位符 / 没发出去 ⇒ nil，不出这一项。
+    let quote: (() -> Void)?
     let textSize: CGFloat
     let lineSpacing: CGFloat
     /// 内容上限（跟文字气泡同一个数），转写长了照样折行，不比文字气泡宽。
@@ -715,14 +843,10 @@ private struct CCVoiceBubbleBody<Header: View>: View {
         }
     }
 
-    /// 没有可拷的字就是空菜单 —— SwiftUI 不弹空的上下文菜单。
+    /// 没有可拷的字就是空菜单 —— SwiftUI 不弹空的上下文菜单。拷贝 · 引用（引转写）。
     @ViewBuilder
     private var copyMenu: some View {
-        if let copyText {
-            Button { CCStepsLook.copy(copyText) } label: {
-                Label { Text(verbatim: CCCopyRules.menuTitle) } icon: { Image(systemName: "doc.on.doc") }
-            }
-        }
+        CCQuoteMenuItems(copy: copyText, quote: quote)
     }
 }
 

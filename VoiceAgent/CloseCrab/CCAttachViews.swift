@@ -419,8 +419,15 @@ struct CCAttachFileCard: View {
 private struct CCAttachMenu: View {
     let slot: CCRoomSlot
     let meta: CCAttachMeta
+    /// 「引用」（App 引用第一期，2026-12-15）：聊天页按这一行的段 id 注入，别处为 nil 不出这一项。
+    @Environment(\.ccQuoteAttachment) private var quoteAttachment
 
     var body: some View {
+        if let quoteAttachment {
+            Button { quoteAttachment(meta) } label: {
+                Label { Text(verbatim: "引用") } icon: { Image(systemName: "quote.opening") }
+            }
+        }
         if let u = slot.attach.localFile(meta.id) ?? CCFileStore.shared.fullURL(room: slot.name, id: meta.id) {
             CCAttachFileActions(url: u, name: meta.name, image: meta.isImage)
         } else {

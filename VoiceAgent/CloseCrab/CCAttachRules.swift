@@ -228,10 +228,12 @@ nonisolated enum CCAttachRules {
     }
 
     /// `cc.post` 入参。text 去首尾空白，空的不带这个键。
-    static func postRequest(cid: String, text: String, atts: [String]) -> String {
+    /// `quote`：引用（`CCQuoteRules.payload` 的输出，App 引用第一期 2026-12-15）；nil 不带这个键，老格式逐字不变。
+    static func postRequest(cid: String, text: String, atts: [String], quote: [String: Any]? = nil) -> String {
         var obj: [String: Any] = ["cid": cid, "atts": atts]
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !t.isEmpty { obj["text"] = t }
+        if let quote { obj["quote"] = quote }
         guard let d = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
               let s = String(data: d, encoding: .utf8) else { return "{}" }
         return s

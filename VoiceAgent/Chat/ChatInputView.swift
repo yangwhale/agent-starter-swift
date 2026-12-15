@@ -81,7 +81,11 @@ struct ChatInputView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
+                // 引用条（App 引用第一期）：照微信放在输入行**下面**（Chris 原话；拍板第 2 条只把 Mac 挪到输入框里）。
+                // 挂着时按住说话那段也带着它（R6）。
+                CCQuoteBar(slot: slot)
             }
+            .ccAnimation(.easeOut(duration: 0.15), value: slot.quote)
             .frame(maxWidth: .infinity)
             .background(CCChatLook.inputBar.ignoresSafeArea(edges: .bottom))
             .overlay(alignment: .top) {
@@ -275,6 +279,14 @@ struct ChatInputView: View {
     }
 
     private func sendMessage() async {
+        // 挂着引用：整条走 `cc.post` 带 quote（老服务端折进正文），跟托盘里的附件合成一条（App 引用第一期）。
+        if slot.quote != nil {
+            if slot.sendQuoted(text: messageText) {
+                messageText = ""
+                setTyping(false)
+            }
+            return
+        }
         // 托盘里有附件：打的字当说明，整组一起发（设计 §4.2「按发送键整组走」）。
         if !slot.attach.tray.isEmpty {
             sendAttachments()
@@ -291,6 +303,13 @@ struct ChatInputView: View {
     /// 托盘整组 ＋ 输入框里的字（当说明）发出去。还在压缩 / 说明太长就不发、不清字（原因写在托盘上方）。
     private func sendAttachments() {
         let caption = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if slot.quote != nil {
+            if slot.sendQuoted(text: caption) {
+                messageText = ""
+                setTyping(false)
+            }
+            return
+        }
         if slot.attach.send(text: caption) {
             messageText = ""
             setTyping(false)
