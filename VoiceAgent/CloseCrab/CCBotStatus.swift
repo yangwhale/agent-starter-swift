@@ -522,8 +522,17 @@ final class CCBotStatus {
         // 这一轮还在跑（拉的是中途的一份）：只在实时那份丢过行时才换，否则留着实时那份接着收。
         if first.status == "running", let r = records[log], r.missing == 0, !r.rows.isEmpty { return }
         records[log]?.replace(steps: steps, subs: anySubs ? subs : nil, spawns: first.spawns, meta: first)
-        if let r = records[log], let ref = turnRefs.first(where: { $0.log == log }) {
-            rememberRef(r, duration: r.duration ?? ref.duration)
+        if let r = records[log] {
+            if let ref = turnRefs.first(where: { $0.log == log }) {
+                rememberRef(r, duration: r.duration ?? ref.duration)
+            } else if first.status != "running", replyBook.logs.values.contains(log) {
+                // 服务端明说某条回复属于这一轮，但本机没赶上看它跑（App 当时没连着 / 刚启动）：
+                // 拿拉来的完整版补记一笔，回复气泡上的「N 步 ›」才挂得上（Chris 12-15 21:07 Mac 上按钮不见）。
+                var done = r
+                if let s = done.startedAt, let d = done.duration { done.endedAt = s.addingTimeInterval(d) }
+                records[log] = done
+                rememberRef(done, duration: done.duration ?? 0)
+            }
         }
     }
 
@@ -548,7 +557,18 @@ final class CCBotStatus {
         guard book != replyBook else { return }
         replyBook = book
         if let d = try? JSONEncoder().encode(book) { UserDefaults.standard.set(d, forKey: replyBookKey) }
+        // 明说了属于某一轮、本机却没记着那一轮 ⇒ 去服务端拉（`fetch` 里补记）。只拉最近几条，补拉一大段老历史时不刷屏。
+        let known = Set(turnRefs.map(\.log))
+        var want: [String] = []
+        for (_, l) in pairs.reversed() where !l.isEmpty && !known.contains(l) && !fetchFailed.contains(l) && !want.contains(l) {
+            want.append(l)
+            if want.count >= Self.backfillTurns { break }
+        }
+        for l in want { Task { @MainActor in await self.fetch(log: l) } }
     }
+
+    /// 回复明说属于某一轮、本机没记着时，一次最多去服务端补拉几轮。
+    private static let backfillTurns = 5
 
     /// 服务端说这段没有语音（合成失败，`cc.reply.turn mode=none`）：「待播」撤掉。
     func clearQueued(fid: String) {
