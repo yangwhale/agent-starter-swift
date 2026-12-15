@@ -402,7 +402,8 @@ def main():
     r.add_argument("--parallel", type=int, default=1,
                    help="诊断：A->B 时把总字节拆成 N 条并发流")
     r.add_argument("--chunk", type=int, default=0,
-                   help="诊断：改 SDK 的 STREAM_CHUNK_SIZE（默认 15000，只影响 A 发出的流）")
+                   help="诊断：改 SDK 的 STREAM_CHUNK_SIZE（默认 15000，只影响 A 发出的流）。"
+                        "只对 SDK ≤1.1.x 有效：1.3.0 起切块挪到 Rust 里，这个 Python 常量没人用")
     r.add_argument("--remote-python", default="/tmp/lkbench-venv/bin/python")
     r.add_argument("--remote-script", default="/tmp/lkbench/bench.py")
     sub.add_parser("peer")

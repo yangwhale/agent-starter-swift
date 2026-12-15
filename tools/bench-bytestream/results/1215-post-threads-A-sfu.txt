@@ -1,0 +1,18 @@
+t=  2.0 sfu_total=117% | sfu:6+3; sfu:14+8; sfu:4+7; sfu:14+6; sfu:10+6; sfu:10+6; sfu:14+8
+t=  4.0 sfu_total=120% | sfu:14+7; sfu:13+8; sfu:4+6; sfu:11+6; sfu:10+8; sfu:7+4; sfu:14+8
+t=  6.0 sfu_total=114% | sfu:13+8; sfu:6+6; sfu:13+6; sfu:12+10; sfu:13+6; sfu:10+6
+t=  8.0 sfu_total=70% | sfu:4+4; sfu:7+6; sfu:9+4; sfu:6+6; sfu:9+4
+t= 10.0 sfu_total=31% | 
+t= 12.0 sfu_total=29% | 
+t= 14.0 sfu_total=33% | 
+t= 16.0 sfu_total=34% | 
+t= 18.0 sfu_total=22% | 
+t= 20.0 sfu_total=28% | 
+t= 22.0 sfu_total=27% | 
+t= 24.0 sfu_total=28% | 
+t= 26.0 sfu_total=28% | 
+t= 28.0 sfu_total=28% | 
+t= 30.0 sfu_total=20% | 
+t= 32.0 sfu_total=24% | 
+t= 34.0 sfu_total=17% | 
+t= 36.0 sfu_total=20% | 
