@@ -208,7 +208,7 @@ final class CCRoomIcons {
     /// 显示用的字符：设过就用设的，没设过退回名字首字母（大写）。
     func icon(for room: String) -> String {
         if let custom = map[room], !custom.isEmpty { return custom }
-        return String(room.prefix(1)).uppercased()
+        return String(CCBotName.display(room).prefix(1))
     }
 
     func hasCustomIcon(_ room: String) -> Bool {
@@ -321,7 +321,7 @@ struct CCIconPickerSheet: View {
                         icons.setFaceSkin(nil, for: room)
                         dismiss()
                     } label: {
-                        Text(verbatim: room == CCMyAvatar.key ? "恢复默认" : "恢复默认（显示首字母 \(String(room.prefix(1)).uppercased())）")
+                        Text(verbatim: room == CCMyAvatar.key ? "恢复默认" : "恢复默认（显示首字母 \(String(CCBotName.display(room).prefix(1)))）")
                             .font(.system(size: 14))
                     }
                     .padding(.bottom)

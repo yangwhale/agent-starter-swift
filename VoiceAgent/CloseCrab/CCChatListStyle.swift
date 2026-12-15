@@ -10,7 +10,16 @@ import SwiftUI
 /// Chris 12-09 09:17。只改显示，房间名本身（连 LiveKit、存本地、发消息用的）一律不动。
 /// 只动第一个字符，不用 `capitalized` —— 那个会把 `cc-tw` 变成 `Cc-Tw`、把后面的大写压成小写。
 enum CCBotName {
+    /// 有中文名的 bot 直接显示中文（Chris 12-15 23:29「天猫精灵、小爱同学、铁木为啥不能用中文显示」）。
+    /// 只改显示；其余照旧首字母大写。
+    static let chinese: [String: String] = [
+        "tianmaojingling": "天猫精灵",
+        "xiaoaitongxue": "小爱同学",
+        "tiemu": "铁木",
+    ]
+
     static func display(_ room: String) -> String {
+        if let zh = chinese[room.lowercased()] { return zh }
         guard let first = room.first else { return room }
         return first.uppercased() + room.dropFirst()
     }
