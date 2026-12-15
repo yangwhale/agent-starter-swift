@@ -36,6 +36,34 @@ nonisolated enum CCReplyCacheRules {
         })
     }
 
+    // MARK: - 音频不完整（2026-12-15）
+
+    /// 服务端合成被截断、轮到播时从断点补也没补全，推来的那份缺后半截：`cc.reply-audio` 带 `incomplete=1`。
+    /// App 在同目录留一个 `<fid>.partial` 标记（跟 m4a 同生共死，重启后照样认得），气泡上标「音频不完整」。
+    /// 之后同一段再推来完整版（不带 `incomplete`）就删掉标记。起因：Chris 12-15 08:42「后边那段哪去了？」
+    static let partialSuffix = "partial"
+
+    /// 目录里的文件名 → 本地音频**不完整**的 fid：要 `<fid>.partial` 和 `<fid>.m4a` 都在（光有标记、文件被淘汰了不算）。
+    static func partialFids(fileNames: [String]) -> Set<String> {
+        let audio = fids(fileNames: fileNames)
+        return Set(fileNames.compactMap { name -> String? in
+            let ns = name as NSString
+            guard ns.pathExtension == partialSuffix else { return nil }
+            let fid = ns.deletingPathExtension
+            return audio.contains(fid) ? fid : nil
+        })
+    }
+
+    /// 收到一份 `cc.reply-audio`：标记文件该留还是该删（attributes 里的 `incomplete`）。
+    static func keepsPartialMarker(attributes: [String: String]) -> Bool {
+        attributes["incomplete"] == "1"
+    }
+
+    /// 气泡上那行小字：不完整才有。
+    static func partialNote(_ partial: Bool) -> String? {
+        partial ? "音频不完整" : nil
+    }
+
     /// 这段本地有没有完整音频。认不出是哪一段（nil，老记录）一律算没有。
     static func isCached(_ index: Index, room: String, fid: String?) -> Bool {
         guard let fid else { return false }
@@ -75,6 +103,13 @@ nonisolated enum CCReplyCacheRules {
         cached
             ? Look(framed: true, accessibilityValue: "已缓存到本地", tooltip: "音频已在本地")
             : Look(framed: false, accessibilityValue: "在线", tooltip: "在线播放")
+    }
+
+    /// 本地那份缺后半截（`partial`）：框照画（文件确实在本地），读屏 / 悬停说清楚不完整。
+    static func look(cached: Bool, partial: Bool) -> Look {
+        guard cached && partial else { return look(cached: cached) }
+        return Look(framed: true, accessibilityValue: "已缓存到本地，音频不完整",
+                    tooltip: "音频在本地，但不完整：合成中断，后半截没有")
     }
 
     /// 气泡上一颗按钮：查索引再给外观。
