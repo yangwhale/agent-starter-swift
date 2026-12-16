@@ -124,6 +124,16 @@
             return id
         }
 
+        /// 校准用：插一条但不发变化（由调用方自己按旧写法提交）。
+        @discardableResult
+        func botReplySilently(_ text: String) -> String {
+            let id = newID("ccr")
+            clock += 5
+            rows[id] = Row(id: id, mine: false, text: text, trev: 1, reactions: [], sending: false, ts: clock)
+            ids.append(id)
+            return id
+        }
+
         /// 回复变长（`trev` ＋1，会改高度）。
         func grow(_ id: String, by extra: String) {
             guard var r = rows[id] else { return }

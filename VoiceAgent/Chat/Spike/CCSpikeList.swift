@@ -203,6 +203,14 @@
             return a
         }
 
+        /// 批量更新收尾时集合视图问「偏移该停在哪」：有我们算好的就用它（见控制器 `commit`）。
+        var desiredOffsetY: CGFloat?
+
+        override func targetContentOffset(forProposedContentOffset proposedContentOffset: CGPoint) -> CGPoint {
+            if let y = desiredOffsetY { return CGPoint(x: proposedContentOffset.x, y: y) }
+            return super.targetContentOffset(forProposedContentOffset: proposedContentOffset)
+        }
+
         override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
             defer { lastWidth = newBounds.width }
             return newBounds.width != lastWidth
@@ -395,6 +403,10 @@
         }
 
         /// 一批提交：记锚点 → 快照（不带动画）→ 布局 → 补偏移，同一个回合里完成。
+        ///
+        /// 12-16 真机第一轮：直接在 apply 之后设 `contentOffset` 被集合视图收尾批量更新时改回了原值（四项
+        /// 漂移恰好等于新增内容的高度）。改法：新偏移先按我们自己的布局算好，交给布局的
+        /// `targetContentOffset(forProposedContentOffset:)`——集合视图收尾时问的就是它——同时也直接设一次。
         private func commit(reconfigure: Set<String>, anchorFollow: Bool) {
             let offset = collectionView.contentOffset.y
             var anchor: (id: String, screenY: CGFloat)?
@@ -404,6 +416,17 @@
                 if let f = layout.frame(of: id) { anchor = (id, f.minY - offset) }
             }
             layout.update(ids: committedIDs, heights: heights)
+            var target: CGFloat?
+            if anchorFollow {
+                target = maxOffset()
+            } else if let a = anchor, let f = layout.frame(of: a.id) {
+                target = CGFloat(CCChatListRules.compensatedOffset(
+                    anchorOldScreenY: Double(a.screenY), anchorNewContentY: Double(f.minY),
+                    contentHeight: Double(layout.height), viewportHeight: Double(collectionView.bounds.height),
+                    insetTop: Double(collectionView.contentInset.top),
+                    insetBottom: Double(collectionView.contentInset.bottom)))
+            }
+            layout.desiredOffsetY = target
             var snap = NSDiffableDataSourceSnapshot<Int, String>()
             snap.appendSections([0])
             snap.appendItems(committedIDs)
@@ -412,16 +435,20 @@
             UIView.performWithoutAnimation {
                 dataSource.apply(snap, animatingDifferences: false)
                 collectionView.layoutIfNeeded()
-                if anchorFollow {
-                    collectionView.contentOffset.y = maxOffset()
-                } else if let a = anchor, let f = layout.frame(of: a.id) {
-                    collectionView.contentOffset.y = CGFloat(CCChatListRules.compensatedOffset(
-                        anchorOldScreenY: Double(a.screenY), anchorNewContentY: Double(f.minY),
-                        contentHeight: Double(layout.height), viewportHeight: Double(collectionView.bounds.height),
-                        insetTop: Double(collectionView.contentInset.top),
-                        insetBottom: Double(collectionView.contentInset.bottom)))
-                }
+                if let t = target { collectionView.contentOffset.y = t }
                 collectionView.layoutIfNeeded()
+            }
+            CCSpikeLog.lastCommit = "target=\(target.map { String(format: "%.1f", $0) } ?? "nil") after=\(String(format: "%.1f", collectionView.contentOffset.y)) contentH=\(String(format: "%.1f", layout.height))"
+            // 集合视图可能在本回合稍后才收尾批量更新：收尾之后再清掉
+            let finalTarget = target
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.layout.desiredOffsetY = nil
+                // 诊断：如果集合视图在本回合之后又把偏移改走了，这里能看出来（计数 ＞ 0 就说明 target 钩子也没拦住）
+                if let t = finalTarget, abs(self.collectionView.contentOffset.y - t) > 0.5 {
+                    CCSpikeLog.corrections += 1
+                    CCSpikeLog.lastCorrection = "want=\(t) got=\(self.collectionView.contentOffset.y)"
+                }
             }
         }
 
@@ -438,6 +465,31 @@
                                                viewportHeight: Double(collectionView.bounds.height),
                                                insetTop: Double(collectionView.contentInset.top),
                                                insetBottom: Double(collectionView.contentInset.bottom))
+        }
+
+        // MARK: 探针校准用（只在自检里调）
+
+        /// 校准 A：往滚动层真实注入一帧 `dy` 的跳动（改偏移、下一帧改回），探针应当量到 ≈ dy。
+        func debugInjectJump(_ dy: CGFloat) {
+            collectionView.contentOffset.y += dy
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.collectionView.contentOffset.y -= dy }
+        }
+
+        /// 校准 B：模仿旧写法插一条——带动画提交、不补偿，0.1 秒后再带动画滚到底（跟旧 `ChatView` 的
+        /// 隐式动画 ＋ 当场 scrollTo 打架同类）。探针应当判出漂移。
+        func debugLegacyInsert(_ text: String) {
+            let id = store.botReplySilently(text)
+            let ids = store.ids
+            if let i = ids.firstIndex(of: id) { setLook(id, at: i, ids: ids) }
+            committedIDs = ids
+            layout.update(ids: ids, heights: heights)
+            var snap = NSDiffableDataSourceSnapshot<Int, String>()
+            snap.appendSections([0])
+            snap.appendItems(ids)
+            dataSource.apply(snap, animatingDifferences: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                UIView.animate(withDuration: 0.35) { self.collectionView.contentOffset.y = self.maxOffset() }
+            }
         }
 
         // MARK: 程序滚动
@@ -532,6 +584,8 @@
                   let window = view.window else { return }
             let endInView = view.convert(end, from: window.screen.coordinateSpace)
             keyboardOverlap = max(0, view.bounds.maxY - endInView.minY)
+            CCSpikeLog.keyboardEvents += 1
+            CCSpikeLog.lastKeyboard = "end=\(end) inView=\(endInView) viewMaxY=\(view.bounds.maxY) overlap=\(keyboardOverlap) insetB=\(collectionView.contentInset.bottom)"
             let duration = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
             let curve = (info[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 7
             updateBottomInset(animation: (duration, curve))
@@ -570,6 +624,11 @@
     @MainActor
     enum CCSpikeLog {
         static var marks: [(String, Double)] = []
+        static var lastCommit = ""
+        static var corrections = 0
+        static var lastCorrection = ""
+        static var keyboardEvents = 0
+        static var lastKeyboard = ""
         static func mark(_ name: String, ms: Double) { marks.append((name, ms)) }
     }
 

@@ -14,6 +14,8 @@
         weak var composer: UIView?
         private var link: CADisplayLink?
         private(set) var samples: [CCChatListRules.Sample] = []
+        /// 每个采样的明细（偏移的模型值 / 表现层值、底部 inset、内容高、锚定行内容 y、输入栏 y），找最坏那一跳用。
+        private(set) var diag: [String] = []
         private var frameNo = 0
         private var browseAnchor: String?
         private var gap0: Double?
@@ -21,6 +23,7 @@
 
         func start() {
             samples = []
+            diag = []
             frameNo = 0
             browseAnchor = nil
             gap0 = nil
@@ -69,6 +72,25 @@
             }
             samples.append(.init(frame: frameNo, anchorID: key, anchorScreenY: Double(y), quiet: quiet,
                                  viewportHitsContent: hits))
+            let cy = composer.map { String(format: "%.1f", Self.presentationMinYInWindow($0)) } ?? "-"
+            diag.append("f\(frameNo) \(key.prefix(10)) " + String(format: "y=%.1f offM=%.1f offP=%.1f insB=%.1f cH=%.1f",
+                                                                     Double(y), Double(cv.contentOffset.y), Double(off),
+                                                                     Double(cv.contentInset.bottom), Double(l.layout.height))
+                        + " q=\(quiet ? 1 : 0) cmp=\(cy)")
+        }
+
+        /// 最坏那一跳前后两帧的明细。
+        func worstJump() -> String {
+            var best = -1.0
+            var at = -1
+            for i in 1 ..< max(1, samples.count) {
+                let p = samples[i - 1], s = samples[i]
+                guard p.quiet, s.quiet, p.anchorID == s.anchorID else { continue }
+                let d = abs(s.anchorScreenY - p.anchorScreenY)
+                if d > best { best = d; at = i }
+            }
+            guard at > 0 else { return "" }
+            return diag[at - 1] + " → " + diag[at]
         }
 
         /// 动画期间按表现层算一个视图顶边在窗口里的 y（模型值在动画块里会立刻跳到终值）。
@@ -155,6 +177,7 @@
         private func verdictLine(_ name: String, _ v: CCChatListRules.Verdict, tol: Double, extra: String = "",
                                  ok: Bool = true) -> Bool {
             let pass = v.pass(tolerance: tol) && ok
+            if !pass { line("   最坏一跳：\(probe.worstJump())  · 最近一次提交：\(CCSpikeLog.lastCommit)") }
             line("\(pass ? "✅" : "❌") \(name)：最大漂移 \(String(format: "%.2f", v.maxQuietDelta))pt（限 \(tol)）· 空白帧 \(v.blankFrames) · 采样 \(v.samples)\(extra.isEmpty ? "" : " · " + extra)")
             return pass
         }
@@ -167,6 +190,26 @@
             let coldMs = CCSpikeLog.marks.first(where: { $0.0 == "enter" })?.1 ?? -1
             line("U6 冷启动首屏（同步量完 200 条）：\(String(format: "%.0f", coldMs)) ms（限 300）")
             allPass = allPass && coldMs >= 0 && coldMs <= 300
+
+            // 探针校准（证明它量得到、判得出；§6 第 0 步 ②）
+            controller.scrollToBottom(animated: false)
+            await sleep(0.3)
+            probe.start()
+            await sleep(0.3)
+            controller.debugInjectJump(10)
+            await sleep(0.4)
+            let ca = probe.stop()
+            let okA = ca.maxQuietDelta >= 9 && ca.maxQuietDelta <= 11
+            line("\(okA ? "✅" : "❌") 探针校准 A：注入一帧 10pt 跳动，量到 \(String(format: "%.2f", ca.maxQuietDelta))pt（应 ≈ 10）")
+            probe.start()
+            controller.debugLegacyInsert(CCSpikeStore.synthText(400, seed: 4242))
+            await sleep(0.9)
+            let cb = probe.stop()
+            let okB = !cb.pass(tolerance: 0.5)
+            line("\(okB ? "✅" : "❌") 探针校准 B：照旧写法插一条（带动画、不补偿），判出漂移 \(String(format: "%.2f", cb.maxQuietDelta))pt（应 > 0.5）")
+            allPass = allPass && okA && okB
+            controller.scrollToBottom(animated: false)
+            await sleep(0.3)
 
             // U5：进出 5 次
             var worst = 0.0
@@ -294,9 +337,11 @@
                 await sleep(0.9)
                 let v = probe.stop()
                 let glue = probe.glueDeviation
-                allPass = verdictLine("U14 键盘弹收（贴底）", v, tol: 0.5,
-                                      extra: "最后一行与输入栏间距最大变化 \(String(format: "%.2f", glue))pt（限 1）",
-                                      ok: glue <= 1) && allPass
+                // 键盘弹收是容器变化：S1 不看锚定行位移，看「最后一行底边贴着输入栏顶边」（间距不变）和空白帧
+                let okK = glue <= 1 && v.blankFrames == 0
+                line("\(okK ? "✅" : "❌") U14 键盘弹收（贴底）：最后一行与输入栏间距最大变化 \(String(format: "%.2f", glue))pt（限 1）· 空白帧 \(v.blankFrames) · 键盘通知 \(CCSpikeLog.keyboardEvents) 次")
+                if !okK { line("   键盘：\(CCSpikeLog.lastKeyboard)  · 最坏一跳：\(probe.worstJump())") }
+                allPass = allPass && okK
                 line("\(kept ? "✅" : "❌") U11 键盘起着连发三条：键盘全程不收 \(kept)")
                 allPass = allPass && kept
             } else {
@@ -304,6 +349,7 @@
                 allPass = false
             }
 
+            line("诊断：提交后偏移被改走 \(CCSpikeLog.corrections) 次\(CCSpikeLog.corrections > 0 ? "（最近：\(CCSpikeLog.lastCorrection)）" : "")")
             summary = allPass ? "PASS" : "FAIL"
             line("—— 结论：\(summary)")
             writeJSON()
