@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+    import UIKit
+#endif
 
 /// App 的根视图入口。iOS 上带启动参数 `-ccSpike YES` 时换成第 0 步原型页（`CCSpikeScreen`），
 /// `-ccSpikeLegacy YES` 时换成旧代码校准页（`CCSpikeLegacyScreen`），
