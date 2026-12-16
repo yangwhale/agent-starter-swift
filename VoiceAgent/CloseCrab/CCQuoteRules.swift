@@ -246,14 +246,43 @@ nonisolated enum CCQuoteRules {
 
     /// 引用条 / 气泡下引用块那一行：「jarvis：方案 B 的显存…」「我：[语音] 这个…」「jarvis：📄 report.md」「我：[图片]」。
     /// 文字去掉 markdown 符号、换行换空格（显示两行截断由界面做）。没名字（飞书前缀拆出来的 bot 回复）写「引用」。
-    static func preview(_ q: CCQuoteRef) -> String {
+    ///
+    /// 12-16 返工：先截到 `previewMax` 字再交给界面 —— 界面只画一两行，不必把几千字的回复整段交给排版。
+    static func preview(_ q: CCQuoteRef, limit: Int = previewMax) -> String {
         let who = q.name.isEmpty ? "引用" : q.name
+        let s: String
         switch q.kind {
-        case "file": return "\(who)：📄 \(q.att?.name ?? "文件")"
-        case "image": return "\(who)：[图片]"
-        case "voice": return "\(who)：[语音] \(plain(q.body))"
-        default: return "\(who)：\(plain(q.body))"
+        case "file": s = "\(who)：📄 \(q.att?.name ?? "文件")"
+        case "image": s = "\(who)：[图片]"
+        case "voice": s = "\(who)：[语音] \(plain(String(q.body.prefix(limit * 2))))"
+        default: s = "\(who)：\(plain(String(q.body.prefix(limit * 2))))"
         }
+        return snip(s, limit: limit)
+    }
+
+    /// 引用条 / 引用块那行字最多交给界面这么多字（一两行足够，多了也是被省略号截掉）。
+    static let previewMax = 120
+
+    /// 长按（iOS）菜单上方的消息预览最多这么多字（12-16 返工：长回复截短，照 iMessage / 微信只看个开头）。
+    static let menuPreviewMax = 300
+
+    /// 超过 `limit` 字就留前 `limit - 1` 字 ＋「…」；去掉首尾空白。
+    static func snip(_ s: String, limit: Int) -> String {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard limit > 0, t.count > limit else { return t }
+        return String(t.prefix(max(0, limit - 1))).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    }
+
+    /// 长按预览里的那段字：保留换行（预览照气泡的样子画，markdown 照常解析），太长截到 `menuPreviewMax` 字加「…」。
+    /// 截断点落在一对 `**` / `` ` `` 中间时把没配对的那个去掉，免得预览里露出半截记号。
+    static func menuPreview(_ text: String, limit: Int = menuPreviewMax) -> String {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.count > limit else { return t }
+        var head = String(t.prefix(max(0, limit - 1)))
+        for mark in ["**", "`"] where head.components(separatedBy: mark).count % 2 == 0 {
+            if let r = head.range(of: mark, options: .backwards) { head.removeSubrange(r) }
+        }
+        return head.trimmingCharacters(in: .whitespacesAndNewlines) + "…"
     }
 
     /// 去掉 markdown 符号（粗体、行内代码、标题井号、列表符、引用符、链接只留字），换行收成一个空格。

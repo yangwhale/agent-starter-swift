@@ -161,6 +161,22 @@ check("预览：文件 / 图片", Q.preview(qf) == "jarvis：📄 report.md"
 check("预览：飞书前缀拆出来的没名字写「引用」", Q.preview(sp!.quote) == "引用：原来那句 第二行")
 check("链接只留字", Q.plain("看 [文档](https://x/y) 吧") == "看 文档 吧")
 
+// ⑥b 12-16 返工：引用条 / 引用块的字先截短，长按预览截短且不露半截 markdown
+let hugeText = String(repeating: "很长的回复内容", count: 500)
+let longQ = CCQuoteRef(id: "i", from: "bot", name: "jarvis", kind: "text", text: hugeText)
+let pv = Q.preview(longQ)
+check("预览：长回复截到 120 字、末尾「…」、开头仍是「谁：」", pv.count == Q.previewMax && pv.hasSuffix("…") && pv.hasPrefix("jarvis：很长"))
+check("预览：短的不加「…」", !Q.preview(qv!).hasSuffix("…"))
+check("snip：正好 limit 字不截", Q.snip("一二三", limit: 3) == "一二三" && Q.snip("一二三四", limit: 3) == "一二…")
+check("snip：去首尾空白", Q.snip("  一二  \n", limit: 10) == "一二")
+check("长按预览：短文原样（保留换行）", Q.menuPreview("第一行\n第二行") == "第一行\n第二行")
+let mp = Q.menuPreview(hugeText)
+check("长按预览：长文截到 300 字加「…」", mp.count == Q.menuPreviewMax && mp.hasSuffix("…"))
+let cut = Q.menuPreview(String(repeating: "字", count: 290) + "**粗体在截断点上很长很长很长很长很长**", limit: 300)
+check("长按预览：截在 ** 中间时去掉落单的 **", cut.components(separatedBy: "**").count % 2 == 1 && cut.hasSuffix("…"))
+let cut2 = Q.menuPreview("前面 **完整粗体** " + String(repeating: "字", count: 400))
+check("长按预览：成对的 ** 不动", cut2.components(separatedBy: "**").count == 3)
+
 // ⑦ 数据包 / 影子行 / 聊天记录
 let pkt = Data(#"{"v":1,"id":"cca-q1","quote":{"id":"ccr-1","from":"bot","name":"jarvis","kind":"text","text":"预览"}}"#.utf8)
 check("cc.line.quote 解析", Q.parseLine(pkt)?.id == "cca-q1" && Q.parseLine(pkt)?.quote.body == "预览")

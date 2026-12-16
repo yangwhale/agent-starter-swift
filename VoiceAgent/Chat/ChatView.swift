@@ -456,11 +456,15 @@ struct ChatView: View {
                     .lineSpacing(CCChatType.lineSpacing(for: bodySize - 1))
                     .foregroundStyle(wide ? bodyColor : .fg1)
                     .ccMacTextSelection()
-                    .contextMenu { CCQuoteMenuItems(copy: CCCopyRules.text(text), quote: quoteAction(q), select: selectAction(q)) }
             }
             .padding(.horizontal, CCChatType.bubblePadH)
             .padding(.vertical, CCChatType.bubblePadV)
             .ccBubble(theirs, tailLeft: true)
+            // 拷贝 · 引用 · 选择文字：挂整个气泡（12-16 返工，iOS 正向预览 / Mac 右键不被选字抢，见 `ccMessageMenu`）
+            .ccMessageMenu(CCMenuAction.message(copy: CCCopyRules.text(text), quote: quoteAction(q), select: selectAction(q))) {
+                CCMessagePreview(text: text, markdown: true, textSize: bodySize - 1, fill: theirs,
+                                 ink: wide ? bodyColor : .fg1, maxWidth: bubbleLimit)
+            }
             Spacer(minLength: 12 * .grid)
         }
     }
@@ -497,7 +501,10 @@ struct ChatView: View {
                 .padding(.horizontal, CCChatType.bubblePadH)
                 .padding(.vertical, CCChatType.bubblePadV)
                 .ccBubble(mine, tailLeft: false)
-                .contextMenu { CCQuoteMenuItems(copy: CCCopyRules.text(text), quote: quoteAction(q), select: selectAction(q)) }
+                .ccMessageMenu(CCMenuAction.message(copy: CCCopyRules.text(text), quote: quoteAction(q), select: selectAction(q))) {
+                    CCMessagePreview(text: CCChatText.attachments(text), textSize: bodySize, fill: mine,
+                                     ink: CCChatLook.onMine, maxWidth: bubbleLimit)
+                }
                 quoteBlock(quote)
                 if let msg, msg.state == .failed, let why = msg.error {
                     Text(verbatim: why)
@@ -551,9 +558,10 @@ struct ChatView: View {
                     .padding(.horizontal, CCChatType.bubblePadH)
                     .padding(.vertical, CCChatType.bubblePadV)
                     .ccBubble(mineSide ? mine : theirs, tailLeft: !mineSide)
-                    .contextMenu {
-                        CCQuoteMenuItems(copy: CCCopyRules.text(cap), quote: quoteAction(capQuote),
-                                         select: selectAction(capQuote))
+                    .ccMessageMenu(CCMenuAction.message(copy: CCCopyRules.text(cap), quote: quoteAction(capQuote),
+                                                        select: selectAction(capQuote))) {
+                        CCMessagePreview(text: cap, markdown: !mineSide, textSize: bodySize, fill: mineSide ? mine : theirs,
+                                         ink: mineSide ? CCChatLook.onMine : bodyColor, maxWidth: bubbleLimit)
                     }
                 }
                 if mineSide { quoteBlock(l.quote) }
@@ -603,16 +611,11 @@ struct ChatView: View {
                 botAvatar
                 CCMaxWidth(max: bubbleLimit) {
                     VStack(alignment: .leading, spacing: 2 * .grid) {
-                        let q = CCQuoteRules.make(line: l, botName: slot.name)
                         Text(CCChatType.markdown(l.text, size: bodySize))
                             .font(.system(size: bodySize))
                             .lineSpacing(bodyLineSpacing)
                             .foregroundStyle(bodyColor)
                             .ccMacTextSelection()
-                            // 拷贝 · 引用 · 选择文字（R1）。挂在正文上，不挂整个气泡 —— 下面那排播放键照常点。
-                            .contextMenu {
-                                CCQuoteMenuItems(copy: CCCopyRules.text(l.text), quote: quoteAction(q), select: selectAction(q))
-                            }
                         // 不另起一行：放在播放控制那一排的最右边（设计稿 §1 入口 B），回复不会因此变高。
                         // 不用 Spacer 顶到最右 —— 那样短回复的气泡会被撑到最大宽度。
                         // 间距就是 `CCHitRules.Reply.tailGap`：重播键往右、步骤图标往左各吃一半，中间没有死区。
@@ -627,9 +630,21 @@ struct ChatView: View {
                 .padding(.horizontal, CCChatType.bubblePadH)
                 .padding(.vertical, CCChatType.bubblePadV)
                 .ccBubble(theirs, tailLeft: true)
+                // 拷贝 · 引用 · 选择文字（R1）。12-16 返工：挂整个气泡（照微信 / iMessage 长按整条），
+                // iOS 预览另画一份正向、截短的（只放正文，不带播放键）；Mac 右键走 AppKit 层，不被选字抢。
+                // 播放键照常点：长按 / 右键之外的事件都不拦。
+                .ccMessageMenu(agentMenu(l)) {
+                    CCMessagePreview(text: l.text, markdown: true, textSize: bodySize, fill: theirs,
+                                     ink: bodyColor, maxWidth: bubbleLimit)
+                }
                 Spacer(minLength: 12 * .grid)
             }
         }
+    }
+
+    private func agentMenu(_ l: CCChatHistory.Line) -> [CCMenuAction] {
+        let q = CCQuoteRules.make(line: l, botName: slot.name)
+        return CCMenuAction.message(copy: CCCopyRules.text(l.text), quote: quoteAction(q), select: selectAction(q))
     }
 
     // bot 回复是 markdown（**粗体**、`代码`、列表）。`Text(String)` 不解析 markdown，原样显示星号 ——
@@ -800,7 +815,6 @@ private struct CCVoiceBubbleBody<Header: View>: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text(verbatim: playing ? "停止回放" : "回放这段语音"))
-                    .contextMenu { copyMenu }
                     transcriptText
                         .textSelection(.enabled)
                 }
@@ -808,6 +822,8 @@ private struct CCVoiceBubbleBody<Header: View>: View {
             .padding(.horizontal, CCChatType.bubblePadH)
             .padding(.vertical, CCChatType.bubblePadV)
             .ccBubble(mine, tailLeft: false)
+            // 右键：拷贝 · 引用（12-16 返工：整个气泡一层 AppKit 右键，转写上的选字不再抢掉菜单）
+            .ccMessageMenu(menuActions) { EmptyView() }
         #else
             Button(action: toggle) {
                 CCMaxWidth(max: maxContent) {
@@ -822,7 +838,11 @@ private struct CCVoiceBubbleBody<Header: View>: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: playing ? "停止回放" : "回放这段语音"))
-            .contextMenu { copyMenu }
+            // 长按：拷贝 · 引用。预览另画正向的一份（列表倒置，系统截图会颠倒 —— 12-16 返工）。
+            .ccMessageMenu(menuActions) {
+                CCMessagePreview(text: "[语音] " + (transcript ?? ""), textSize: textSize, fill: mine,
+                                 ink: CCChatLook.onMine, maxWidth: maxContent)
+            }
         #endif
     }
 
@@ -843,10 +863,9 @@ private struct CCVoiceBubbleBody<Header: View>: View {
         }
     }
 
-    /// 没有可拷的字就是空菜单 —— SwiftUI 不弹空的上下文菜单。拷贝 · 引用（引转写）。
-    @ViewBuilder
-    private var copyMenu: some View {
-        CCQuoteMenuItems(copy: copyText, quote: quote)
+    /// 拷贝 · 引用（引转写）。没有可拷的字、也不能引 ⇒ 空表，不挂菜单。
+    private var menuActions: [CCMenuAction] {
+        CCMenuAction.message(copy: copyText, quote: quote, select: nil)
     }
 }
 

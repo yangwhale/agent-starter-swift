@@ -380,6 +380,144 @@ iPhone（照微信：条在输入框下面）                Mac（条在输入�
 5. **R9**：截断阈值 2000 字（前 1500 ＋ 后 400）合不合适？飞书现在文字是不截断的。
 6. **R12**：点「引用了一个文件」的引用块，是直接打开文件，还是跟文字一样先跳回原消息？**推荐直接打开**，长按菜单里有「定位到原消息」。
 
+## 10. 12-16 返工：对照标准做法
+
+95ba2eb 装到 Mac 和 iPad 上以后，Chris 12-16 10:53 反馈了三个问题：
+- Mac 右键弹不出「引用」；
+- iPad 长按时字上下颠倒，预览被压成细长一条；
+- 引用条太长太占地方，格式也不对。
+
+这次先查了各家 IM 怎么做，再照着返工。服务端协议没动。
+
+### 10.1 各家怎么做（公开资料，2026-12-16 查）
+
+| | 入口 | 输入框的引用条 | 发出后的引用块 | 点引用 |
+|---|---|---|---|---|
+| 微信 iOS | 长按 → 「引用」，和「复制」同在一个菜单[1]；2025-08 起可以先选一段再引用[2] | **在输入框下面**[1]，「谁：内容」一行，× 在右边（这条只有低可信度出处[3]，以 Chris 给的截图为准） | **气泡下面的灰色小块**[1] | 点了定位到原文[2] |
+| 微信 Mac | 右键 →「引用」[4]；4.1.0 起可以引用一部分文字[5] | 未找到出处 | 4.1.8 改过样式，报道没写细节[6] | 未找到出处 |
+| iMessage | 长按 → Reply，或者右滑气泡[7]；Mac 上 Control-点按 → Reply[8] | 未找到出处 | 进入 inline reply 线程视图[7] | — |
+| Telegram iOS | 长按 / 选一段 → Reply / Quote[9] | 在输入框**上面**：标题 1 行 + 正文 1 行 + 关闭键[10] | 在气泡**里面**的顶部：左边一根竖线，名字 1 行 + 正文 1 行；正文字号是 14/17，比气泡正文小一档[11] | 跳到原消息，带动画[9] |
+| Signal iOS | 长按 → Reply | 在输入框上面；× 是 24pt 的胶囊按钮[12][13] | 左边 4pt 竖线；作者 1 行，正文 **2 行**（有缩略图时只 1 行）[14] | — |
+| WhatsApp | 右滑，或者长按 → Reply[15] | 未找到出处 | 在回复的上面[16] | — |
+| 飞书 | 鼠标悬停 → 「回复」；选中一段文字后右键 →「回复」[17] | 退出回复的按钮在输入框左上角[17] | 局部回复时，所选文字显示在回复内容的顶部[17] | 打开右侧的详情页[17] |
+| Slack | 悬停 → Reply in thread。这是线程回复，Slack **没有引用功能**[18][19] | — | — | — |
+| Discord | 悬停 / 右键 / 长按 → Reply[20] | 有一个「是否 @ 对方」的开关[20] | 未找到出处 | — |
+
+各家的颜色值、微信菜单里「引用」排第几，**都没找到公开出处**。
+
+**长按预览为什么倒、怎么修**：
+- 聊天列表是倒置的：`ChatView` 里的 `upsideDown()` 先转 180°，再左右镜像。系统默认的 context menu 预览就从这层变换里截图，所以截出来的字是倒的，尺寸也不对。网上有人报过同样的问题[21][22][23]。
+- 修法有两种：
+  - 不倒置列表，改用 `defaultScrollAnchor(.bottom)`[24][25]。Apple 工程师在 Ask Apple 里明确说过不推荐旋转 scroll view，在 macOS 上翻转还会让 CPU 占满[26]。
+  - 用 `.contextMenu(menuItems:preview:)` 给一个自定义预览[27]。
+
+**Mac 右键为什么被抢**：加了 `.textSelection(.enabled)` 以后，右键事件被底层的文字视图吃掉，SwiftUI 的 `.contextMenu` 收不到[28]（这个 SO 答案未被采纳，所以要实测）。另外 HIG 也说，同一个元素不要既给 context menu 又给 edit menu[29]。
+
+### 10.2 这次的决定
+
+| 问题 | 根因（读代码确认） | 修法 |
+|---|---|---|
+| ① Mac 右键没有「引用」 | 气泡里的 `Text` 同时挂了 `.textSelection(.enabled)` 和 `.contextMenu`，右键被系统的文字菜单拿走了（T1 实锤） | 整个气泡上盖一层**只接右键**的 AppKit 视图（`CCRightClickMenu`）：<br>• `hitTest` 只在右键 / Control-点按时认领，左键、拖选、悬停都穿透给下面的文字，所以拖选和 ⌘C 照旧能用；<br>• 右键弹我们自己的 `NSMenu`：拷贝 · 引用 · 选择文字…<br>这一层盖在整个气泡上（不只是正文），所以右键点在气泡里任何地方都一样。 |
+| ② iPad 长按时字颠倒、预览变形 | 列表是倒置的，系统预览从倒置层里截图。Chris 的实拍里只有正文倒了、播放键那行没倒，因为菜单只挂在正文 `Text` 上；正文的尺寸提议在预览容器里不一样，所以被挤成细长一条 | 所有气泡（文字、提示行、附件说明、语音、引用块、图片、文件）都改用 `.contextMenu(menuItems:preview:)`，预览**另画一份正向的**（`CCMessagePreview` / `CCAttachMenuPreview`）：<br>• 宽度上限取气泡上限和 360pt 里小的那个；<br>• 长回复截到 300 字、最多 12 行，末尾加「…」（`CCQuoteRules.menuPreview`，截在 `**` 中间时把落单的记号去掉）；<br>• 菜单改挂整个气泡，照微信和 iMessage 的做法：长按整条消息。 |
+| ③ 引用条是一个巨大的灰块 | `CCQuoteBar` 左边那根竖线是 `RoundedRectangle`，只设了宽度。Shape 在高度上是提议多少就占多少，iPad 横屏时输入栏被提议了很高的高度，竖线就把整条撑到屏幕的三分之一，字被居中挂在中间 | 照微信重画：<br>• 去掉竖线（微信的引用条本来也没有）；<br>• 整条加 `fixedSize(vertical)`，高度只由那一行字决定（约 28pt）；<br>• 「谁：内容」单行，末尾省略号；<br>• × 在右边，点击区 24pt；图片带 20pt 缩略图；<br>• 宽度可以横跨整个聊天区（Chris 说宽度这样可以）。 |
+| ④ 引用块太长 | 原来是两行，字号小 2 号，宽度跟着气泡上限走，宽屏上很宽 | 仍是气泡下面的灰色小块（照微信）。最多 2 行加省略号（取 Signal 的 2 行；Telegram 是 1 行），字号小 3 号（Telegram 的比例是 14/17），最宽 320pt。显示文字先截到 120 字再交给排版（`CCQuoteRules.preview`），不再把几千字的回复整段交给 `Text` |
+
+**没改的**：
+- 菜单顺序仍是「拷贝 · 引用 · 选择文字」，照微信「复制」在先。「引用」该放第几项，没找到出处。
+- Mac 的引用条仍放在输入框里、文字上方（原来的拍板第 2 条）。
+- 文件引用的点击行为不变：直接打开文件，长按可以「定位到原消息」。
+- 服务端和协议一行没动。
+
+**为什么没有这次就把列表倒置改掉**：列表倒置是上游模板（Redesign #20）留下来的。改成 `defaultScrollAnchor(.bottom)` 会动到所有滚动行为，包括新消息贴底、流式变长、跳回原消息、「处理中」卡片的位置。这些在 Linux 上编不了、测不了。这次先用自定义预览把能看到的问题修掉，**根治留作下一步**，等真机上把滚动行为逐项验过再换。
+
+**留着的风险**：
+- `CCRightClickMenu` 靠 `NSApp.currentEvent` 的类型来决定认不认领事件，这个做法要在真机上验：右键能不能弹出菜单；拖选、悬停、播放键会不会被它挡住。
+- 如果不行，退路是 Slack / 飞书那种「鼠标悬停时出一个小按钮条，里面放引用」。
+
+### 10.3 表情回应（第一期设想，只出设计，不写代码）
+
+Chris 12-16 10:55 顺带问的。
+
+**各家怎么做**：
+
+| | 入口 | 显示在哪 | 聚合 | 撤回 | 一人几个 |
+|---|---|---|---|---|---|
+| 飞书 | 鼠标悬停出点赞按钮，停一下展开 14 个常用表情[30] | 消息下方[30] | 表情后面列名字，人多时写「+N 人」[30] | 再点一下自己那个表情；撤回不通知别人[30] | 未找到出处 |
+| Slack | 悬停点 Add reaction；手机长按，菜单**顶上一排常用表情**[31] | 未找到出处 | 悬停或长按能看到谁加的[31] | 自己加的高亮成蓝色，再点一下去掉[31] | 未找到出处 |
+| Google Chat | 手机上双击发 👍，长按出最近用过的表情[32][33] | 未找到出处 | API 按表情计数（`emojiReactionSummaries`）[34] | 社区回答说点一下就撤回（非官方）[35] | — |
+| iMessage Tapback | 双击或长按气泡；iOS 18 起可以用任意 emoji[36][37] | 多个叠成一摞[36] | 点那一摞看谁回了什么[36] | 再点一下同一个[36] | **1 个**[36] |
+| Telegram | 双击发快捷反应，长按出更多[38] | 消息下方[39] | 每种表情一个计数[39] | 未找到出处 | Premium 用户最多 3 个[39][40] |
+| WhatsApp | 长按 / 悬停[41] | 消息下方[41] | 点开看全部[41] | 点自己那个撤回[41] | **1 个**[41] |
+
+**App 第一期怎么做（建议）**：
+- **入口**：
+  - iOS 长按菜单的顶上加一排 6 个常用表情（👍 ❤️ 😂 👌 ❓ 🤔），照 Slack 手机版 / iMessage。SwiftUI 的 `.contextMenu` 没有放表情排的位置，所以这一排要自己画在预览的上方（放在 `preview` 里），或者改用 UIKit 的 `UIContextMenuInteraction`。
+  - Mac 鼠标悬停时出一个小按钮，照飞书 / Slack；右键菜单里也加一项「回应…」。
+- **显示**：照飞书，在气泡下方放小胶囊「👍 1」。只有自己一个人在用，所以不列名字，只显示表情。规则照飞书：一人可以给多个不同表情，再点一下撤回。
+- **只给 bot 回复用**：跟飞书 bot 的安全边界一致——飞书那边只响应用户给 bot 消息加的表情（`feishu.py` `_handle_reaction_async`）。
+
+**服务端要加什么**（这次**不改**，只列出来）：
+1. 新 RPC `cc.react`，请求体 `{id: 段 id, emoji, on: true/false}`；
+2. 新数据包 `cc.line.react`，转发给同一房间的其他设备；
+3. 影子行加一个可缺字段 `reactions: {emoji: ts}`，`cc.history` 补拉时带上，让新设备也能看到。旧的 App 不认这个字段，会直接忽略。
+4. `cc.caps` 加 `react`，App 据此决定显不显示入口。
+
+**bot 要不要知道**：飞书那边已经有一套现成的语义，`_REACTION_TO_TEXT` 把 👍 / 👌 / ❌ / ❓ / 🤔 翻译成「[系统通知] 用户给你上一条回复加了 … 反应」，作为一次输入交给 bot。但这样每点一个表情都会**开一轮 bot**。建议：
+- 默认只记录、只同步，**不触发 bot**；
+- ❌ / ❓ / 🤔 这种明确表达意图的表情可以复用飞书那段文字去触发 bot。这一条要 Chris 拍板。
+
+**工作量估计**（一个人，含测试）：
+- App 约 3–4 个工作日：表情排、胶囊、同步、补拉；
+- 服务端约 1–1.5 个工作日：RPC、数据包、影子字段、caps，复用飞书的文字映射；
+- 如果长按表情排要改走 UIKit 的 `UIContextMenuInteraction`，另加 1–2 天。
+
+### 10.4 出处（§10）
+
+1. https://jingyan.baidu.com/article/a3aad71abf06ddf0fb0096b5.html
+2. https://it.ithome.com/archiver/876/091.htm
+3. https://kuku.baidu.com/landing/tscp_doc/03139adba7d9736554da5bd6d88fb6d7 （内容农场，低可信度）
+4. https://cloud.tencent.com/developer/news/470129
+5. https://weixin.qq.com/updates/mac/410
+6. https://news.qq.com/rain/a/20260306A08EC800
+7. https://support.apple.com/guide/iphone/send-and-reply-to-messages-iph82fb73ba3/ios
+8. https://support.apple.com/guide/messages/send-messages-icht35827/mac
+9. https://telegram.org/blog/reply-revolution
+10. https://github.com/TelegramMessenger/Telegram-iOS/blob/master/submodules/TelegramUI/Components/Chat/ReplyAccessoryPanelNode/Sources/ReplyAccessoryPanelNode.swift
+11. https://github.com/TelegramMessenger/Telegram-iOS/blob/master/submodules/TelegramUI/Components/Chat/ChatMessageReplyInfoNode/Sources/ChatMessageReplyInfoNode.swift
+12. https://github.com/signalapp/Signal-iOS/blob/main/Signal/ConversationView/ConversationInputToolbar.swift
+13. https://github.com/signalapp/Signal-iOS/blob/main/Signal/ConversationView/ConversationInputToolbar+QuotedReplyPreview.swift
+14. https://github.com/signalapp/Signal-iOS/blob/main/Signal/ConversationView/CellViews/CVQuotedMessageView.swift
+15. https://faq.whatsapp.com/3240283752856917
+16. https://www.wired.com/story/whats-app-best-feature-quote-reply-obsessions
+17. https://www.feishu.cn/hc/zh-CN/articles/360024608614
+18. https://slack.com/help/articles/115000769927-Use-threads-to-organize-discussions
+19. https://zapier.com/blog/slack-quote-message-in-reply
+20. https://support.discord.com/hc/en-us/articles/360057382374-Replies-FAQ
+21. https://stackoverflow.com/questions/75213143/reverse-scrollview-bug-in-ios-15-contextmenu
+22. https://stackoverflow.com/questions/61726424/swiftui-chat-app-the-woes-of-reversed-list-and-context-menu
+23. https://stackoverflow.com/questions/65118408/swiftui-contextmenu-flipping-bug
+24. https://developer.apple.com/documentation/swiftui/view/defaultscrollanchor(_:)
+25. https://nilcoalescing.com/blog/ModernSwiftUIAPIsForProgrammaticScrolling
+26. https://fatbobman.com/en/posts/swiftui-of-ask-apple-2022-2
+27. https://developer.apple.com/documentation/swiftui/view/contextmenu(menuitems:preview:)
+28. https://stackoverflow.com/questions/74649146/custom-edit-menu-for-selectable-text-in-macos-swiftui
+29. https://developer.apple.com/design/human-interface-guidelines/context-menus
+30. https://www.feishu.cn/hc/zh-CN/articles/360024757093
+31. https://slack.com/help/articles/202931348-Use-emoji-and-reactions
+32. https://support.google.com/chat/answer/7654374?hl=en&co=GENIE.Platform%3DiOS
+33. https://workspaceupdates.googleblog.com/2023/05/quick-reactions-google-chat.html
+34. https://developers.google.com/workspace/chat/create-reactions
+35. https://support.google.com/chat/thread/264739274
+36. https://support.apple.com/guide/iphone/react-with-tapbacks-iph018d3c336/ios
+37. https://www.macrumors.com/2024/06/17/everything-new-in-ios-18-messages-app
+38. https://telegram.org/blog/reactions-spoilers-translations
+39. https://telegram.org/faq
+40. https://telegram.org/blog/infinite-reactions-statuses
+41. https://faq.whatsapp.com/424198503229937
+42. 飞书开放平台「消息被 reaction」事件：https://open.feishu.cn/document/server-docs/im-v1/message-reaction/event/created?lang=zh-CN
+
+---
+
 ## 来源
 
 - 本仓库：`VoiceAgent/Chat/ChatView.swift`（气泡、`.textSelection`、`ScrollViewReader`）、`CCChatHistory.swift`（`keep = 200`、`Line`）、`CCAttachSender.swift` / `CCAttachRules.swift`（`cc.post`）、`CCVoiceNote.swift`（`cc.voice`）、`CCAttachViews.swift`（`CCAttachMenu`）、`CCReplyMeta.swift`、`CCCopyRules.swift`；提交 d2a13d3（自己的消息能选中拷贝）

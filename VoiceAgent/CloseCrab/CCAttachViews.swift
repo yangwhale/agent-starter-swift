@@ -263,7 +263,10 @@ struct CCAttachImageBubble: View {
             .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: "图片 \(meta.name)"))
             .accessibilityHint(Text(verbatim: "打开大图"))
-            .contextMenu { CCAttachMenu(slot: slot, meta: meta) }
+            // 长按预览另画一份正向的（聊天列表是倒置的，系统截图预览会上下颠倒 —— 引用 12-16 返工）。
+            .contextMenu { CCAttachMenu(slot: slot, meta: meta) } preview: {
+                CCAttachMenuPreview(meta: meta, thumb: thumb, size: size)
+            }
             if let cap = meta.cap {
                 Text(verbatim: cap)
                     .font(.system(size: 12))
@@ -377,7 +380,9 @@ struct CCAttachFileCard: View {
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: "文件 \(meta.name)，\(CCAttachRules.byteLabel(meta.size))"))
         .accessibilityHint(Text(verbatim: "预览"))
-        .contextMenu { CCAttachMenu(slot: slot, meta: meta) }
+        .contextMenu { CCAttachMenu(slot: slot, meta: meta) } preview: {
+            CCAttachMenuPreview(meta: meta, thumb: nil, size: nil)
+        }
         #if os(iOS) || os(macOS)
         .quickLookPreview($preview)
         #endif
@@ -410,6 +415,38 @@ struct CCAttachFileCard: View {
             preview = u
         } else {
             viewer = CCFileViewerItem(url: u, name: meta.name, kind: kind)
+        }
+    }
+}
+
+/// 附件长按菜单上方的预览（iOS；Mac 不显示预览）：图片画缩略图（按气泡同样的尺寸），文件画图标 ＋ 文件名。
+/// 单独画一份而不让系统截图，是因为聊天列表倒置，系统截出来的预览是颠倒的（引用 12-16 返工）。
+private struct CCAttachMenuPreview: View {
+    let meta: CCAttachMeta
+    let thumb: CCPlatformImage?
+    let size: (w: Double, h: Double)?
+
+    var body: some View {
+        if let thumb, let size {
+            Image(ccPlatform: thumb)
+                .resizable()
+                .scaledToFill()
+                .frame(width: size.w, height: size.h)
+                .clipped()
+        } else {
+            HStack(spacing: 10) {
+                Image(systemName: CCAttachRules.fileSymbol(name: meta.name, mime: meta.mime))
+                    .font(.system(size: 26))
+                    .foregroundStyle(Color(red: 0.2, green: 0.44, blue: 0.95))
+                Text(verbatim: meta.name)
+                    .font(.system(size: 14))
+                    .foregroundStyle(CCChatType.inkLight)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+            }
+            .padding(12)
+            .frame(width: 240, alignment: .leading)
+            .background(Color.white)
         }
     }
 }
