@@ -20,6 +20,9 @@
         private var browseAnchor: String?
         private var gap0: Double?
         private(set) var glueDeviation: Double = 0
+        private(set) var glueWorst = ""
+        private(set) var skipped = 0
+        private var lastGlueDiag = ""
 
         func start() {
             samples = []
@@ -28,6 +31,9 @@
             browseAnchor = nil
             gap0 = nil
             glueDeviation = 0
+            glueWorst = ""
+            skipped = 0
+            lastGlueDiag = ""
             link?.invalidate()
             let l = CADisplayLink(target: self, selector: #selector(tick))
             l.add(to: .main, forMode: .common)
@@ -44,6 +50,14 @@
             guard let l = list, let cv = l.collectionView, !l.layout.ids.isEmpty else { return }
             frameNo += 1
             let off = cv.layer.presentation()?.bounds.origin.y ?? cv.contentOffset.y
+            // 第二轮真机诊断：一批提交刚做完、还没被渲染提交时，表现层偏移还是旧值，而我们的布局帧已经是新值——
+            // 两者混用会造出一帧假跳动（漂移恰好等于新增内容高）。屏幕上这一帧显示的仍是旧的一致状态，
+            // 所以「模型值 ≠ 表现层值、又没有动画在跑」的帧跳过不采。
+            let animating = !(cv.layer.animationKeys()?.isEmpty ?? true)
+            if abs(cv.contentOffset.y - off) > 0.01, !animating {
+                skipped += 1
+                return
+            }
             let vh = cv.bounds.height
             let quiet = !(cv.isTracking || cv.isDragging || cv.isDecelerating) && !l.programmaticScroll
             let hits = l.layout.visibleRange(top: off, bottom: off + vh) != nil
@@ -58,8 +72,16 @@
                     // 集合视图本身不动；最后一行底边在窗口里 ＝ 集合视图顶边 ＋（行底 − 表现层偏移）
                     let cvTop = sv.convert(cv.frame.origin, to: nil).y
                     let rowBottomInWindow = cvTop + (f.maxY - off)
-                    let gap = Double(Self.presentationMinYInWindow(c) - rowBottomInWindow)
-                    if let g0 = gap0 { glueDeviation = max(glueDeviation, abs(gap - g0)) } else { gap0 = gap }
+                    let cmpY = Self.presentationMinYInWindow(c)
+                    let gap = Double(cmpY - rowBottomInWindow)
+                    let here = String(format: "f%d gap=%.1f row=%.1f cmp=%.1f offM=%.1f offP=%.1f insB=%.1f",
+                                      frameNo, gap, Double(rowBottomInWindow), Double(cmpY),
+                                      Double(cv.contentOffset.y), Double(off), Double(cv.contentInset.bottom))
+                    if let g0 = gap0 {
+                        let d = abs(gap - g0)
+                        if d > glueDeviation { glueDeviation = d; glueWorst = lastGlueDiag + " → " + here }
+                    } else { gap0 = gap }
+                    lastGlueDiag = here
                 }
             } else {
                 if browseAnchor == nil || !quiet,
@@ -178,7 +200,7 @@
                                  ok: Bool = true) -> Bool {
             let pass = v.pass(tolerance: tol) && ok
             if !pass { line("   最坏一跳：\(probe.worstJump())  · 最近一次提交：\(CCSpikeLog.lastCommit)") }
-            line("\(pass ? "✅" : "❌") \(name)：最大漂移 \(String(format: "%.2f", v.maxQuietDelta))pt（限 \(tol)）· 空白帧 \(v.blankFrames) · 采样 \(v.samples)\(extra.isEmpty ? "" : " · " + extra)")
+            line("\(pass ? "✅" : "❌") \(name)：（跳过待提交帧 \(probe.skipped)）最大漂移 \(String(format: "%.2f", v.maxQuietDelta))pt（限 \(tol)）· 空白帧 \(v.blankFrames) · 采样 \(v.samples)\(extra.isEmpty ? "" : " · " + extra)")
             return pass
         }
 
@@ -340,7 +362,7 @@
                 // 键盘弹收是容器变化：S1 不看锚定行位移，看「最后一行底边贴着输入栏顶边」（间距不变）和空白帧
                 let okK = glue <= 1 && v.blankFrames == 0
                 line("\(okK ? "✅" : "❌") U14 键盘弹收（贴底）：最后一行与输入栏间距最大变化 \(String(format: "%.2f", glue))pt（限 1）· 空白帧 \(v.blankFrames) · 键盘通知 \(CCSpikeLog.keyboardEvents) 次")
-                if !okK { line("   键盘：\(CCSpikeLog.lastKeyboard)  · 最坏一跳：\(probe.worstJump())") }
+                if !okK { line("   间距最坏处：\(probe.glueWorst)  · 键盘：\(CCSpikeLog.lastKeyboard)") }
                 allPass = allPass && okK
                 line("\(kept ? "✅" : "❌") U11 键盘起着连发三条：键盘全程不收 \(kept)")
                 allPass = allPass && kept
