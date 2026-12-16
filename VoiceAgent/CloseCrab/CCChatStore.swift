@@ -141,6 +141,8 @@ final class CCChatStore {
     /// 第一次拉全了没有（R11）。没拉全之前新仓库不当正式记录用。
     var ready = false
     private var localCounter = 0
+    /// 主人在本机删掉的行（只删本机，不影响服务端）：补拉再带回来也不再上屏。
+    private(set) var deletedLocal: Set<String> = []
     /// 设备与服务端时差（秒，服务端 − 本机），最近一次回包估出来的。待发行的显示时间用。
     var clockSkew: Double = 0
 
@@ -245,7 +247,18 @@ final class CCChatStore {
         }
     }
 
+    /// 只删本机的一行（没送达 / 没听到声音 / 发送失败的自己的行，Chris 12-17 07:45）。记进本机删除表，补拉不再带回来。
+    func removeLocal(_ id: String) {
+        guard items[id] != nil, let i = ids.firstIndex(of: id) else { return }
+        items[id] = nil
+        ids.remove(at: i)
+        deletedLocal.insert(id)
+        if deletedLocal.count > 2000 { deletedLocal.removeFirst() }
+        emit([.remove(id: id)])
+    }
+
     private func applyOne(_ l: CCServerLine) -> [Change] {
+        if deletedLocal.contains(l.id) { return [] }
         if l.state == "deleted" {
             guard items[l.id] != nil, let i = ids.firstIndex(of: l.id) else { return [] }
             items[l.id] = nil
@@ -435,11 +448,13 @@ final class CCChatStore {
         var headSeq: Int
         var ready: Bool
         var localCounter: Int
+        /// 本机删除表（12-17 加；老快照没有这个键，解出来是 nil）。
+        var deletedLocal: [String]? = nil
     }
 
     func snapshot() -> Snapshot {
         Snapshot(items: ids.compactMap { items[$0] }, parked: parked, headSeq: headSeq, ready: ready,
-                 localCounter: localCounter)
+                 localCounter: localCounter, deletedLocal: Array(deletedLocal))
     }
 
     func restore(_ s: Snapshot) {
@@ -449,6 +464,7 @@ final class CCChatStore {
         headSeq = s.headSeq
         ready = s.ready
         localCounter = s.localCounter
+        deletedLocal = Set(s.deletedLocal ?? [])
         emit([.reload])
     }
 

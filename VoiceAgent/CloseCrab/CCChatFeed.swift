@@ -286,7 +286,22 @@ final class CCChatFeed {
     }
 
     /// 待发 / 未确认的本机打字：问服务端这一行在不在（S5）。在 ⇒ 按服务端的；没有 ⇒ 同一个 cid 重发；处理中 / 不知道 ⇒ 留着。
+    /// 本机语音行（`ccv-`）一直没落定的（旧版本留下的、转写回来时没核对上的）也在这里补核对：
+    /// 服务端有 ⇒ 按服务端的；超过 10 分钟服务端还说不认识 ⇒ 这是「没听到声音」那类老行，直接从本机清掉
+    /// （Chris 12-17 07:45：底部那几条一直卡着）；不到 10 分钟 ⇒ 按本机时间落定。
     private func checkUnconfirmed() async {
+        let now = Date().timeIntervalSince1970
+        for id in store.ids where id.hasPrefix("ccv-") {
+            guard let it = store.item(id), it.key == nil else { continue }
+            let d = try? await rpc("cc.line.get", ["id": id])
+            if d?["status"] as? String == "line", let row = d?["line"] as? [String: Any], let l = CCServerLine.parse(row) {
+                store.apply(l)
+            } else if now - it.ts > 600 {
+                store.removeLocal(id)
+            } else {
+                store.settleLocal(id)
+            }
+        }
         let ids = store.ids.filter { id in
             guard id.hasPrefix("cca-"), !inflight.contains(id), let it = store.item(id) else { return false }
             return it.send == .unconfirmed || (it.send == .pending && it.key == nil)
@@ -354,6 +369,14 @@ final class CCChatFeed {
         } catch {
             return .failed(error.localizedDescription)
         }
+    }
+
+    /// 这一行能不能「只删本机」：自己发的、而且服务端没确认（从没拿到序号）或发送失败 / 没听清。
+    func canDeleteLocally(_ it: CCChatItem) -> Bool {
+        guard it.side == .mine else { return false }
+        if it.send == .failed || it.send == .unconfirmed || it.send == .cancelled { return true }
+        return it.key == nil && it.send != .pending
+            || (it.key == nil && Date().timeIntervalSince1970 - it.ts > 60)
     }
 
     // MARK: - 取消排队中的消息（Chris 12-17 01:00）

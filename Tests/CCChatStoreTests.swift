@@ -161,5 +161,21 @@ do {
     check("真正待发的仍在尾段", s.ids.last == "cca-p")
 }
 
+// ⑪ 只删本机：删掉后补拉再带回来也不上屏；删除表随快照往返
+do {
+    let s = CCChatStore()
+    s.sendLocal(id: "ccv-OLD", text: "没听到声音", voiceRef: "OLD", now: 1.0)
+    s.removeLocal("ccv-OLD")
+    check("删掉后不在列表", s.item("ccv-OLD") == nil && !s.ids.contains("ccv-OLD"))
+    s.apply(CCServerLine(id: "ccv-OLD", side: .mine, text: "🎤 （没听到声音）", oseq: 5, trev: 5, ts: 1))
+    check("补拉带回来也不上屏", s.item("ccv-OLD") == nil)
+    let t = CCChatStore()
+    t.restore(try! JSONDecoder().decode(CCChatStore.Snapshot.self, from: try! JSONEncoder().encode(s.snapshot())))
+    t.apply(CCServerLine(id: "ccv-OLD", side: .mine, text: "x", oseq: 5, trev: 5, ts: 1))
+    check("删除表随快照往返", t.item("ccv-OLD") == nil)
+    let old = #"{"v":1,"items":[],"parked":{},"headSeq":0,"ready":true,"localCounter":0}"#
+    check("老快照（没有删除表）照样能读", (try? JSONDecoder().decode(CCChatStore.Snapshot.self, from: Data(old.utf8))) != nil)
+}
+
 print("CCChatStoreTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

@@ -1605,6 +1605,7 @@ struct CCChatRowView: View {
                 quoteBlock(quote)
                 botReactions
                 failReason
+                localDelete
             }
             myAvatar
         }
@@ -1699,8 +1700,17 @@ struct CCChatRowView: View {
                 }
                 quoteBlock(own)
                 botReactions
+                localDelete
             }
             myAvatar
+        }
+    }
+
+    /// 自己发的、服务端没确认的行下面一行小字「没有送达 · 删除」：点一下（或长按）只删本机，不影响服务端。
+    @ViewBuilder
+    private var localDelete: some View {
+        if slot.feed.canDeleteLocally(item) {
+            CCLocalDeleteLink(slot: slot, id: item.id)
         }
     }
 
@@ -1792,6 +1802,36 @@ struct CCQueuedBadge: View {
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(4))
             if note == s { note = nil }
+        }
+    }
+}
+
+
+/// 「没有送达 · 删除」：点一下弹确认，长按直接出菜单。只删本机这一行（`CCChatStore.removeLocal`），服务端不动。
+struct CCLocalDeleteLink: View {
+    let slot: CCRoomSlot
+    let id: String
+    @State private var asking = false
+
+    var body: some View {
+        Button { asking = true } label: {
+            Text(verbatim: "没有送达 · 删除")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .underline()
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("cc.row.localDelete")
+        .contextMenu {
+            Button(role: .destructive) { slot.feed.store.removeLocal(id) } label: {
+                Label("删除（只删本机）", systemImage: "trash")
+            }
+        }
+        .confirmationDialog("删除这一行？", isPresented: $asking, titleVisibility: .visible) {
+            Button("删除（只删本机）", role: .destructive) { slot.feed.store.removeLocal(id) }
+            Button("不删", role: .cancel) {}
+        } message: {
+            Text(verbatim: "这条没有送达服务端，只从这台设备上删掉，bot 那边不受影响。")
         }
     }
 }
