@@ -1476,7 +1476,9 @@ struct CCChatRowView: View {
         } else {
             switch item.send {
             case .pending, .unconfirmed: spinner
-            case .queued: CCQueuedBadge(slot: slot, id: item.id)
+            case .queued:
+                // bot 不在忙了还挂着「排队中」＝ 这条没进锁就被处理掉了（命令 / 急停之类），不再显示
+                if slot.botStatus.snap?.on == true { CCQueuedBadge(slot: slot, id: item.id) }
             case .failed:
                 if item.id.hasPrefix("cca-") { failedButton { slot.feed.retry(item.id) } } else { EmptyView() }
             default: EmptyView()
