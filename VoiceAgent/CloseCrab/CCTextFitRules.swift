@@ -78,6 +78,13 @@ nonisolated enum CCTextFitRules {
         return (min(max(0, naturalWidth).rounded(.up), floor), naturalHeight)
     }
 
+    /// 已经在宽 `measuredAt` 下排过、用到的最宽一行是 `used`：换一个提议宽 `p`，排版结果是不是一模一样，可以直接复用。
+    /// 按词贪心折行只看「放不放得下」：只要 `used ≤ p ≤ measuredAt`，每一行在两种宽度下都放得下、也都放不下下一个词，
+    /// 折法完全相同（第 0 步 r5：Mac 上行视图按气泡实际宽度再问一次，多量了一遍）。
+    static func reusable(proposed p: Double, measuredAt w: Double, used: Double) -> Bool {
+        p.isFinite && w.isFinite && used.rounded(.up) <= p + 0.001 && p <= w + 0.001
+    }
+
     // MARK: - 跨重建的尺寸缓存
 
     /// 一段字的排版身份：原文 ＋ 会影响排版的样式（字号、行距、要不要解析 markdown）。颜色不影响尺寸，不进键。
@@ -104,6 +111,9 @@ nonisolated enum CCTextFitRules {
         var count: Int { map.count }
 
         func get(_ k: TextKey, _ p: Probe) -> Value? { map[k]?[p] }
+
+        /// 这一段字已经量过的全部提议（找可复用的那一次用）。
+        func entries(_ k: TextKey) -> [Probe: Value] { map[k] ?? [:] }
 
         mutating func set(_ k: TextKey, _ p: Probe, _ v: Value) {
             if var slot = map[k] {

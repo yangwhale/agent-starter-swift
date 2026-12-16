@@ -141,12 +141,16 @@
             results = []
             await sleep(1.0)   // 等列表建好、贴底
             // A：没有键盘，贴底时来一条（旧代码：隐式行数动画 ＋ 当场 scrollTo）
+            var caughtA1 = false
+            var caughtAny = false
             for k in 1 ... 3 {
                 let id = legacySend("hi \(k)", dismissKeyboard: false)
                 probe.start(rowID: id)
                 await sleep(1.5)
                 probe.stop()
-                _ = report("A\(k) 无键盘、贴底来一条")
+                let c = report("A\(k) 无键盘、贴底来一条")
+                if k == 1 { caughtA1 = c }
+                caughtAny = caughtAny || c
             }
             // B：键盘起着发送，发送的同时收键盘（就是 18:38 的操作）
             var caughtB = false
@@ -159,8 +163,11 @@
                 probe.stop()
                 caughtB = report("B\(k) 键盘起着发送、同时收键盘（18:38）") || caughtB
             }
-            summary = caughtB ? "CAUGHT" : "MISSED"
-            results.append("—— 结论：\(caughtB ? "探针在旧代码上抓到了「发出去往下沉 / 被盖住」" : "旧代码在这套喂法下没复现，探针没抓到")")
+            caughtAny = caughtAny || caughtB
+            // 判定：进房间后的第一条（A1）就是 18:38 的场景（发出去先出现在输入栏下面 / 估高乱掉后消失，再浮上来）。
+            // r5 起结论按「任一场景抓到」算，并单列 A1——第 5 轮旧口径只看 B，把每轮都抓到的 A1 漏算了。
+            summary = caughtAny ? "CAUGHT" : "MISSED"
+            results.append("—— 结论：\(caughtAny ? "探针在旧代码上抓到了「发出去往下沉 / 被盖住 / 消失」" : "旧代码在这套喂法下没复现，探针没抓到")（A1 \(caughtA1 ? "抓到" : "没抓到")、键盘场景 \(caughtB ? "抓到" : "没抓到")）")
             let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
             let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"
             let url = dir.appendingPathComponent("spike-legacy-\(f.string(from: Date())).json")

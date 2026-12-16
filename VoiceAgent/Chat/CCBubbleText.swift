@@ -120,6 +120,15 @@ struct CCBubbleTextStyle: Equatable {
                                              lineSpacing: Double(style.lineSpacing), markdown: style.markdown)
             let probe = CCTextFitRules.probe(Double(width))
             if let hit = cache.get(key, probe) { return hit }
+            // 同一段字在更宽的提议下量过、用到的宽不超过这次的提议：折法一样，直接复用（不算未命中）
+            if case let .width(p) = probe {
+                for (q, v) in cache.entries(key) {
+                    if case let .width(w) = q, CCTextFitRules.reusable(proposed: p, measuredAt: w, used: Double(v.width)) {
+                        cache.set(key, probe, v)
+                        return v
+                    }
+                }
+            }
             let out: CGSize
             if probe == .minimum {
                 let nat = size(text: text, style: style, width: .infinity, attributed: attributed)

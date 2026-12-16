@@ -208,5 +208,23 @@ var c3 = R.SizeCache<Int>(capacity: 100)
 for round in 0 ..< 3 { for i in 0 ..< 1000 { c3.set(K(text: "x\(i)", fontSize: 16, lineSpacing: 8, markdown: true), .natural, round) } }
 check("反复灌也不超封顶", c3.count <= 100, "\(c3.count)")
 
+// ⑧ 复用：在宽 W 下用到 u，提议 p ∈ [u, W] 折法相同
+check("提议正好等于用到的宽 ⇒ 可复用", R.reusable(proposed: 231, measuredAt: 245, used: 230.4))
+check("提议在中间 ⇒ 可复用", R.reusable(proposed: 240, measuredAt: 245, used: 230))
+check("提议比用到的窄 ⇒ 不能复用（会多折一行）", !R.reusable(proposed: 229, measuredAt: 245, used: 230))
+check("提议比原来量的还宽 ⇒ 不能复用（可能少折一行）", !R.reusable(proposed: 300, measuredAt: 245, used: 230))
+check("无穷 ⇒ 不走这条", !R.reusable(proposed: .infinity, measuredAt: 245, used: 230))
+// 拿假排版器核对这条性质：在 [u, W] 里任取提议宽，折出来的最宽一行都等于 u
+var propHolds = true
+for w in stride(from: 120.0, through: 700.0, by: 37.0) {
+    let u = usedWidth(long, layoutWidth: w)
+    for p in stride(from: u.rounded(.up), through: w, by: 3.0) where usedWidth(long, layoutWidth: p) != u { propHolds = false }
+}
+check("假排版器上：[用到的宽, 原提议宽] 之间折法不变", propHolds)
+var cache2 = R.SizeCache<Double>(capacity: 4, perText: 4)
+cache2.set(ka, .width(245), 230)
+cache2.set(ka, .natural, 900)
+check("entries 列出这一段量过的全部提议", cache2.entries(ka).count == 2 && cache2.entries(ka)[.width(245)] == 230)
+
 print("CCTextFitRules: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
