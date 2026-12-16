@@ -49,6 +49,9 @@ final class CCChatFeed {
     /// 实时处理器在后台线程里拿到一行，按房间名找回这一份（处理器必须 nonisolated 构造，不能捕获 MainActor 对象）。
     private static var registry: [String: CCChatFeed] = [:]
 
+    /// 按房间名找仓库（侧栏「这个会话的文件」等只知道房间名的地方用）。
+    static func store(room: String) -> CCChatStore? { registry[room]?.store }
+
     init(room: Room, roomName: String) {
         self.room = room
         self.roomName = roomName

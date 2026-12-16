@@ -877,6 +877,15 @@ private struct CCSidebarLauncher: View {
     static func sessionAttachments(_ room: String) -> [CCAttachMeta] {
         var seen = Set<String>()
         var out: [CCAttachMeta] = []
+        // 新聊天页：附件在仓库里（每行自己的字段）
+        if CCChatPipeline.enabled, let store = CCChatFeed.store(room: room) {
+            for id in store.ids.reversed() {
+                for m in store.item(id)?.atts ?? [] where !seen.contains(m.id) {
+                    seen.insert(m.id)
+                    out.append(m)
+                }
+            }
+        }
         for l in CCChatHistory.shared.lines(room: room).reversed() {
             for m in l.atts ?? [] where !seen.contains(m.id) {
                 seen.insert(m.id)
