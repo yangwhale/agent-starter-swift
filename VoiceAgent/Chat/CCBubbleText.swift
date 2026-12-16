@@ -1,0 +1,702 @@
+import SwiftUI
+#if os(macOS)
+    import AppKit
+#elseif os(iOS)
+    import UIKit
+#endif
+
+// 气泡正文：长按（iOS / iPadOS）/ 右键（Mac）＝ 整条全选 ＋ 系统选择菜单 —— 12-16 三次返工，照飞书
+// （docs/quote-design.md §12）。
+//
+// Chris 12-16 12:37：「长按就做成跟飞书一模一样的：Select all，把那条消息的所有内容都选中，然后弹出一个选择的框框……
+// 你拖拽那个选择范围的时候，弹出的按钮里引用就消失了，变成复制。」
+//
+// 做法：正文换成系统文本控件（iOS 只读的 `UITextView`，Mac 只读的 `NSTextView`），字还是同一份 markdown 解析结果
+// （`CCChatType.markdownParsed`），粗体 Medium / 行内代码等宽 / 斜体 / 删除线 / 链接一样画（`CCBubbleRichText`）。
+//   - iOS：平时 `isSelectable = false`（不跟列表滚动、播放键抢手势；链接由我们自己的点按认）。长按整个气泡 0.35 s
+//     ⇒ 打开选择、整条选中（出两个蓝色手柄）、在选区上方弹系统编辑菜单（`UIEditMenuInteraction`）。
+//     菜单项看选区（`CCSelectMenuRules`）：整条 ⇒ 引用 · 拷贝 ＋ 系统的查询 / 翻译 / 共享；拖手柄改成一段 ⇒
+//     松手后弹的是 `UITextView` 自己的菜单（`textView(_:editMenuForTextIn:suggestedActions:)`），引用不再出现。
+//     点别处（整个窗口上挂一个不拦事件的点按）、滚动列表、换房间、另一条被长按 ⇒ 取消选择。
+//   - Mac：拖选照旧是系统的。右键：点在已有选区里 ⇒ 保持那段、菜单只有拷贝；否则整条全选、菜单有引用。
+//     气泡边距上的右键也转给文本控件（`CCRightClickMenu` 的 forward）。
+//
+// 为什么不弹 `UITextView` 自己的选区菜单：没有公开 API 能在代码里设好 `selectedRange` 后让它弹
+// （`UIMenuController.showMenu` iOS 16 起废弃），Apple 的替代就是自己挂一个 `UIEditMenuInteraction` 去 present。
+
+// MARK: - 样式 → 富文本
+
+/// 气泡正文的样子。`markdown == false` 的（自己打的字）按原文画，不解析 `**`。
+struct CCBubbleTextStyle: Equatable {
+    var size: CGFloat
+    var lineSpacing: CGFloat
+    var color: Color
+    var markdown: Bool
+}
+
+#if os(iOS) || os(macOS)
+    #if os(iOS)
+        typealias CCPlatformFont = UIFont
+        typealias CCPlatformColor = UIColor
+    #else
+        typealias CCPlatformFont = NSFont
+        typealias CCPlatformColor = NSColor
+    #endif
+
+    /// 把气泡文字做成 `NSAttributedString`（给 `UITextView` / `NSTextView`）。跟 SwiftUI 版 `CCChatType.markdown`
+    /// 读的是同一份解析结果，只把 SwiftUI 的字体换成平台字体：粗体 `boldWeight`（Medium）、行内代码等宽、斜体、删除线、链接。
+    @MainActor
+    enum CCBubbleRichText {
+        static func make(_ text: String, style: CCBubbleTextStyle) -> NSAttributedString {
+            let para = NSMutableParagraphStyle()
+            para.lineSpacing = style.lineSpacing
+            para.lineBreakMode = .byWordWrapping
+            let base: [NSAttributedString.Key: Any] = [
+                .font: font(size: style.size, strong: false, italic: false, code: false),
+                .foregroundColor: CCPlatformColor(style.color),
+                .paragraphStyle: para,
+            ]
+            guard style.markdown else { return NSAttributedString(string: text, attributes: base) }
+            let a = CCChatType.markdownParsed(text)
+            let out = NSMutableAttributedString()
+            for run in a.runs {
+                var attrs = base
+                let intent = run.inlinePresentationIntent ?? []
+                attrs[.font] = font(size: style.size, strong: intent.contains(.stronglyEmphasized),
+                                    italic: intent.contains(.emphasized), code: intent.contains(.code))
+                if intent.contains(.strikethrough) { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+                if let link = run.link { attrs[.link] = link }
+                out.append(NSAttributedString(string: String(a[run.range].characters), attributes: attrs))
+            }
+            return out
+        }
+
+        static func font(size: CGFloat, strong: Bool, italic: Bool, code: Bool) -> CCPlatformFont {
+            let weight: CCPlatformFont.Weight = strong ? .medium : .regular   // 同 `CCChatType.boldWeight`
+            if code { return .monospacedSystemFont(ofSize: size, weight: weight) }
+            let f = CCPlatformFont.systemFont(ofSize: size, weight: weight)
+            guard italic else { return f }
+            #if os(iOS)
+                guard let d = f.fontDescriptor.withSymbolicTraits(.traitItalic) else { return f }
+                return UIFont(descriptor: d, size: size)
+            #else
+                return NSFont(descriptor: f.fontDescriptor.withSymbolicTraits(.italic), size: size) ?? f
+            #endif
+        }
+    }
+
+    /// 量字：一套离屏的 TextKit 1（跟文本控件同一套排版：无内边距、无行首留白），算给定宽度下要多宽多高。
+    /// 宽度取用到的最宽一行（短消息气泡跟着字收窄，跟原来 SwiftUI `Text` 一样）；
+    /// 高度到最后一行字的底，不算最后一行下面那截行距（SwiftUI `lineSpacing` 也只加在行与行之间）。
+    @MainActor
+    final class CCTextMeasurer {
+        private let storage = NSTextStorage()
+        private let layout = NSLayoutManager()
+        private let container = NSTextContainer(size: .zero)
+        private var current: NSAttributedString?
+        private var cache: [CGFloat: CGSize] = [:]
+
+        init() {
+            container.lineFragmentPadding = 0
+            layout.addTextContainer(container)
+            storage.addLayoutManager(layout)
+        }
+
+        func size(_ s: NSAttributedString, width: CGFloat) -> CGSize {
+            if current !== s {
+                current = s
+                cache = [:]
+                storage.setAttributedString(s)
+            }
+            let w = width.isFinite && width > 0 ? width : 100_000
+            if let hit = cache[w] { return hit }
+            container.size = CGSize(width: w, height: 1_000_000)
+            layout.ensureLayout(for: container)
+            let used = layout.usedRect(for: container)
+            var h = used.height
+            let glyphs = layout.numberOfGlyphs
+            if glyphs > 0 {
+                h = layout.lineFragmentUsedRect(forGlyphAt: glyphs - 1, effectiveRange: nil).maxY
+                if layout.extraLineFragmentTextContainer != nil { h = max(h, layout.extraLineFragmentUsedRect.maxY) }
+            }
+            let out = CGSize(width: ceil(min(used.width, w)), height: ceil(max(h, 1)))
+            cache[w] = out
+            return out
+        }
+    }
+
+    // MARK: - 同一时间只有一条被选中
+
+    @MainActor
+    protocol CCBubbleSelectable: AnyObject {
+        func selectAll()
+        func clearSelection()
+    }
+
+    /// 全 app 同一时间只留一条选区：另一条被长按、列表滚动、换房间都清掉当前这条。
+    @MainActor
+    enum CCBubbleSelection {
+        private(set) static weak var active: (any CCBubbleSelectable)?
+
+        static func claim(_ s: any CCBubbleSelectable) {
+            if let a = active, a !== s { a.clearSelection() }
+            active = s
+        }
+
+        static func release(_ s: any CCBubbleSelectable) {
+            if active === s { active = nil }
+        }
+
+        static func clearActive() {
+            active?.clearSelection()
+        }
+    }
+
+    /// 气泡（含边距、播放键那一排）和里面的正文之间的线：长按 / 右键落在边距上也全选正文。
+    @MainActor
+    final class CCBubbleSelectBox {
+        weak var target: (any CCBubbleSelectable)?
+        #if os(macOS)
+            weak var textView: NSTextView?
+        #endif
+    }
+
+    extension EnvironmentValues {
+        @Entry var ccBubbleSelectBox: CCBubbleSelectBox? = nil
+    }
+#endif
+
+// MARK: - 气泡上的修饰：长按 / 右键全选，读屏动作
+
+extension View {
+    /// 挂在整个气泡上（`ccBubble` 之后）：iOS 长按 0.35 s、Mac 边距上的右键，都转给里面的 `CCBubbleText` 去全选。
+    /// `copy` / `quote` 只给 VoiceOver 的「操作」用（看得见的菜单由文本控件自己弹）。
+    func ccSelectableBubble(copy: String?, quote: (() -> Void)?) -> some View {
+        modifier(CCSelectableBubbleModifier(copy: copy, quote: quote))
+    }
+}
+
+private struct CCSelectableBubbleModifier: ViewModifier {
+    let copy: String?
+    let quote: (() -> Void)?
+    #if os(iOS) || os(macOS)
+        @State private var box = CCBubbleSelectBox()
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+            content
+                .environment(\.ccBubbleSelectBox, box)
+                // 高优先级同 01f440e：按在播放键这类按钮上也能长按；短按照旧交给按钮，0.35 s 没满就失败。
+                // 部署目标 26，iOS 17 上「highPriorityGesture 抢走 ScrollView 拖动」的问题不存在（Stream 同样 iOS 18 起才这样挂）。
+                .highPriorityGesture(
+                    LongPressGesture(minimumDuration: CCMessageMenuRules.pressDuration,
+                                     maximumDistance: CCMessageMenuRules.pressSlop)
+                        .onEnded { _ in box.target?.selectAll() }
+                )
+                .accessibilityActions { actions }
+        #elseif os(macOS)
+            content
+                .environment(\.ccBubbleSelectBox, box)
+                // 边距上的右键也转给正文（正文自己身上的右键 NSTextView 本来就接）。左键、拖选穿透。
+                .overlay {
+                    CCRightClickMenu(actions: [], forward: { e in
+                        guard let tv = box.textView, let m = tv.menu(for: e) else { return }
+                        NSMenu.popUpContextMenu(m, with: e, for: tv)
+                    })
+                }
+                .accessibilityActions { actions }
+        #else
+            content
+        #endif
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if let quote { Button("引用", action: quote) }
+        if let copy { Button(CCCopyRules.menuTitle) { CCStepsLook.copy(copy) } }
+    }
+}
+
+// MARK: - 正文控件
+
+/// 气泡里的正文。`text` 是原文（markdown 时是 markdown 源）；`copyAll` 是「整条拷贝」拷的那份（`CCCopyRules`）；
+/// `quote` 为 nil ⇒ 这条不能引用（没发出去的），整条选中时菜单里也没有「引用」。
+#if os(iOS)
+    struct CCBubbleText: UIViewRepresentable {
+        let text: String
+        let style: CCBubbleTextStyle
+        let copyAll: String?
+        let quote: (() -> Void)?
+
+        func makeCoordinator() -> Coordinator { Coordinator() }
+
+        func makeUIView(context: Context) -> UITextView {
+            let tv = UITextView(usingTextLayoutManager: false)   // TextKit 1：跟 `CCTextMeasurer` 同一套排版
+            tv.isEditable = false
+            tv.isSelectable = false
+            tv.isScrollEnabled = false
+            tv.backgroundColor = .clear
+            tv.textContainerInset = .zero
+            tv.textContainer.lineFragmentPadding = 0
+            tv.dataDetectorTypes = []
+            tv.adjustsFontForContentSizeCategory = false   // 字号调用处已按动态字体缩放过
+            tv.linkTextAttributes = [.foregroundColor: UIColor.tintColor]   // 同 SwiftUI `Text` 里的链接：强调色、无下划线
+            tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            tv.delegate = context.coordinator
+            context.coordinator.attach(tv)
+            context.coordinator.render(text: text, style: style)
+            tv.attributedText = context.coordinator.attributed   // render 可能已在 sizeThatFits 里跑过（那时还没有 tv）
+            return tv
+        }
+
+        func updateUIView(_ tv: UITextView, context: Context) {
+            let c = context.coordinator
+            c.parent = self
+            c.openURL = context.environment.openURL
+            context.environment.ccBubbleSelectBox?.target = c
+            c.render(text: text, style: style)
+        }
+
+        func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+            let c = context.coordinator
+            c.render(text: text, style: style)
+            return c.measurer.size(c.attributed, width: proposal.width ?? .infinity)
+        }
+
+        static func dismantleUIView(_ tv: UITextView, coordinator: Coordinator) {
+            coordinator.clearSelection()
+        }
+
+        final class Coordinator: NSObject, UITextViewDelegate, UIEditMenuInteractionDelegate, UIGestureRecognizerDelegate,
+            CCBubbleSelectable {
+            var parent: CCBubbleText?
+            var openURL: OpenURLAction?
+            let measurer = CCTextMeasurer()
+            private(set) var attributed = NSAttributedString()
+            /// 显示出来的字（`CCSelectMenuRules` 按它判断「是不是整条」）。
+            private var display = ""
+            private var key: (String, CCBubbleTextStyle)?
+            private weak var tv: UITextView?
+            private var menu: UIEditMenuInteraction?
+            private var outsideTap: UITapGestureRecognizer?
+            private var linkTap: UITapGestureRecognizer?
+            private var clearing = false
+
+            func attach(_ tv: UITextView) {
+                self.tv = tv
+                let m = UIEditMenuInteraction(delegate: self)
+                tv.addInteraction(m)
+                menu = m
+                let t = UITapGestureRecognizer(target: self, action: #selector(linkTapped(_:)))
+                t.delegate = self
+                tv.addGestureRecognizer(t)
+                linkTap = t
+            }
+
+            func render(text: String, style: CCBubbleTextStyle) {
+                if let key, key.0 == text, key.1 == style { return }
+                key = (text, style)
+                attributed = CCBubbleRichText.make(text, style: style)
+                display = attributed.string
+                guard let tv else { return }
+                if tv.selectedRange.length > 0 { clearSelection() }   // 流式回复长了：选区作废
+                tv.attributedText = attributed
+            }
+
+            // MARK: 全选 / 取消
+
+            func selectAll() {
+                guard let tv, !display.isEmpty else { return }
+                // 已经选着（可能是拖过手柄的一段）再长按：不动它，让系统自己的手势接着调
+                if CCBubbleSelection.active === self, tv.selectedRange.length > 0 { return }
+                CCBubbleSelection.claim(self)
+                tv.isSelectable = true
+                _ = tv.becomeFirstResponder()
+                tv.selectedRange = CCSelectMenuRules.selectAllRange(display)
+                installOutsideTap()
+                CCHaptics.messageMenu()
+                // 等这一帧把选区和手柄画出来再弹，菜单才能贴在选区上方
+                DispatchQueue.main.async { [weak self] in self?.presentMenu() }
+            }
+
+            private func presentMenu() {
+                guard let tv, let menu, tv.selectedRange.length > 0 else { return }
+                let r = selectionRect()
+                menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil,
+                                                                   sourcePoint: CGPoint(x: r.midX, y: r.minY)))
+            }
+
+            func clearSelection() {
+                guard !clearing, let tv else { return }
+                clearing = true
+                defer { clearing = false }
+                menu?.dismissMenu()
+                removeOutsideTap()
+                if tv.selectedRange.length > 0 { tv.selectedRange = NSRange(location: 0, length: 0) }
+                if tv.isFirstResponder { _ = tv.resignFirstResponder() }
+                tv.isSelectable = false
+                CCBubbleSelection.release(self)
+            }
+
+            private func selectionRect() -> CGRect {
+                guard let tv else { return .zero }
+                guard let range = tv.selectedTextRange else { return tv.bounds }
+                let u = tv.selectionRects(for: range).map(\.rect).filter { $0.width > 0 && $0.height > 0 }
+                    .reduce(CGRect.null) { $0.union($1) }
+                return u.isNull ? tv.bounds : u
+            }
+
+            // MARK: 菜单
+
+            /// 我们自己的那几项（引用 / 拷贝），按选区定（`CCSelectMenuRules.items`）。拷贝的字在弹菜单时就取好。
+            private func ownItems(_ sel: NSRange) -> [UIMenuElement] {
+                let p = parent
+                return CCSelectMenuRules.items(sel, in: display, canQuote: p?.quote != nil).compactMap { item -> UIMenuElement? in
+                    switch item {
+                    case .quote:
+                        return UIAction(title: "引用", image: UIImage(systemName: "quote.opening")) { [weak self] _ in
+                            self?.clearSelection()
+                            p?.quote?()
+                        }
+                    case .copy:
+                        guard let t = CCSelectMenuRules.copyText(sel, in: display, whole: p?.copyAll) else { return nil }
+                        return UIAction(title: CCCopyRules.menuTitle, image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                            CCStepsLook.copy(t)
+                            self?.clearSelection()
+                        }
+                    }
+                }
+            }
+
+            /// 系统建议的项里去掉它自己的「拷贝」（我们那一项替它：整条拷原文），其余（查询 / 翻译 / 共享 / 全选）照留。
+            private static func droppingCopy(_ els: [UIMenuElement]) -> [UIMenuElement] {
+                els.compactMap { e in
+                    if let c = e as? UICommand, c.action == #selector(UIResponderStandardEditActions.copy(_:)) { return nil }
+                    if let m = e as? UIMenu {
+                        let kids = droppingCopy(m.children)
+                        return kids.isEmpty ? nil : m.replacingChildren(kids)
+                    }
+                    return e
+                }
+            }
+
+            private func menu(for sel: NSRange, suggested: [UIMenuElement]) -> UIMenu? {
+                let own = ownItems(sel)
+                guard !own.isEmpty else { return nil }
+                return UIMenu(children: own + Self.droppingCopy(suggested))
+            }
+
+            /// 长按后我们弹的那个（`UIEditMenuInteraction`）。
+            func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                                     suggestedActions: [UIMenuElement]) -> UIMenu? {
+                guard let tv else { return nil }
+                return menu(for: tv.selectedRange, suggested: suggestedActions)
+            }
+
+            func editMenuInteraction(_ interaction: UIEditMenuInteraction,
+                                     targetRectFor configuration: UIEditMenuConfiguration) -> CGRect {
+                selectionRect()
+            }
+
+            /// 拖完手柄松手后 `UITextView` 自己弹的那个：选区不再是整条 ⇒ 没有「引用」。
+            func textView(_ textView: UITextView, editMenuForTextIn range: NSRange,
+                          suggestedActions: [UIMenuElement]) -> UIMenu? {
+                menu(for: range, suggested: suggestedActions)
+            }
+
+            func textViewDidChangeSelection(_ textView: UITextView) {
+                guard !clearing, textView.isSelectable else { return }
+                if textView.selectedRange.length == 0 {
+                    clearSelection()   // 点了选区里面：系统把选区收成光标 ⇒ 当取消
+                } else if menu != nil, textView.selectedRange != CCSelectMenuRules.selectAllRange(display) {
+                    menu?.dismissMenu()   // 在拖手柄：我们弹的那个收起，松手后系统弹它自己的
+                }
+            }
+
+            func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem,
+                          defaultAction: UIAction) -> UIAction? {
+                // 选着字时点到链接：照样用环境里的 openURL（ccwarn 确认、sidebar 打开都在那里）
+                guard case let .link(url) = textItem.content, let openURL else { return defaultAction }
+                return UIAction { _ in openURL(url) }
+            }
+
+            // MARK: 点别处取消
+
+            private func installOutsideTap() {
+                guard outsideTap == nil, let w = tv?.window else { return }
+                let g = UITapGestureRecognizer(target: self, action: #selector(outsideTapped(_:)))
+                g.cancelsTouchesInView = false
+                g.delaysTouchesBegan = false
+                g.delaysTouchesEnded = false
+                g.delegate = self
+                w.addGestureRecognizer(g)
+                outsideTap = g
+            }
+
+            private func removeOutsideTap() {
+                if let g = outsideTap { g.view?.removeGestureRecognizer(g) }
+                outsideTap = nil
+            }
+
+            @objc private func outsideTapped(_ g: UITapGestureRecognizer) {
+                // 晚一拍再清：点的若是菜单项，先让它拿着选区干完活
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.clearSelection() }
+            }
+
+            // MARK: 平时（不在选择）点链接
+
+            private func link(at p: CGPoint) -> URL? {
+                guard let tv else { return nil }
+                let lm = tv.layoutManager
+                let tc = tv.textContainer
+                let q = CGPoint(x: p.x - tv.textContainerInset.left, y: p.y - tv.textContainerInset.top)
+                let g = lm.glyphIndex(for: q, in: tc)
+                guard g < lm.numberOfGlyphs,
+                      lm.boundingRect(forGlyphRange: NSRange(location: g, length: 1), in: tc).insetBy(dx: -4, dy: -4).contains(q)
+                else { return nil }
+                let i = lm.characterIndexForGlyph(at: g)
+                guard i < tv.textStorage.length else { return nil }
+                switch tv.textStorage.attribute(.link, at: i, effectiveRange: nil) {
+                case let u as URL: return u
+                case let s as String: return URL(string: s)
+                default: return nil
+                }
+            }
+
+            @objc private func linkTapped(_ g: UITapGestureRecognizer) {
+                guard let url = link(at: g.location(in: g.view)), let openURL else { return }
+                openURL(url)
+            }
+
+            func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+                if g === linkTap {
+                    // 只有平时、点在链接上才认；其余点按照旧交给外面（不挡列表、不挡气泡）
+                    guard let tv, !tv.isSelectable else { return false }
+                    return link(at: g.location(in: tv)) != nil
+                }
+                return true
+            }
+
+            func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+                guard g === outsideTap, let tv else { return true }
+                if let v = touch.view, v.isDescendant(of: tv) { return false }
+                // 手柄上的圆点可能画在正文框外一点：框外 24pt 以内不算「别处」
+                return !tv.bounds.insetBy(dx: -24, dy: -24).contains(touch.location(in: tv))
+            }
+
+            func gestureRecognizer(_ g: UIGestureRecognizer,
+                                   shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+                g === outsideTap
+            }
+        }
+    }
+
+#elseif os(macOS)
+    struct CCBubbleText: NSViewRepresentable {
+        let text: String
+        let style: CCBubbleTextStyle
+        let copyAll: String?
+        let quote: (() -> Void)?
+
+        func makeCoordinator() -> Coordinator { Coordinator() }
+
+        func makeNSView(context: Context) -> CCBubbleNSTextView {
+            let tv = CCBubbleNSTextView(usingTextLayoutManager: false)   // TextKit 1：跟 `CCTextMeasurer` 同一套排版
+            tv.isEditable = false
+            tv.isSelectable = true   // Mac 拖选一直是开着的（同原来 `.textSelection(.enabled)`）
+            tv.isRichText = true
+            tv.drawsBackground = false
+            tv.textContainerInset = .zero
+            tv.textContainer?.lineFragmentPadding = 0
+            tv.textContainer?.widthTracksTextView = true
+            tv.isVerticallyResizable = false
+            tv.isHorizontallyResizable = false
+            tv.isAutomaticLinkDetectionEnabled = false
+            tv.linkTextAttributes = [.foregroundColor: NSColor.controlAccentColor, .cursor: NSCursor.pointingHand]
+            tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            tv.delegate = context.coordinator
+            tv.bubbleCoordinator = context.coordinator
+            context.coordinator.tv = tv
+            context.coordinator.render(text: text, style: style)
+            tv.textStorage?.setAttributedString(context.coordinator.attributed)   // 同 iOS：render 可能早跑过
+            return tv
+        }
+
+        func updateNSView(_ tv: CCBubbleNSTextView, context: Context) {
+            let c = context.coordinator
+            c.parent = self
+            c.openURL = context.environment.openURL
+            if let box = context.environment.ccBubbleSelectBox {
+                box.target = c
+                box.textView = tv
+            }
+            c.render(text: text, style: style)
+        }
+
+        func sizeThatFits(_ proposal: ProposedViewSize, nsView: CCBubbleNSTextView, context: Context) -> CGSize? {
+            let c = context.coordinator
+            c.render(text: text, style: style)
+            return c.measurer.size(c.attributed, width: proposal.width ?? .infinity)
+        }
+
+        static func dismantleNSView(_ tv: CCBubbleNSTextView, coordinator: Coordinator) {
+            coordinator.clearSelection()
+        }
+
+        final class Coordinator: NSObject, NSTextViewDelegate, CCBubbleSelectable {
+            var parent: CCBubbleText?
+            var openURL: OpenURLAction?
+            weak var tv: CCBubbleNSTextView?
+            let measurer = CCTextMeasurer()
+            private(set) var attributed = NSAttributedString()
+            private(set) var display = ""
+            private var key: (String, CCBubbleTextStyle)?
+            private var monitor: Any?
+            /// NSMenuItem 只弱引用 target，留到下一次弹菜单。
+            private var targets: [CCRightClickMenu.CatcherView.Target] = []
+
+            func render(text: String, style: CCBubbleTextStyle) {
+                if let key, key.0 == text, key.1 == style { return }
+                key = (text, style)
+                attributed = CCBubbleRichText.make(text, style: style)
+                display = attributed.string
+                guard let tv else { return }
+                tv.textStorage?.setAttributedString(attributed)
+                tv.setSelectedRange(NSRange(location: 0, length: 0))
+            }
+
+            func selectAll() {
+                guard let tv, !display.isEmpty else { return }
+                CCBubbleSelection.claim(self)
+                tv.window?.makeFirstResponder(tv)
+                tv.setSelectedRange(CCSelectMenuRules.selectAllRange(display))
+            }
+
+            func clearSelection() {
+                removeMonitor()
+                guard let tv else { return }
+                if tv.selectedRange().length > 0 { tv.setSelectedRange(NSRange(location: tv.selectedRange().location, length: 0)) }
+                CCBubbleSelection.release(self)
+            }
+
+            /// 右键：按 `CCSelectMenuRules.rightClick` 定选区，再拼菜单（引用 / 拷贝 ＋ 系统的查询、翻译那一组）。
+            func contextMenu(for event: NSEvent, system: () -> NSMenu?) -> NSMenu? {
+                guard let tv, !display.isEmpty else { return nil }
+                let sel = CCSelectMenuRules.rightClick(tv.selectedRange(), click: tv.charIndex(at: event), in: display)
+                CCBubbleSelection.claim(self)
+                tv.window?.makeFirstResponder(tv)
+                tv.setSelectedRange(sel)
+                let p = parent
+                let menu = NSMenu()
+                targets = []
+                for item in CCSelectMenuRules.items(sel, in: display, canQuote: p?.quote != nil) {
+                    switch item {
+                    case .quote:
+                        add(menu, "引用", "quote.opening") { [weak self] in
+                            self?.clearSelection()
+                            p?.quote?()
+                        }
+                    case .copy:
+                        guard let t = CCSelectMenuRules.copyText(sel, in: display, whole: p?.copyAll) else { continue }
+                        add(menu, CCCopyRules.menuTitle, "doc.on.doc") { CCStepsLook.copy(t) }
+                    }
+                }
+                // 系统菜单的第一组（查询「…」/ 翻译「…」/ 用 Google 搜索），去掉剪切 / 拷贝 / 粘贴
+                if let sys = system() {
+                    let drop: Set<Selector> = [#selector(NSText.cut(_:)), #selector(NSText.copy(_:)), #selector(NSText.paste(_:))]
+                    let first = sys.items.prefix { !$0.isSeparatorItem }.filter { item in
+                        !(item.action.map(drop.contains) ?? false)
+                    }
+                    if !first.isEmpty, menu.numberOfItems > 0 { menu.addItem(.separator()) }
+                    for item in first {
+                        if let c = item.copy() as? NSMenuItem { menu.addItem(c) }
+                    }
+                }
+                return menu.numberOfItems > 0 ? menu : nil
+            }
+
+            private func add(_ menu: NSMenu, _ title: String, _ symbol: String, _ run: @escaping () -> Void) {
+                let t = CCRightClickMenu.CatcherView.Target(run)
+                targets.append(t)
+                let item = NSMenuItem(title: title, action: #selector(CCRightClickMenu.CatcherView.Target.fire), keyEquivalent: "")
+                item.target = t
+                item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+                menu.addItem(item)
+            }
+
+            func textViewDidChangeSelection(_ notification: Notification) {
+                guard let tv, tv.selectedRange().length > 0 else {
+                    removeMonitor()
+                    if let tv, CCBubbleSelection.active === self, tv.selectedRange().length == 0 { CCBubbleSelection.release(self) }
+                    return
+                }
+                CCBubbleSelection.claim(self)
+                installMonitor()
+            }
+
+            func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+                let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
+                guard let url, let openURL else { return false }
+                openURL(url)
+                return true
+            }
+
+            /// 点别处（同一窗口里正文以外的地方）取消选择。
+            private func installMonitor() {
+                guard monitor == nil else { return }
+                monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] e in
+                    // 本地监视器在主线程上回调
+                    MainActor.assumeIsolated {
+                        if let self, let tv = self.tv, e.window === tv.window {
+                            let p = tv.convert(e.locationInWindow, from: nil)
+                            if !tv.bounds.contains(p) { self.clearSelection() }
+                        }
+                    }
+                    return e
+                }
+            }
+
+            private func removeMonitor() {
+                if let m = monitor { NSEvent.removeMonitor(m) }
+                monitor = nil
+            }
+        }
+    }
+
+    final class CCBubbleNSTextView: NSTextView {
+        weak var bubbleCoordinator: CCBubbleText.Coordinator?
+
+        override func menu(for event: NSEvent) -> NSMenu? {
+            bubbleCoordinator?.contextMenu(for: event) { super.menu(for: event) } ?? super.menu(for: event)
+        }
+
+        /// 鼠标下面那个字的下标；落在字外面（行尾空白、边距）⇒ `NSNotFound`。
+        func charIndex(at event: NSEvent) -> Int {
+            guard let lm = layoutManager, let tc = textContainer else { return NSNotFound }
+            let p = convert(event.locationInWindow, from: nil)
+            let q = NSPoint(x: p.x - textContainerOrigin.x, y: p.y - textContainerOrigin.y)
+            let g = lm.glyphIndex(for: q, in: tc)
+            guard g < lm.numberOfGlyphs,
+                  lm.boundingRect(forGlyphRange: NSRange(location: g, length: 1), in: tc).contains(q) else { return NSNotFound }
+            return lm.characterIndexForGlyph(at: g)
+        }
+    }
+#else
+    /// 其它平台（visionOS）：照旧 SwiftUI `Text`，没有长按全选。
+    struct CCBubbleText: View {
+        let text: String
+        let style: CCBubbleTextStyle
+        let copyAll: String?
+        let quote: (() -> Void)?
+
+        var body: some View {
+            Group {
+                if style.markdown { Text(CCChatType.markdown(text, size: style.size)) } else { Text(verbatim: text) }
+            }
+            .font(.system(size: style.size))
+            .lineSpacing(style.lineSpacing)
+            .foregroundStyle(style.color)
+        }
+    }
+#endif

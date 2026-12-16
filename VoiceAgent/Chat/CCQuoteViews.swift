@@ -12,12 +12,12 @@ import SwiftUI
 //
 //   CCQuoteBar          输入框上挂着的引用条（iPhone / iPad 在输入行下面，Mac 在输入框里、文字上方 —— 拍板第 2 条）
 //   CCQuoteBlock        气泡下面那块灰色引用（点了跳回原消息；引的是文件 / 图片就直接打开，长按「定位到原消息」—— 拍板第 6 条）
-//   CCQuoteSelectSheet  「选择文字」页：整条放进系统文本控件，选一段点「引用」（拍板第 1 条，气泡里直接选放第二期）
 //   CCQuoteMissingSheet 原消息不在本机记录里（本地只留 200 行）时弹的小页（§4.3）
-//   CCMenuAction        长按 / 右键浮层里的一项（动作表 `CCMenuAction.message`：引用 · 拷贝 · 选择文字）
-//   CCRightClickMenu    Mac 上只接右键的透明层：在鼠标处弹浮层（聊天页以外退回 NSMenu）
-//   浮层本身（`ccMessageMenu` / `CCMessageMenuOverlay`）在 CCMessageMenu.swift —— 12-16 二次返工，
-//   照飞书改成锚在气泡上的自绘卡片，不再用系统 `.contextMenu`，见 docs/quote-design.md §11
+//   CCMenuAction        长按 / 右键浮层里的一项（动作表 `CCMenuAction.message`：引用 · 拷贝）
+//   CCRightClickMenu    Mac 上只接右键的透明层：在鼠标处弹浮层 / 转给文字气泡的文本控件（聊天页以外退回 NSMenu）
+//   浮层本身（`ccMessageMenu` / `CCMessageMenuOverlay`）在 CCMessageMenu.swift（12-16 二次返工，§11）。
+//   12-16 三次返工（§12）起**文字气泡不再用浮层**：长按 / 右键 ＝ 整条全选 ＋ 系统选择菜单（`CCBubbleText.swift`），
+//   浮层只留给语音气泡和气泡下的引用块；「选择文字」页删掉（选字直接在气泡里）
 //
 // 规则（生成、截断、显示的字、跳回去找谁）全在 `CCQuoteRules`（离线测过），这里只画。
 
@@ -25,13 +25,6 @@ extension EnvironmentValues {
     /// 附件气泡长按 / 右键菜单里的「引用」（`CCAttachMenu` 读它）。由 `ChatView.attachLine` 按那一行的段 id 和左右注入。
     /// nil ＝ 这里不能引用（附件查看页、sidebar 等），菜单里不出这一项。
     @Entry var ccQuoteAttachment: ((CCAttachMeta) -> Void)? = nil
-}
-
-/// 「选择文字」页要的东西。
-struct CCQuoteSelectItem: Identifiable {
-    let id = UUID()
-    /// 整条引用（选区不同于全文时变成 `part: true`）。
-    let base: CCQuoteRef
 }
 
 /// 「原消息不在本机」小页要的东西。
@@ -51,12 +44,12 @@ struct CCMenuAction: Identifiable {
     var row = false
     let run: () -> Void
 
-    /// 引用 · 拷贝 · 选择文字（照飞书那一行大按钮：「回复」打头、「复制」在后；哪一项是 nil 就不出那一项）。
-    static func message(copy: String?, quote: (() -> Void)?, select: (() -> Void)?) -> [CCMenuAction] {
+    /// 引用 · 拷贝（照飞书那一行大按钮：「回复」打头、「复制」在后；哪一项是 nil 就不出那一项）。
+    /// 「选择文字」12-16 三次返工删掉：文字气泡长按就是全选，语音 / 引用块不需要。
+    static func message(copy: String?, quote: (() -> Void)?) -> [CCMenuAction] {
         var out: [CCMenuAction] = []
         if let quote { out.append(.init(id: "quote", title: "引用", symbol: "quote.opening", run: quote)) }
         if let copy { out.append(.init(id: "copy", title: CCCopyRules.menuTitle, symbol: "doc.on.doc") { CCStepsLook.copy(copy) }) }
-        if let select { out.append(.init(id: "select", title: "选择文字", symbol: "character.cursor.ibeam", run: select)) }
         return out
     }
 }
@@ -72,19 +65,6 @@ struct CCMenuButtons: View {
     }
 }
 
-extension View {
-    /// 气泡文字能不能拖选：**只在 Mac 上开**。iOS 上 SwiftUI `Text` 的 `.textSelection` 只能长按拷整段，
-    /// 还会跟我们自己的长按菜单（拷贝 · 引用 · 选择文字）抢手势 —— 拷贝已经在菜单里，选一段走「选择文字」页。
-    @ViewBuilder
-    func ccMacTextSelection() -> some View {
-        #if os(macOS)
-            textSelection(.enabled)
-        #else
-            self
-        #endif
-    }
-}
-
 #if os(macOS)
     /// 只接右键的透明层（Mac）：`hitTest` 只在右键 / Control-点按时认领，其余事件（左键、拖选、悬停）返回 nil
     /// 穿透给下面可选中的文字。拖选后的 ⌘C 照旧走系统（拷的是选中那段）。
@@ -94,22 +74,27 @@ extension View {
     struct CCRightClickMenu: NSViewRepresentable {
         let actions: [CCMenuAction]
         var present: ((CGPoint) -> Void)? = nil
+        /// 12-16 三次返工：文字气泡边距上的右键原样转给气泡里的文本控件（由它全选并弹菜单，见 `CCBubbleText`）。
+        var forward: ((NSEvent) -> Void)? = nil
 
         func makeNSView(context: Context) -> CatcherView {
             let v = CatcherView()
             v.actions = actions
             v.present = present
+            v.forward = forward
             return v
         }
 
         func updateNSView(_ nsView: CatcherView, context: Context) {
             nsView.actions = actions
             nsView.present = present
+            nsView.forward = forward
         }
 
         final class CatcherView: NSView {
             var actions: [CCMenuAction] = []
             var present: ((CGPoint) -> Void)?
+            var forward: ((NSEvent) -> Void)?
             /// NSMenuItem 只弱引用 target，这里把它们留住到下一次弹菜单。
             private var targets: [Target] = []
 
@@ -129,11 +114,10 @@ extension View {
             }
 
             override func menu(for event: NSEvent) -> NSMenu? {
-                guard present == nil else { return nil }   // 聊天页里走浮层，不再弹系统菜单
+                guard present == nil, forward == nil else { return nil }   // 聊天页里走浮层 / 转给文本控件，不弹这份菜单
                 let menu = NSMenu()
                 targets = actions.map { Target($0.run) }
                 for (i, a) in actions.enumerated() {
-                    if a.id == "select", i > 0 { menu.addItem(.separator()) }
                     let item = NSMenuItem(title: a.title, action: #selector(Target.fire), keyEquivalent: "")
                     item.target = targets[i]
                     item.image = NSImage(systemSymbolName: a.symbol, accessibilityDescription: nil)
@@ -143,7 +127,9 @@ extension View {
             }
 
             override func rightMouseDown(with event: NSEvent) {
-                if let present {
+                if let forward {
+                    forward(event)
+                } else if let present {
                     present(convert(event.locationInWindow, from: nil))
                 } else {
                     super.rightMouseDown(with: event)   // 默认实现走 menu(for:) 弹 NSMenu
@@ -152,7 +138,9 @@ extension View {
 
             override func mouseDown(with event: NSEvent) {
                 // 只有 Control-点按会走到这里（hitTest 过滤过）：当右键处理。
-                if let present {
+                if let forward {
+                    forward(event)
+                } else if let present {
                     present(convert(event.locationInWindow, from: nil))
                 } else if let m = menu(for: event) {
                     NSMenu.popUpContextMenu(m, with: event, for: self)
@@ -279,7 +267,7 @@ struct CCQuoteBlock: View {
     }
 
     private var menuActions: [CCMenuAction] {
-        var out = CCMenuAction.message(copy: quote.isAttachment ? nil : quote.text, quote: nil, select: nil)
+        var out = CCMenuAction.message(copy: quote.isAttachment ? nil : quote.text, quote: nil)
         out.append(.init(id: "locate", title: "定位到原消息", symbol: "arrow.uturn.backward", row: true) { slot.quoteJump = quote })
         return out
     }
@@ -386,159 +374,3 @@ struct CCQuoteMissingSheet: View {
         #endif
     }
 }
-
-// MARK: - 「选择文字」页
-
-/// 整条消息放进系统文本控件（iOS `UITextView` / Mac `NSTextView`），默认全选，拖两端调范围，
-/// 选区菜单里（和底下一排）点「引用」。选的就是全文 ⇒ 整条引用；否则 `part: true`。
-struct CCQuoteSelectSheet: View {
-    let slot: CCRoomSlot
-    let item: CCQuoteSelectItem
-    @Environment(\.dismiss) private var dismiss
-    @State private var selected = ""
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button("取消") { dismiss() }
-                Spacer()
-                Text(verbatim: "选择文字").font(.headline)
-                Spacer()
-                Button("引用") { commit() }
-                    .disabled(selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            Divider()
-            CCSelectableText(text: item.base.body, selected: $selected, onQuote: { commit() })
-            Divider()
-            HStack(spacing: 24) {
-                Button {
-                    CCStepsLook.copy(selected.isEmpty ? item.base.body : selected)
-                } label: {
-                    Label { Text(verbatim: CCCopyRules.menuTitle) } icon: { Image(systemName: "doc.on.doc") }
-                }
-                Spacer()
-                Text(verbatim: selected.isEmpty ? "拖动选区两端调整范围" : "已选 \(selected.count) 字")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-        }
-        #if os(macOS)
-        .frame(minWidth: 480, idealWidth: 560, minHeight: 360, idealHeight: 480)
-        #endif
-    }
-
-    private func commit() {
-        guard let q = CCQuoteRules.selection(item.base, selected: selected.isEmpty ? item.base.body : selected) else { return }
-        slot.quote = q
-        dismiss()
-    }
-}
-
-#if os(macOS)
-    /// Mac：只读可选的 `NSTextView`。右键菜单最上面加「引用」（`textView(_:menu:for:at:)`）。
-    private struct CCSelectableText: NSViewRepresentable {
-        let text: String
-        @Binding var selected: String
-        let onQuote: () -> Void
-
-        func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-        func makeNSView(context: Context) -> NSScrollView {
-            let scroll = NSTextView.scrollableTextView()
-            guard let tv = scroll.documentView as? NSTextView else { return scroll }
-            tv.isEditable = false
-            tv.isSelectable = true
-            tv.font = .systemFont(ofSize: 15)
-            tv.textContainerInset = NSSize(width: 12, height: 12)
-            tv.string = text
-            tv.delegate = context.coordinator
-            Task { @MainActor in
-                tv.window?.makeFirstResponder(tv)
-                tv.selectAll(nil)
-            }
-            return scroll
-        }
-
-        func updateNSView(_ nsView: NSScrollView, context: Context) {
-            context.coordinator.parent = self
-        }
-
-        final class Coordinator: NSObject, NSTextViewDelegate {
-            var parent: CCSelectableText
-            init(_ parent: CCSelectableText) { self.parent = parent }
-
-            func textViewDidChangeSelection(_ notification: Notification) {
-                guard let tv = notification.object as? NSTextView else { return }
-                let r = tv.selectedRange()
-                let all = tv.string as NSString
-                parent.selected = NSMaxRange(r) <= all.length ? all.substring(with: r) : ""
-            }
-
-            func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
-                let item = NSMenuItem(title: "引用", action: #selector(quote(_:)), keyEquivalent: "")
-                item.target = self
-                menu.insertItem(item, at: 0)
-                menu.insertItem(.separator(), at: 1)
-                return menu
-            }
-
-            @objc func quote(_ sender: Any?) { parent.onQuote() }
-        }
-    }
-#elseif canImport(UIKit)
-    /// iOS：只读可选的 `UITextView`，打开就全选（出两个拖柄），选区上方的系统编辑菜单里加「引用」
-    /// （`textView(_:editMenuForTextIn:suggestedActions:)`，iOS 16+）。
-    private struct CCSelectableText: UIViewRepresentable {
-        let text: String
-        @Binding var selected: String
-        let onQuote: () -> Void
-
-        func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-        func makeUIView(context: Context) -> UITextView {
-            let tv = UITextView()
-            tv.isEditable = false
-            tv.isSelectable = true
-            tv.font = .preferredFont(forTextStyle: .body)
-            tv.adjustsFontForContentSizeCategory = true
-            tv.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-            tv.backgroundColor = .clear
-            tv.text = text
-            tv.delegate = context.coordinator
-            // 等它进了窗口再全选（出两个拖柄）。只捕获 tv（MainActor 类）——别把 `context` 带进并发闭包。
-            let all = text
-            Task { @MainActor in
-                tv.becomeFirstResponder()
-                tv.selectedRange = NSRange(location: 0, length: (all as NSString).length)
-            }
-            return tv
-        }
-
-        func updateUIView(_ uiView: UITextView, context: Context) {
-            context.coordinator.parent = self
-        }
-
-        final class Coordinator: NSObject, UITextViewDelegate {
-            var parent: CCSelectableText
-            init(_ parent: CCSelectableText) { self.parent = parent }
-
-            func textViewDidChangeSelection(_ textView: UITextView) {
-                let r = textView.selectedRange
-                let all = (textView.text ?? "") as NSString
-                parent.selected = r.length > 0 && NSMaxRange(r) <= all.length ? all.substring(with: r) : ""
-            }
-
-            func textView(_ textView: UITextView, editMenuForTextIn range: NSRange,
-                          suggestedActions: [UIMenuElement]) -> UIMenu? {
-                let quote = UIAction(title: "引用", image: UIImage(systemName: "quote.opening")) { [weak self] _ in
-                    self?.parent.onQuote()
-                }
-                return UIMenu(children: [quote] + suggestedActions)
-            }
-        }
-    }
-#endif

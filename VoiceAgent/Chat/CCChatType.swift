@@ -137,10 +137,7 @@ extension CCChatType {
     /// `size` 必须是调用处已经按动态字体缩放过的字号 —— 粗体那段是显式指定的字体，不会自己跟着缩放。
     @MainActor
     static func markdown(_ s: String, size: CGFloat) -> AttributedString {
-        let src = CCChatText.bullets(CCChatText.attachments(s))
-        var a = (try? AttributedString(markdown: src,
-                                       options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(src)
+        var a = markdownParsed(s)
         typealias FontAttr = AttributeScopes.SwiftUIAttributes.FontAttribute
         let bold = a.runs.compactMap { run -> (Range<AttributedString.Index>, InlinePresentationIntent)? in
             guard let intent = run.inlinePresentationIntent, intent.contains(.stronglyEmphasized) else { return nil }
@@ -155,6 +152,18 @@ extension CCChatType {
             if rest.contains(.code) { f = Font.system(size: size, weight: boldWeight, design: .monospaced) }
             a[range][FontAttr.self] = f
         }
+        return a
+    }
+
+    /// 只做解析、不定字体：行内 markdown（保留换行）＋ 行首圆点 ＋ 附件占位 ＋ 假链接换成 ccwarn。
+    /// SwiftUI `Text` 用的 `markdown(_:size:)` 和气泡里可选文字（`CCBubbleRichText`，UIKit / AppKit 文本控件）
+    /// 用的是**同一份解析结果**，所以两边显示的字、粗体 / 代码 / 链接的位置一字不差（12-16 三次返工）。
+    @MainActor
+    static func markdownParsed(_ s: String) -> AttributedString {
+        let src = CCChatText.bullets(CCChatText.attachments(s))
+        var a = (try? AttributedString(markdown: src,
+                                       options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(src)
         #if os(macOS) || os(iOS)
             // 链接文字看起来是一个域名、实际指向另一个域名（`[google.com](https://evil.example)`）⇒ 换成 ccwarn 链接，
             // 点了先弹确认（sidebar 第一期，设计 §6 ③；`CCSidebarLinks.action` 认它）。

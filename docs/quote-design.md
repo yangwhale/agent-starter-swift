@@ -611,6 +611,81 @@ Chris 12-16 10:55 顺带问的。
 
 ---
 
+## 12. 12-16 三次返工：长按 = 全选 + 系统选择菜单
+
+Chris 12-16 12:37（语音转写）：「它现在长按的话，弹出的那个覆盖范围也不对。所以你这个长按就做成跟飞书一模一样的：Select all，就是把那条消息的所有内容都选中，然后弹出一个选择的框框，做成那样就行。然后你拖拽那个选择范围的时候，弹出的按钮里引用就消失了，变成复制，就行了。」
+
+结论：**文字气泡不再用 §11 的自绘浮层。** 长按（iOS / iPadOS）或右键（Mac）就是系统原生的文字选择：整条全选、出两个蓝色手柄、选区上方弹系统编辑菜单。整条选中时菜单是「引用 · 拷贝」，后面跟系统自带的查询、翻译、共享。拖手柄改成一段以后，「引用」消失，只剩拷贝。引用只针对整条消息。
+
+### 12.1 别人怎么做（2026-12-16 查）
+
+| | 长按以后 | 选一段以后 | 出处 |
+|---|---|---|---|
+| **飞书** | Chris 的描述：整条全选 ＋ 选择框 | 只剩复制 | 帮助中心没找到这一条的官方说明（搜过「长按 选中文字」「划词 复制」），**以 Chris 的实机描述为准，未查到文档** |
+| **Telegram-iOS** | 气泡里长按选**一个词**；从消息菜单进「选择」才全选 | 部分选中**仍有 Quote**（可以引一段），选区不是全文时多一项 Select All | `submodules/TextSelectionNode/Sources/TextSelectionNode.swift`（4334a025）：手势 0.3 s，`beginSelection` 按分词选，菜单是自家 `ContextMenuController`，`enableQuote` 打开就显示 Quote；`ChatMessageTextBubbleContentNode.swift` 的 `beginTextSelection(range: nil)` ＝ 全选。用户侧说明：telegram.org/blog/reply-revolution（2023-10，引用部分消息） |
+| **Signal-iOS** | 气泡里**没有**文字选择，只有整条拷贝 | — | `SignalUI/ConversationView/CVTextLabel.swift` 只处理链接、@；拷贝走 `Signal/ConversationView/MessageActions.swift`（6303e7f） |
+| **Mattermost** | 长按弹底部 post_options，里面有「复制文字」；正文只有表格单元格能选 | — | `app/screens/post_options/post_options.tsx`、`app/components/markdown/markdown.tsx`（efb21cf3） |
+| **iMessage（iOS 26）** | 长按菜单里多了「选择」，拖手柄选一段再拷贝 | — | 第三方科技站文章，未在 Apple 文档里核到 |
+| **微信** | 只找到「长按后拖动光标选一部分再复制」的弱来源 | — | **未核实** |
+
+跟 Telegram 不同的地方：Telegram 选一段也能引用，我们照 Chris 的要求**一段只能拷贝**。
+
+**Apple API（文档核过）**：
+
+- `UITextViewDelegate.textView(_:editMenuForTextIn:suggestedActions:)`（iOS 16+）：`UITextView` 要弹选区菜单时按选区 range 问代理要菜单，返回 nil 用系统默认。拖完手柄松手时就是它，我们在里面按「是不是整条」决定加不加「引用」。iOS 26 新增了多段版 `editMenuForTextInRanges:`，旧方法文档标了 iOS 27 废弃；只实现旧方法时系统传多段的并集，部署目标 26 用旧方法没问题。
+- **没有公开 API** 能在代码里设好 `selectedRange` 以后让 `UITextView` 弹它自己的选区菜单。`UIMenuController`（含 `showMenu(from:rect:)`）iOS 16 起整体废弃，Apple 给的替代是 `UIEditMenuInteraction`。所以长按后的第一个菜单是我们自己挂在文本控件上的 `UIEditMenuInteraction` 用 `presentEditMenu(with:)` 弹的，位置由代理 `editMenuInteraction(_:targetRectFor:)` 给选区外框，菜单由 `editMenuInteraction(_:menuFor:suggestedActions:)` 给，跟系统那份同一套项。
+- macOS：`NSTextView.menu(for:)` / `NSTextViewDelegate.textView(_:menu:for:at:)` 在右键菜单弹出前给机会改菜单；**右键本身不会自动全选**，所以全选由我们在 `menu(for:)` 里做。
+
+### 12.2 这次改了什么
+
+| | 做法 |
+|---|---|
+| 正文控件 | 新 `CCBubbleText`（`VoiceAgent/Chat/CCBubbleText.swift`）：iOS 只读 `UITextView`，Mac 只读 `NSTextView`，都用 TextKit 1、无内边距。尺寸自己量（`CCTextMeasurer`，离屏同一套排版）：宽度取最宽那一行，短消息气泡照样收窄；高度到最后一行字的底，不算末行下面那截行距（跟 SwiftUI `lineSpacing` 一样） |
+| 用在哪 | bot 回复、自己的文字、inbox 提示行、附件消息的配字。四处原来都是 SwiftUI `Text` |
+| iOS 长按 | 整个气泡（正文、边距、播放键那一排）0.35 s，轻震。平时 `isSelectable = false`，不跟列表滚动、播放键抢手势；长按时才打开选择 → 成为第一响应者 → 整条选中 → 下一帧在选区上方弹菜单。已经选着再长按不动它（让系统手势接着调） |
+| 菜单 | 规则在 `CCSelectMenuRules`（纯逻辑，34 条测试）：整条（首尾空白不算）⇒「引用 · 拷贝」；一段 ⇒「拷贝」；不能引的（没发出去）整条也只有拷贝。系统建议项里去掉它自己的「拷贝」（我们那项替它：整条拷原文，跟以前一样带 markdown 原文；一段拷你看见的那段），查询 / 翻译 / 共享 / 全选照留 |
+| 取消选择 | 点别处（选中期间在窗口上挂一个不拦事件的点按，晚 0.25 s 再清，保证点菜单项时选区还在）、点选区里面（系统收成光标）、滚动列表、换房间、长按另一条 |
+| 链接 | 平时由我们自己的点按认（只在点中链接时才接，别处不拦）；选中时走 `UITextViewDelegate` 的 `primaryActionFor`。都交给环境里的 `openURL`，所以 ccwarn 确认、sidebar 打开照旧 |
+| Mac | 拖选照旧（文本控件本来就能选）。右键规则 `CCSelectMenuRules.rightClick`：点在已有选区里 ⇒ 保持那段、菜单只有拷贝；没选或点在选区外 ⇒ 整条全选、菜单有引用。菜单是「引用 · 拷贝 ＋ 系统那组查询 / 翻译」。气泡边距上的右键由 `CCRightClickMenu` 原样转给文本控件。点同窗口里正文以外的地方取消选择 |
+| 读屏 | 引用、拷贝照样挂在 VoiceOver「操作」里，不用长按 |
+| 删掉的 | 「选择文字」页（`CCQuoteSelectSheet` / `CCSelectableText` / `CCQuoteSelectItem`）、菜单里的「选择文字」项、`ccMacTextSelection` |
+
+### 12.3 markdown 怎么保住
+
+气泡里的 markdown 本来就**只解析行内语法**（粗体、斜体、行内代码、删除线、链接，换行原样保留，行首「- 」换圆点，附件标记换占位），**没有块级代码块、标题、表格**这些。所以把解析拆成两步：
+
+1. `CCChatType.markdownParsed`：只解析，出 `AttributedString`（`inlinePresentationIntent` ＋ `link`），假链接换 ccwarn 也在这一步；
+2. SwiftUI 那条路（`CCChatType.markdown`，visionOS 和别处还在用）在它上面套 SwiftUI 字体；新控件这条路（`CCBubbleRichText`）在**同一份结果**上换成平台字体：粗体 Medium（同 `boldWeight`）、行内代码等宽、斜体、删除线、链接强调色无下划线。
+
+所以字、断行位置、粗体 / 代码 / 链接的范围两边一字不差。行距用 `NSParagraphStyle.lineSpacing`，跟 SwiftUI `.lineSpacing` 是同一个意思（加在行与行之间）。**要真机比对的**：字形和行高跟原来 SwiftUI `Text` 是否看不出差别（尤其 Mac 14pt / 行高 22、iPhone 16 / 24）。
+
+### 12.4 非文字消息怎么办
+
+| | 长按 / 右键 | 理由 |
+|---|---|---|
+| 语音气泡（本机、另一台设备） | 仍是 §11 的锚定浮层：引用 · 拷贝（拷转写） | 整个气泡是回放按钮，没有可以全选的「正文」；飞书语音消息长按也是弹菜单卡片 |
+| 图片、文件 | 不变，系统菜单 `CCAttachMenu`（引用、分享、存储为、拷贝图片…） | 飞书图片 / 文件长按也是菜单不是选字；系统菜单里有存相册、分享这些系统动作 |
+| 气泡下的引用块 | 仍是浮层：拷贝 ＋ 定位到原消息 | 引用块是提示不是正文，不做选字 |
+
+浮层里表情那一排的位置照样留着，等服务端 `cc.caps` 有 `react` 才画。
+
+### 12.5 风险和要真机确认的
+
+- 长按后第一个菜单是我们挂的 `UIEditMenuInteraction` 弹的，拖手柄后是 `UITextView` 自己的。两者项目一致，但**要确认不会同时冒出两个菜单**，以及菜单贴在选区上方。
+- 长按时如果键盘开着，文本控件成为第一响应者会把键盘收起，聊天区跟着挪；菜单在下一帧才弹，应该能落到新位置，要实测。
+- 列表里每条文字气泡现在是一个 UIKit / AppKit 文本控件，长列表滚动的流畅度要看一眼。
+- Linux 编不了 UIKit / AppKit，类型错只能交给 tommy 编。
+
+### 12.6 出处（§12）
+
+- Apple：[`textView(_:editMenuForTextIn:suggestedActions:)`](https://developer.apple.com/documentation/uikit/uitextviewdelegate/textview(_:editmenufortextin:suggestedactions:))、[`textView(_:editMenuForTextInRanges:suggestedActions:)`](https://developer.apple.com/documentation/uikit/uitextviewdelegate/textview(_:editmenufortextinranges:suggestedactions:))、[`UIMenuController`](https://developer.apple.com/documentation/uikit/uimenucontroller)（废弃说明）、[`UIEditMenuInteraction.presentEditMenu(with:)`](https://developer.apple.com/documentation/uikit/uieditmenuinteraction/presenteditmenu(with:))、[`editMenuInteraction(_:targetRectFor:)`](https://developer.apple.com/documentation/uikit/uieditmenuinteractiondelegate/editmenuinteraction(_:targetrectfor:))、[`NSTextViewDelegate.textView(_:menu:for:at:)`](https://developer.apple.com/documentation/appkit/nstextviewdelegate/textview(_:menu:for:at:))；StackOverflow 73712955（iOS 16 后代码里弹编辑菜单的做法）
+- Telegram-iOS（4334a025）：`submodules/TextSelectionNode/Sources/TextSelectionNode.swift`、`ChatMessageTextBubbleContentNode.swift`；https://telegram.org/blog/reply-revolution
+- Signal-iOS（6303e7f）：`SignalUI/ConversationView/CVTextLabel.swift`、`Signal/ConversationView/MessageActions.swift`
+- mattermost-mobile（efb21cf3）：`app/screens/post_options/post_options.tsx`、`app/components/markdown/markdown.tsx`
+- 只读结构，没有拷代码，没引第三方库。
+
+---
+
 ## 来源
 
 - 本仓库：`VoiceAgent/Chat/ChatView.swift`（气泡、`.textSelection`、`ScrollViewReader`）、`CCChatHistory.swift`（`keep = 200`、`Line`）、`CCAttachSender.swift` / `CCAttachRules.swift`（`cc.post`）、`CCVoiceNote.swift`（`cc.voice`）、`CCAttachViews.swift`（`CCAttachMenu`）、`CCReplyMeta.swift`、`CCCopyRules.swift`；提交 d2a13d3（自己的消息能选中拷贝）
