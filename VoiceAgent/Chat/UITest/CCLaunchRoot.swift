@@ -39,3 +39,14 @@ struct CCLaunchRoot: View {
         #endif
     }
 }
+
+#if os(iOS)
+    /// 界面回归的键盘对照（r6）：带 `-ccUITestSystemKeyboard YES` 启动时整个 App 不许用第三方键盘，
+    /// 好对照「发送时键盘掉到 0 再弹回」是不是第三方输入法造成的。不带这个参数时允许一切（跟原来一样）。
+    final class CCUITestAppDelegate: NSObject, UIApplicationDelegate {
+        func application(_ application: UIApplication,
+                         shouldAllowExtensionPointIdentifier id: UIApplication.ExtensionPointIdentifier) -> Bool {
+            !(id == .keyboard && UserDefaults.standard.bool(forKey: "ccUITestSystemKeyboard"))
+        }
+    }
+#endif

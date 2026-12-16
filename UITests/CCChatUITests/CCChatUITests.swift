@@ -225,4 +225,57 @@ final class CCChatUITests: XCTestCase {
         testRealJarvisLabSmoke()
         print("CCUI_ALL STEP=END")
     }
+
+    // MARK: - 键盘对照（r6：发送时键盘掉到 0 再弹回，是发送方式、清空方式还是输入法）
+
+    @MainActor
+    private func keyboardRun(_ app: XCUIApplication, _ probe: XCUIElement, arm: String, button: Bool, tag: String) {
+        if lockedOrAway(app, tag) { return }
+        app.buttons[arm].tap()
+        guard wait(probe, labelIn: ["armed", "ERROR"], timeout: 15), probe.label == "armed" else {
+            print("CCUI_KB MODE=\(tag) LABEL=ERROR VALUE=\(ccOneLine(probe))")
+            return
+        }
+        let input = app.textViews["cc.input"]
+        input.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(1.0))
+        for _ in 1 ... 3 {
+            if button {
+                input.typeText("hi")
+                app.buttons["uitest.sendNow"].tap()
+            } else {
+                input.typeText("hi\n")
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        }
+        app.buttons["uitest.finish"].tap()
+        let done = wait(probe, labelPrefix: "DONE", timeout: 15)
+        print("CCUI_KB MODE=\(tag) LABEL=\(done ? probe.label : "TIMEOUT") VALUE=\(ccOneLine(probe))")
+    }
+
+    /// 四组各发三条，每组只改一个变量：A 回车＋整段赋值清空（现状）、B 按钮发送、C 按编辑操作清空、A-sys 不许第三方键盘。
+    @MainActor
+    func testKeyboardMatrix() {
+        var (app, probe) = launch()
+        if lockedOrAway(app, "launch") { return }
+        guard app.buttons["uitest.send"].waitForExistence(timeout: 20) else {
+            print("CCUI_KB MODE=launch LABEL=ERROR VALUE=测试页没出来")
+            return
+        }
+        keyboardRun(app, probe, arm: "uitest.send", button: false, tag: "A")
+        keyboardRun(app, probe, arm: "uitest.arm.B", button: true, tag: "B")
+        keyboardRun(app, probe, arm: "uitest.arm.C", button: false, tag: "C")
+        // 系统键盘对照：重启一次，带不许第三方键盘的参数
+        app.terminate()
+        app = XCUIApplication(bundleIdentifier: ccAppBundleID)
+        app.launchArguments = ["-ccUITest", "YES", "-ccUITestSystemKeyboard", "YES"]
+        app.launch()
+        probe = app.descendants(matching: .any)["cc.probe"]
+        guard app.buttons["uitest.send"].waitForExistence(timeout: 20) else {
+            print("CCUI_KB MODE=A-sys LABEL=ERROR VALUE=测试页没出来")
+            return
+        }
+        keyboardRun(app, probe, arm: "uitest.send", button: false, tag: "A-sys")
+        print("CCUI_KB STEP=END")
+    }
 }

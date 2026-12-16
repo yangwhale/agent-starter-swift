@@ -108,6 +108,10 @@ struct ChatInputView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 keyboardUp = true
             }
+            // 界面回归对照（r6）：测试页的「按钮发送」——不经过回车（"\n" 被拦下的那条路），直接走同一个发送函数
+            .onReceive(NotificationCenter.default.publisher(for: Notification.Name("cc.uitest.sendNow"))) { _ in
+                _ = sendPipeline()
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                 keyboardUp = false
             }

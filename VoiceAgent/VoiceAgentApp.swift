@@ -3,6 +3,10 @@ import SwiftUI
 
 @main
 struct VoiceAgentApp: App {
+    #if os(iOS)
+        /// 只为界面回归的「系统键盘对照」（`-ccUITestSystemKeyboard YES` 时不许第三方键盘），平时什么都不做。见 `CCUITestAppDelegate`。
+        @UIApplicationDelegateAdaptor(CCUITestAppDelegate.self) private var uiTestDelegate
+    #endif
     /// 多房间连接层。连接、本地媒体、音频选项、麦克风策略现在**每个房间各一份**，
     /// 由 `CCRoomSlot` 持有 —— 上游 starter 在这里各建一个，那是单房间时代的写法。
     private let rooms: CCRooms

@@ -54,7 +54,13 @@
             context.coordinator.parent = self
             // 外面清空了（发出去了）才往回写；输入法拼字中不碰，免得把拼音打断。
             if tv.text != text, tv.markedTextRange == nil {
-                tv.text = text
+                if text.isEmpty, CCPasteTextView.clearMode == "replace",
+                   let all = tv.textRange(from: tv.beginningOfDocument, to: tv.endOfDocument) {
+                    // 界面回归对照（r6）：按编辑操作清空（输入法看到的是一次删除），不整段重设 text
+                    tv.replace(all, withText: "")
+                } else {
+                    tv.text = text
+                }
             }
             // 焦点：异步改，别在 SwiftUI 更新视图的当中触发 begin / end editing 回调去改状态。
             if focused, !tv.isFirstResponder {
@@ -155,6 +161,14 @@
         /// 界面回归诊断（S8「输入框是同一个视图实例」）：一共建过几个输入框、这是第几个；
         /// 谁撤了焦点 / 什么时候离开窗口，留最近 20 条（`CCUITestScreen` 读出来写进结论）。
         static var made = 0
+        /// 界面回归对照（r6）："assign"（默认，`tv.text = ""`）/ "replace"（`replace(range, withText: "")`）。
+        static var clearMode = "assign"
+        /// 测试页记录用：当前输入法。
+        var inputModeNote: String {
+            let m = textInputMode
+            let id = (m?.value(forKey: "identifier") as? String) ?? "?"
+            return "\(m?.primaryLanguage ?? "nil") / \(id)"
+        }
         static var focusLog: [String] = []
         var serial = 0
 
