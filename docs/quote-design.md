@@ -745,6 +745,38 @@ Chris 12-16 14:42：「长按弹出来可以点引用的那个菜单……再加
 - App `Tests/CCReactionRulesTests.swift` 47 条（白名单逐字对齐服务端、谁能点、点 / 撤回、入参 / 回包 / 数据包、菜单项、补拉、聊天记录合并、存盘往返、nonisolated）；8 条变异 8 杀。依赖 `CCChatSyncRules` 的 6 个老测试加编 `CCReactionRules.swift` 后照样全绿。
 - 真机要看的：① iPhone / iPad 长按 bot 回复，菜单里有「表情回应」，点进去是 6 个表情 ＋「更多」，子菜单长什么样；② 点了气泡底部出胶囊，四台设备同步；③ 再点胶囊或菜单里打勾那个撤回；④ 杀掉 App 重开、另一台没在线的设备重连后补拉，表情都在；⑤ 拖成一段时菜单里没有表情回应；⑥ Mac 右键子菜单；⑦ 自己的消息、提示行没有这一项。
 
+### 13.6 12-16 第二期：iPhone / iPad 闪退的根因，改成横排表情浮条
+
+Chris 12-16 15:47：「MacBook 的 App OK。iPhone 的 App 上，我点表情回应的时候，它闪一下就没了，不让我点。点后面那个展开更多的箭头也是闪一下就不见……表情竖着排成一列太零散了，别人都是横着排的。」同时 Mac 截图：「是不是有点太宽了？」
+
+**根因（读 e304cfc 的代码定的，不是真机抓的）**：`VoiceAgent/Chat/CCBubbleText.swift`
+
+- 长按全选后，`installOutsideTap()`（444–453 行）在**整个窗口**上挂一个不拦事件的点按，用来实现「点别处取消选择」。
+- `gestureRecognizer(_:shouldReceive:)`（499–504 行）只排除了「点在正文控件里 / 正文框外 24pt 以内」，**没有排除编辑菜单本身**。编辑菜单画在同一个窗口里，点它的子菜单「表情回应 ›」或右端的翻页箭头 ›，这个点按照样识别。
+- `outsideTapped`（460–463 行）延迟 0.25 s 无条件 `clearSelection()`（333–343 行），里面 `menu?.dismissMenu()` ＋ 放弃第一响应者 ＋ 清选区，于是菜单「闪一下就没」。
+- 点「引用」「拷贝」这种末端项不出事：动作当场执行，0.25 s 的延迟本来就是为它们留的。只有「点了菜单不关、还要接着点」的两种情况会被误关 —— 子菜单和翻页箭头，正好是 Chris 说的两处。
+- Mac 不受影响：右键菜单是 `NSMenu` 自己的事件循环，点菜单项不经过窗口的 `leftMouseDown` 本地监视器（694–706 行）。
+- 推断的部分：「编辑菜单画在同一个窗口里」是从症状反推的（若在别的窗口，这个点按收不到，就不会误关）；没有在真机上打印视图层级确认。修法不依赖这一点。
+
+**修法**：
+
+1. 记住编辑菜单开没开：我们自己的 `UIEditMenuInteraction`（`willPresentMenuFor` / `willDismissMenuFor`）和拖手柄后 `UITextView` 自己弹的那个（`textView(_:willPresentEditMenuWith:)` / `willDismissEditMenuWith`，iOS 16+）都记。0.25 s 后菜单还开着 ⇒ 点的是菜单本身，不取消；真点在外面时系统已经把菜单收了 ⇒ 照旧取消。判断抽成 `CCSelectMenuRules.clearsOnOutsideTap(menuShown:)`。这一条也修好了「查询 / 翻译 / 共享」在翻页箭头后面点不到的问题。
+2. 「表情回应」不再是子菜单，改成**普通动作**：点了系统菜单收起、取消选择，在气泡**上方**弹一条横排浮条（`CCReactionBar`，在 `CCMessageMenu.swift`）：6 个常用表情一排 ＋ 最右「+」，点「+」在下面展开 6 列 × 2 行的网格（另外 12 个），再点 ⌃ 收起。点过的表情底下垫一个强调色的圆，再点一下 ＝ 撤回。点表情就回应并关；点外面、滚动、转屏、换房间、Esc 都关。
+3. Mac 右键菜单同样改成普通动作，点了弹同一条浮条，三端一致，替掉竖排子菜单。
+
+**取舍**：
+
+- **浮条自己画、复用 §11 的浮层**：不新起一套浮层，挂在聊天区已有的 `CCMessageMenuHost` / `CCMessageMenuOverlay` 上（`Request` 加 `bar` / `reacted` 两个字段），透明底点外面关、气泡淡蓝高亮、Esc 关都是现成的。摆放复用 `CCMessageMenuRules.place`，只加一个参数 `preferAbove`：先放气泡上面（照 iMessage Tapback），放不下翻到下面，都放不下压在气泡上；横向贴边换侧的规则不变。气泡位置由 `ccSelectableBubble` 用 `onGeometryChange` 写进 `CCBubbleSelectBox.anchor`。
+- **为什么不在选区旁边、系统菜单还开着时浮**：§13.1 方案二的顾虑仍在（系统菜单位置查不到、会压住）。这次是**点了「表情回应」才弹、系统菜单先收**，两层从不同时出现，所以没有那个问题。代价比第一期还是多点一下（长按 → 表情回应 → 表情），跟第一期一样；飞书是长按直接出表情排，但我们长按已经定成「整条全选 ＋ 系统选择菜单」（§12），不再改。
+- **浮条宽**：一排 7 格 × 40pt ＋ 间距 ＋ 内边距 ＝ 304pt；容器更窄就收到容器减两边 8pt，格子跟着挤（`CCReactionRules.barWidth`）。
+- **Mac 右键菜单只留「引用 · 表情回应 · 拷贝」**：原来接在后面的系统项「查询 "…"」「翻译 "…"」把选中的字塞进标题，长回复整条全选时菜单宽到半个屏幕；「服务 ›」是 AppKit 弹右键菜单时自动补的。现在不再拷系统那组，`CCBubbleNSTextView` 重写 `validRequestor(forSendType:returnType:)` 返回 nil，让 AppKit 不补「服务」（只读正文用不到服务）。丢掉的是 Mac 上的「查询 / 翻译」，照飞书只留三项。
+- **iOS 编辑菜单的「查询 / 翻译 / 共享」保留**：iOS 横排编辑菜单里这几项标题是固定的短词，不带选中的字，没有过宽的问题；它们本来就排在我们三项后面、翻页箭头之后，修好闪退以后翻页能用了。§12 定的就是「引用 · 拷贝 ＋ 系统的查询 / 翻译 / 共享」，不动。
+- 语音 / 引用块的贴边卡片里那排表情（§11 的 `reactionRow`）这次不动：那几种卡片目前不传 `react`，不显示。
+
+**改动量**：App 不含测试新增 221 行（`git diff --numstat`：`CCMessageMenu` 105 含浮条、`CCBubbleText` 73、三个规则文件 43），删 63 行（两个子菜单、Mac 拷系统项那段）。没动服务端。
+
+**测试**：`CCReactionRulesTests` 加 13 条（60 条全绿，新加的 4 条变异 4 杀），`CCMessageMenuRulesTests` 加 6 条 `preferAbove`（43 条全绿，2 条变异 2 杀），`CCSelectMenuRulesTests` 34 条照旧全绿；`CCBubbleText.swift` / `CCMessageMenu.swift` 只过了 `swiftc -parse`，类型检查和界面交给 tommy 真机编。
+
 ## 来源
 
 - 本仓库：`VoiceAgent/Chat/ChatView.swift`（气泡、`.textSelection`、`ScrollViewReader`）、`CCChatHistory.swift`（`keep = 200`、`Line`）、`CCAttachSender.swift` / `CCAttachRules.swift`（`cc.post`）、`CCVoiceNote.swift`（`cc.voice`）、`CCAttachViews.swift`（`CCAttachMenu`）、`CCReplyMeta.swift`、`CCCopyRules.swift`；提交 d2a13d3（自己的消息能选中拷贝）

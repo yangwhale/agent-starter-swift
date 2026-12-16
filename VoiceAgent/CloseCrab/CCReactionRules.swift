@@ -12,9 +12,9 @@ nonisolated enum CCReactionRules {
     static let rpcMethod = "cc.react"
     static let lineTopic = "cc.line.react"
 
-    /// 编辑菜单「表情回应 ›」第一页的 6 个。
+    /// 表情浮条一排的 6 个（§13.6；第一期是编辑菜单子菜单的第一页）。
     static let common = ["👍", "❤️", "😂", "🎉", "❓", "❌"]
-    /// 「更多 ›」里的 12 个。两张表合起来就是服务端白名单（`app_react.ALLOWED`）。
+    /// 浮条点「+」展开的网格里的 12 个。两张表合起来就是服务端白名单（`app_react.ALLOWED`）。
     static let more = ["🤔", "👌", "👏", "🙏", "🔥", "💯", "👀", "✅", "😅", "😮", "😢", "👎"]
 
     /// 白名单里的写法（`❤` / `❤️` 都认成 `❤️`）；不认识 ⇒ nil。
@@ -67,6 +67,31 @@ nonisolated enum CCReactionRules {
               o["ok"] as? Bool == true else { return nil }
         return parse(o["reactions"] ?? [String: Any]())
     }
+
+    // MARK: - 横排表情浮条（12-16 第二期，§13.6）
+
+    /// 浮条上一个表情格的边长、格间距、浮条内边距（pt）。
+    static let barCell: Double = 40
+    static let barGap: Double = 2
+    static let barPad: Double = 6
+    /// 展开后网格几列（12 个 ⇒ 两整行）。
+    static let gridColumns = 6
+
+    /// 浮条宽：一排 6 个 ＋ 最右的「+」，正好放下；容器太窄（iPhone SE 竖屏的窄聊天区）就收到容器减两边边距，格子跟着挤。
+    static func barWidth(container: Double, margin: Double = 8) -> Double {
+        let n = Double(common.count + 1)
+        let natural = n * barCell + (n - 1) * barGap + 2 * barPad
+        return max(0, min(natural, container - 2 * margin))
+    }
+
+    /// 浮条上这个表情是不是「已点」（画选中态；再点一下 ＝ 撤回）。写法不同（❤ / ❤️）也认。
+    static func isOn(_ emoji: String, reacted: [String]) -> Bool {
+        guard let e = canonical(emoji) else { return false }
+        return reacted.contains { canonical($0) == e }
+    }
+
+    /// 浮条格子的读屏文字：没点过「回应 👍」，点过「撤回 👍」。
+    static func barLabel(_ emoji: String, on: Bool) -> String { (on ? "撤回 " : "回应 ") + emoji }
 
     /// 读屏念的那句。
     static func accessibilityLabel(_ e: String) -> String { "表情回应 \(e)，点一下撤回" }

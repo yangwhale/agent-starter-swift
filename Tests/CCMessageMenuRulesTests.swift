@@ -119,6 +119,24 @@ do {
     check("鼠标在右半边仍往右展开", r.origin.x == 450, "\(r.origin.x)")
 }
 
+// ⑦ 表情浮条 preferAbove（§13.6）：先上后下；上面放不下翻下面；都放不下压在上面；默认参数不变
+do {
+    let bar = CGSize(width: 304, height: 52)
+    let mid = CGRect(x: 60, y: 400, width: 400, height: 80)
+    let p = R.place(anchor: mid, card: bar, container: screen, preferAbove: true)
+    check("浮条：两边都放得下 ⇒ 上面", p.edge == .above && p.origin.y == 400 - 8 - 52, "\(p)")
+    check("卡片默认仍先下", R.place(anchor: mid, card: bar, container: screen).edge == .below)
+    // 上面刚好放得下：minY − gap − h == margin
+    let tight = R.place(anchor: CGRect(x: 60, y: 68, width: 400, height: 80), card: bar, container: screen, preferAbove: true)
+    check("浮条：上面刚好放下（闭区间）", tight.edge == .above && tight.origin.y == 8, "\(tight)")
+    let flip = R.place(anchor: CGRect(x: 60, y: 67, width: 400, height: 80), card: bar, container: screen, preferAbove: true)
+    check("浮条：上面差 1pt ⇒ 翻到下面", flip.edge == .below && flip.origin.y == 67 + 80 + 8, "\(flip)")
+    let big = R.place(anchor: CGRect(x: 60, y: 30, width: 400, height: 960), card: bar, container: screen, preferAbove: true)
+    check("浮条：都放不下 ⇒ 压在上面", big.edge == .overlap, "\(big)")
+    let right = R.place(anchor: CGRect(x: 500, y: 400, width: 290, height: 80), card: bar, container: screen, preferAbove: true)
+    check("浮条：右边气泡贴后沿、出界夹进边距", right.origin.x + 304 <= 800 - 8 && right.origin.x >= 8, "\(right)")
+}
+
 // ⑤ 宽度
 check("宽屏封顶 300", R.cardWidth(container: 1200) == 300)
 check("手机竖屏 375 → 300", R.cardWidth(container: 375) == 300)

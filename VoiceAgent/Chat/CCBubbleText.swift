@@ -156,6 +156,8 @@ struct CCBubbleTextStyle: Equatable {
     @MainActor
     final class CCBubbleSelectBox {
         weak var target: (any CCBubbleSelectable)?
+        /// 气泡在聊天区里的位置：「表情回应」的横排浮条锚在它上面（§13.6，复用长按卡片那套摆放）。
+        let anchor = CCMenuAnchorBox()
         #if os(macOS)
             weak var textView: NSTextView?
         #endif
@@ -187,6 +189,7 @@ private struct CCSelectableBubbleModifier: ViewModifier {
         #if os(iOS)
             content
                 .environment(\.ccBubbleSelectBox, box)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(CCMessageMenuHost.space)) } action: { box.anchor.rect = $0 }
                 // 高优先级同 01f440e：按在播放键这类按钮上也能长按；短按照旧交给按钮，0.35 s 没满就失败。
                 // 部署目标 26，iOS 17 上「highPriorityGesture 抢走 ScrollView 拖动」的问题不存在（Stream 同样 iOS 18 起才这样挂）。
                 .highPriorityGesture(
@@ -198,6 +201,7 @@ private struct CCSelectableBubbleModifier: ViewModifier {
         #elseif os(macOS)
             content
                 .environment(\.ccBubbleSelectBox, box)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(CCMessageMenuHost.space)) } action: { box.anchor.rect = $0 }
                 // 边距上的右键也转给正文（正文自己身上的右键 NSTextView 本来就接）。左键、拖选穿透。
                 .overlay {
                     CCRightClickMenu(actions: [], forward: { e in
@@ -228,7 +232,7 @@ private struct CCSelectableBubbleModifier: ViewModifier {
         let style: CCBubbleTextStyle
         let copyAll: String?
         let quote: (() -> Void)?
-        /// 表情回应（§13）：nil ＝ 这条不能点（不是 bot 回复 / 服务端不支持）。`reacted` ＝ 已经点了的，菜单里打勾。
+        /// 表情回应（§13）：nil ＝ 这条不能点（不是 bot 回复 / 服务端不支持）。`reacted` ＝ 已经点了的，浮条上画选中态。
         var react: ((String) -> Void)? = nil
         var reacted: [String] = []
 
@@ -257,7 +261,9 @@ private struct CCSelectableBubbleModifier: ViewModifier {
             let c = context.coordinator
             c.parent = self
             c.openURL = context.environment.openURL
-            context.environment.ccBubbleSelectBox?.target = c
+            c.host = context.environment.ccMessageMenuHost
+            c.box = context.environment.ccBubbleSelectBox
+            c.box?.target = c
             c.render(text: text, style: style)
         }
 
@@ -285,6 +291,12 @@ private struct CCSelectableBubbleModifier: ViewModifier {
             private var outsideTap: UITapGestureRecognizer?
             private var linkTap: UITapGestureRecognizer?
             private var clearing = false
+            /// 表情浮条画在聊天区的浮层里（`CCMessageMenuHost`），锚在 `box.anchor` 上。
+            weak var host: CCMessageMenuHost?
+            weak var box: CCBubbleSelectBox?
+            /// 编辑菜单（我们弹的、或 `UITextView` 拖手柄后自己弹的）此刻是不是开着。
+            /// 「点别处」的点按也收得到点在菜单上的触摸（翻页箭头、子菜单），菜单还开着就不能当「点别处」（§13.6 根因）。
+            private var menuShown = false
 
             func attach(_ tv: UITextView) {
                 self.tv = tv
@@ -335,6 +347,7 @@ private struct CCSelectableBubbleModifier: ViewModifier {
                 clearing = true
                 defer { clearing = false }
                 menu?.dismissMenu()
+                menuShown = false
                 removeOutsideTap()
                 if tv.selectedRange.length > 0 { tv.selectedRange = NSRange(location: 0, length: 0) }
                 if tv.isFirstResponder { _ = tv.resignFirstResponder() }
@@ -364,19 +377,16 @@ private struct CCSelectableBubbleModifier: ViewModifier {
                             p?.quote?()
                         }
                     case .react:
-                        // 子菜单：点「表情回应」系统在同一条菜单里翻到 6 个表情 ＋「更多」（§13.1，全是系统菜单，不另浮一层）
+                        // 普通动作：菜单收起，在气泡上方弹横排表情浮条（§13.6；第一期的系统子菜单在 iPhone / iPad 上闪退）
                         guard let run = p?.react else { return nil }
-                        let on = Set(p?.reacted ?? [])
-                        let act = { (e: String) -> UIAction in
-                            UIAction(title: e, state: on.contains(e) ? .on : .off) { [weak self] _ in
-                                self?.clearSelection()
-                                run(e)
+                        let reacted = p?.reacted ?? []
+                        return UIAction(title: "表情回应", image: UIImage(systemName: "face.smiling")) { [weak self] _ in
+                            guard let self else { return }
+                            self.clearSelection()
+                            if let host = self.host, let anchor = self.box?.anchor {
+                                host.presentReactions(anchor: anchor, react: run, reacted: reacted)
                             }
                         }
-                        let more = UIMenu(title: "更多", image: UIImage(systemName: "ellipsis"),
-                                          children: CCReactionRules.more.map(act))
-                        return UIMenu(title: "表情回应", image: UIImage(systemName: "face.smiling"),
-                                      children: CCReactionRules.common.map(act) + [more])
                     case .copy:
                         guard let t = CCSelectMenuRules.copyText(sel, in: display, whole: p?.copyAll) else { return nil }
                         return UIAction(title: CCCopyRules.menuTitle, image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
@@ -415,6 +425,24 @@ private struct CCSelectableBubbleModifier: ViewModifier {
             func editMenuInteraction(_ interaction: UIEditMenuInteraction,
                                      targetRectFor configuration: UIEditMenuConfiguration) -> CGRect {
                 selectionRect()
+            }
+
+            func editMenuInteraction(_ interaction: UIEditMenuInteraction, willPresentMenuFor configuration: UIEditMenuConfiguration,
+                                     animator: any UIEditMenuInteractionAnimating) {
+                menuShown = true
+            }
+
+            func editMenuInteraction(_ interaction: UIEditMenuInteraction, willDismissMenuFor configuration: UIEditMenuConfiguration,
+                                     animator: any UIEditMenuInteractionAnimating) {
+                menuShown = false
+            }
+
+            func textView(_ textView: UITextView, willPresentEditMenuWith animator: any UIEditMenuInteractionAnimating) {
+                menuShown = true
+            }
+
+            func textView(_ textView: UITextView, willDismissEditMenuWith animator: any UIEditMenuInteractionAnimating) {
+                menuShown = false
             }
 
             /// 拖完手柄松手后 `UITextView` 自己弹的那个：选区不再是整条 ⇒ 没有「引用」。
@@ -458,8 +486,14 @@ private struct CCSelectableBubbleModifier: ViewModifier {
             }
 
             @objc private func outsideTapped(_ g: UITapGestureRecognizer) {
-                // 晚一拍再清：点的若是菜单项，先让它拿着选区干完活
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.clearSelection() }
+                // 晚一拍再清：点的若是菜单项，先让它拿着选区干完活。
+                // 这个点按挂在整个窗口上，编辑菜单本身也在这个窗口里，所以点菜单的翻页箭头 / 子菜单也会进来；
+                // 0.25 s 后菜单还开着 ⇒ 点的是菜单本身（真点在外面时系统已经把菜单收了），不取消。
+                // 第一期就是少了这一句：iPhone / iPad 上「表情回应 ›」和翻页箭头闪一下就没（§13.6）。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    guard let self, CCSelectMenuRules.clearsOnOutsideTap(menuShown: self.menuShown) else { return }
+                    self.clearSelection()
+                }
             }
 
             // MARK: 平时（不在选择）点链接
@@ -516,7 +550,7 @@ private struct CCSelectableBubbleModifier: ViewModifier {
         let style: CCBubbleTextStyle
         let copyAll: String?
         let quote: (() -> Void)?
-        /// 表情回应（§13）：nil ＝ 这条不能点（不是 bot 回复 / 服务端不支持）。`reacted` ＝ 已经点了的，菜单里打勾。
+        /// 表情回应（§13）：nil ＝ 这条不能点（不是 bot 回复 / 服务端不支持）。`reacted` ＝ 已经点了的，浮条上画选中态。
         var react: ((String) -> Void)? = nil
         var reacted: [String] = []
 
@@ -548,6 +582,8 @@ private struct CCSelectableBubbleModifier: ViewModifier {
             let c = context.coordinator
             c.parent = self
             c.openURL = context.environment.openURL
+            c.host = context.environment.ccMessageMenuHost
+            c.box = context.environment.ccBubbleSelectBox
             if let box = context.environment.ccBubbleSelectBox {
                 box.target = c
                 box.textView = tv
@@ -569,6 +605,8 @@ private struct CCSelectableBubbleModifier: ViewModifier {
             var parent: CCBubbleText?
             var openURL: OpenURLAction?
             weak var tv: CCBubbleNSTextView?
+            weak var host: CCMessageMenuHost?
+            weak var box: CCBubbleSelectBox?
             let measurer = CCTextMeasurer()
             private(set) var attributed = NSAttributedString()
             private(set) var display = ""
@@ -601,8 +639,10 @@ private struct CCSelectableBubbleModifier: ViewModifier {
                 CCBubbleSelection.release(self)
             }
 
-            /// 右键：按 `CCSelectMenuRules.rightClick` 定选区，再拼菜单（引用 / 拷贝 ＋ 系统的查询、翻译那一组）。
-            func contextMenu(for event: NSEvent, system: () -> NSMenu?) -> NSMenu? {
+            /// 右键：按 `CCSelectMenuRules.rightClick` 定选区，再拼菜单：只有我们自己的「引用 · 表情回应 · 拷贝」。
+            /// 不再接系统那组「查询 "…" / 翻译 "…"」：它们把选中的字塞进标题，长回复整条全选时菜单宽到半个屏幕
+            /// （Chris 12-16 15:47 截图）；「服务」由 `CCBubbleNSTextView.validRequestor` 拦掉。照飞书，菜单只留三项。
+            func contextMenu(for event: NSEvent) -> NSMenu? {
                 guard let tv, !display.isEmpty else { return nil }
                 let sel = CCSelectMenuRules.rightClick(tv.selectedRange(), click: tv.charIndex(at: event), in: display)
                 CCBubbleSelection.claim(self)
@@ -620,43 +660,19 @@ private struct CCSelectableBubbleModifier: ViewModifier {
                             p?.quote?()
                         }
                     case .react:
-                        // 子菜单「表情回应 ▸」：6 个 ＋「更多 ▸」（§13.1）
+                        // 普通动作：点了在气泡上方弹横排表情浮条，跟 iPhone / iPad 同一套（§13.6，替换第一期的竖排子菜单）
                         guard let run = p?.react else { continue }
-                        let on = Set(p?.reacted ?? [])
-                        let fill = { (m: NSMenu, list: [String]) in
-                            for e in list {
-                                let item = self.add(m, e, nil) { [weak self] in
-                                    self?.clearSelection()
-                                    run(e)
-                                }
-                                item.state = on.contains(e) ? .on : .off
+                        let reacted = p?.reacted ?? []
+                        add(menu, "表情回应", "face.smiling") { [weak self] in
+                            guard let self else { return }
+                            self.clearSelection()
+                            if let host = self.host, let anchor = self.box?.anchor {
+                                host.presentReactions(anchor: anchor, react: run, reacted: reacted)
                             }
                         }
-                        let sub = NSMenu()
-                        fill(sub, CCReactionRules.common)
-                        let moreMenu = NSMenu()
-                        fill(moreMenu, CCReactionRules.more)
-                        let moreItem = NSMenuItem(title: "更多", action: nil, keyEquivalent: "")
-                        moreItem.submenu = moreMenu
-                        sub.addItem(moreItem)
-                        let top = NSMenuItem(title: "表情回应", action: nil, keyEquivalent: "")
-                        top.image = NSImage(systemSymbolName: "face.smiling", accessibilityDescription: nil)
-                        top.submenu = sub
-                        menu.addItem(top)
                     case .copy:
                         guard let t = CCSelectMenuRules.copyText(sel, in: display, whole: p?.copyAll) else { continue }
                         add(menu, CCCopyRules.menuTitle, "doc.on.doc") { CCStepsLook.copy(t) }
-                    }
-                }
-                // 系统菜单的第一组（查询「…」/ 翻译「…」/ 用 Google 搜索），去掉剪切 / 拷贝 / 粘贴
-                if let sys = system() {
-                    let drop: Set<Selector> = [#selector(NSText.cut(_:)), #selector(NSText.copy(_:)), #selector(NSText.paste(_:))]
-                    let first = sys.items.prefix { !$0.isSeparatorItem }.filter { item in
-                        !(item.action.map(drop.contains) ?? false)
-                    }
-                    if !first.isEmpty, menu.numberOfItems > 0 { menu.addItem(.separator()) }
-                    for item in first {
-                        if let c = item.copy() as? NSMenuItem { menu.addItem(c) }
                     }
                 }
                 return menu.numberOfItems > 0 ? menu : nil
@@ -716,7 +732,14 @@ private struct CCSelectableBubbleModifier: ViewModifier {
         weak var bubbleCoordinator: CCBubbleText.Coordinator?
 
         override func menu(for event: NSEvent) -> NSMenu? {
-            bubbleCoordinator?.contextMenu(for: event) { super.menu(for: event) } ?? super.menu(for: event)
+            bubbleCoordinator?.contextMenu(for: event) ?? super.menu(for: event)
+        }
+
+        /// 不给「服务」提供文字：AppKit 弹右键菜单时会自动在末尾补一项「服务 ›」，没有可用的服务就不补。
+        /// 只读的聊天正文本来也不需要服务（拷贝走我们自己的那一项）。
+        override func validRequestor(forSendType sendType: NSPasteboard.PasteboardType?,
+                                     returnType: NSPasteboard.PasteboardType?) -> Any? {
+            nil
         }
 
         /// 鼠标下面那个字的下标；落在字外面（行尾空白、边距）⇒ `NSNotFound`。
@@ -737,7 +760,7 @@ private struct CCSelectableBubbleModifier: ViewModifier {
         let style: CCBubbleTextStyle
         let copyAll: String?
         let quote: (() -> Void)?
-        /// 表情回应（§13）：nil ＝ 这条不能点（不是 bot 回复 / 服务端不支持）。`reacted` ＝ 已经点了的，菜单里打勾。
+        /// 表情回应（§13）：nil ＝ 这条不能点（不是 bot 回复 / 服务端不支持）。`reacted` ＝ 已经点了的，浮条上画选中态。
         var react: ((String) -> Void)? = nil
         var reacted: [String] = []
 

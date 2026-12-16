@@ -56,21 +56,25 @@ nonisolated enum CCMessageMenuRules {
     /// - `container`：浮层所在的聊天区尺寸。
     /// - `trailing`：横向贴哪条边。nil ＝ 自己判断：气泡中心在右半边 ⇒ 贴后沿（自己的消息），否则贴前沿。
     ///   宽为 0 的锚点（鼠标）一律从点往右展开，放不下再往左（跟系统右键菜单一样）。
+    /// - `preferAbove`：先试上面、放不下再翻到下面（表情浮条，照 iMessage Tapback 浮在气泡上方，§13.6）。
+    ///   默认 false ＝ 原来的卡片：先下后上。两边都放不下的处理一样。
     static func place(anchor: CGRect, card: CGSize, container: CGSize, trailing: Bool? = nil,
-                      gap: Double = 8, margin: Double = 8) -> Placement {
+                      gap: Double = 8, margin: Double = 8, preferAbove: Bool = false) -> Placement {
         let W = Double(container.width), H = Double(container.height)
         let w = Double(card.width), h = Double(card.height)
         // 只看可见的那一截：长回复上半截滚出屏幕时，卡片贴着还看得见的部分。
         let a = CGRect(x: 0, y: 0, width: W, height: H).intersection(anchor)
         let vis = a.isNull ? clampedRect(anchor, W: W, H: H) : a
 
-        // 竖直：下 → 上 → 压在上面
+        // 竖直：下 → 上 → 压在上面（`preferAbove` 时上 → 下 → 压在上面）
         let y: Double
         let edge: Edge
-        if Double(vis.maxY) + gap + h <= H - margin {
+        let fitsBelow = Double(vis.maxY) + gap + h <= H - margin
+        let fitsAbove = Double(vis.minY) - gap - h >= margin
+        if fitsBelow, !(preferAbove && fitsAbove) {
             y = Double(vis.maxY) + gap
             edge = .below
-        } else if Double(vis.minY) - gap - h >= margin {
+        } else if fitsAbove {
             y = Double(vis.minY) - gap - h
             edge = .above
         } else {

@@ -17,7 +17,8 @@ import Foundation
 nonisolated enum CCSelectMenuRules {
     enum Item: Equatable {
         case quote
-        /// 「表情回应 ›」子菜单（2026-12-16，§13）：只有整条、bot 回复、服务端支持时才有。
+        /// 「表情回应」（2026-12-16，§13）：只有整条、bot 回复、服务端支持时才有。
+        /// 第二期起是普通动作：点了菜单收起、在气泡上方弹横排表情浮条（§13.6），不再是子菜单。
         case react
         case copy
     }
@@ -45,7 +46,7 @@ nonisolated enum CCSelectMenuRules {
     }
 
     /// 菜单里我们自己的那几项（顺序就是显示顺序）。`canQuote` 为 false（没发出去的、不能引的）时整条也只有拷贝。
-    /// `canReact`（bot 回复且服务端 `cc.caps` 有 react）：整条时在「引用」后面加「表情回应 ›」；一段照样只有拷贝。
+    /// `canReact`（bot 回复且服务端 `cc.caps` 有 react）：整条时在「引用」后面加「表情回应」；一段照样只有拷贝。
     static func items(_ sel: NSRange, in s: String, canQuote: Bool, canReact: Bool = false) -> [Item] {
         guard let _ = selectedText(sel, in: s) else { return [] }
         guard isWhole(sel, in: s) else { return [.copy] }
@@ -78,6 +79,11 @@ nonisolated enum CCSelectMenuRules {
         }
         return selectAllRange(s)
     }
+
+    /// iOS「点别处取消选择」：点按挂在整个窗口上，点在编辑菜单上（翻页箭头、子菜单）也会收到。
+    /// 延迟一拍后编辑菜单还开着 ⇒ 点的是菜单本身，不取消；菜单已经收了（点在外面系统会收）⇒ 取消。
+    /// 第一期漏了这个判断，iPhone / iPad 上点「表情回应 ›」或翻页箭头菜单闪一下就没（§13.6）。
+    static func clearsOnOutsideTap(menuShown: Bool) -> Bool { !menuShown }
 
     private static func isSpace(_ c: UInt16) -> Bool {
         // 空格、制表、换行、回车、全角空格、不换行空格

@@ -114,6 +114,23 @@ let dec2 = JSONDecoder()
 dec2.dateDecodingStrategy = .secondsSince1970
 check("老数据能读", (try? dec2.decode([CCChatHistory.Line].self, from: Data(old.utf8)))?.first?.reactions == nil)
 
+// ⑥ 横排表情浮条（§13.6）
+check("浮条宽：一排 6 ＋「+」正好放下", R.barWidth(container: 1200) == 304.0)   // 7×40 ＋ 6×2 ＋ 2×6
+check("浮条宽：窄容器收到容器减边距", R.barWidth(container: 300) == 284)
+check("浮条宽：不为负", R.barWidth(container: 10) == 0)
+check("网格两整行", R.more.count % R.gridColumns == 0 && R.more.count / R.gridColumns == 2)
+check("已点画选中", R.isOn("👍", reacted: ["🎉", "👍"]))
+check("没点不选中", !R.isOn("👍", reacted: ["🎉"]))
+check("❤ 不带 FE0F 也认成已点", R.isOn("❤️", reacted: ["❤"]) && R.isOn("❤", reacted: ["❤️"]))
+check("白名单外不选中", !R.isOn("💩", reacted: ["💩"]))
+check("读屏：没点 ⇒ 回应", R.barLabel("👍", on: false) == "回应 👍")
+check("读屏：点过 ⇒ 撤回", R.barLabel("👍", on: true) == "撤回 👍")
+let undo = R.toggled(["👍"], "👍")
+check("浮条上点已点的 ⇒ 撤回（on=false）", undo.list.isEmpty && !undo.on)
+// 闪退根因的那条判断：菜单还开着（点的是菜单本身）不取消选择
+check("菜单开着不取消", !M.clearsOnOutsideTap(menuShown: true))
+check("菜单收了才取消", M.clearsOnOutsideTap(menuShown: false))
+
 // nonisolated 编译期断言：数据包回调在 SDK 后台任务里解析
 nonisolated func parseFromBackground(_ d: Data) -> Int { CCReactionRules.parseLine(d)?.reactions.count ?? -1 }
 check("能从 nonisolated 上下文解析（编译过就算过）", parseFromBackground(Data(pkt.utf8)) == 2)

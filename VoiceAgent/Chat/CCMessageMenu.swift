@@ -31,12 +31,21 @@ final class CCMessageMenuHost {
         let actions: [CCMenuAction]
         /// 表情回应。nil ＝ 不画表情那一排（服务端 `cc.caps` 没有 `react` 时必须是 nil，见 `CCMessageMenuRules.supportsReact`）。
         let react: ((String) -> Void)?
+        /// true ＝ 只弹横排表情浮条（编辑菜单 / 右键菜单里点了「表情回应」，§13.6），不画卡片。
+        var bar = false
+        /// 这条已经点过的表情：浮条上画选中态，再点一下撤回。
+        var reacted: [String] = []
     }
 
     var current: Request?
 
     func present(_ r: Request) {
         withAnimation(.snappy(duration: 0.18)) { current = r }
+    }
+
+    /// 在气泡上方弹横排表情浮条（§13.6）。iOS 编辑菜单 / Mac 右键菜单里的「表情回应」都走这里，三端同一套。
+    func presentReactions(anchor: CCMenuAnchorBox, react: @escaping (String) -> Void, reacted: [String]) {
+        present(.init(anchor: anchor, point: nil, actions: [], react: react, bar: true, reacted: reacted))
     }
 
     func dismiss() {
@@ -138,9 +147,15 @@ struct CCMessageMenuOverlay: View {
                     .offset(x: bubble.minX, y: bubble.minY)
                     .allowsHitTesting(false)
                 CCMenuPlacementLayout(anchor: r.point.map { CGRect(origin: $0, size: .zero) } ?? bubble,
-                                      gap: r.point == nil ? 8 : 2) {
-                    CCMessageMenuCard(request: r, close: host.dismiss)
-                        .transition(.scale(scale: 0.92).combined(with: .opacity))
+                                      gap: r.point == nil ? 8 : 2, bar: r.bar) {
+                    Group {
+                        if r.bar, let react = r.react {
+                            CCReactionBar(reacted: r.reacted, close: host.dismiss, pick: react)
+                        } else {
+                            CCMessageMenuCard(request: r, close: host.dismiss)
+                        }
+                    }
+                    .transition(.scale(scale: 0.92).combined(with: .opacity))
                 }
             }
             .transition(.opacity)
@@ -152,6 +167,8 @@ struct CCMessageMenuOverlay: View {
 private struct CCMenuPlacementLayout: Layout {
     var anchor: CGRect
     var gap: CGFloat
+    /// 表情浮条：宽按 `CCReactionRules.barWidth`，先放气泡上面（放不下翻下面）。卡片照旧先下后上。
+    var bar = false
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
@@ -159,10 +176,11 @@ private struct CCMenuPlacementLayout: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let card = subviews.first else { return }
-        let w = CGFloat(CCMessageMenuRules.cardWidth(container: Double(bounds.width)))
+        let cw = Double(bounds.width)
+        let w = CGFloat(bar ? CCReactionRules.barWidth(container: cw) : CCMessageMenuRules.cardWidth(container: cw))
         let h = card.sizeThatFits(ProposedViewSize(width: w, height: nil)).height
         let p = CCMessageMenuRules.place(anchor: anchor, card: CGSize(width: w, height: h),
-                                         container: bounds.size, gap: Double(gap))
+                                         container: bounds.size, gap: Double(gap), preferAbove: bar)
         card.place(at: CGPoint(x: bounds.minX + p.origin.x, y: bounds.minY + p.origin.y), anchor: .topLeading,
                    proposal: ProposedViewSize(width: w, height: h))
     }
@@ -280,5 +298,87 @@ private struct CCMessageMenuCard: View {
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 4)
+    }
+}
+
+// MARK: - 横排表情浮条（12-16 第二期，§13.6）
+
+/// 照飞书 / 微信 / iMessage Tapback：一排 6 个常用表情 ＋ 最右「+」，点「+」在下面展开 12 个的网格。
+/// 点过的表情底下垫一个圆（选中态），再点一下 ＝ 撤回（`toggleReaction` 本来就是开关）。点了就关；点外面由浮层关。
+/// 自己画、不走系统子菜单 —— 系统子菜单在 iPhone / iPad 上被我们「点别处取消选择」的点按误关（§13.6 根因）。
+private struct CCReactionBar: View {
+    let reacted: [String]
+    let close: () -> Void
+    let pick: (String) -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        let cell = CGFloat(CCReactionRules.barCell)
+        let gap = CGFloat(CCReactionRules.barGap)
+        VStack(spacing: 4) {
+            HStack(spacing: gap) {
+                ForEach(CCReactionRules.common, id: \.self) { e in emoji(e) }
+                Button {
+                    withAnimation(.snappy(duration: 0.18)) { expanded.toggle() }
+                } label: {
+                    Image(systemName: expanded ? "chevron.up" : "plus")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: cell)
+                        .background(Circle().fill(Color.gray.opacity(0.12)).frame(width: cell - 8, height: cell - 8))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: expanded ? "收起更多表情" : "更多表情"))
+            }
+            if expanded {
+                Divider()
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: CCReactionRules.gridColumns),
+                          spacing: gap) {
+                    ForEach(CCReactionRules.more, id: \.self) { e in emoji(e) }
+                }
+                .transition(.opacity)
+            }
+        }
+        .padding(CGFloat(CCReactionRules.barPad))
+        .frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: expanded ? 14 : cell / 2 + 6, style: .continuous).fill(.background))
+        .overlay(RoundedRectangle(cornerRadius: expanded ? 14 : cell / 2 + 6, style: .continuous)
+            .strokeBorder(Color.gray.opacity(0.18), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.16), radius: 14, x: 0, y: 4)
+        // Esc（Mac / iPad 外接键盘）关
+        .background {
+            Button("", action: close)
+                .keyboardShortcut(.cancelAction)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape, close)
+    }
+
+    private func emoji(_ e: String) -> some View {
+        let on = CCReactionRules.isOn(e, reacted: reacted)
+        let cell = CGFloat(CCReactionRules.barCell)
+        return Button {
+            close()
+            pick(e)
+        } label: {
+            Text(verbatim: e)
+                .font(.system(size: 24))
+                .frame(maxWidth: .infinity, minHeight: cell)
+                .background {
+                    if on {
+                        Circle().fill(Color.accentColor.opacity(0.18))
+                            .overlay(Circle().strokeBorder(Color.accentColor.opacity(0.5), lineWidth: 1))
+                            .frame(width: cell - 2, height: cell - 2)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: CCReactionRules.barLabel(e, on: on)))
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
