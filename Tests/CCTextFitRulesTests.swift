@@ -4,10 +4,11 @@
 //   ① 宽 0 / 负数 / 不到 1pt 是「探最窄」，不能当成不限宽（这就是那个 bug：原来 0 → 100000，最窄 ＝ 最宽、伸缩性 0）；
 //   ② nil / ∞ / NaN 才是不限宽（理想尺寸）；
 //   ③ 正常宽度报 min(用到的最宽一行, 提议宽)，短消息按内容收窄、长消息顶满提议宽；
-//   ④ 探最窄时报真实用到的宽（可以比提议宽，同 SwiftUI `Text`），不被 1pt 截成 1；
+//   ④ 探最窄（12-16 晚改）：不排版，报 min(理想宽, 2 个字号宽)、高 ＝ 理想高 —— 不再按 1pt 排出 N 行、报 N × 行高；
 //   ⑤ 缓存键：`.minimum` 和 `.width(1)` 排版宽相同但要分开缓存；
 //   ⑥ 拿一个按词贪心折行的假排版器喂截图那条多段长消息：伸缩性 ＝ 最宽 − 最窄 必须远大于 0（原来的规则下是 0），
-//      iPhone 一行能给的宽、Mac / iPad 封顶宽都能顶满，短消息仍然只有自己那么宽。
+//      iPhone 一行能给的宽、Mac / iPad 封顶宽都能顶满，短消息仍然只有自己那么宽；
+//   ⑦ 跨重建的尺寸缓存 `SizeCache`：同段同提议命中、颜色不进键、按段数封顶先进先出、单段提议种类封顶。
 //
 // 跑法：
 //   mkdir -p /tmp/swtest-fit && cp VoiceAgent/CloseCrab/CCTextFitRules.swift VoiceAgent/CloseCrab/CCBubbleWidth.swift /tmp/swtest-fit/
@@ -37,7 +38,7 @@ check("0 → minimum", R.probe(0) == .minimum)
 check("-5 → minimum", R.probe(-5) == .minimum)
 check("0.5 → minimum", R.probe(0.5) == .minimum)
 check("-∞ → natural（不是有限数）", R.probe(-.infinity) == .natural)
-check("minimum 排版宽 1", R.layoutWidth(.minimum) == 1)
+check("minimum 不单独按 1pt 排（用理想尺寸那次排版）", R.layoutWidth(.minimum) == R.unbounded)
 
 // ② 不限宽
 check("nil → natural", R.probe(nil) == .natural)
@@ -54,9 +55,15 @@ check("长内容不超过提议宽", R.reportedWidth(.width(241), used: 240.6) =
 check("用到的比提议宽（单个长词）封到提议宽", R.reportedWidth(.width(100), used: 160) == 100)
 check("负的用到宽当 0", R.reportedWidth(.width(100), used: -3) == 0)
 
-// ④ 探最窄 / 不限宽报真实宽
-check("minimum 报真实宽，不截成 1", R.reportedWidth(.minimum, used: 16.3) == 17)
+// ④ 探最窄由理想尺寸推；不限宽报真实宽
 check("natural 报真实宽", R.reportedWidth(.natural, used: 1234.2) == 1235)
+let m1 = R.minimumSize(naturalWidth: 1234.2, naturalHeight: 220, fontSize: 16)
+check("minimum 宽 ＝ 2 个字号宽", m1.width == 32, "\(m1.width)")
+check("minimum 高 ＝ 理想高（不是 1pt 宽排出来的 N × 行高）", m1.height == 220)
+let m2 = R.minimumSize(naturalWidth: 15.2, naturalHeight: 20, fontSize: 16)
+check("短到不足 2 字宽：报理想宽", m2.width == 16, "\(m2.width)")
+check("字号 0 / 负数不出 0 宽地板", R.minimumSize(naturalWidth: 100, naturalHeight: 20, fontSize: 0).width == 2)
+check("理想宽为负当 0", R.minimumSize(naturalWidth: -3, naturalHeight: 20, fontSize: 16).width == 0)
 
 // ⑤ 缓存键
 check(".minimum ≠ .width(1)", R.Probe.minimum != R.Probe.width(1))
@@ -108,9 +115,12 @@ func usedWidth(_ text: String, layoutWidth w: Double) -> Double {
     return widest
 }
 
-/// 新规则下的 sizeThatFits 宽。
+/// 新规则下的 sizeThatFits 宽（同 `CCTextMeasurer.size`：探最窄由理想宽推）。
 func fit(_ text: String, _ proposed: Double?) -> Double {
     let p = R.probe(proposed)
+    if p == .minimum {
+        return R.minimumSize(naturalWidth: usedWidth(text, layoutWidth: R.unbounded), naturalHeight: 0, fontSize: 16).width
+    }
     return R.reportedWidth(p, used: usedWidth(text, layoutWidth: R.layoutWidth(p)))
 }
 
@@ -166,6 +176,37 @@ for w in stride(from: 1.0, through: 1500.0, by: 7.0) {
     prev = max(prev, f)
 }
 check("提议变宽，报的宽大体不减", mono)
+
+// ⑦ 尺寸缓存
+typealias K = R.TextKey
+let ka = K(text: "你好", fontSize: 16, lineSpacing: 8, markdown: true)
+var cache = R.SizeCache<Double>(capacity: 8, perText: 3)
+check("空缓存不中", cache.get(ka, .natural) == nil)
+cache.set(ka, .natural, 32)
+check("同段同提议命中", cache.get(ka, .natural) == 32)
+check("同段换提议不中", cache.get(ka, .width(100)) == nil)
+check("字号不同不中", cache.get(K(text: "你好", fontSize: 17, lineSpacing: 8, markdown: true), .natural) == nil)
+check("markdown 不同不中", cache.get(K(text: "你好", fontSize: 16, lineSpacing: 8, markdown: false), .natural) == nil)
+check("原文不同不中（流式回复变长要重量）", cache.get(K(text: "你好啊", fontSize: 16, lineSpacing: 8, markdown: true), .natural) == nil)
+cache.set(ka, .minimum, 16)
+cache.set(ka, .width(100), 32)
+check("单段三种提议都在", cache.get(ka, .natural) == 32 && cache.get(ka, .minimum) == 16 && cache.get(ka, .width(100)) == 32)
+cache.set(ka, .width(200), 32)
+check("单段超出提议种类：清掉重来，只剩新的", cache.get(ka, .natural) == nil && cache.get(ka, .width(200)) == 32)
+cache.set(ka, .width(200), 33)
+check("同提议覆盖不算新种类", cache.get(ka, .width(200)) == 33)
+var c2 = R.SizeCache<Int>(capacity: 8, perText: 4)
+for i in 0 ..< 8 { c2.set(K(text: "m\(i)", fontSize: 16, lineSpacing: 8, markdown: true), .natural, i) }
+check("封顶内全在", c2.count == 8 && c2.get(K(text: "m0", fontSize: 16, lineSpacing: 8, markdown: true), .natural) == 0)
+c2.set(K(text: "m8", fontSize: 16, lineSpacing: 8, markdown: true), .natural, 8)
+check("满了先进先出：腾掉最早的四分之一", c2.count == 7, "\(c2.count)")
+check("最早的没了", c2.get(K(text: "m0", fontSize: 16, lineSpacing: 8, markdown: true), .natural) == nil
+    && c2.get(K(text: "m1", fontSize: 16, lineSpacing: 8, markdown: true), .natural) == nil)
+check("后来的还在", c2.get(K(text: "m2", fontSize: 16, lineSpacing: 8, markdown: true), .natural) == 2
+    && c2.get(K(text: "m8", fontSize: 16, lineSpacing: 8, markdown: true), .natural) == 8)
+var c3 = R.SizeCache<Int>(capacity: 100)
+for round in 0 ..< 3 { for i in 0 ..< 1000 { c3.set(K(text: "x\(i)", fontSize: 16, lineSpacing: 8, markdown: true), .natural, round) } }
+check("反复灌也不超封顶", c3.count <= 100, "\(c3.count)")
 
 print("CCTextFitRules: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

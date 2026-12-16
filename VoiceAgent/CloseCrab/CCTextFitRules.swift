@@ -16,15 +16,31 @@ import Foundation
 ///
 /// 现在照 `Text` 的规矩回答：
 ///   - nil / ∞ / NaN ⇒ 不限宽，报整段最长那一行的宽度（理想尺寸）；
-///   - 宽 ≤ 0（或不到 1pt）⇒ 按最窄量（1pt 宽，每行至少一个字），报真实用到的宽 —— 可以比提议宽，同 `Text`；
+///   - 宽 ≤ 0（或不到 1pt）⇒ 探最窄：**不排版**，从理想尺寸推出来（见下面 12-16 晚那段）；
 ///   - 有限正宽 ⇒ 按这个宽折行，报 min(用到的最宽一行, 提议宽) —— 短消息照样按内容收窄。
+///
+/// ## 12-16 晚：探最窄不再真按 1pt 排版（Chris 18:29「切出去再回来整页黑了，半天刷不出来」）
+///
+/// da117af 起探最窄是真把 TextKit 容器设成 1pt 宽去排：每个字形一行，一条 N 个字的消息就是 N 个行片段，
+/// 报回去的高度也是 N × 行高（一条 1400 字的回复报 3 万多 pt 高）。HStack 每建一行气泡都要探一次最窄，
+/// 而那时量字缓存挂在每个气泡自己的 Coordinator 上 —— 退出房间再进来、LazyVStack 回收再建，缓存全丢，
+/// 整个列表重新按 1pt 排一遍：jarvis 最近 200 条约 7 万字 ⇒ 7 万个行片段，全在主线程上（`Tests/CCTextMeasureBench.swift`）。
+///
+/// HStack 只拿最窄的**宽**去算伸缩性，用不着真排：报 min(理想宽, `minimumFloorEms` 个字号宽)（大约两个汉字），
+/// 高度报理想尺寸的高（跟 da117af 之前探 0 时报的一样，那时没有黑屏）。伸缩性照样远大于 0，iPhone 长消息
+/// 照样顶满一行（da117af 修的那个不回退）。
+///
+/// 量过的尺寸跨气泡重建缓存（`SizeCache`，键 ＝ 原文 ＋ 影响排版的样式，不含颜色），回收再建、进出房间都不再排。
 nonisolated enum CCTextFitRules {
     /// 「不限宽」时 TextKit 容器给多宽（TextKit 要一个有限数）。
     static let unbounded: Double = 100_000
-    /// 「最窄」时给多宽：1pt，排版器每行至少放一个字形。
+    /// 不到这个宽的提议算「探最窄」。
     static let narrowest: Double = 1
+    /// 探最窄时报的宽最多几个字号宽（汉字一个约 1 字号宽，2 ≈ 两个汉字；SwiftUI `Text` 报的是最长那个词，
+    /// 对 HStack 来说只要「远小于最宽」就够，这里不为它逐词去量）。
+    static let minimumFloorEms: Double = 2
 
-    /// 也是量字缓存的键（`.minimum` 和 `.width(1)` 排版宽一样、报的宽不一样，不能只按排版宽缓存）。
+    /// 也是量字缓存的键（`.minimum` 和 `.width(1)` 报的宽不一样，不能只按排版宽缓存）。
     enum Probe: Hashable {
         /// nil / ∞ / NaN：理想尺寸，不折行。
         case natural
@@ -39,20 +55,70 @@ nonisolated enum CCTextFitRules {
         return w < narrowest ? .minimum : .width(w)
     }
 
-    /// 交给 TextKit 容器的宽。
+    /// 交给 TextKit 容器的宽。`.minimum` 不单独排版（从理想尺寸推，见 `minimumSize`），这里给理想尺寸那个宽。
     static func layoutWidth(_ p: Probe) -> Double {
         switch p {
-        case .natural: unbounded
-        case .minimum: narrowest
+        case .natural, .minimum: unbounded
         case let .width(w): w
         }
     }
 
-    /// 排完版后报给 SwiftUI 的宽：只有正常宽度时封到提议宽；探最窄 / 不限宽时报真实用到的宽。向上取整。
+    /// 排完版后报给 SwiftUI 的宽：正常宽度时封到提议宽；不限宽报真实用到的宽。向上取整。
+    /// （`.minimum` 走 `minimumSize`，这里按不限宽处理只是兜底。）
     static func reportedWidth(_ p: Probe, used: Double) -> Double {
         switch p {
         case .natural, .minimum: (max(0, used)).rounded(.up)
         case let .width(w): min(max(0, used), w).rounded(.up)
+        }
+    }
+
+    /// 探最窄的回答：由理想尺寸（`.natural` 量出来的宽高）推，不排版。
+    static func minimumSize(naturalWidth: Double, naturalHeight: Double, fontSize: Double) -> (width: Double, height: Double) {
+        let floor = (max(1, fontSize) * minimumFloorEms).rounded(.up)
+        return (min(max(0, naturalWidth).rounded(.up), floor), naturalHeight)
+    }
+
+    // MARK: - 跨重建的尺寸缓存
+
+    /// 一段字的排版身份：原文 ＋ 会影响排版的样式（字号、行距、要不要解析 markdown）。颜色不影响尺寸，不进键。
+    struct TextKey: Hashable {
+        var text: String
+        var fontSize: Double
+        var lineSpacing: Double
+        var markdown: Bool
+    }
+
+    /// 尺寸缓存：每段字一小格「提议 → 尺寸」。按段数封顶，满了先进先出；单段的提议种类超过 `perText`
+    /// （Mac 拖窗口会冒出一串宽度）就清掉那一段重来。主线程用，不加锁。
+    struct SizeCache<Value> {
+        let capacity: Int
+        let perText: Int
+        private var map: [TextKey: [Probe: Value]] = [:]
+        private var order: [TextKey] = []
+
+        init(capacity: Int = 1500, perText: Int = 12) {
+            self.capacity = max(1, capacity)
+            self.perText = max(1, perText)
+        }
+
+        var count: Int { map.count }
+
+        func get(_ k: TextKey, _ p: Probe) -> Value? { map[k]?[p] }
+
+        mutating func set(_ k: TextKey, _ p: Probe, _ v: Value) {
+            if var slot = map[k] {
+                if slot[p] == nil, slot.count >= perText { slot = [:] }
+                slot[p] = v
+                map[k] = slot
+                return
+            }
+            if map.count >= capacity, !order.isEmpty {
+                let drop = max(1, capacity / 4)   // 一次腾四分之一，免得每进一段都挪数组
+                for old in order.prefix(drop) { map[old] = nil }
+                order.removeFirst(min(drop, order.count))
+            }
+            map[k] = [p: v]
+            order.append(k)
         }
     }
 }

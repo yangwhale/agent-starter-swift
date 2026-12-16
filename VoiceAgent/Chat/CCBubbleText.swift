@@ -86,46 +86,62 @@ struct CCBubbleTextStyle: Equatable {
     }
 
     /// 量字：一套离屏的 TextKit 1（跟文本控件同一套排版：无内边距、无行首留白），算给定宽度下要多宽多高。
-    /// 宽度取用到的最宽一行（短消息气泡跟着字收窄，跟原来 SwiftUI `Text` 一样；提议宽 0 时按最窄量，见 `CCTextFitRules`）；
+    /// 宽度取用到的最宽一行（短消息气泡跟着字收窄，跟原来 SwiftUI `Text` 一样）；提议宽 0（探最窄）不排版，
+    /// 由理想尺寸推（`CCTextFitRules.minimumSize`）；
     /// 高度到最后一行字的底，不算最后一行下面那截行距（SwiftUI `lineSpacing` 也只加在行与行之间）。
+    ///
+    /// 全 app 一个（`shared`）、结果按「原文 ＋ 样式 ＋ 提议」缓存 —— 12-16 晚之前每个气泡一套、缓存跟着气泡走，
+    /// 进出房间 / LazyVStack 回收再建就全部重排，且探最窄真按 1pt 排（每个字一行），切回聊天页主线程卡住、
+    /// 整块黑着出不来（Chris 18:29）。见 `CCTextFitRules` 里 12-16 晚那段。
     @MainActor
     final class CCTextMeasurer {
+        static let shared = CCTextMeasurer()
+
         private let storage = NSTextStorage()
         private let layout = NSLayoutManager()
         private let container = NSTextContainer(size: .zero)
-        private var current: NSAttributedString?
-        private var cache: [CCTextFitRules.Probe: CGSize] = [:]
+        /// storage 里现在装的是哪段字。
+        private var loaded: CCTextFitRules.TextKey?
+        private var cache = CCTextFitRules.SizeCache<CGSize>()
 
-        init() {
+        private init() {
             container.lineFragmentPadding = 0
             layout.addTextContainer(container)
             storage.addLayoutManager(layout)
         }
 
-        /// `width` 就是 SwiftUI 的提议宽（nil 传进来之前已换成 ∞）。怎么解读提议见 `CCTextFitRules`：
-        /// **宽 0 是 HStack 在探最窄，不能当成不限宽** —— 原来当成不限宽，最窄 ＝ 最宽、伸缩性 0，
-        /// iPhone 上长消息气泡只分到行宽的一半（Chris 12-16 17:03）。
-        func size(_ s: NSAttributedString, width: CGFloat) -> CGSize {
-            if current !== s {
-                current = s
-                cache = [:]
-                storage.setAttributedString(s)
-            }
+        /// `width` 就是 SwiftUI 的提议宽（nil 传进来之前已换成 ∞）。怎么解读提议见 `CCTextFitRules`。
+        /// `attributed` 只在缓存没中、真要排版时才调（富文本要解析 markdown，也不便宜）。
+        func size(text: String, style: CCBubbleTextStyle, width: CGFloat,
+                  attributed: () -> NSAttributedString) -> CGSize {
+            let key = CCTextFitRules.TextKey(text: text, fontSize: Double(style.size),
+                                             lineSpacing: Double(style.lineSpacing), markdown: style.markdown)
             let probe = CCTextFitRules.probe(Double(width))
-            let w = CGFloat(CCTextFitRules.layoutWidth(probe))
-            if let hit = cache[probe] { return hit }
-            container.size = CGSize(width: w, height: 1_000_000)
-            layout.ensureLayout(for: container)
-            let used = layout.usedRect(for: container)
-            var h = used.height
-            let glyphs = layout.numberOfGlyphs
-            if glyphs > 0 {
-                h = layout.lineFragmentUsedRect(forGlyphAt: glyphs - 1, effectiveRange: nil).maxY
-                if layout.extraLineFragmentTextContainer != nil { h = max(h, layout.extraLineFragmentUsedRect.maxY) }
-            }
-            let out = CGSize(width: CGFloat(CCTextFitRules.reportedWidth(probe, used: Double(used.width))),
+            if let hit = cache.get(key, probe) { return hit }
+            let out: CGSize
+            if probe == .minimum {
+                let nat = size(text: text, style: style, width: .infinity, attributed: attributed)
+                let m = CCTextFitRules.minimumSize(naturalWidth: Double(nat.width), naturalHeight: Double(nat.height),
+                                                   fontSize: Double(style.size))
+                out = CGSize(width: CGFloat(m.width), height: CGFloat(m.height))
+            } else {
+                if loaded != key {
+                    storage.setAttributedString(attributed())
+                    loaded = key
+                }
+                container.size = CGSize(width: CGFloat(CCTextFitRules.layoutWidth(probe)), height: 1_000_000)
+                layout.ensureLayout(for: container)
+                let used = layout.usedRect(for: container)
+                var h = used.height
+                let glyphs = layout.numberOfGlyphs
+                if glyphs > 0 {
+                    h = layout.lineFragmentUsedRect(forGlyphAt: glyphs - 1, effectiveRange: nil).maxY
+                    if layout.extraLineFragmentTextContainer != nil { h = max(h, layout.extraLineFragmentUsedRect.maxY) }
+                }
+                out = CGSize(width: CGFloat(CCTextFitRules.reportedWidth(probe, used: Double(used.width))),
                              height: ceil(max(h, 1)))
-            cache[probe] = out
+            }
+            cache.set(key, probe, out)
             return out
         }
     }
@@ -274,8 +290,10 @@ private struct CCSelectableBubbleModifier: ViewModifier {
 
         func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
             let c = context.coordinator
-            c.render(text: text, style: style)
-            return c.measurer.size(c.attributed, width: proposal.width ?? .infinity)
+            return CCTextMeasurer.shared.size(text: text, style: style, width: proposal.width ?? .infinity) {
+                c.render(text: text, style: style)
+                return c.attributed
+            }
         }
 
         static func dismantleUIView(_ tv: UITextView, coordinator: Coordinator) {
@@ -286,7 +304,6 @@ private struct CCSelectableBubbleModifier: ViewModifier {
             CCBubbleSelectable {
             var parent: CCBubbleText?
             var openURL: OpenURLAction?
-            let measurer = CCTextMeasurer()
             private(set) var attributed = NSAttributedString()
             /// 显示出来的字（`CCSelectMenuRules` 按它判断「是不是整条」）。
             private var display = ""
@@ -598,8 +615,10 @@ private struct CCSelectableBubbleModifier: ViewModifier {
 
         func sizeThatFits(_ proposal: ProposedViewSize, nsView: CCBubbleNSTextView, context: Context) -> CGSize? {
             let c = context.coordinator
-            c.render(text: text, style: style)
-            return c.measurer.size(c.attributed, width: proposal.width ?? .infinity)
+            return CCTextMeasurer.shared.size(text: text, style: style, width: proposal.width ?? .infinity) {
+                c.render(text: text, style: style)
+                return c.attributed
+            }
         }
 
         static func dismantleNSView(_ tv: CCBubbleNSTextView, coordinator: Coordinator) {
@@ -612,7 +631,6 @@ private struct CCSelectableBubbleModifier: ViewModifier {
             weak var tv: CCBubbleNSTextView?
             weak var host: CCMessageMenuHost?
             weak var box: CCBubbleSelectBox?
-            let measurer = CCTextMeasurer()
             private(set) var attributed = NSAttributedString()
             private(set) var display = ""
             private var key: (String, CCBubbleTextStyle)?

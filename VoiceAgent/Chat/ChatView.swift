@@ -176,6 +176,13 @@ struct ChatView: View {
                     // 卡片挂着时贴到卡片（它在最底下），否则贴最新一条。
                     if working { proxy.scrollTo(Self.workingID, anchor: .bottom) } else { proxy.scrollTo(rows.last?.id, anchor: .bottom) }
                 }
+                // 重新进来（退出房间再进、切走再回来，整个聊天视图是新建的）再明确贴一次底。
+                // 光靠 `.defaultScrollAnchor(.bottom)` 的初始位置是按 LazyVStack 估的总高定的，没建出来的行估错了
+                // 视口会落在内容外面 —— 一整块黑、一条气泡都没有（Chris 12-16 18:29 截图）。scrollTo 按 id 找到最后
+                // 一行、只建它附近那几行，不会把整段量一遍（同 `CCStepsView` 的 onAppear 贴底）。
+                .onAppear {
+                    if working { proxy.scrollTo(Self.workingID, anchor: .bottom) } else { proxy.scrollTo(rows.last?.id, anchor: .bottom) }
+                }
                 // 卡片一弹出来就滚到底，一发消息就看得见它在转。
                 .onChange(of: working) { _, on in
                     if on { proxy.scrollTo(Self.workingID, anchor: .bottom) }
