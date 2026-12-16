@@ -26,8 +26,14 @@
         static let room = "uitest-chat"
         static let seedCount = 200
         static func lineID(_ i: Int) -> String { "uitest-\(i)" }
-        /// 第 4 步之前为 true（见文件头「旧发送路径的适配」）。
-        static let legacyEcho = true
+        /// 老界面才要（见文件头「旧发送路径的适配」）；新聊天页打字同步写仓库，不用补。
+        static var legacyEcho: Bool { !CCChatPipeline.enabled }
+
+        static func feedFile() -> URL {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            return base.appendingPathComponent("chat-v2", isDirectory: true).appendingPathComponent("\(room).json")
+        }
 
         static let chatMarker = "uitest.chat"
         static let inputMarker = "uitest.input"
@@ -144,6 +150,7 @@
             // 打字模式（`ChatInputView` 默认是「按住说话」，记在这个键上）
             UserDefaults.standard.set(false, forKey: "cc.chatInputVoice")
             try? FileManager.default.removeItem(at: CCUITest.historyFile())
+            try? FileManager.default.removeItem(at: CCUITest.feedFile())
             slot = CCRoomSlot(name: CCUITest.room)
             var lines: [CCChatHistory.Line] = []
             var t = Date().addingTimeInterval(-86_400)
@@ -155,6 +162,33 @@
                                                 text: CCUITest.synthText(agent ? n : min(n, 120), seed: i)))
             }
             CCChatHistory.shared.record(room: CCUITest.room, lines)
+            if CCChatPipeline.enabled {
+                // 新聊天页：同一批 200 条按服务端行灌进仓库（oseq 递增），当作已经拉全
+                slot.feed.store.apply(lines.enumerated().map { i, l in
+                    CCServerLine(id: l.id, side: l.agent ? .bot : .mine, text: l.text, oseq: 1000 + i, trev: 1000 + i,
+                                 ts: l.date.timeIntervalSince1970)
+                })
+                slot.feed.store.ready = true
+            }
+        }
+
+        /// 一行此刻画在屏幕上的上下边（窗口坐标）。新聊天页从列表控制器的布局算（读集合视图的表现层偏移），
+        /// 老界面读行背后的标记。不在屏幕上 ⇒ nil。
+        private func rowRect(_ id: String) -> (top: Double, bottom: Double)? {
+            if CCChatPipeline.enabled {
+                guard let c = CCChatListRegistry.controller(CCUITest.room), let cv = c.collectionView,
+                      cv.window != nil, cv.alpha > 0.01, let f = c.layout.frame(of: id) else { return nil }
+                let off = Double((cv.layer.presentation() ?? cv.layer).bounds.minY)
+                let top = CCUITestLink.minY(cv) + Double(f.minY) - off
+                return (top, top + Double(f.height))
+            }
+            guard let v = marker(id) else { return nil }
+            let top = CCUITestLink.minY(v)
+            return (top, top + Double(v.bounds.height))
+        }
+
+        private var lastRowID: String {
+            CCChatPipeline.enabled ? (slot.feed.store.ids.last ?? "") : "m-" + CCUITest.lineID(CCUITest.seedCount - 1)
         }
 
         private func sleep(_ s: Double) async { try? await Task.sleep(for: .milliseconds(Int(s * 1000))) }
@@ -194,15 +228,18 @@
             let top = CCUITestLink.minY(chat)
             let bottom = CCUITestLink.minY(input)
             var visible = false
-            for (id, box) in CCSpikeMarkerRegistry.views where id.hasPrefix("m-") {
-                guard let v = box.view, v.window != nil else { continue }
-                let y = CCUITestLink.minY(v)
-                if y < bottom, y + Double(v.bounds.height) > top { visible = true; break }
+            if CCChatPipeline.enabled {
+                if let r = rowRect(showTarget), r.top < bottom, r.bottom > top { visible = true }
+            } else {
+                for (id, box) in CCSpikeMarkerRegistry.views where id.hasPrefix("m-") {
+                    guard let v = box.view, v.window != nil else { continue }
+                    let y = CCUITestLink.minY(v)
+                    if y < bottom, y + Double(v.bounds.height) > top { visible = true; break }
+                }
             }
             var anchored = false
-            if let v = marker(showTarget) {
-                let b = CCUITestLink.minY(v) + Double(v.bounds.height)
-                anchored = b <= bottom + 1 && b >= bottom - 40
+            if let r = rowRect(showTarget) {
+                anchored = r.bottom <= bottom + 1 && r.bottom >= bottom - 40
             }
             if !visible { showBlank += 1 }
             if visible, anchored { showReadyMs = (t - showT0) * 1000 }
@@ -214,7 +251,7 @@
             defer { running = false }
             summary = "running"
             results = []
-            showTarget = "m-" + CCUITest.lineID(CCUITest.seedCount - 1)
+            showTarget = lastRowID
             var pass = true
             var worstWarm = 0.0
             for k in 0 ..< 6 {
@@ -309,12 +346,12 @@
             for i in sends.indices where t - sends[i].at <= CCUITest.trackWindow {
                 if t - sends[i].at <= CCUITest.focusWindow, !tv.isFirstResponder { sends[i].focusLost = true }
                 guard let top = inputTop else { continue }
-                guard let v = marker(sends[i].rowID) else {
+                guard let rect = rowRect(sends[i].rowID) else {
                     if sends[i].seen { sends[i].missingAfterSeen += 1 }
                     continue
                 }
                 sends[i].seen = true
-                let bottom = CCUITestLink.minY(v) + Double(v.bounds.height)
+                let bottom = rect.bottom
                 if let lb = sends[i].lastBottom { sends[i].maxSink = max(sends[i].maxSink, bottom - lb) }
                 sends[i].lastBottom = bottom
                 let gap = top - bottom
@@ -328,6 +365,11 @@
 
         /// 旧代码执行了一次发送（输入框被清空）。
         private func sent(_ body: String, at t: CFTimeInterval) {
+            if CCChatPipeline.enabled {
+                // 新聊天页：回车那一刻已经同步写进仓库了，最后一行就是它
+                sends.append(SendTrack(rowID: slot.feed.store.ids.last ?? "", at: t))
+                return
+            }
             let id = UUID().uuidString
             sends.append(SendTrack(rowID: "m-\(id)", at: t))
             guard CCUITest.legacyEcho else { return }
@@ -372,6 +414,45 @@
         @FocusState private var keyboardFocus: Bool
 
         var body: some View {
+            Group {
+                if CCChatPipeline.enabled {
+                    pipelinePage
+                } else {
+                    legacyPage
+                }
+            }
+            .environmentObject(model.slot.session)
+            .environment(model.slot)
+            .overlay(alignment: .topTrailing) { controls }
+            .overlay(alignment: .topLeading) {
+                Text(verbatim: model.summary)
+                    .font(.system(size: 1))
+                    .frame(width: 1, height: 1)
+                    .opacity(0.01)
+                    .accessibilityIdentifier("cc.probe")
+                    .accessibilityLabel(Text(verbatim: model.summary))
+                    .accessibilityValue(Text(verbatim: model.results.joined(separator: "\n")))
+            }
+        }
+
+        /// 新聊天页：真的 `CCChatPage`（UIKit 列表 ＋ 托管的输入栏）。「切走了」＝ 整页拆掉。
+        private var pipelinePage: some View {
+            ZStack {
+                if model.showChat {
+                    CCChatPage(slot: model.slot) {
+                        ChatInputView(keyboardFocus: $keyboardFocus)
+                            .background { CCSpikeMarker(id: CCUITest.inputMarker) }
+                    }
+                } else {
+                    Color(uiColor: .systemBackground)
+                        .overlay(Text(verbatim: "切走了").foregroundStyle(.secondary))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background { CCSpikeMarker(id: CCUITest.chatMarker) }
+        }
+
+        private var legacyPage: some View {
             VStack(spacing: 0) {
                 ZStack {
                     if model.showChat {
@@ -389,9 +470,9 @@
                 ChatInputView(keyboardFocus: $keyboardFocus)
                     .background { CCSpikeMarker(id: CCUITest.inputMarker) }
             }
-            .environmentObject(model.slot.session)
-            .environment(model.slot)
-            .overlay(alignment: .topTrailing) {
+        }
+
+        private var controls: some View {
                 VStack(alignment: .trailing, spacing: 6) {
                     HStack(spacing: 6) {
                         Button("U5") { Task { await model.runShow() } }
@@ -416,16 +497,6 @@
                     }
                 }
                 .padding(8)
-            }
-            .overlay(alignment: .topLeading) {
-                Text(verbatim: model.summary)
-                    .font(.system(size: 1))
-                    .frame(width: 1, height: 1)
-                    .opacity(0.01)
-                    .accessibilityIdentifier("cc.probe")
-                    .accessibilityLabel(Text(verbatim: model.summary))
-                    .accessibilityValue(Text(verbatim: model.results.joined(separator: "\n")))
-            }
         }
     }
 #endif
