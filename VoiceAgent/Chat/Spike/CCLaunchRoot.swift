@@ -10,8 +10,11 @@ struct CCLaunchRoot: View {
         #if os(iOS)
             if CCSpikeLegacy.enabled {
                 CCSpikeLegacyScreen()
+                    // 原型自检期间不让手机自动锁屏（r8 / r8b 两次因为中途锁屏导致测试没跑起来）
+                    .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
             } else if CCSpike.enabled {
                 CCSpikeScreen()
+                    .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
             } else {
                 CCRootView(rooms: rooms)
             }
