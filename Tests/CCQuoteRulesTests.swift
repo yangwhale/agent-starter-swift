@@ -216,7 +216,7 @@ let rows: [Q.Candidate] = [
 check("按 id 找", Q.target(qr!, in: rows) == "m-ccr-1a27375d56c")
 check("本机语音按 ccv-<clip> 找到 c- 行", Q.target(Q.make(clipID: "CLIP", transcript: "语音")!, in: rows) == "c-CLIP")
 let myTyped = CCQuoteRef(id: "cca-SERVER-STREAM", from: "me", name: "我", kind: "text", text: "我打的字，开头四十个字以内都要对得上，后面随便")
-check("自己打的字 id 对不上 → 按开头 40 字找", Q.target(myTyped, in: rows) == "m-UUID-LOCAL")
+check("自己打的字 id 对不上 → 不按开头去找（G3），弹小页", Q.target(myTyped, in: rows) == nil)
 let botMiss = CCQuoteRef(id: "ccr-gone", from: "bot", name: "j", kind: "text", text: "方案 B 的显存估算是 92 GB")
 check("bot 回复 id 找不到 → nil（不按字猜，弹「原消息不在本机」）", Q.target(botMiss, in: rows) == nil)
 check("没 id 的（飞书前缀）→ nil", Q.target(sp!.quote, in: rows) == nil)

@@ -151,13 +151,6 @@ nonisolated enum CCHistoryAudioRules {
         return ref
     }
 
-    /// 这一行画不画成「远端语音气泡」（播放键 ＋ 转写）：带 clip id、而且本机 `CCVoiceClips` 里没有这一段
-    /// （有的话本机那个语音气泡已经画了）。
-    static func isRemoteVoice(voiceRef: String?, localClipIDs: Set<String>) -> Bool {
-        guard let voiceRef, !voiceRef.isEmpty else { return false }
-        return !localClipIDs.contains(voiceRef)
-    }
-
     /// 语音气泡里显示的转写：去掉存盘时带的「🎤 」前缀。
     static func transcript(_ text: String) -> String {
         var t = text.trimmingCharacters(in: .whitespacesAndNewlines)

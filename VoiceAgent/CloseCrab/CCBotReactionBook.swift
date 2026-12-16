@@ -5,7 +5,7 @@ import Observation
 /// **按房间、按本机那一行的 id**。
 ///
 /// 为什么不记在 `CCChatHistory.Line.reactions` 上：本机按住说话的语音气泡是 `CCVoiceClips` 画的，不走聊天记录那一行；
-/// 本机打的字在聊天记录里是 SDK 的 UUID，服务端说的是 `cca-<流 id>`（`CCReactionRules.resolveMine` 按 hint 对上）。
+/// 本机打的字在聊天记录里是 SDK 的 UUID，服务端说的是 `cca-<流 id>`（12-16 晚起只按 id 挂，不再按 hint 对）。
 /// 一个小本子统一记，聊天页画「我」的气泡时按 id 查（语音气泡查 `ccv-<clip id>`）。
 ///
 /// 来源：数据包 `cc.line.react`（`by:"bot"`，`CCAttachSender` 收）、补拉影子 user 行的 `reactions`（`CCChatSync`）。
@@ -25,11 +25,10 @@ final class CCBotReactionBook {
         return byRoom[room]?[lineID] ?? []
     }
 
-    /// 记一份（整份状态，服务端为准）。`id` 先按 `CCReactionRules.resolveMine` 对到本机那一行。
+    /// 记一份（整份状态，服务端为准）。只按 id 挂（不再按 hint 去猜本机那一行，G2）。
     func note(room: String, id: String, hint: String?, reactions: [String]) {
         load(room)
-        let mine = CCChatHistory.shared.lines(room: room).filter { !$0.agent }.map { CCReactionRules.MineRow(id: $0.id, text: $0.text) }
-        let key = CCReactionRules.resolveMine(id: id, hint: hint, rows: mine)
+        let key = id
         if byRoom[room]?[key] == reactions { return }
         if byRoom[room]?[key] == nil { order[room, default: []].append(key) }
         byRoom[room, default: [:]][key] = reactions.isEmpty ? nil : reactions

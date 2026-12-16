@@ -30,6 +30,9 @@ final class CCVoiceClips {
     private(set) var playingID: String?
 
     @ObservationIgnored private let dir: URL
+    /// 新聊天页（`CCChatFeed`）：收下一段 / 转写到了，同步告诉仓库。
+    @ObservationIgnored var onAdded: ((Clip) -> Void)?
+    @ObservationIgnored var onTranscript: ((CCVoiceNoteRules.Transcript) -> Void)?
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var stopTask: Task<Void, Never>?
 
@@ -58,6 +61,7 @@ final class CCVoiceClips {
         let t = early.removeValue(forKey: id)
         if let t { saveTranscript(t) }
         clips.append(Clip(id: id, date: date, duration: duration, url: dest, sent: sent, transcript: t))
+        if let c = clips.last { onAdded?(c) }
         prune()
         return id
     }
@@ -67,6 +71,7 @@ final class CCVoiceClips {
         if let i = clips.firstIndex(where: { $0.id == t.id }) {
             clips[i].transcript = t
             saveTranscript(t)
+            onTranscript?(t)
         } else {
             early[t.id] = t
         }

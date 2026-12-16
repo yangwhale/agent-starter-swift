@@ -76,19 +76,8 @@ nonisolated enum CCReactionRules {
 
     // MARK: - bot 给「我」的消息点的表情（12-16 第二期，§13.7）
 
-    /// 「我」这一侧的一行：本机打的字（SDK UUID）、飞书同步来的 `ccu-`、另一台设备的 `cca-` / `ccv-`、本机语音 `ccv-<clip>`。
-    struct MineRow: Equatable {
-        let id: String
-        let text: String
-    }
-
-    /// bot 点的那行在本机叫什么 id：本机有同 id 的就是它；`cca-` 对不上（本机打的字是 UUID）就按 `hint`
-    /// 找「我」这一侧**最新**一条正文以它开头的；都找不到 ⇒ 原 id（补拉回来那行就叫这个）。`rows` 按时间从旧到新。
-    static func resolveMine(id: String, hint: String?, rows: [MineRow]) -> String {
-        if rows.contains(where: { $0.id == id }) { return id }
-        guard id.hasPrefix("cca-"), let h = hint, !h.isEmpty else { return id }
-        return rows.last(where: { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(h) })?.id ?? id
-    }
+    // 12-16 晚删掉「按 hint（正文开头）找本机那一行」（G2，设计稿 app-chat-pipeline §0.1）：
+    // 本机打字改走 `cc.post` 以后本机行 id ＝ 服务端 id，bot 回点的表情只按 id 挂。
 
     // MARK: - 胶囊（12-16 第二期，§13.7：照飞书 / 微信，浅灰底、表情居中、人数在右）
 

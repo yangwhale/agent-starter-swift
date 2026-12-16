@@ -19,9 +19,6 @@ enum CCChatSyncRules {
     static let pageLimit = 200
     /// 一次补拉最多翻几页（回包按 14 KB 截，一页常常装不满 200 条；15 页够补两千条的量级）。
     static let maxPages = 15
-    /// App 自己打的字：本地那条是 SDK 起的 UUID，影子里是 `cca-<字节流 id>`，id 对不上 ——
-    /// 本地在这个时间窗里有同一句「我」说的话就当已经有了。
-    static let appEchoWindow: TimeInterval = 600
 
     struct Row: Equatable {
         let id: String
@@ -93,15 +90,6 @@ enum CCChatSyncRules {
         }
     }
 
-    /// 补拉回来的 user 行上 bot 点的表情（表情回应第二期，`<react/>`）：`(段 id, 正文开头当 hint, 表情)`。没有表情的不出。
-    /// 这些行常被下面 `lines(from:)` 当成「本机已经有了」跳过，表情另记进 `CCBotReactionBook`（按 hint 找本机那行）。
-    static func botReactionsOnMine(_ rows: [Row]) -> [(id: String, hint: String, reactions: [String])] {
-        rows.compactMap { r in
-            guard r.side == "user", let e = r.reactions, !e.isEmpty else { return nil }
-            return (r.id, String(r.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40)), e)
-        }
-    }
-
     static func startSeq(stored: Int, localEmpty: Bool) -> Int {
         localEmpty ? 0 : max(0, stored)
     }
@@ -114,7 +102,7 @@ enum CCChatSyncRules {
     /// 影子行 → 聊天记录行。跳过本地已经有的「我」说的话：
     /// - 语音（`source == voice` 且带 `voice_ref`）：本地有这个 clip 就跳过 —— 语音气泡里已经写着转写了；
     ///   没有（另一台设备录的、重装前录的）就记成「🎤 文字」并带上 `voiceRef`，聊天页画成语音气泡、点了去服务端取音频；
-    /// - App 打字（`source == app` 的 user 行）：本地 `appEchoWindow` 内有同一句「我」说的话（id 不同）就跳过。
+    /// - App 打字：只按 id 合并（交给 `CCChatHistory.record`），**不按文字 / 时间窗去重**（12-16 晚删掉 G1）。
     /// 其余按 side 画：bot 左边、user 右边、notice / tally 居中灰字。截短过的行末尾加省略号。
     ///
     /// 带附件的行（`atts`）：原样带上元数据，聊天页画成图片 / 文件气泡；**本机自己发的那条**（段 id `cca-<cid>`，
@@ -146,11 +134,8 @@ enum CCChatSyncRules {
                                      quote: r.quote))
                     continue
                 }
-                if r.source == "app" && local.contains(where: { l in
-                    !l.agent && l.id != r.id && l.text == text
-                        && abs(l.date.timeIntervalSince(date)) <= appEchoWindow
-                }) { continue }
-                out.append(.init(id: r.id, date: date, agent: false, text: text, quote: r.quote))
+                out.append(.init(id: r.id, date: date, agent: false, text: text, quote: r.quote,
+                                 reactions: r.reactions))
             case "notice":
                 out.append(.init(id: r.id, date: date, agent: true, text: text,
                                  kind: CCChatHistory.Line.noticeKind))

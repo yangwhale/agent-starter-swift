@@ -98,9 +98,7 @@ check("⭐ 老版服务端编的 x- 号不认", H.voiceRef(lineID: "ccv-x-19b0a1
 check("老版回显的纯数字号不认", H.voiceRef(lineID: "ccv-140234567890") == nil)
 check("别的前缀不认", H.voiceRef(lineID: "cca-ABC") == nil && H.voiceRef(lineID: "ccr-f9") == nil)
 check("ccv- 后面空 / 非法不认", H.voiceRef(lineID: "ccv-") == nil && H.voiceRef(lineID: "ccv-../x") == nil)
-check("⭐ 本机有这个 clip → 不画远端气泡", !H.isRemoteVoice(voiceRef: "C1", localClipIDs: ["C1"]))
-check("本机没有 → 画远端气泡", H.isRemoteVoice(voiceRef: "C2", localClipIDs: ["C1"]))
-check("没 clip id → 不是语音", !H.isRemoteVoice(voiceRef: nil, localClipIDs: []) && !H.isRemoteVoice(voiceRef: "", localClipIDs: []))
+// 「本机有这个 clip 就不画远端气泡」的过滤 12-16 晚删掉（G6：本机语音行 id 就是 ccv-<clip>）
 check("转写去掉「🎤 」前缀", H.transcript("🎤 打开灯") == "打开灯" && H.transcript("  🎤打开灯 ") == "打开灯")
 check("没前缀原样（去空白）", H.transcript(" 关灯 ") == "关灯")
 check("文件名按 mime 定后缀", H.fileName(ref: "C1", mime: "audio/mp4") == "C1.m4a"

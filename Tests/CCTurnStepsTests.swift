@@ -176,13 +176,13 @@ let turnB = T.TurnRef(log: "B", start: at(100), end: at(110), tools: 0, duration
 let turnC = T.TurnRef(log: "C", start: at(200), end: at(260), tools: 3, duration: 60)
 let replies: [(id: String, date: Date)] = [("open", at(5)), ("rA", at(45)), ("rB", at(111)), ("rC", at(262)), ("late", at(600))]
 let m = T.assign(turns: [turnC, turnA, turnB], replies: replies)
-check("窗口里最后一条（开场白不算）", m["rA"]?.log == "A" && m["open"] == nil)
-check("没调工具的轮次不挂", m["rB"] == nil)
-check("结束后稍晚到的回复也算", m["rC"]?.log == "C")
-check("超过 3 分钟宽限不算", m["late"] == nil)
+// 12-16 晚删掉按时间窗猜（G4）：没明说属于哪一轮的回复一律不挂
+check("没明说就不挂（不按时间窗猜）", m.isEmpty)
+let mx = T.assign(turns: [turnC, turnA, turnB], replies: replies, explicit: ["rA": "A", "rB": "B", "rC": "C"])
+check("明说的挂上；明说的那一轮没调工具不挂", mx["rA"]?.log == "A" && mx["rC"]?.log == "C" && mx["rB"] == nil)
 let m2 = T.assign(turns: [turnA, T.TurnRef(log: "D", start: at(42), end: at(50), tools: 1, duration: 8)],
                   replies: [("rA", at(41)), ("rD", at(55))])
-check("下一轮开始就截止", m2["rA"]?.log == "A" && m2["rD"]?.log == "D")
+check("没明说就不挂（两轮挨着也一样）", m2.isEmpty)
 var refs: [T.TurnRef] = []
 for i in 0 ..< 25 { refs = T.remember(refs, adding: T.TurnRef(log: "L\(i)", start: at(Double(i)), end: at(Double(i) + 1), tools: 1, duration: 1)) }
 check("只留最近 20 轮", refs.count == 20 && refs.first?.log == "L5" && refs.last?.log == "L24")

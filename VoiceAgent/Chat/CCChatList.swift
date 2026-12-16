@@ -1,0 +1,644 @@
+#if os(iOS)
+    import SwiftUI
+    import UIKit
+
+    // 新聊天页的消息列表（设计稿 CloseCrab docs/app-chat-pipeline-design.md §4.3；第 0 步原型 `Spike/CCSpikeList` 验过的那套）：
+    //   - UIKit 集合视图、正向、自定义布局；每行高度在提交时同步算好（用同一个行视图离屏量），不用自适应高度；
+    //   - 数据只读仓库（`CCChatFeed.store`）：来一条只插一行、改一行只重配那一格（铁律三）；
+    //   - 每一批更新在同一个主线程回合里：记锚点 → 提交（不带动画）→ 布局 → 补偏移；贴底就留在底，往上翻着锚定行不动；
+    //   - 拖动 / 惯性 / 键盘动画中不提交会改高度的变化，停下来一次提交；
+    //   - 输入栏由这个控制器托管、钉在 keyboardLayoutGuide 上，键盘弹收和列表 inset 同一个动画块（第 0 步 r4）；
+    //   - 右下角「一键到底」按钮 ＋ 未读角标（按 oseq 数行，Chris 12-16 21:10）。
+
+    // MARK: - 布局：高度全部已知，帧直接算
+
+    final class CCChatLayout: UICollectionViewLayout {
+        private(set) var ids: [String] = []
+        private var heights: [Double] = []
+        private var ys: [Double] = []
+        private var contentHeight: Double = 0
+        private var lastWidth: CGFloat = 0
+        static let spacing: Double = 12
+        static let pad: Double = 8
+
+        func update(ids: [String], heights: [String: CGFloat]) {
+            self.ids = ids
+            self.heights = ids.map { Double(heights[$0] ?? 44) }
+            let r = CCChatListRules.origins(heights: self.heights, spacing: Self.spacing, pad: Self.pad)
+            ys = r.ys
+            contentHeight = r.contentHeight
+            invalidateLayout()
+        }
+
+        func frame(of id: String) -> CGRect? {
+            guard let i = ids.firstIndex(of: id) else { return nil }
+            return frame(at: i)
+        }
+
+        func frame(at i: Int) -> CGRect {
+            CGRect(x: 0, y: ys[i], width: collectionView?.bounds.width ?? 0, height: heights[i])
+        }
+
+        func visibleRange(top: CGFloat, bottom: CGFloat) -> ClosedRange<Int>? {
+            CCChatListRules.visibleRange(ys: ys, heights: heights, top: Double(top), bottom: Double(bottom))
+        }
+
+        var height: CGFloat { CGFloat(contentHeight) }
+
+        override var collectionViewContentSize: CGSize {
+            CGSize(width: collectionView?.bounds.width ?? 0, height: CGFloat(contentHeight))
+        }
+
+        override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
+            guard let range = visibleRange(top: rect.minY, bottom: rect.maxY) else { return [] }
+            return range.map { attrs(at: $0) }
+        }
+
+        override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+            guard indexPath.item < ids.count else { return nil }
+            return attrs(at: indexPath.item)
+        }
+
+        private func attrs(at i: Int) -> UICollectionViewLayoutAttributes {
+            let a = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: i, section: 0))
+            a.frame = frame(at: i)
+            return a
+        }
+
+        /// 批量更新收尾时集合视图问「偏移该停在哪」：有我们算好的就用它（第 0 步 r1 的教训）。
+        var desiredOffsetY: CGFloat?
+
+        override func targetContentOffset(forProposedContentOffset proposedContentOffset: CGPoint) -> CGPoint {
+            if let y = desiredOffsetY { return CGPoint(x: proposedContentOffset.x, y: y) }
+            return super.targetContentOffset(forProposedContentOffset: proposedContentOffset)
+        }
+
+        override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
+            defer { lastWidth = newBounds.width }
+            return newBounds.width != lastWidth
+        }
+    }
+
+    /// 行视图和输入栏放进 UIKit 以后拿不到外面 SwiftUI 的环境，由这里显式注入（§4.3「格子里的 SwiftUI 功能」）。
+    struct CCChatEnv {
+        var wide = false
+        var openSteps: ((CCStepsRoute) -> Void)?
+        var openAttachment: ((CCAttachMeta) -> Bool)?
+        var openLocalPage: ((URL) -> Void)?
+    }
+
+    private struct CCChatEnvModifier: ViewModifier {
+        let slot: CCRoomSlot
+        let env: CCChatEnv
+        func body(content: Content) -> some View {
+            content
+                .environment(slot)
+                .environmentObject(slot.session)
+                .environment(\.ccWide, env.wide)
+                .environment(\.ccOpenSteps, env.openSteps)
+                .environment(\.ccOpenAttachment, env.openAttachment)
+                .environment(\.ccOpenLocalPage, env.openLocalPage)
+        }
+    }
+
+    // MARK: - 控制器
+
+    final class CCChatListController: UIViewController, UICollectionViewDelegate {
+        let slot: CCRoomSlot
+        var env: CCChatEnv
+        private var store: CCChatStore { slot.feed.store }
+        private(set) var collectionView: UICollectionView!
+        let layout = CCChatLayout()
+        private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
+        private var heights: [String: CGFloat] = [:]
+        private var showTime: [String: Bool] = [:]
+        private var flashID: String?
+        private(set) var committedIDs: [String] = []
+        private(set) var following = true
+        private var pending: [CCChatStore.Change] = []
+        private var flushScheduled = false
+        private var loaded = false
+        private var rowWidth: CGFloat = 0
+        private var listenID: UUID?
+        private let sizer = UIHostingController(rootView: AnyView(EmptyView()))
+        var composerView: AnyView
+        private var composerHost: UIHostingController<AnyView>?
+        private var lastComposerTop: CGFloat = -1
+        private(set) var programmaticScroll = false
+        private(set) var keyboardAnimating = false
+        private(set) var maxSeenOseq = 0
+        private(set) var unread = 0
+        private var jumpVisible = false
+        private let jumpButton = UIButton(type: .custom)
+        private let badge = UILabel()
+
+        init(slot: CCRoomSlot, env: CCChatEnv, composer: AnyView) {
+            self.slot = slot
+            self.env = env
+            composerView = composer
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+        private func row(_ id: String) -> AnyView {
+            guard let it = store.item(id) else { return AnyView(EmptyView()) }
+            return AnyView(CCChatRowView(item: it, slot: slot, chatWidth: rowWidth, showTime: showTime[id] ?? false,
+                                         flash: flashID == id)
+                .modifier(CCChatEnvModifier(slot: slot, env: env)))
+        }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            let cv = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
+            cv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            cv.backgroundColor = .clear
+            cv.contentInsetAdjustmentBehavior = .never
+            cv.keyboardDismissMode = .onDrag
+            cv.allowsSelection = false
+            cv.alwaysBounceVertical = true
+            cv.delegate = self
+            cv.alpha = 0   // 定好位之前不可见（进房间不黑、不跳）
+            cv.accessibilityIdentifier = "cc.chatList"
+            view.addSubview(cv)
+            collectionView = cv
+            // 点聊天区背景收键盘（只挂在背景上：格子里的按钮、气泡照常响应）
+            let tap = UITapGestureRecognizer(target: self, action: #selector(backgroundTapped(_:)))
+            tap.cancelsTouchesInView = false
+            cv.addGestureRecognizer(tap)
+
+            let reg = UICollectionView.CellRegistration<UICollectionViewCell, String> { [weak self] cell, _, id in
+                guard let self else { return }
+                let v = self.row(id)
+                cell.contentConfiguration = UIHostingConfiguration { v }.margins(.all, 0)
+            }
+            dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: cv) { cv, ip, id in
+                cv.dequeueConfiguredReusableCell(using: reg, for: ip, item: id)
+            }
+            sizer.sizingOptions = []
+            sizer.safeAreaRegions = []
+
+            let h = UIHostingController(rootView: AnyView(composerView.modifier(CCChatEnvModifier(slot: slot, env: env))))
+            h.sizingOptions = [.intrinsicContentSize]
+            h.safeAreaRegions = []
+            h.view.backgroundColor = .clear
+            addChild(h)
+            view.addSubview(h.view)
+            h.view.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                h.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                h.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                h.view.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            ])
+            h.didMove(toParent: self)
+            composerHost = h
+            setupJumpButton()
+            listenID = slot.feed.listen { [weak self] changes in self?.enqueue(changes) }
+            NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillChange(_:)),
+                                                   name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        }
+
+        /// 输入栏那块的内容换了（快捷回复条出现 / 消失）：同一个托管控制器换根视图（类型不变，里面的状态保留）。
+        func setComposer(_ v: AnyView) {
+            composerHost?.rootView = AnyView(v.modifier(CCChatEnvModifier(slot: slot, env: env)))
+        }
+
+        @objc private func backgroundTapped(_ g: UITapGestureRecognizer) {
+            let p = g.location(in: collectionView)
+            // 点在某一行上（气泡、头像）不收；点在行与行之间的空白、列表上下空白才收
+            if collectionView.indexPathForItem(at: p) == nil {
+                view.endEditing(true)
+            }
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            let w = view.bounds.width
+            guard w > 0 else { return }
+            if loaded, let h = composerHost, abs(h.view.frame.minY - lastComposerTop) > 0.5 {
+                applyInsetForComposer()
+            }
+            if !loaded {
+                loaded = true
+                rowWidth = w
+                loadAll()
+            } else if w != rowWidth {
+                rowWidth = w
+                remeasureAll()
+            }
+        }
+
+        // MARK: 量高
+
+        private func measure(_ id: String) -> CGFloat {
+            sizer.rootView = row(id)
+            let s = sizer.sizeThatFits(in: CGSize(width: rowWidth, height: .greatestFiniteMagnitude))
+            return max(1, ceil(s.height))
+        }
+
+        private func recomputeTime(at i: Int, ids: [String]) {
+            guard i < ids.count, let cur = store.item(ids[i]) else { return }
+            let prev = i > 0 ? store.item(ids[i - 1]) : nil
+            showTime[ids[i]] = prev == nil || cur.ts - (prev?.ts ?? 0) > 300
+        }
+
+        private func setRow(_ i: Int, ids: [String]) {
+            recomputeTime(at: i, ids: ids)
+            heights[ids[i]] = measure(ids[i])
+        }
+
+        /// 进房间：所有行的高度先同步算完，提交、贴底，再显示（§4.3「进房间 / 切回来」）。
+        func loadAll() {
+            let ids = store.ids
+            for i in ids.indices { setRow(i, ids: ids) }
+            committedIDs = ids
+            layout.update(ids: ids, heights: heights)
+            var snap = NSDiffableDataSourceSnapshot<Int, String>()
+            snap.appendSections([0])
+            snap.appendItems(ids)
+            UIView.performWithoutAnimation {
+                dataSource.apply(snap, animatingDifferences: false)
+                collectionView.contentInset.top = 0
+                updateBottomInset(animation: nil)
+                collectionView.layoutIfNeeded()
+                collectionView.contentOffset.y = maxOffset()
+                collectionView.layoutIfNeeded()
+            }
+            following = true
+            maxSeenOseq = store.latestOseq
+            refreshSeenAndButton()
+            collectionView.alpha = 1
+        }
+
+        private func remeasureAll() {
+            let ids = store.ids
+            for i in ids.indices { setRow(i, ids: ids) }
+            committedIDs = ids
+            commit(reconfigure: Set(ids), anchorFollow: following, reloadAll: true)
+        }
+
+        // MARK: 增量
+
+        private func enqueue(_ changes: [CCChatStore.Change]) {
+            pending += changes
+            guard !flushScheduled else { return }
+            flushScheduled = true
+            // 同一个主线程回合里来的变化合成一批（§4.8）
+            DispatchQueue.main.async { [weak self] in
+                self?.flushScheduled = false
+                self?.flush()
+            }
+        }
+
+        private var userTouching: Bool { collectionView.isTracking || collectionView.isDragging || collectionView.isDecelerating }
+
+        func flush() {
+            guard loaded, !pending.isEmpty else { return }
+            if pending.contains(.reload) {
+                pending = []
+                remeasureAll()
+                refreshSeenAndButton()
+                return
+            }
+            var now: [CCChatStore.Change] = []
+            var later: [CCChatStore.Change] = []
+            for c in pending {
+                switch c {
+                case .update(_, false): now.append(c)
+                default: if userTouching || keyboardAnimating { later.append(c) } else { now.append(c) }
+                }
+            }
+            pending = later
+            guard !now.isEmpty else { return }
+
+            let ids = store.ids
+            var index: [String: Int] = [:]
+            var reconfigure = Set<String>()
+            func idx(_ id: String) -> Int? {
+                if index.isEmpty { for (i, x) in ids.enumerated() { index[x] = i } }
+                return index[id]
+            }
+            for c in now {
+                switch c {
+                case let .insert(id, _):
+                    guard let i = idx(id) else { continue }
+                    for k in CCChatListRules.neighborsAffectedByInsert(at: i, countAfterInsert: ids.count) {
+                        setRow(k, ids: ids)
+                        if ids[k] != id { reconfigure.insert(ids[k]) }
+                    }
+                case let .update(id, height):
+                    guard let i = idx(id) else { continue }
+                    if height { setRow(i, ids: ids) }
+                    reconfigure.insert(id)
+                case let .remove(id):
+                    heights[id] = nil
+                    showTime[id] = nil
+                    // 删掉以后它下面那一行的邻居变了
+                    if let j = committedIDs.firstIndex(of: id), j + 1 < committedIDs.count, let k = idx(committedIDs[j + 1]) {
+                        setRow(k, ids: ids)
+                        reconfigure.insert(ids[k])
+                    }
+                case .reload:
+                    break
+                }
+            }
+            let inserted = Set(ids).subtracting(committedIDs)
+            reconfigure.subtract(inserted)
+            committedIDs = ids
+            commit(reconfigure: reconfigure, anchorFollow: following, reloadAll: false)
+            refreshSeenAndButton()
+        }
+
+        /// 一批提交：记锚点 → 快照（不带动画）→ 布局 → 补偏移，同一个回合里完成。
+        private func commit(reconfigure: Set<String>, anchorFollow: Bool, reloadAll: Bool) {
+            let offset = collectionView.contentOffset.y
+            var anchor: (id: String, screenY: CGFloat)?
+            if !anchorFollow, let r = layout.visibleRange(top: offset, bottom: offset + collectionView.bounds.height),
+               r.lowerBound < layout.ids.count {
+                let id = layout.ids[r.lowerBound]
+                if let f = layout.frame(of: id) { anchor = (id, f.minY - offset) }
+            }
+            layout.update(ids: committedIDs, heights: heights)
+            var target: CGFloat?
+            if anchorFollow {
+                target = maxOffset()
+            } else if let a = anchor, let f = layout.frame(of: a.id) {
+                target = CGFloat(CCChatListRules.compensatedOffset(
+                    anchorOldScreenY: Double(a.screenY), anchorNewContentY: Double(f.minY),
+                    contentHeight: Double(layout.height), viewportHeight: Double(collectionView.bounds.height),
+                    insetTop: Double(collectionView.contentInset.top),
+                    insetBottom: Double(collectionView.contentInset.bottom)))
+            }
+            layout.desiredOffsetY = target
+            var snap = NSDiffableDataSourceSnapshot<Int, String>()
+            snap.appendSections([0])
+            snap.appendItems(committedIDs)
+            let keep = reconfigure.filter { committedIDs.contains($0) }
+            if !keep.isEmpty { snap.reconfigureItems(Array(keep)) }
+            UIView.performWithoutAnimation {
+                dataSource.apply(snap, animatingDifferences: false)
+                collectionView.layoutIfNeeded()
+                if let t = target { collectionView.contentOffset.y = t }
+                collectionView.layoutIfNeeded()
+            }
+            DispatchQueue.main.async { [weak self] in self?.layout.desiredOffsetY = nil }
+        }
+
+        private func maxOffset() -> CGFloat {
+            CGFloat(CCChatListRules.maxOffset(contentHeight: Double(layout.height),
+                                              viewportHeight: Double(collectionView.bounds.height),
+                                              insetTop: Double(collectionView.contentInset.top),
+                                              insetBottom: Double(collectionView.contentInset.bottom)))
+        }
+
+        private var distanceFromBottom: Double {
+            CCChatListRules.distanceFromBottom(offsetY: Double(collectionView.contentOffset.y),
+                                               contentHeight: Double(layout.height),
+                                               viewportHeight: Double(collectionView.bounds.height),
+                                               insetTop: Double(collectionView.contentInset.top),
+                                               insetBottom: Double(collectionView.contentInset.bottom))
+        }
+
+        // MARK: 一键到底 ＋ 未读角标
+
+        private func setupJumpButton() {
+            let b = jumpButton
+            b.translatesAutoresizingMaskIntoConstraints = false
+            b.backgroundColor = .systemBackground
+            b.layer.cornerRadius = 20
+            b.layer.shadowColor = UIColor.black.cgColor
+            b.layer.shadowOpacity = 0.12
+            b.layer.shadowRadius = 6
+            b.layer.shadowOffset = CGSize(width: 0, height: 2)
+            let img = UIImage(systemName: "chevron.down.2") ?? UIImage(systemName: "chevron.down")
+            b.setImage(img?.withConfiguration(UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)), for: .normal)
+            b.tintColor = .secondaryLabel
+            b.accessibilityIdentifier = "cc.toBottom"
+            b.accessibilityLabel = "回到最新"
+            b.alpha = 0
+            b.addAction(UIAction { [weak self] _ in self?.jumpToBottom() }, for: .touchUpInside)
+            view.addSubview(b)
+            badge.translatesAutoresizingMaskIntoConstraints = false
+            badge.font = .systemFont(ofSize: 11, weight: .semibold)
+            badge.textColor = .white
+            badge.backgroundColor = .systemRed
+            badge.textAlignment = .center
+            badge.layer.cornerRadius = 9
+            badge.layer.masksToBounds = true
+            badge.isHidden = true
+            b.addSubview(badge)
+            var cons = [
+                b.widthAnchor.constraint(equalToConstant: 40),
+                b.heightAnchor.constraint(equalToConstant: 40),
+                b.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
+                badge.centerXAnchor.constraint(equalTo: b.trailingAnchor, constant: -4),
+                badge.centerYAnchor.constraint(equalTo: b.topAnchor, constant: 4),
+                badge.heightAnchor.constraint(equalToConstant: 18),
+                badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 18),
+            ]
+            if let h = composerHost {
+                cons.append(b.bottomAnchor.constraint(equalTo: h.view.topAnchor, constant: -12))
+            } else {
+                cons.append(b.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -12))
+            }
+            NSLayoutConstraint.activate(cons)
+        }
+
+        /// 看到过的最大序号推进、未读重算、按钮显隐（贴底时隐藏；往上翻离底一屏以上出现）。
+        func refreshSeenAndButton() {
+            guard loaded, collectionView != nil else { return }
+            let off = collectionView.contentOffset.y
+            if let r = layout.visibleRange(top: off, bottom: off + collectionView.bounds.height - collectionView.contentInset.bottom) {
+                let seen = r.compactMap { $0 < layout.ids.count ? store.item(layout.ids[$0])?.oseq : nil }
+                maxSeenOseq = CCChatListRules.updatedMaxSeen(previous: maxSeenOseq, visibleOseqs: seen)
+            }
+            if following { maxSeenOseq = max(maxSeenOseq, store.latestOseq) }
+            unread = CCChatListRules.unread(oseqs: committedIDs.compactMap { store.item($0)?.oseq }, maxSeen: maxSeenOseq)
+            let show = CCChatListRules.showsJumpButton(following: following, distanceFromBottom: distanceFromBottom,
+                                                       viewportHeight: Double(collectionView.bounds.height))
+            if show != jumpVisible {
+                jumpVisible = show
+                UIView.animate(withDuration: 0.15) { self.jumpButton.alpha = show ? 1 : 0 }
+            }
+            badge.isHidden = unread == 0
+            badge.text = unread > 99 ? " 99+ " : " \(unread) "
+            jumpButton.accessibilityValue = "unread=\(unread)"
+        }
+
+        /// 点「一键到底」：离得远先瞬移到离底一屏处，再短动画走完；到底后清零。
+        func jumpToBottom() {
+            let vh = Double(collectionView.bounds.height)
+            if let t = CCChatListRules.jumpTeleportOffset(distanceFromBottom: distanceFromBottom, viewportHeight: vh,
+                                                          maxOffset: Double(maxOffset())) {
+                UIView.performWithoutAnimation {
+                    collectionView.contentOffset.y = CGFloat(t)
+                    collectionView.layoutIfNeeded()
+                }
+            }
+            following = true
+            programmaticScroll = true
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut], animations: {
+                self.collectionView.contentOffset.y = self.maxOffset()
+            }, completion: { _ in
+                self.programmaticScroll = false
+                self.following = true
+                self.maxSeenOseq = max(self.maxSeenOseq, self.store.latestOseq)
+                self.refreshSeenAndButton()
+                if !self.pending.isEmpty { self.flush() }
+            })
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            if loaded { refreshSeenAndButton() }
+        }
+
+        /// 自己发送：一律回到底部、切回贴底（S5 例外）。在发送的那个回合里调，插入那一批就按贴底提交。
+        func willSendMine() {
+            following = true
+        }
+
+        func scrollToBottom(animated: Bool) {
+            following = true
+            if animated {
+                programmaticScroll = true
+                UIView.animate(withDuration: 0.25, animations: {
+                    self.collectionView.contentOffset.y = self.maxOffset()
+                }, completion: { _ in self.programmaticScroll = false })
+            } else {
+                collectionView.contentOffset.y = maxOffset()
+            }
+        }
+
+        /// 跳回原消息：短动画滚到中间、闪一下；之后状态 ＝ 往上翻着（S7）。本机没有 ⇒ false（调用方弹小页）。
+        @discardableResult
+        func jump(to id: String) -> Bool {
+            guard let f = layout.frame(of: id) else { return false }
+            following = false
+            let target = min(max(f.midY - collectionView.bounds.height / 2, -collectionView.contentInset.top), maxOffset())
+            programmaticScroll = true
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut], animations: {
+                self.collectionView.contentOffset.y = target
+            }, completion: { _ in
+                self.programmaticScroll = false
+                self.setFlash(id)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { self.setFlash(nil) }
+            })
+            return true
+        }
+
+        private func setFlash(_ id: String?) {
+            let old = flashID
+            flashID = id
+            let ids = [old, id].compactMap { $0 }.filter { committedIDs.contains($0) }
+            guard !ids.isEmpty else { return }
+            var snap = dataSource.snapshot()
+            snap.reconfigureItems(ids)
+            UIView.performWithoutAnimation { dataSource.apply(snap, animatingDifferences: false) }
+        }
+
+        // MARK: 滚动代理
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            following = false
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate { settle() }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settle() }
+
+        private func settle() {
+            guard !programmaticScroll else { return }
+            switch CCChatListRules.onRelease(distanceFromBottom: distanceFromBottom) {
+            case .snapToBottom: scrollToBottom(animated: true)
+            case .browse: following = false
+            }
+            if !pending.isEmpty { flush() }
+        }
+
+        // MARK: 键盘与输入栏（改 inset，不改 frame）
+
+        @objc private func keyboardWillChange(_ n: Notification) {
+            guard loaded, let info = n.userInfo else { return }
+            let duration = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+            let curve = (info[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 7
+            updateBottomInset(animation: (duration, curve))
+        }
+
+        private func updateBottomInset(animation: (Double, UInt)?) {
+            guard collectionView != nil else { return }
+            if let (d, c) = animation, d > 0 {
+                keyboardAnimating = true
+                UIView.animate(withDuration: d, delay: 0,
+                               options: [UIView.AnimationOptions(rawValue: c << 16), .beginFromCurrentState],
+                               animations: {
+                                   self.view.setNeedsLayout()
+                                   self.view.layoutIfNeeded()
+                                   self.applyInsetForComposer()
+                               }, completion: { _ in
+                                   self.keyboardAnimating = false
+                                   if !self.pending.isEmpty { self.flush() }
+                               })
+            } else {
+                UIView.performWithoutAnimation {
+                    self.view.layoutIfNeeded()
+                    self.applyInsetForComposer()
+                }
+            }
+        }
+
+        /// 底部 inset ＝ 视图底边 − 输入栏顶边；贴底就留在底部，往上翻着就按变化量平移。不自己起动画。
+        private func applyInsetForComposer() {
+            guard collectionView != nil, let h = composerHost else { return }
+            let top = h.view.frame.minY
+            lastComposerTop = top
+            let newBottom = max(0, view.bounds.maxY - top)
+            let old = collectionView.contentInset.bottom
+            guard abs(newBottom - old) > 0.5 else { return }
+            let newOffset = CGFloat(CCChatListRules.offsetAfterInsetChange(
+                offsetY: Double(collectionView.contentOffset.y), oldInsetBottom: Double(old),
+                newInsetBottom: Double(newBottom), following: following, contentHeight: Double(layout.height),
+                viewportHeight: Double(collectionView.bounds.height), insetTop: Double(collectionView.contentInset.top)))
+            collectionView.contentInset.bottom = newBottom
+            collectionView.verticalScrollIndicatorInsets.bottom = newBottom
+            if !collectionView.isTracking { collectionView.contentOffset.y = newOffset }
+        }
+    }
+
+    // MARK: - SwiftUI 包装
+
+    /// 手机聊天页：列表铺满，输入栏（`composer`）叠在列表里、钉在键盘上。环境（宽屏、步骤页、附件）在这里读出来交给 UIKit 那层。
+    struct CCChatListView<Composer: View>: UIViewControllerRepresentable {
+        let slot: CCRoomSlot
+        @ViewBuilder let composer: () -> Composer
+        @Environment(\.ccWide) private var wide
+        @Environment(\.ccOpenSteps) private var openSteps
+        @Environment(\.ccOpenAttachment) private var openAttachment
+        @Environment(\.ccOpenLocalPage) private var openLocalPage
+
+        func makeUIViewController(context: Context) -> CCChatListController {
+            let env = CCChatEnv(wide: wide, openSteps: openSteps, openAttachment: openAttachment, openLocalPage: openLocalPage)
+            let c = CCChatListController(slot: slot, env: env, composer: AnyView(composer()))
+            CCChatListRegistry.controllers[slot.name] = WeakController(c)
+            return c
+        }
+
+        func updateUIViewController(_ vc: CCChatListController, context: Context) {
+            vc.env = CCChatEnv(wide: wide, openSteps: openSteps, openAttachment: openAttachment, openLocalPage: openLocalPage)
+            vc.setComposer(AnyView(composer()))
+        }
+    }
+
+    final class WeakController {
+        weak var c: CCChatListController?
+        init(_ c: CCChatListController) { self.c = c }
+    }
+
+    /// 发送、跳回原消息要找到这个房间正在显示的列表。
+    @MainActor
+    enum CCChatListRegistry {
+        static var controllers: [String: WeakController] = [:]
+        static func controller(_ room: String) -> CCChatListController? { controllers[room]?.c }
+    }
+#endif

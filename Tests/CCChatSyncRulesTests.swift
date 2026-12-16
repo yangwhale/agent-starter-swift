@@ -95,7 +95,7 @@ let rowsDedup = [
     row("ccv-CLIP8", side: "user", source: "voice", text: "关灯", voiceRef: "CLIP8"),
 ]
 let outDedup = R.lines(from: rowsDedup, local: [localTyped], clipIDs: ["CLIP7"])
-check("⭐ App 打的字本地 10 分钟内有同句 → 不画", !outDedup.contains { $0.id == "cca-S9" })
+check("⭐ App 打的字按 id 合并，本地有同句也画（12-16 晚删掉文字去重 G1）", outDedup.contains { $0.id == "cca-S9" })
 check("同句但隔了一小时 → 画（是另一次说的）", outDedup.contains { $0.id == "cca-S10" })
 check("不同的话 → 画（另一台设备打的）", outDedup.contains { $0.id == "cca-S11" && !$0.agent })
 check("⭐ 本地有这个 clip 的语音 → 不画", !outDedup.contains { $0.id == "ccv-CLIP7" })
@@ -106,10 +106,6 @@ check("bot 说过同一句不算「我」说过", R.lines(from: [rowsDedup[0]], 
 let sameID = Line(id: "cca-S9", date: t0, agent: false, text: "几点了")
 check("同 id（上次补拉过）照样给出去，交给 record 按 id 覆盖",
       R.lines(from: [rowsDedup[0]], local: [sameID], clipIDs: []).count == 1)
-let edge = row("cca-E", side: "user", source: "app", text: "几点了", ts: t0.timeIntervalSince1970 + 2 + R.appEchoWindow)
-check("窗口闭区间：恰好 10 分钟也算同一次", R.lines(from: [edge], local: [localTyped], clipIDs: []).isEmpty)
-let edge2 = row("cca-E2", side: "user", source: "app", text: "几点了", ts: t0.timeIntervalSince1970 + 2.5 + R.appEchoWindow)
-check("超过 10 分钟就不算", R.lines(from: [edge2], local: [localTyped], clipIDs: []).count == 1)
 check("飞书同步来的 user 行（ccu-）不做文字去重",
       R.lines(from: [row("ccu-1", side: "user", source: "feishu", text: "几点了", ts: t0.timeIntervalSince1970)],
               local: [localTyped], clipIDs: []).count == 1)

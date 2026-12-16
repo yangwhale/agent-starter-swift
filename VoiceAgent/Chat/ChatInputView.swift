@@ -203,6 +203,7 @@ struct ChatInputView: View {
         /// 外观跟原来的 `TextField` 一样（同字号、同内边距、占位字），最多三行。
         private func phoneTextField() -> some View {
             CCPhoneTextView(text: $messageText, focused: $typing, sender: slot.attach) {
+                if sendPipeline() { return }
                 Task { await sendMessage() }
             }
             .overlay(alignment: .topLeading) {
@@ -278,7 +279,33 @@ struct ChatInputView: View {
         #endif
     }
 
+    /// 新聊天页的发送（`CCChatPipeline`）：回车 / 发送键里**同步**写进仓库、清空输入框（S10），**不收键盘**（S8，
+    /// 原来发送路径上的 `setTyping(false)` 就是 18:41「发完键盘自己收回去」）。附件托盘照旧走 `CCAttachSender`。
+    /// 返回 true ＝ 这一条由新路径处理了。
+    private func sendPipeline() -> Bool {
+        guard CCChatPipeline.enabled else { return false }
+        if !slot.attach.tray.isEmpty || (slot.quote != nil && !slot.serverSupportsQuote) {
+            // 托盘有附件：整组走附件那条路（说明 ＋ 引用一起）；老服务端不认引用：折进正文那条路
+            if slot.quote != nil {
+                if slot.sendQuoted(text: messageText) { messageText = "" }
+            } else if slot.attach.send(text: messageText.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                messageText = ""
+            }
+            return true
+        }
+        guard !messageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return true }
+        #if os(iOS)
+            CCChatListRegistry.controller(slot.name)?.willSendMine()
+        #endif
+        if slot.feed.send(text: messageText, quote: slot.quote) {
+            messageText = ""
+            slot.quote = nil
+        }
+        return true
+    }
+
     private func sendMessage() async {
+        if sendPipeline() { return }
         // 挂着引用：整条走 `cc.post` 带 quote（老服务端折进正文），跟托盘里的附件合成一条（App 引用第一期）。
         if slot.quote != nil {
             if slot.sendQuoted(text: messageText) {

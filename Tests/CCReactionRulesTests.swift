@@ -139,17 +139,10 @@ if let l = R.parseLine(Data(botPkt.utf8)) {
 } else { check("bot 数据包能解", false) }
 check("App 点的那包：不是 byBot、没 hint", R.parseLine(Data(pkt.utf8)).map { !$0.byBot && $0.hint == nil } == true)
 check("hint 空串当没有", R.parseLine(Data(#"{"v":1,"id":"x","reactions":{},"by":"bot","hint":"  "}"#.utf8))?.hint == nil)
-let mine = [R.MineRow(id: "UUID-OLD", text: "你真棒，这个方案很好"), R.MineRow(id: "ccu-1", text: "飞书说的"),
-            R.MineRow(id: "UUID-NEW", text: "你真棒，这个方案很好"), R.MineRow(id: "UUID-X", text: "别的")]
-check("同 id 直接是它", R.resolveMine(id: "ccu-1", hint: "随便", rows: mine) == "ccu-1")
-check("cca 对不上按 hint 找最新的", R.resolveMine(id: "cca-TS_1", hint: "你真棒", rows: mine) == "UUID-NEW")
-check("cca 没 hint ⇒ 原 id", R.resolveMine(id: "cca-TS_1", hint: nil, rows: mine) == "cca-TS_1")
-check("hint 对不上 ⇒ 原 id", R.resolveMine(id: "cca-TS_1", hint: "没有这句", rows: mine) == "cca-TS_1")
-check("ccv 不按 hint 猜（语音气泡按 clip id 查）", R.resolveMine(id: "ccv-C1", hint: "别的", rows: mine) == "ccv-C1")
-let page2 = #"{"ok":true,"lines":[{"id":"cca-TS_9","ts":100.0,"side":"user","source":"app","text":"  你真棒  ","voice_ref":"","seq":5,"reactions":{"❤️":1.0}},{"id":"ccu-2","ts":101.0,"side":"user","source":"feishu","text":"无","voice_ref":"","seq":6},{"id":"ccr-z","ts":102.0,"side":"bot","source":"voice","text":"回复","voice_ref":"","seq":7,"reactions":{"👍":1.0}}],"more":false,"last_seq":7,"head_seq":7}"#
+// resolveMine / botReactionsOnMine（按 hint 猜本机那一行）12-16 晚删掉（G2）；补拉行上的表情按 id 进行字段：
+let page2 = #"{"ok":true,"lines":[{"id":"cca-TS_9","ts":100.0,"side":"user","source":"app","text":"  你真棒  ","voice_ref":"","seq":5,"reactions":{"❤️":1.0}},{"id":"ccr-z","ts":102.0,"side":"bot","source":"voice","text":"回复","voice_ref":"","seq":7,"reactions":{"👍":1.0}}],"more":false,"last_seq":7,"head_seq":7}"#
 if let p = CCChatSyncRules.parse(page2) {
-    let got = CCChatSyncRules.botReactionsOnMine(p.rows)
-    check("补拉：只出 user 行有表情的", got.count == 1 && got[0].id == "cca-TS_9" && got[0].hint == "你真棒" && got[0].reactions == ["❤️"])
+    check("补拉：user 行上 bot 点的表情就在这一行上", p.rows.first { $0.id == "cca-TS_9" }?.reactions == ["❤️"])
 } else { check("回包 2 能解", false) }
 check("胶囊：一个人不写数字", R.pillCount(1) == nil && R.pillCount(0) == nil)
 check("胶囊：两个以上写数字", R.pillCount(3) == "3")

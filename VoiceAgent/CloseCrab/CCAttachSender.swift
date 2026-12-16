@@ -79,6 +79,9 @@ final class CCAttachSender {
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var delegate: PacketDelegate?
     @ObservationIgnored private var nameCounter = 0
+    /// 新聊天页（`CCChatFeed`）：本机发出一条时同步记进仓库（行 id、兜底字、附件、引用）；发完 / 失败时通知。
+    @ObservationIgnored var onLocalSend: ((String, String, [CCAttachMeta], CCQuoteRef?) -> Void)?
+    @ObservationIgnored var onFinished: ((String, Bool, String?) -> Void)?
 
     init(session: Session, roomName: String) {
         self.session = session
@@ -331,6 +334,8 @@ final class CCAttachSender {
             text: atts.isEmpty ? msg.text : CCAttachRules.fallbackText(atts: atts, text: msg.text),
             atts: atts.isEmpty ? nil : atts, quote: quote)])
         revision += 1
+        onLocalSend?(CCAttachRules.lineID(cid: cid),
+                     atts.isEmpty ? msg.text : CCAttachRules.fallbackText(atts: atts, text: msg.text), atts, quote)
         CCSendFeedback.fire(.typed, .tapped)
         Task { await deliver(cid, source: .typed) }
         return true
@@ -442,6 +447,7 @@ final class CCAttachSender {
         }
         messages[cid] = msg
         saveOutbox()
+        onFinished?(CCAttachRules.lineID(cid: cid), msg.state == .sent, msg.error)
     }
 
     // MARK: - 超时

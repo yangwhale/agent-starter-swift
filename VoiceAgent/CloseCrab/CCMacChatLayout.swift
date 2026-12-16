@@ -656,6 +656,14 @@ struct CCMacComposer: View {
     }
 
     private func send() {
+        // 新聊天页：打字一律本机起 cid、同步上屏、走 `cc.post`（R2）。托盘有附件 / 老服务端不认引用时走下面老路。
+        if CCChatPipeline.enabled, slot.attach.tray.isEmpty, slot.quote == nil || slot.serverSupportsQuote {
+            if slot.feed.send(text: text, quote: slot.quote) {
+                text = ""
+                slot.quote = nil
+            }
+            return
+        }
         // 挂着引用：整条走 `cc.post` 带 quote（老服务端折进正文），跟托盘里的附件合成一条（App 引用第一期）。
         if slot.quote != nil {
             if slot.sendQuoted(text: text) { text = "" }

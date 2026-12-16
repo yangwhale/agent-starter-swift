@@ -32,6 +32,8 @@ final class CCRoomSlot: Identifiable {
     let chatSync: CCChatSync
     /// 发图片和文件（托盘、上传、`cc.post`，附件第一期 2026-12-14）。**一个槽位一份**：发给谁由房间名决定。
     let attach: CCAttachSender
+    /// 新聊天页的仓库 ＋ LiveKit 那一层（`feat/chat-pipeline`，`CCChatFeed`）。**一个槽位一份**。
+    let feed: CCChatFeed
 
     /// 输入框上挂着的引用（App「引用」第一期，2026-12-15，`docs/quote-design.md` §2）。**跟着会话走**：
     /// 一个槽位一条，切出去再切回来还在，不会带到别的会话；再点别的「引用」就替换；App 重启不保留（第一期只在内存里）。
@@ -96,7 +98,9 @@ final class CCRoomSlot: Identifiable {
                     defaultScreenShareCaptureOptions: ScreenShareCaptureOptions(useBroadcastExtension: true)
                 )),
                 preConnectAudio: false
-            )
+            ),
+            // 新聊天页自己注册 `lk.transcription`（读完整流 ＋ 属性），不用 SDK 默认接收器（R16）；关掉开关回老界面才用它
+            receivers: CCChatPipeline.enabled ? [] : nil
         )
         localMedia = LocalMedia(session: session)
         // ⭐ **必须紧跟在这一句后面。** `LocalMedia` 的 init 里会把全局的
@@ -127,6 +131,30 @@ final class CCRoomSlot: Identifiable {
         voiceNote = CCVoiceNote(session: session, roomName: name)
         chatSync = CCChatSync(room: session.room, roomName: name, voiceNote: voiceNote)
         attach = CCAttachSender(session: session, roomName: name)
+        feed = CCChatFeed(room: session.room, roomName: name)
+        quickReply.feed = feed
+        feed.onReplyLogs = { [weak bs = botStatus] pairs in bs?.noteReplyLogs(pairs) }
+        if CCChatPipeline.enabled {
+            // 附件消息（托盘）仍走 `CCAttachSender` 的上传 / `cc.post`，本机那一行同时进仓库
+            attach.onLocalSend = { [weak f = feed] id, text, atts, quote in
+                f?.store.sendLocal(id: id, text: text, quote: quote, atts: atts)
+            }
+            attach.onFinished = { [weak f = feed] id, ok, why in
+                if ok { f?.confirm(id) } else { f?.store.setSend(id, .failed, error: why) }
+            }
+            // 按住说话：录音落盘那一刻上屏一行 `ccv-<clip>`，转写回来改正文，然后跟服务端核对拿 oseq
+            voiceNote.clips.onAdded = { [weak f = feed] clip in
+                let id = "ccv-\(clip.id)"
+                f?.store.sendLocal(id: id, text: clip.transcript?.text ?? "", voiceRef: clip.id,
+                                   now: clip.date.timeIntervalSince1970)
+                if !clip.sent { f?.store.setSend(id, .failed, error: "没发出去") }
+            }
+            voiceNote.clips.onTranscript = { [weak f = feed] t in
+                let id = "ccv-\(t.id)"
+                f?.store.setLocalText(id, t.text)
+                f?.confirm(id)
+            }
+        }
         // 补拉来的回复行「属于哪一轮」记进同一本账（步骤图标按它挂，不按先后猜，2026-12-14）。
         chatSync.onReplyLogs = { [weak bs = botStatus] logs in bs?.noteReplyLogs(logs) }
         chatSync.ownCIDs = { [weak a = attach] in a?.ownCIDs ?? [] }
@@ -390,7 +418,7 @@ final class CCRoomSlot: Identifiable {
         let bp = !botParticipants.isEmpty
         if bp != botPresent { botPresent = bp }
         // bot 那张嘴刚进房间（连上 / 重连 / 服务端重启回来）→ 补拉断线期间的聊天记录。
-        chatSync.observe()
+        if CCChatPipeline.enabled { feed.observe() } else { chatSync.observe() }
 
         let ac = session.agent.isConnected
         if ac != agentConnected { agentConnected = ac }

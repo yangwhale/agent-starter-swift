@@ -1,0 +1,361 @@
+import Foundation
+import LiveKit
+import Observation
+#if os(macOS)
+    import AppKit
+#else
+    import UIKit
+#endif
+
+/// 新聊天页的开关（设计稿 CloseCrab docs/app-chat-pipeline-design.md）。默认开；出事时回老界面：
+/// 启动参数 `-cc.chatPipelineOff YES`，或 `defaults write <bundle id> cc.chatPipelineOff -bool YES`。
+/// 读一次、整个进程不变（Session 建的时候要定用不用 SDK 默认接收器）。
+enum CCChatPipeline {
+    static let enabled: Bool = !UserDefaults.standard.bool(forKey: "cc.chatPipelineOff")
+}
+
+/// 仓库（`CCChatStore`）和 LiveKit 之间的那一层：**所有入口都写进仓库，界面只读仓库**（§1）。
+///
+/// - 实时：自己注册 `lk.transcription` 的处理器（Session 建时传 `receivers: []`，不用 SDK 默认接收器，R16），
+///   读完整流 ＋ 属性 `cc.oseq` / `cc.trev` / …（S7）；
+/// - 补拉：第一次 `cc.history {mode:"latest"}` 拉最近 200 条（拉全才算可用，R11），之后从 `head_seq` 起增量；
+///   重复的触发合并成「跑完再补跑一次」（G9）；
+/// - 旁路数据包：`cc.line.react` / `cc.line.atts` / `cc.line.quote` 按 id 写进仓库，行没到进待挂；
+/// - 发送：本机起 cid、同步上屏一行 `cca-<cid>`，再调 `cc.post`；回执带 oseq（S2）；超时 / 断线 ⇒ 未确认，
+///   连上后 `cc.line.get` 核对，服务端没有就用同一个 cid 重发（服务端按 cid 幂等）。
+@MainActor
+@Observable
+final class CCChatFeed {
+    /// 每变一次加一（Mac 的 SwiftUI 列表、会话列表预览读它）。
+    private(set) var revision = 0
+    /// Mac 列表：跳回原消息的目标（`CCChatPage` 写、`CCChatListMac` 读完清掉）。
+    var macJump: String?
+
+    @ObservationIgnored let store = CCChatStore()
+    @ObservationIgnored let roomName: String
+    @ObservationIgnored private let room: Room
+    @ObservationIgnored private let target: Participant.Identity
+    @ObservationIgnored private var listeners: [UUID: ([CCChatStore.Change]) -> Void] = [:]
+    @ObservationIgnored private var packetDelegate: PacketDelegate?
+    @ObservationIgnored private var syncing = false
+    @ObservationIgnored private var syncAgain = false
+    @ObservationIgnored private var speakerWasPresent = false
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var inflight: Set<String> = []
+    @ObservationIgnored private var foregroundObserver: (any NSObjectProtocol)?
+    /// 回复属于哪一轮（给 `CCBotStatus`，它据此去拉那一轮的步骤，回复气泡上的步骤入口才挂得上）。
+    @ObservationIgnored var onReplyLogs: (([(fid: String, log: String)]) -> Void)?
+
+    /// 实时处理器在后台线程里拿到一行，按房间名找回这一份（处理器必须 nonisolated 构造，不能捕获 MainActor 对象）。
+    private static var registry: [String: CCChatFeed] = [:]
+
+    init(room: Room, roomName: String) {
+        self.room = room
+        self.roomName = roomName
+        target = Participant.Identity(from: CCVoiceNoteRules.speakerIdentity(room: roomName))
+        load()
+        store.onChange = { [weak self] changes in self?.changed(changes) }
+        Self.registry[roomName] = self
+        guard CCChatPipeline.enabled else { return }
+        let handler = Self.makeHandler(roomName)
+        Task {
+            do {
+                try await room.registerTextStreamHandler(for: "lk.transcription", onNewStream: handler)
+            } catch {
+                print("[CCChatFeed] \(roomName) 挂 lk.transcription 失败：\(error.localizedDescription)")
+            }
+        }
+        let d = PacketDelegate(roomName: roomName)
+        packetDelegate = d
+        room.add(delegate: d)
+        #if os(macOS)
+            let name = NSApplication.didBecomeActiveNotification
+        #else
+            let name = UIApplication.didBecomeActiveNotification
+        #endif
+        foregroundObserver = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.sync(reason: "回到前台") }
+        }
+    }
+
+    // MARK: - 订阅（列表控制器）
+
+    @discardableResult
+    func listen(_ f: @escaping ([CCChatStore.Change]) -> Void) -> UUID {
+        let id = UUID()
+        listeners[id] = f
+        return id
+    }
+
+    func unlisten(_ id: UUID) { listeners[id] = nil }
+
+    private func changed(_ changes: [CCChatStore.Change]) {
+        revision += 1
+        for f in listeners.values { f(changes) }
+        scheduleSave()
+    }
+
+    // MARK: - 实时
+
+    nonisolated private static func makeHandler(_ roomName: String) -> TextStreamHandler {
+        { reader, _ in
+            let attrs = reader.info.attributes
+            let text: String
+            do { text = try await reader.readAll() } catch { return }   // 流中途断了：丢掉，等补拉
+            guard let id = attrs["lk.segment_id"], !id.isEmpty else { return }
+            await MainActor.run { CCChatFeed.registry[roomName]?.receivedLive(id: id, text: text, attributes: attrs) }
+        }
+    }
+
+    private func receivedLive(id: String, text: String, attributes: [String: String]) {
+        let line = CCServerLine.live(id: id, text: text, attributes: attributes)
+        guard !(line.text ?? "").isEmpty else { return }
+        store.apply(line)
+        noteLogs([line])
+    }
+
+    private func noteLogs(_ lines: [CCServerLine]) {
+        let pairs = lines.compactMap { l -> (fid: String, log: String)? in
+            guard l.id.hasPrefix("ccr-"), let g = l.log, !g.isEmpty else { return nil }
+            return (String(l.id.dropFirst(4)), g)
+        }
+        if !pairs.isEmpty { onReplyLogs?(pairs) }
+    }
+
+    private final class PacketDelegate: NSObject, RoomDelegate, @unchecked Sendable {
+        let roomName: String
+        init(roomName: String) { self.roomName = roomName }
+
+        nonisolated func room(_ room: Room, participant: RemoteParticipant?,
+                              didReceiveData data: Data, forTopic topic: String,
+                              encryptionType: EncryptionType) {
+            let name = roomName
+            if topic == CCReactionRules.lineTopic, let lr = CCReactionRules.parseLine(data) {
+                Task { @MainActor in CCChatFeed.registry[name]?.store.applyReactions(id: lr.id, lr.reactions) }
+            } else if topic == CCAttachRules.lineAttsTopic, let la = CCAttachRules.parseLineAtts(data) {
+                Task { @MainActor in CCChatFeed.registry[name]?.store.applyAtts(id: la.id, la.atts) }
+            } else if topic == CCQuoteRules.lineTopic, let lq = CCQuoteRules.parseLine(data) {
+                Task { @MainActor in CCChatFeed.registry[name]?.store.applyQuote(id: lq.id, lq.quote) }
+            }
+        }
+    }
+
+    // MARK: - 补拉
+
+    /// `CCRoomSlot.refresh` 每轮调：bot 那张嘴刚出现在房间里就补拉一次。
+    func observe() {
+        let present = room.remoteParticipants[target] != nil
+        defer { speakerWasPresent = present }
+        if present && !speakerWasPresent { sync(reason: "bot 进房间") }
+    }
+
+    /// 补拉一次。正在拉 ⇒ 记下来，跑完再补跑一次（不丢触发，G9）。
+    func sync(reason: String) {
+        guard CCChatPipeline.enabled, room.remoteParticipants[target] != nil else { return }
+        if syncing { syncAgain = true; return }
+        syncing = true
+        Task { @MainActor in
+            await run(reason: reason)
+            syncing = false
+            if syncAgain {
+                syncAgain = false
+                sync(reason: "补跑")
+            }
+        }
+    }
+
+    private func rpc(_ method: String, _ payload: [String: Any], timeout: TimeInterval = 8) async throws -> [String: Any] {
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        let raw = try await room.localParticipant.performRpc(destinationIdentity: target, method: method,
+                                                             payload: String(decoding: data, as: UTF8.self),
+                                                             responseTimeout: timeout)
+        return (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+    }
+
+    private func applyPage(_ d: [String: Any]) -> Int {
+        let lines = (d["lines"] as? [[String: Any]] ?? []).compactMap(CCServerLine.parse)
+        store.apply(lines)
+        noteLogs(lines)
+        return lines.count
+    }
+
+    private func run(reason: String) async {
+        do {
+            if !store.ready {
+                // 第一次：按 oseq 从新往旧翻，拉够 200 条或翻到头（S9 / R11）
+                var got = 0
+                var before: [String: Any] = [:]
+                var head = 0
+                for page in 0 ..< 15 {
+                    var req: [String: Any] = ["mode": "latest", "limit": 200]
+                    req.merge(before) { _, b in b }
+                    let d = try await rpc("cc.history", req)
+                    guard d["ok"] as? Bool == true else { break }
+                    if page == 0 { head = (d["head_seq"] as? NSNumber)?.intValue ?? 0 }
+                    got += applyPage(d)
+                    guard d["more"] as? Bool == true, got < 200,
+                          let o = (d["oldest_oseq"] as? NSNumber)?.intValue else { break }
+                    before = ["before_oseq": o]
+                    if let i = d["oldest_id"] as? String { before["before_id"] = i }
+                }
+                store.headSeq = max(store.headSeq, head)
+                store.ready = true
+                print("[CCChatFeed] \(roomName) 第一次拉全 \(got) 行（\(reason)）head=\(head)")
+            } else {
+                var since = store.headSeq
+                var got = 0
+                for _ in 0 ..< 15 {
+                    let d = try await rpc("cc.history", ["since_seq": since, "limit": 200])
+                    guard d["ok"] as? Bool == true else { break }
+                    got += applyPage(d)
+                    let last = (d["last_seq"] as? NSNumber)?.intValue ?? since
+                    store.headSeq = max(store.headSeq, last)
+                    if d["more"] as? Bool != true || last <= since { break }
+                    since = last
+                }
+                if got > 0 { print("[CCChatFeed] \(roomName) 补拉 \(got) 行（\(reason)）") }
+            }
+            scheduleSave()
+        } catch {
+            print("[CCChatFeed] \(roomName) 补拉失败（\(reason)）：\(error.localizedDescription)")
+        }
+        await checkUnconfirmed()
+    }
+
+    // MARK: - 发送
+
+    /// 打字发送（回车 / 发送键里**同步**调，S10）：本机起 cid、上屏、再调 `cc.post`。空 / 太长 ⇒ false。
+    @discardableResult
+    func send(text: String, quote: CCQuoteRef?) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, t.count <= 2000 else { return false }
+        let cid = UUID().uuidString.lowercased()
+        let id = CCAttachRules.lineID(cid: cid)
+        store.sendLocal(id: id, text: t, quote: quote)
+        CCSendFeedback.fire(.typed, .tapped)
+        Task { await post(id: id, source: .typed) }
+        return true
+    }
+
+    /// 发送失败的那条点了重发：同一个 cid 再发（服务端按 cid 幂等）。
+    func retry(_ id: String) {
+        guard let it = store.item(id), it.send == .failed || it.send == .unconfirmed else { return }
+        store.setSend(id, .pending)
+        Task { await post(id: id, source: .resend) }
+    }
+
+    private func post(id: String, source: CCSendFeedbackRules.Source) async {
+        guard id.hasPrefix("cca-"), !inflight.contains(id), let it = store.item(id) else { return }
+        inflight.insert(id)
+        defer { inflight.remove(id) }
+        let cid = String(id.dropFirst(4))
+        let payload = CCAttachRules.postRequest(cid: cid, text: it.text, atts: (it.atts ?? []).map(\.id),
+                                                quote: it.quote.map { CCQuoteRules.payload($0) })
+        do {
+            let raw = try await room.localParticipant.performRpc(destinationIdentity: target, method: CCAttachRules.postRPC,
+                                                                 payload: payload, responseTimeout: 20)
+            let d = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+            if d["ok"] as? Bool == true {
+                let oseq = (d["oseq"] as? NSNumber)?.intValue ?? Int(Date().timeIntervalSince1970 * 1000)
+                store.apply(CCServerLine(id: id, state: d["state"] as? String ?? "received", oseq: oseq,
+                                         trev: (d["trev"] as? NSNumber)?.intValue,
+                                         ts: (d["ts"] as? NSNumber)?.doubleValue))
+                store.setSend(id, .sent)
+                CCSendFeedback.fire(source, .sent)
+            } else {
+                let err = d["error"] as? String ?? "看不懂的回包"
+                store.setSend(id, .failed, error: err == "not_ready" ? "bot 还没就绪，点一下重发" : "没发出去（\(err)）")
+                CCSendFeedback.fire(source, .failed)
+            }
+        } catch {
+            // 超时 / 断线：可能到了、只是没等到回执 ⇒ 未确认，连上后核对（§4.7）
+            store.setSend(id, .unconfirmed)
+            print("[CCChatFeed] \(roomName) cc.post 没等到回执：\(error.localizedDescription)")
+        }
+    }
+
+    /// 待发 / 未确认的本机打字：问服务端这一行在不在（S5）。在 ⇒ 按服务端的；没有 ⇒ 同一个 cid 重发；处理中 / 不知道 ⇒ 留着。
+    private func checkUnconfirmed() async {
+        let ids = store.ids.filter { id in
+            guard id.hasPrefix("cca-"), !inflight.contains(id), let it = store.item(id) else { return false }
+            return it.send == .unconfirmed || (it.send == .pending && it.key == nil)
+        }
+        for id in ids {
+            guard let d = try? await rpc("cc.line.get", ["id": id]) else { continue }
+            switch d["status"] as? String {
+            case "line":
+                if let row = d["line"] as? [String: Any], let l = CCServerLine.parse(row) {
+                    store.apply(l)
+                    if store.item(id)?.send != .failed { store.setSend(id, .sent) }
+                }
+            case "gone":
+                await post(id: id, source: .resend)
+            default:
+                break
+            }
+        }
+    }
+
+    /// 本机附件消息 / 按住说话那段发完了：拿回服务端那一行（oseq、状态）。
+    func confirm(_ id: String) {
+        Task { @MainActor in
+            guard let d = try? await rpc("cc.line.get", ["id": id]), d["status"] as? String == "line",
+                  let row = d["line"] as? [String: Any], let l = CCServerLine.parse(row) else { return }
+            store.apply(l)
+            if store.item(id)?.send == .pending { store.setSend(id, .sent) }
+        }
+    }
+
+    // MARK: - 表情（我点 bot 回复）
+
+    func toggleReaction(_ id: String, _ emoji: String) {
+        guard let e = CCReactionRules.canonical(emoji) else { return }
+        let before = store.item(id)?.reactions ?? []
+        let (after, on) = CCReactionRules.toggled(before, e)
+        store.setReactionsLocally(id: id, after)
+        CCHaptics.messageMenu()
+        Task { @MainActor in
+            let reply = try? await room.localParticipant.performRpc(
+                destinationIdentity: target, method: CCReactionRules.rpcMethod,
+                payload: CCReactionRules.request(id: id, emoji: e, on: on), responseTimeout: 8)
+            if let r = reply.flatMap(CCReactionRules.parseReply) {
+                store.setReactionsLocally(id: id, r)
+            } else {
+                store.setReactionsLocally(id: id, before)
+            }
+        }
+    }
+
+    // MARK: - 持久化（新文件 chat-v2/<房间>.json，老的 chat-history 一个字节不动，R11 / R18）
+
+    private var fileURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("chat-v2", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("\(roomName).json")
+    }
+
+    private func load() {
+        guard let data = try? Data(contentsOf: fileURL),
+              let s = try? JSONDecoder().decode(CCChatStore.Snapshot.self, from: data) else { return }
+        store.restore(s)
+    }
+
+    /// 至多每秒落盘一次（§0.3 第 4 条）。
+    private func scheduleSave() {
+        guard saveTask == nil else { return }
+        saveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            self?.saveNow()
+        }
+    }
+
+    func saveNow() {
+        saveTask = nil
+        if store.ids.count > CCChatStore.keep + 50 { store.trim() }
+        guard let data = try? JSONEncoder().encode(store.snapshot()) else { return }
+        let url = fileURL
+        DispatchQueue.global(qos: .utility).async { try? data.write(to: url, options: .atomic) }
+    }
+}

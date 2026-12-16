@@ -36,8 +36,6 @@ nonisolated enum CCQuoteRules {
     static let bodyMax = 2000
     /// 显示名最多几个字（服务端也截 40）。
     static let nameMax = 40
-    /// 「跳回原消息」按开头多少字找自己打的那条（id 对不上时）。
-    static let matchPrefix = 40
 
     // MARK: - 生成（R2：哪些能引）
 
@@ -321,13 +319,9 @@ nonisolated enum CCQuoteRules {
         let text: String
     }
 
-    /// 先按 id 找；找不到、而且引的是自己打的字（`lk.chat` 那种本机 UUID 和服务端 `cca-<流 id>` 对不上），
-    /// 在自己那一侧找**正文包含引用开头 40 字**的那一行（从新往旧找）。都找不到 ⇒ nil（弹「原消息不在本机」）。
+    /// 只按 id 找（12-16 晚删掉「按引用开头 40 字找」，G3）。找不到 ⇒ nil（弹「原消息不在本机」）。
     static func target(_ q: CCQuoteRef, in rows: [Candidate]) -> String? {
-        if !q.id.isEmpty, let r = rows.last(where: { $0.lineID == q.id }) { return r.rowID }
-        guard q.from == "me", q.kind == "text" else { return nil }
-        let key = String(q.body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(matchPrefix))
-        guard !key.isEmpty else { return nil }
-        return rows.last(where: { $0.mine && $0.text.contains(key) })?.rowID
+        guard !q.id.isEmpty else { return nil }
+        return rows.last(where: { $0.lineID == q.id })?.rowID
     }
 }

@@ -111,8 +111,9 @@ nonisolated struct CCServerLine: Equatable, Sendable {
     }
 }
 
-nonisolated final class CCChatStore {
-    enum Change: Equatable, Sendable {
+/// MainActor（工程默认隔离）：所有调用都在主线程，`onChange` 直接通知列表控制器。
+final class CCChatStore {
+    nonisolated enum Change: Equatable, Sendable {
         /// 新行插在显示顺序的 `index` 处。
         case insert(id: String, index: Int)
         /// 已有行变了；`height` ＝ 会不会改高度（正文、表情、附件、引用）。
@@ -139,7 +140,7 @@ nonisolated final class CCChatStore {
 
     var onChange: (([Change]) -> Void)?
 
-    struct Parked: Codable, Equatable, Sendable {
+    nonisolated struct Parked: Codable, Equatable, Sendable {
         var atts: [CCAttachMeta]? = nil
         var quote: CCQuoteRef? = nil
         var reactions: [String]? = nil
@@ -157,7 +158,7 @@ nonisolated final class CCChatStore {
     /// 已确认的最大 oseq（未读角标用）。
     var latestOseq: Int { ids.reversed().lazy.compactMap { self.items[$0]?.oseq }.first ?? 0 }
 
-    static func clipID(lineID: String) -> String? {
+    nonisolated static func clipID(lineID: String) -> String? {
         guard lineID.hasPrefix("ccv-") else { return nil }
         let c = String(lineID.dropFirst(4))
         return c.isEmpty ? nil : c
@@ -182,6 +183,14 @@ nonisolated final class CCChatStore {
         ids.append(id)
         emit([.insert(id: id, index: ids.count - 1)])
         return id
+    }
+
+    /// 本机行的正文（按住说话那段转写回来了）。服务端版本到了以后（trev > 0）就以服务端为准、这里不再改。
+    func setLocalText(_ id: String, _ text: String) {
+        guard var it = items[id], it.trev == 0, it.text != text else { return }
+        it.text = text
+        items[id] = it
+        emit([.update(id: id, height: true)])
     }
 
     func setSend(_ id: String, _ s: CCChatItem.Send, error: String? = nil) {
@@ -392,7 +401,7 @@ nonisolated final class CCChatStore {
         return drop
     }
 
-    struct Snapshot: Codable {
+    nonisolated struct Snapshot: Codable, Sendable {
         var v = 1
         var items: [CCChatItem]
         var parked: [String: Parked]

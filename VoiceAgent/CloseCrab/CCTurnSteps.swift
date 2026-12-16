@@ -28,8 +28,6 @@ nonisolated enum CCTurnSteps {
     static let bucketMax = 500
     /// 回复下面挂「N 步 ›」的最近几轮。
     static let recentTurns = 20
-    /// 一轮结束后多久内出现的回复算这一轮的（回复要等 TTS 开播才发，会比一轮结束晚几秒到几十秒）。
-    static let replyGrace: TimeInterval = 180
 
     static func request(log: String, since: Int) -> String {
         let obj: [String: Any] = ["log": log, "since": since]
@@ -513,14 +511,7 @@ nonisolated enum CCTurnSteps {
             claimed.insert(log)
             if let t = byLog[log], t.tools > 0 { out[r.id] = t }
         }
-        let open = replies.filter { explicit[$0.id] == nil }
-        let sorted = turns.sorted { $0.start < $1.start }
-        for (i, t) in sorted.enumerated() where t.tools > 0 && !claimed.contains(t.log) {
-            var upper = t.end.addingTimeInterval(replyGrace)
-            if i + 1 < sorted.count { upper = min(upper, sorted[i + 1].start) }
-            let hit = open.filter { $0.date >= t.start && $0.date <= upper }.max { $0.date < $1.date }
-            if let hit, out[hit.id] == nil { out[hit.id] = t }
-        }
+        // 12-16 晚删掉「没明说的按时间窗猜最后一条」（G4，设计稿 app-chat-pipeline §0.1）：没明说就不挂。
         return out
     }
 

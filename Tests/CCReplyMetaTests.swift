@@ -82,9 +82,7 @@ let r3 = T.TurnRef(log: "TrnR", start: at(35.5), end: at(40.0), tools: 2, durati
 let live: [(id: String, date: Date)] = [("ccr-f1", at(31.9)), ("ccr-f2", at(35.6)), ("ccr-f3", at(40.1)),
                                         ("ccr-bg", at(44.9))]
 let old = T.assign(turns: [r1, r2, r3], replies: live)
-check("复现：只靠猜，第一轮的回复落进第二轮的窗、第一轮没图标", old["ccr-f1"]?.log == "EyIa"
-          && !old.values.contains { $0.log == "ClQV" })
-check("复现：只靠猜，后台短回报抢走第三轮的图标", old["ccr-bg"]?.log == "TrnR" && old["ccr-f3"] == nil)
+check("不再猜（G4）：没明说的一条都不挂，不会挂错", old.isEmpty)
 let explicitLive = ["ccr-f1": "ClQV", "ccr-f2": "EyIa", "ccr-f3": "TrnR", "ccr-bg": ""]
 let fixed = T.assign(turns: [r1, r2, r3], replies: live, explicit: explicitLive)
 check("修好：三条回复各挂各的那一轮", fixed["ccr-f1"]?.log == "ClQV" && fixed["ccr-f2"]?.log == "EyIa"
@@ -96,7 +94,7 @@ let tA = T.TurnRef(log: "A", start: at(0), end: at(10), tools: 3, duration: 10)
 let tB = T.TurnRef(log: "B", start: at(100), end: at(110), tools: 2, duration: 10)
 let mix = T.assign(turns: [tA, tB], replies: [("old", at(12)), ("ccr-x", at(115)), ("ccr-y", at(116))],
                    explicit: ["ccr-x": "B"])
-check("没明说的照老规矩猜", mix["old"]?.log == "A")
+check("没明说的不挂（12-16 晚起不再猜）", mix["old"] == nil)
 check("明说的挂上、被认领的轮次不再被猜走（ccr-y 不抢 B）", mix["ccr-x"]?.log == "B" && mix["ccr-y"] == nil)
 let gone = T.assign(turns: [tA], replies: [("ccr-z", at(11))], explicit: ["ccr-z": "NOPE"])
 check("明说的那一轮本地没记着 ⇒ 不挂，也不拿它去猜别的轮", gone["ccr-z"] == nil)

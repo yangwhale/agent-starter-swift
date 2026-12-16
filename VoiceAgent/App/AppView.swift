@@ -115,7 +115,36 @@ struct AppView: View {
     ///
     /// - 浮层 `.ignoresSafeArea(.keyboard)`：键盘弹起时只有聊天那一列往上让，脸留在原位。
     /// - 播放条排在输入框正上方（不再浮在底部盖住输入框）。
+    @ViewBuilder
     private func chatStack() -> some View {
+        if CCChatPipeline.enabled {
+            pipelineChatStack()
+        } else {
+            legacyChatStack()
+        }
+    }
+
+    /// 新聊天页（`feat/chat-pipeline`）：列表只读 `CCChatFeed` 的仓库；iOS 上输入栏交给列表托管、钉在键盘上。
+    private func pipelineChatStack() -> some View {
+        CCChatPage(slot: slot) {
+            VStack(spacing: 0) {
+                if let presence = inlineQuickReply {
+                    CCQuickReplyBar(slot: slot, presence: presence, compact: true)
+                        .padding(.horizontal, 4 * .grid)
+                } else {
+                    playbackBar
+                }
+                ChatInputView(keyboardFocus: _keyboardFocus)
+            }
+        }
+        .modifier(ChatTopEdge(crisp: inlineQuickReply != nil))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #if os(iOS) || os(macOS)
+        .modifier(CCAttachDropTarget(sender: slot.attach, botName: slot.name, enabled: !attachDropOuter))
+        #endif
+    }
+
+    private func legacyChatStack() -> some View {
         VStack(spacing: 0) {
             ChatView()
                 // 手机全屏聊天页（有 inlineQuickReply 的那种）照微信：上沿是一条明确的分隔线，
