@@ -128,6 +128,7 @@ struct AppView: View {
     private func pipelineChatStack() -> some View {
         CCChatPage(slot: slot) {
             VStack(spacing: 0) {
+                CCWorkingStrip(slot: slot)
                 if let presence = inlineQuickReply {
                     CCQuickReplyBar(slot: slot, presence: presence, compact: true)
                         .padding(.horizontal, 4 * .grid)

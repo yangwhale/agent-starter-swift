@@ -88,3 +88,40 @@ struct CCChatPage<Composer: View>: View {
         }
     }
 #endif
+
+/// 「处理中」卡片（新聊天页）：不进列表，固定在输入栏上方（设计稿 §0.1「不是行」那张表）。bot 不在干活时不占高度。
+/// 能拿到这一轮的日志 id 时整张可点，进步骤详情页（同老界面）。
+struct CCWorkingStrip: View {
+    let slot: CCRoomSlot
+    @Environment(\.ccOpenSteps) private var openSteps
+
+    var body: some View {
+        let st = slot.botStatus
+        if st.snap?.on == true {
+            let log = st.currentLog.flatMap { $0 == st.snap?.log ? $0 : nil }
+            Group {
+                if let log, let openSteps {
+                    Button {
+                        openSteps(CCStepsRoute(log: log, sub: "", title: "本轮"))
+                    } label: {
+                        card(openable: true)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    card(openable: false)
+                }
+            }
+            .padding(.horizontal, 3 * .grid)
+            .padding(.vertical, .grid)
+        }
+    }
+
+    private func card(openable: Bool) -> some View {
+        CCWorkingCard(status: slot.botStatus, openable: openable)
+            .padding(.horizontal, 3 * .grid)
+            .padding(.vertical, 2 * .grid)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
+            .contentShape(Rectangle())
+    }
+}
