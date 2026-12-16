@@ -168,6 +168,8 @@ struct CCQuoteBar: View {
     let slot: CCRoomSlot
     /// Mac：画在输入框里（文字区上方），四周不再加外边距；手机：输入行下面单独一条。
     var inComposer = false
+    /// 引用条最宽多少（约为 iPad 横屏聊天区的一半；手机屏本来就窄，等于不限）。
+    static let maxWidth: CGFloat = 400
 
     var body: some View {
         if let q = slot.quote {
@@ -182,7 +184,6 @@ struct CCQuoteBar: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .contentShape(Rectangle())
                 }
@@ -209,6 +210,10 @@ struct CCQuoteBar: View {
             .padding(.vertical, inComposer ? 2 : 4)
             .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.gray.opacity(0.12)))
             .fixedSize(horizontal: false, vertical: true)
+            // 12-16 13:04 Chris：「太长了，反正也看不全，现在长度的一半就够，不用顶到头」——
+            // 条按内容收窄、最宽 `Self.maxWidth`，靠左；能认出引的是哪一句就行。
+            .frame(maxWidth: Self.maxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, inComposer ? 0 : 10)
             .padding(.bottom, inComposer ? 4 : 8)
             .transition(.opacity)
