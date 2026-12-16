@@ -263,7 +263,7 @@ struct CCAttachImageBubble: View {
             .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: "图片 \(meta.name)"))
             .accessibilityHint(Text(verbatim: "打开大图"))
-            // 长按预览另画一份正向的（聊天列表是倒置的，系统截图预览会上下颠倒 —— 引用 12-16 返工）。
+            // 长按预览单独画一份（12-16 上午列表还是倒置的，系统截图会颠倒；下午列表改正向后留着它，是为了预览尺寸可控）。
             .contextMenu { CCAttachMenu(slot: slot, meta: meta) } preview: {
                 CCAttachMenuPreview(meta: meta, thumb: thumb, size: size)
             }
@@ -420,7 +420,7 @@ struct CCAttachFileCard: View {
 }
 
 /// 附件长按菜单上方的预览（iOS；Mac 不显示预览）：图片画缩略图（按气泡同样的尺寸），文件画图标 ＋ 文件名。
-/// 单独画一份而不让系统截图，是因为聊天列表倒置，系统截出来的预览是颠倒的（引用 12-16 返工）。
+/// 单独画一份而不让系统截图：最初是因为聊天列表倒置、系统截图颠倒（引用 12-16 返工）；列表改正向后仍留着，预览尺寸可控。
 private struct CCAttachMenuPreview: View {
     let meta: CCAttachMeta
     let thumb: CCPlatformImage?

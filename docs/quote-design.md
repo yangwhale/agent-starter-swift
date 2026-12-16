@@ -516,6 +516,99 @@ Chris 12-16 10:55 顺带问的。
 41. https://faq.whatsapp.com/424198503229937
 42. 飞书开放平台「消息被 reaction」事件：https://open.feishu.cn/document/server-docs/im-v1/message-reaction/event/created?lang=zh-CN
 
+## 11. 12-16 二次返工：长按菜单
+
+87651ca 装上 iPad 以后，Chris 12-16 11:32 拍了三张照片对比：
+- 飞书：长按后气泡原地不动，背景不模糊、不缩放，旁边弹出一张贴着这条消息的卡片。卡片从上到下是一排表情、一行 4 个大方块按钮（回复 · 转发 · 创建话题 · 复制）、几行列表项（多选 · 标记 · Pin …）。被按的那条文字会高亮。
+- 我们（87651ca）：长按时系统把气泡放大，起飞那一帧文字仍然倒着；松手后是系统的「预览卡片 ＋ 模糊背景 ＋ 远处一列菜单」，菜单飘在左上角。
+
+原话：「还是好好去研究一下别人现有的代码吧。」
+
+结论先说：**系统 `.contextMenu` 的样子是固定的，做不出贴着消息弹出的卡片。** 所以这次不在它上面修补，改成自己画浮层，同时把列表从倒置改回正向。
+
+### 11.1 别人怎么做（2026-12-16 读源码）
+
+源码是 clone 下来读的，下面的文件名和函数名都核对过。
+
+| | 怎么触发 | 气泡怎么处理 | 卡片怎么摆 | 列表方向 |
+|---|---|---|---|---|
+| **GetStream stream-chat-swiftui**[s1]（SwiftUI，只支持 iOS） | `MessageItemView.swift` 里的 `MessageActionsGestureModifier`：`LongPressGesture(minimumDuration: 0.3)`。iOS 17 上用 `highPriorityGesture` 会抢走父 ScrollView 的滑动，所以 iOS 18 起才用它 | **背景截图**：`SnapshotCreator`（`drawHierarchy`）截整屏，`ReactionsOverlayView` 给截图加模糊和半透明遮罩。作者在 `ChatChannelHelpers.swift` 留了 TODO，说截图「too error-prone」。**气泡重画**一份（`makeMessageItemView(… shownAsPreview: true)`），坐标只在长按那一刻读一次（`MessageDisplayInfo.frame`） | 固定的竖排：表情条 / 消息 / `MessageActionsView`。整块放不下就整体往上推（`contentOffsetY`），横向夹进屏幕（`contentOffsetX`），转屏直接关（`updateSnapshotLayout`）。**不翻转** | 倒置（`FlippedUpsideDown` ＝ 转 180° ＋ 镜像，跟我们原来一样） |
+| **exyte/Chat**[s2]（SwiftUI） | cell 上的 `onLongPressGesture`，前面先挂一个空的 `simultaneousGesture(TapGesture())`，绕开 iOS 17 cell 拖不动的 bug | **不截图**。每个 cell 用 `MessageMenuPreferenceKey` 一直上报 `[id: frame(in: .global)]`。菜单用 `transparentNonAnimatingFullScreenCover` 弹出，在原位置重画一份 `ChatMessageView`。背景是 `.ultraThinMaterial` | `MessageMenu.swift`：`calcVertOffset` 计算上下避让，上面放不下表情条就整体下移，下面放不下菜单就整体上移。状态机 `prepare → original → ready → keyboard → dismiss`，先透明渲染一遍量尺寸。菜单太长时超过 `maxMenuHeight` 的部分可以滚动。**不翻转** | 倒置（`UIList.swift`：`UITableView` 转 π，cell 再转回来） |
+| **Telegram-iOS**[s3] | 自己的 `ContextController`（`submodules/ContextUI/`） | `ContextExtractedContentSource.takeView()` 把**真的气泡节点**从列表里取出来，放到菜单层，关的时候 `putBack()` 放回去。不截图，也不重画 | `ContextControllerExtractedPresentationNode.swift`：表情在上、菜单在下，整体夹进安全区。开了 `keepInPlace` 时把菜单放到上方，另外处理键盘遮挡 | 倒置（`ChatHistoryListNode`：`CATransform3DMakeRotation(.pi …)`） |
+| **Signal-iOS**[s4] | `ContextMenuInteraction.swift`，文件头写的是「UIContextMenuInteraction analog」：照系统 API 的形状自己实现了一套 | 预览截图（`ContextMenuTargetedPreview` 调 `snapshotView`） | `ContextMenuController.swift`：每个附件用 `AccessoryAlignment` 描述贴在预览的哪条边、贴内侧还是外侧。表情条是 `(.top, .exterior)`，菜单是 `(.bottom, .exterior)`，间距 12。合成一个外框后整体平移进可用区域，还放不下就缩小预览。转屏留着 TODO 没做 | 正向（`ConversationCollectionView` / `ConversationViewLayout` 里没有翻转。没读完整个 CVC，算部分核实） |
+
+**为什么这四家都不用系统菜单**：源码里没人写理由，下面是推断。系统 `UIContextMenuInteraction` / SwiftUI `.contextMenu` 有四件事做不到：
+- 在预览上方挂一排能点的表情；
+- 自己决定菜单的位置；
+- 让背景不模糊；
+- 处理键盘。
+
+另外列表一倒置，系统预览就跟着倒（StackOverflow 上有人报过[s5]，我们 87651ca 的照片①也是这样）。
+
+**列表方向**：Stream、exyte、Telegram 都是倒置，Signal 是正向。Apple 不推荐倒置。Ask Apple 2022 里有人问：倒置的 ScrollView 在 macOS 上会把 CPU 吃满，怎么办？Apple 工程师答：「I do not recommend trying to rotate the scroll view」，建议改用 `ScrollView` ＋ `ScrollViewReader`，在新内容进来时滚到底[26]。iOS 18 / macOS 15 起有了更直接的工具：`defaultScrollAnchor(_:for:)`。它分三个 role：`initialOffset`、`sizeChanges`、`alignment`，文档示例就是一个聊天列表[s6]。
+
+**四家共同的做法**都是「不翻转，只整体平移」。飞书那种「下面放不下就翻到上面」没有一家这样做，是我们自己加的。
+
+### 11.2 我们照谁做、为什么
+
+**结构照 exyte/Chat，摆放思路照 Signal，翻转照飞书，列表改成正向。**
+
+- **照 exyte**：它是 SwiftUI，不截图，在浮层里按原位置摆菜单。我们比它再省一步：**气泡不搬、不重画**，只在原位置盖一层淡蓝高亮，跟飞书一样。这样文字绝不会倒，也不会「飞」，因为根本没有截图，也没有起飞动画。
+- **照 Signal**：把卡片当成「锚在气泡某条边外侧的附件」。我们的写法是：
+  - 竖直方向先放气泡下面，放不下翻到上面，两边都放不下就压在气泡上、夹进可见区；
+  - 横向贴气泡的前沿（左边气泡）或后沿（右边气泡）对齐。
+- **不照 Stream**：它截整屏当背景，作者自己都标了要改；而且它只支持 iOS，我们要一套代码同时跑在 iPad 和 Mac 上。
+- **不照 Telegram**：把真节点搬进菜单层，靠的是它自己的 AsyncDisplayKit 节点树，SwiftUI 里没有对应的东西。
+- **开源许可**：只读结构，没有拷代码。Stream 是自有的 Source Code License Agreement，exyte 是 MIT，Signal 是 AGPL；Telegram 仓库根目录没找到许可证文件，README 要求衍生作品公开源码。
+
+### 11.3 这次改了什么
+
+| | 做法 |
+|---|---|
+| 触发 | iOS / iPadOS：整个气泡长按 **0.35 s**（手指挪动超过 10pt 算滚动），轻震一下（`CCHaptics.messageMenu`）。手势挂成 `highPriorityGesture`（照 Stream，iOS 18 起才这样挂），手指按在语音气泡、播放键这类按钮上也能长按出浮层，短按照旧交给按钮。Mac：沿用上一轮那层只接右键的 AppKit 视图（`CCRightClickMenu`），右键或 Control-点按时把鼠标位置交给浮层，不再弹 `NSMenu`。左键、拖选、⌘C 照旧 |
+| 气泡 | 原地不动，盖一层淡蓝圆角高亮。背景不模糊、不缩放 |
+| 卡片 | 画在聊天区的 `.overlay` 里（`CCMessageMenuOverlay`），从上到下三层：<br>① 一排表情（👍 ❤️ 😂 👌 ❓ 🤔 ＋「…」）。**只有服务端 `cc.caps` 带 `react` 才画**（`CCMessageMenuRules.supportsReact`）。服务端还没做表情回应，所以现在不显示，代码里位置已经留好；<br>② 一行大方块按钮：**引用 · 拷贝 · 选择文字**。顺序照飞书，「回复」打头、「复制」在后；<br>③ 列表项：目前只有引用块上的「定位到原消息」 |
+| 位置 | 卡片锚在气泡上，Mac 上锚在鼠标点上。规则在 `CCMessageMenuRules.place`，离线测过：<br>• 先放下面，放不下翻上面，两边都放不下就压在气泡上居中；<br>• 长回复只看可见的那一截；<br>• 横向按气泡在左半边还是右半边，贴前沿或后沿；出界就换另一条边，还出界就夹进 8pt 边距；<br>• 鼠标点从点往右下展开，放不下往左或往上；<br>• 卡片宽度 `min(300, 聊天区 − 16)`，最窄 220 |
+| 跟着走 | 气泡位置用 `onGeometryChange` 写进一个盒子（`CCMenuAnchorBox`），只有浮层读它。所以键盘弹起、流式回复变长时，高亮和卡片会跟着挪，气泡自己也不会因为滚动重画 |
+| 关闭 | 点卡片外面、在外面拖动、列表滚动（`onScrollPhaseChange`）、聊天区宽度变了（转屏、拖窗口，做法同 Stream）、换房间、按 Esc（Mac 或 iPad 外接键盘）、点了任意一项 |
+| 读屏 | 不需要长按：动作直接挂成 VoiceOver 的「操作」（`accessibilityActions`）。卡片标为 modal，支持 escape 手势 |
+| 引用块 | 气泡下的引用块也改用同一张卡片：文字有「拷贝」大按钮，「定位到原消息」放在列表项 |
+| 没改的 | 附件（图片、文件）的长按仍用系统菜单。菜单里有分享、存到相册这类系统动作，下一期再并进来。列表改成正向以后，系统预览不会再颠倒。引用条、引用块的紧凑样式（§10.2 ③④）没动 |
+
+删掉的：`CCMessagePreview`（自定义预览，只为绕开倒置）、`ccMessageMenu(_:preview:)` 的 `preview` 参数、`CCQuoteMenuItems`、`ChatView` 的 `upsideDown()`。
+
+### 11.4 列表方向：改了
+
+部署目标是 iOS 26 / macOS 26，`defaultScrollAnchor(_:for:)` 直接能用。改法：
+- `ForEach` 按时间正序排，「处理中」卡片挪到最后；
+- 去掉内外两层 `upsideDown()`；
+- 加一行 `.defaultScrollAnchor(.bottom)`，三个 role 一起设成 bottom。
+
+原来倒置列表天然有三条行为，换过来以后逐条对得上：
+
+| 行为 | 原来（倒置） | 现在（正向 ＋ bottom 锚点） |
+|---|---|---|
+| 一打开在最底下 | offset 0 就是视觉上的底部 | `initialOffset` |
+| 消息不满一屏时贴底排 | 内容从倒置后的「顶」排起，显示出来就是底 | `alignment` |
+| 内容变高时保持离底部的距离 | 天然如此 | `sizeChanges` |
+| 新消息贴底 | `onChange(rows.count)` → `scrollTo(last)` | `onChange(rows.last?.id)` → `scrollTo(last, anchor: .bottom)` |
+| 顶上补进历史不跳 | 历史加在倒置内容的末尾，不影响位置 | `sizeChanges` 保持离底部的距离不变。**另外修了一处**：原来看 `rows.count`，补拉历史也会把人拽到底；现在只有最后一条换了才贴底 |
+| 跳回原消息 | `scrollTo(id, anchor: .center)` | 不变 |
+
+还有一种情况：正在往上翻历史时，底下的回复变长了。两种列表一样，看到的内容都会跟着上移，所以不算退化。
+
+**风险**：Linux 上编不了 SwiftUI，这些滚动行为只能在真机上验。验收点写在给 tommy 的单子里。万一真机上 `LazyVStack` ＋ 底部锚点往上翻时抖动，可以单独回退列表方向这一处，**浮层不受影响**：浮层是自己画的、不截图，列表倒不倒置都不会颠倒。不过倒置时气泡坐标要经过翻转换算，那时得再核一遍。
+
+### 11.5 出处（§11）
+
+- [s1] https://github.com/GetStream/stream-chat-swiftui （读的是 2026-12-15 的 53b48de）：`Sources/StreamChatSwiftUI/ChatMessageList/MessageItemView.swift`、`ChatMessageList/Reactions/ReactionsOverlayView.swift`、`ChatMessageList/Reactions/MessageActions/MessageActionsView.swift`、`ChatChannel/ChatChannelViewModel.swift`、`ChatChannel/Utils/ChatChannelHelpers.swift`
+- [s2] https://github.com/exyte/Chat （a1191692）：`Sources/ExyteChat/Views/MessageView/MessageMenu/MessageMenu.swift`、`Sources/ExyteChat/Views/UIList.swift`、`Sources/ExyteChat/Views/ChatView.swift`
+- [s3] https://github.com/TelegramMessenger/Telegram-iOS ：`submodules/ContextUI/Sources/ContextController.swift`、`submodules/TelegramUI/Components/ContextControllerImpl/Sources/ContextControllerExtractedPresentationNode.swift`、`submodules/TelegramUI/Sources/ChatHistoryListNode.swift`
+- [s4] https://github.com/signalapp/Signal-iOS （6303e7f）：`Signal/src/ViewControllers/ContextMenus/CustomContextMenus/ContextMenuInteraction.swift`、`ContextMenuController.swift`、`ContextMenuConfiguration.swift`
+- [s5] https://stackoverflow.com/questions/61726424/swiftui-chat-app-the-woes-of-reversed-list-and-context-menu
+- [s6] https://developer.apple.com/documentation/swiftui/view/defaultscrollanchor(_:for:) 、https://developer.apple.com/documentation/swiftui/scrollanchorrole
+- [26] Ask Apple 2022 问答整理（同 §10.4 第 26 条）：https://fatbobman.com/en/posts/swiftui-of-ask-apple-2022-2
+
 ---
 
 ## 来源

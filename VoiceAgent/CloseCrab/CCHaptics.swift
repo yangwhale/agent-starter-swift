@@ -168,6 +168,16 @@ enum CCHaptics {
         #endif
     }
 
+    /// 长按一条消息、浮层弹出来的那一下（12-16 二次返工，照飞书）。轻的一档：
+    /// 只是告诉手指「菜单出来了」，不改任何状态。
+    static func messageMenu() {
+        #if os(iOS)
+            guard enabled else { return }
+            light.impactOccurred()
+            light.prepare()
+        #endif
+    }
+
     /// 预热。进主界面时叫一次，第一下手势就不会迟。
     static func warmUp() {
         #if os(iOS)

@@ -22,8 +22,8 @@ struct ChatView: View {
     /// 聊天框里的一行：一条文字（bot 回复 / 你打的字 / 语音助手转写），或者按住说话发出去的一段原声。
     ///
     /// 原来直接用 LiveKitComponents 的 `ChatScrollView`，它只认 `session.messages`，塞不进本地的
-    /// 语音气泡（Chris 12-07 17:30 要在聊天框里回放自己录的原声）。所以这里照它的写法（倒置的
-    /// ScrollView ＋ LazyVStack，新消息在底部、自动贴底）自己排一份，两种按时间混排。
+    /// 语音气泡（Chris 12-07 17:30 要在聊天框里回放自己录的原声）。所以这里自己排一份 ScrollView ＋ LazyVStack，
+    /// 两种按时间混排。原来照它的写法倒置列表，12-16 改成正向 ＋ `.defaultScrollAnchor(.bottom)`（见 `body`）。
     ///
     /// 文字一律先换成 `CCChatHistory.Line` 再画：当前会话里的（`session.messages`）和
     /// 本地存下来的老记录是同一种东西，按 id 合并（Chris 12-07 23:27：重启后只剩语音条、回复全没了）。
@@ -126,14 +126,7 @@ struct ChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 3 * .grid) {
-                        // 列表是倒置的（第一个画在最底下），所以卡片写在 ForEach **前面**。
-                        if working {
-                            workingCard
-                                .transition(.opacity)
-                                .upsideDown()
-                                .id(Self.workingID)
-                        }
-                        ForEach(Array(rows.enumerated()).reversed(), id: \.element.id) { i, row in
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
                             VStack(spacing: 3 * .grid) {
                                 // 跟上一条隔了 5 分钟以上，先插一行时间（微信那样）。
                                 if i == 0 || row.date.timeIntervalSince(rows[i - 1].date) > 300 {
@@ -146,19 +139,40 @@ struct ChatView: View {
                             }
                             .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(Color.yellow.opacity(flashRow == row.id ? 0.25 : 0)))
-                            .upsideDown()
                             .id(row.id)
+                        }
+                        // 「处理中」卡片永远在最底下
+                        if working {
+                            workingCard
+                                .transition(.opacity)
+                                .id(Self.workingID)
                         }
                     }
                     .padding(.vertical, 2 * .grid)
                 }
-                .onChange(of: rows.count) { _, _ in
+                // 12-16 二次返工：列表从「倒置（转 180° 再镜像）」改成正向 ＋ 底部锚点。
+                // `.defaultScrollAnchor(.bottom)` 一次管三件事（iOS 18 / macOS 15 起分成三个 role，部署目标是 26）：
+                //   initialOffset —— 一打开就在最底下；
+                //   sizeChanges   —— 内容变高（新消息、流式回复变长、顶上补进历史）时保持离底部的距离不变：
+                //                    贴着底的继续贴底；补拉插在顶上的不把你顶走。底下变高时正在往上翻的人
+                //                    看到的内容会跟着上移 —— 原来倒置列表也是这样（新的一条插在倒置内容的开头），不算退化；
+                //   alignment     —— 消息不满一屏时贴底排（跟原来倒置列表的样子一样）。
+                // 这正是原来倒置列表天然有的三条行为，所以换过来不改手感；好处是坐标不再翻转 ——
+                // 长按浮层直接用气泡的真实位置，也不会再有任何「截到倒置层」的颠倒问题。
+                .defaultScrollAnchor(.bottom)
+                // 一滚动就关浮层（飞书 / Stream 都这样：气泡一挪，锚点就不对了）
+                .onScrollPhaseChange { _, phase in
+                    if phase != .idle { menuHost.dismiss() }
+                }
+                // 新消息（最后一条换了）才贴底。原来看的是 `rows.count`：顶上补进历史也会把人拽到底，
+                // 改看最后一条的 id 以后，补历史不动位置（交给 sizeChanges 锚点）。
+                .onChange(of: rows.last?.id) { _, _ in
                     // 卡片挂着时贴到卡片（它在最底下），否则贴最新一条。
-                    if working { proxy.scrollTo(Self.workingID) } else { proxy.scrollTo(rows.last?.id) }
+                    if working { proxy.scrollTo(Self.workingID, anchor: .bottom) } else { proxy.scrollTo(rows.last?.id, anchor: .bottom) }
                 }
                 // 卡片一弹出来就滚到底，一发消息就看得见它在转。
                 .onChange(of: working) { _, on in
-                    if on { proxy.scrollTo(Self.workingID) }
+                    if on { proxy.scrollTo(Self.workingID, anchor: .bottom) }
                 }
                 // 点了引用条 / 气泡下的引用块：滚到原消息、闪一下；本机没有就弹小页（§4.2 / §4.3）。
                 .onChange(of: slot.quoteJump) { _, q in
@@ -171,13 +185,20 @@ struct ChatView: View {
                     withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
                     flash(id)
                 }
-                .upsideDown()
             }
             // 直播时移的积压控制条：最底下、输入栏上方，有积压才出现（Chris 12-09 10:19，见 `CCLiveTimeshift`）。
             CCTimeshiftBar(room: slot.name)
         }
         .padding(.horizontal, Self.sideInset)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chatWidth = $0 }
+        // 长按 / 右键浮层（12-16 二次返工）：气泡经环境拿到 host，在这个坐标系里报自己的位置；浮层盖在整个聊天区上。
+        .environment(\.ccMessageMenuHost, menuHost)
+        .coordinateSpace(.named(CCMessageMenuHost.space))
+        .overlay { CCMessageMenuOverlay(host: menuHost) }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+            if chatWidth != $0 { menuHost.dismiss() }   // 转屏 / 拖窗口：锚点作废，直接关（同 Stream）
+            chatWidth = $0
+        }
+        .onChange(of: slot.name) { _, _ in menuHost.dismiss() }
         .ccAnimation(.default, value: rows.count)
         // 干完那一下卡片淡出、原位冒出「用时 · 步数」那行（同一帧写进了聊天记录，见 `CCBotStatus.trackRound`）。
         .ccAnimation(.easeOut(duration: 0.3), value: working)
@@ -321,6 +342,8 @@ struct ChatView: View {
     @State private var missingQuote: CCQuoteSheetItem?
     /// 跳回原消息后闪一下底色的那一行（1.2 秒淡出）。
     @State private var flashRow: String?
+    /// 长按 / 右键浮层（12-16 二次返工，`CCMessageMenu.swift`）。
+    @State private var menuHost = CCMessageMenuHost()
 
     /// 气泡封顶算不算宽屏：Mac 永远算；iOS 看 `wide`（iPad 两栏）；visionOS 跟原来一样不封。
     private var capsBubbles: Bool {
@@ -460,11 +483,8 @@ struct ChatView: View {
             .padding(.horizontal, CCChatType.bubblePadH)
             .padding(.vertical, CCChatType.bubblePadV)
             .ccBubble(theirs, tailLeft: true)
-            // 拷贝 · 引用 · 选择文字：挂整个气泡（12-16 返工，iOS 正向预览 / Mac 右键不被选字抢，见 `ccMessageMenu`）
-            .ccMessageMenu(CCMenuAction.message(copy: CCCopyRules.text(text), quote: quoteAction(q), select: selectAction(q))) {
-                CCMessagePreview(text: text, markdown: true, textSize: bodySize - 1, fill: theirs,
-                                 ink: wide ? bodyColor : .fg1, maxWidth: bubbleLimit)
-            }
+            // 引用 · 拷贝 · 选择文字：挂整个气泡，长按 / 右键弹锚定浮层（12-16 二次返工，见 `CCMessageMenu.swift`）
+            .ccMessageMenu(CCMenuAction.message(copy: CCCopyRules.text(text), quote: quoteAction(q), select: selectAction(q)))
             Spacer(minLength: 12 * .grid)
         }
     }
@@ -501,10 +521,7 @@ struct ChatView: View {
                 .padding(.horizontal, CCChatType.bubblePadH)
                 .padding(.vertical, CCChatType.bubblePadV)
                 .ccBubble(mine, tailLeft: false)
-                .ccMessageMenu(CCMenuAction.message(copy: CCCopyRules.text(text), quote: quoteAction(q), select: selectAction(q))) {
-                    CCMessagePreview(text: CCChatText.attachments(text), textSize: bodySize, fill: mine,
-                                     ink: CCChatLook.onMine, maxWidth: bubbleLimit)
-                }
+                .ccMessageMenu(CCMenuAction.message(copy: CCCopyRules.text(text), quote: quoteAction(q), select: selectAction(q)))
                 quoteBlock(quote)
                 if let msg, msg.state == .failed, let why = msg.error {
                     Text(verbatim: why)
@@ -559,10 +576,7 @@ struct ChatView: View {
                     .padding(.vertical, CCChatType.bubblePadV)
                     .ccBubble(mineSide ? mine : theirs, tailLeft: !mineSide)
                     .ccMessageMenu(CCMenuAction.message(copy: CCCopyRules.text(cap), quote: quoteAction(capQuote),
-                                                        select: selectAction(capQuote))) {
-                        CCMessagePreview(text: cap, markdown: !mineSide, textSize: bodySize, fill: mineSide ? mine : theirs,
-                                         ink: mineSide ? CCChatLook.onMine : bodyColor, maxWidth: bubbleLimit)
-                    }
+                                                        select: selectAction(capQuote)))
                 }
                 if mineSide { quoteBlock(l.quote) }
                 if let msg, msg.state == .failed, let why = msg.error {
@@ -630,13 +644,10 @@ struct ChatView: View {
                 .padding(.horizontal, CCChatType.bubblePadH)
                 .padding(.vertical, CCChatType.bubblePadV)
                 .ccBubble(theirs, tailLeft: true)
-                // 拷贝 · 引用 · 选择文字（R1）。12-16 返工：挂整个气泡（照微信 / iMessage 长按整条），
-                // iOS 预览另画一份正向、截短的（只放正文，不带播放键）；Mac 右键走 AppKit 层，不被选字抢。
+                // 引用 · 拷贝 · 选择文字（R1）。挂整个气泡（照飞书 / 微信长按整条）：长按 / 右键在气泡旁弹锚定浮层，
+                // 气泡原地高亮、不搬不截图（12-16 二次返工）。Mac 右键走 AppKit 层，不被选字抢。
                 // 播放键照常点：长按 / 右键之外的事件都不拦。
-                .ccMessageMenu(agentMenu(l)) {
-                    CCMessagePreview(text: l.text, markdown: true, textSize: bodySize, fill: theirs,
-                                     ink: bodyColor, maxWidth: bubbleLimit)
-                }
+                .ccMessageMenu(agentMenu(l))
                 Spacer(minLength: 12 * .grid)
             }
         }
@@ -822,8 +833,8 @@ private struct CCVoiceBubbleBody<Header: View>: View {
             .padding(.horizontal, CCChatType.bubblePadH)
             .padding(.vertical, CCChatType.bubblePadV)
             .ccBubble(mine, tailLeft: false)
-            // 右键：拷贝 · 引用（12-16 返工：整个气泡一层 AppKit 右键，转写上的选字不再抢掉菜单）
-            .ccMessageMenu(menuActions) { EmptyView() }
+            // 右键：引用 · 拷贝（整个气泡一层 AppKit 右键，转写上的选字不抢；在鼠标处弹浮层）
+            .ccMessageMenu(menuActions)
         #else
             Button(action: toggle) {
                 CCMaxWidth(max: maxContent) {
@@ -838,11 +849,8 @@ private struct CCVoiceBubbleBody<Header: View>: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text(verbatim: playing ? "停止回放" : "回放这段语音"))
-            // 长按：拷贝 · 引用。预览另画正向的一份（列表倒置，系统截图会颠倒 —— 12-16 返工）。
-            .ccMessageMenu(menuActions) {
-                CCMessagePreview(text: "[语音] " + (transcript ?? ""), textSize: textSize, fill: mine,
-                                 ink: CCChatLook.onMine, maxWidth: maxContent)
-            }
+            // 长按：引用 · 拷贝，气泡旁弹锚定浮层（12-16 二次返工）。短按照旧回放。
+            .ccMessageMenu(menuActions)
         #endif
     }
 
@@ -905,7 +913,7 @@ private struct CCHoverReader<Content: View>: View {
 ///
 /// ## 为什么单独成一个 View（Chris 12-09 09:37：本地播放时 ±10 秒失效、进度条没了、图标不换）
 ///
-/// 原来是 `ChatView` 里的一个 `@ViewBuilder` 方法，挂在倒置 `LazyVStack` 的 `ForEach` 行闭包里。
+/// 原来是 `ChatView` 里的一个 `@ViewBuilder` 方法，挂在聊天 `LazyVStack` 的 `ForEach` 行闭包里（当时列表还是倒置的）。
 /// 根因是 `CCLocalReplyPlayer.isLoaded` 先看 `@ObservationIgnored` 的 `player` 短路，界面没登记
 /// `room` / `fid`（已在那边修掉）；顺手把这行拆成独立的 View —— **自己的 `body` 就是自己的观察范围**，
 /// 本地 / 远程播放器哪个属性变了只重算这一行，不靠懒加载行闭包的观察登记，也不牵动整页。
@@ -1174,20 +1182,6 @@ private extension View {
                     .frame(width: 6, height: 11)
                     .offset(x: tailLeft ? -5 : 5, y: 12)
             }
-    }
-}
-
-private struct UpsideDown: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .rotationEffect(.radians(Double.pi))
-            .scaleEffect(x: -1, y: 1, anchor: .center)
-    }
-}
-
-private extension View {
-    func upsideDown() -> some View {
-        modifier(UpsideDown())
     }
 }
 

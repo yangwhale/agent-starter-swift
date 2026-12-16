@@ -14,9 +14,10 @@ import SwiftUI
 //   CCQuoteBlock        气泡下面那块灰色引用（点了跳回原消息；引的是文件 / 图片就直接打开，长按「定位到原消息」—— 拍板第 6 条）
 //   CCQuoteSelectSheet  「选择文字」页：整条放进系统文本控件，选一段点「引用」（拍板第 1 条，气泡里直接选放第二期）
 //   CCQuoteMissingSheet 原消息不在本机记录里（本地只留 200 行）时弹的小页（§4.3）
-//   CCQuoteMenuItems    长按 / 右键菜单里的「拷贝 · 引用 · 选择文字」（动作表 `CCMenuAction.message`）
-//   ccMessageMenu       整个气泡的菜单：iOS 给正向的自定义预览（`CCMessagePreview`），Mac 用只接右键的
-//                       AppKit 层（`CCRightClickMenu`）—— 12-16 返工，见 docs/quote-design.md §10
+//   CCMenuAction        长按 / 右键浮层里的一项（动作表 `CCMenuAction.message`：引用 · 拷贝 · 选择文字）
+//   CCRightClickMenu    Mac 上只接右键的透明层：在鼠标处弹浮层（聊天页以外退回 NSMenu）
+//   浮层本身（`ccMessageMenu` / `CCMessageMenuOverlay`）在 CCMessageMenu.swift —— 12-16 二次返工，
+//   照飞书改成锚在气泡上的自绘卡片，不再用系统 `.contextMenu`，见 docs/quote-design.md §11
 //
 // 规则（生成、截断、显示的字、跳回去找谁）全在 `CCQuoteRules`（离线测过），这里只画。
 
@@ -39,37 +40,24 @@ struct CCQuoteSheetItem: Identifiable {
     let quote: CCQuoteRef
 }
 
-// MARK: - 菜单（12-16 返工：一份动作表，iOS 走 SwiftUI 菜单＋自定义预览，Mac 走 AppKit 右键菜单）
+// MARK: - 菜单动作（12-16 二次返工：一份动作表，iOS / Mac 都画进同一张自绘浮层卡片）
 
-/// 消息菜单里的一项。iOS 画成 SwiftUI `Button`，Mac 文字气泡上画成 `NSMenuItem`（见 `CCRightClickMenu`）。
+/// 消息浮层里的一项。`row == false` 画成卡片中间那一行大方块按钮，`true` 画成下面的列表项（照飞书）。
+/// 聊天页以外退回系统菜单时画成 `Button` / `NSMenuItem`。
 struct CCMenuAction: Identifiable {
     let id: String
     let title: String
     let symbol: String
+    var row = false
     let run: () -> Void
 
-    /// 拷贝 · 引用 · 选择文字（顺序照微信：「复制」第一、「引用」紧跟；哪一项是 nil 就不出那一项）。
+    /// 引用 · 拷贝 · 选择文字（照飞书那一行大按钮：「回复」打头、「复制」在后；哪一项是 nil 就不出那一项）。
     static func message(copy: String?, quote: (() -> Void)?, select: (() -> Void)?) -> [CCMenuAction] {
         var out: [CCMenuAction] = []
-        if let copy { out.append(.init(id: "copy", title: CCCopyRules.menuTitle, symbol: "doc.on.doc") { CCStepsLook.copy(copy) }) }
         if let quote { out.append(.init(id: "quote", title: "引用", symbol: "quote.opening", run: quote)) }
-        #if os(macOS)
-            if let select { out.append(.init(id: "select", title: "选择文字…", symbol: "character.cursor.ibeam", run: select)) }
-        #else
-            if let select { out.append(.init(id: "select", title: "选择文字", symbol: "character.cursor.ibeam", run: select)) }
-        #endif
+        if let copy { out.append(.init(id: "copy", title: CCCopyRules.menuTitle, symbol: "doc.on.doc") { CCStepsLook.copy(copy) }) }
+        if let select { out.append(.init(id: "select", title: "选择文字", symbol: "character.cursor.ibeam", run: select)) }
         return out
-    }
-}
-
-/// 长按 / 右键菜单：拷贝 · 引用 · 选择文字（R1）。哪一项是 nil 就不出那一项。SwiftUI 不弹空菜单。
-struct CCQuoteMenuItems: View {
-    var copy: String?
-    var quote: (() -> Void)?
-    var select: (() -> Void)?
-
-    var body: some View {
-        CCMenuButtons(actions: CCMenuAction.message(copy: copy, quote: quote, select: select))
     }
 }
 
@@ -95,87 +83,38 @@ extension View {
             self
         #endif
     }
-
-    /// 整个气泡的长按（iOS）/ 右键（Mac）菜单（12-16 返工，见 docs/quote-design.md §10）。
-    ///
-    /// - **iOS / iPadOS**：`.contextMenu(menuItems:preview:)`，预览是**另画的一份正向气泡**（`preview`）。
-    ///   聊天列表是倒置的（`ChatView` 的 `upsideDown()`：转 180° 再左右镜像），系统默认的预览从这层变换里截图，
-    ///   字就上下颠倒、尺寸也不对（Chris 12-16 iPad 实拍）。自定义预览放在系统自己的容器里画，不经过倒置那一层。
-    /// - **Mac**：气泡里的字挂了 `.textSelection(.enabled)`，右键会被系统的文字菜单抢走、SwiftUI `.contextMenu`
-    ///   弹不出来（实测 T1）。盖一层只接右键的 AppKit 视图（`CCRightClickMenu`）：左键 / 拖选照旧穿透给文字，
-    ///   右键（和 Control-点按）弹我们的 `NSMenu`。Mac 上的 `.contextMenu` 没有预览，所以不画 `preview`。
-    @ViewBuilder
-    func ccMessageMenu<P: View>(_ actions: [CCMenuAction], @ViewBuilder preview: () -> P) -> some View {
-        if actions.isEmpty {
-            self
-        } else {
-            #if os(macOS)
-                overlay { CCRightClickMenu(actions: actions) }
-            #else
-                contextMenu { CCMenuButtons(actions: actions) } preview: { preview() }
-            #endif
-        }
-    }
-}
-
-/// 长按预览里的那份气泡：正向、宽度封顶、长回复截短（`CCQuoteRules.menuPreview`，最多 300 字、最多 12 行）。
-/// 照 iMessage / 微信：预览就是这条消息本身，不加别的装饰。
-struct CCMessagePreview: View {
-    let text: String
-    /// bot 回复 / 提示行是 markdown；自己的话按原文画。
-    var markdown = false
-    let textSize: CGFloat
-    let fill: Color
-    let ink: Color
-    /// 预览宽度上限：气泡上限和 360pt 取小的（手机上 `bubbleLimit` 是 ∞，不封顶预览就成了一长条）。
-    let maxWidth: CGFloat
-
-    var body: some View {
-        let t = CCQuoteRules.menuPreview(text)
-        let w = min(maxWidth.isFinite && maxWidth > 0 ? maxWidth : 360, 360)
-        CCMaxWidth(max: w) {
-            Group {
-                if markdown {
-                    Text(CCChatType.markdown(t, size: textSize))
-                } else {
-                    Text(verbatim: t)
-                }
-            }
-            .font(.system(size: textSize))
-            .lineSpacing(CCChatType.lineSpacing(for: textSize))
-            .foregroundStyle(ink)
-            .lineLimit(12)
-            .truncationMode(.tail)
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, CCChatType.bubblePadH)
-        .padding(.vertical, CCChatType.bubblePadV)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(fill))
-    }
 }
 
 #if os(macOS)
     /// 只接右键的透明层（Mac）：`hitTest` 只在右键 / Control-点按时认领，其余事件（左键、拖选、悬停）返回 nil
-    /// 穿透给下面可选中的文字。右键弹的是 `CCMenuAction` 做成的 `NSMenu`。
-    /// 拖选后的 ⌘C 照旧走系统（拷的是选中那段）；菜单里的「拷贝」拷整条，「选择文字…」选一段再引用。
+    /// 穿透给下面可选中的文字。拖选后的 ⌘C 照旧走系统（拷的是选中那段）。
+    ///
+    /// 12-16 二次返工：右键交给 `present`（传回鼠标在这个气泡里的位置，左上角为原点），由聊天页在鼠标处弹
+    /// 自绘浮层，跟 iPad 长按同一张卡片。`present` 为 nil（聊天页以外）才退回 `CCMenuAction` 做成的 `NSMenu`。
     struct CCRightClickMenu: NSViewRepresentable {
         let actions: [CCMenuAction]
+        var present: ((CGPoint) -> Void)? = nil
 
         func makeNSView(context: Context) -> CatcherView {
             let v = CatcherView()
             v.actions = actions
+            v.present = present
             return v
         }
 
         func updateNSView(_ nsView: CatcherView, context: Context) {
             nsView.actions = actions
+            nsView.present = present
         }
 
         final class CatcherView: NSView {
             var actions: [CCMenuAction] = []
+            var present: ((CGPoint) -> Void)?
             /// NSMenuItem 只弱引用 target，这里把它们留住到下一次弹菜单。
             private var targets: [Target] = []
+
+            /// 左上角为原点，跟 SwiftUI 的坐标一致（传给 `present` 的点直接加上气泡的 minX / minY）。
+            override var isFlipped: Bool { true }
 
             override func hitTest(_ point: NSPoint) -> NSView? {
                 guard let e = NSApp.currentEvent else { return nil }
@@ -190,6 +129,7 @@ struct CCMessagePreview: View {
             }
 
             override func menu(for event: NSEvent) -> NSMenu? {
+                guard present == nil else { return nil }   // 聊天页里走浮层，不再弹系统菜单
                 let menu = NSMenu()
                 targets = actions.map { Target($0.run) }
                 for (i, a) in actions.enumerated() {
@@ -202,9 +142,21 @@ struct CCMessagePreview: View {
                 return menu
             }
 
+            override func rightMouseDown(with event: NSEvent) {
+                if let present {
+                    present(convert(event.locationInWindow, from: nil))
+                } else {
+                    super.rightMouseDown(with: event)   // 默认实现走 menu(for:) 弹 NSMenu
+                }
+            }
+
             override func mouseDown(with event: NSEvent) {
                 // 只有 Control-点按会走到这里（hitTest 过滤过）：当右键处理。
-                if let m = menu(for: event) { NSMenu.popUpContextMenu(m, with: event, for: self) }
+                if let present {
+                    present(convert(event.locationInWindow, from: nil))
+                } else if let m = menu(for: event) {
+                    NSMenu.popUpContextMenu(m, with: event, for: self)
+                }
             }
 
             final class Target: NSObject {
@@ -301,7 +253,6 @@ private struct CCQuoteThumb: View {
 /// 字号比正文小 3 号（不小于 11）、次要色，宽度封顶 `blockMax`（不随气泡上限铺满宽屏），跟气泡同侧对齐。
 /// 点：文字 / 语音 → 跳回原消息并闪一下；文件 / 图片 → 直接打开（Mac / iPad 开在 sidebar tab，iPhone 用 Quick Look）。
 /// 长按 / 右键：文件 / 图片有「定位到原消息」；文字有「拷贝」。引用块里的字不能选。
-/// iOS 长按预览另画一份正向的（理由同 `ccMessageMenu`：列表倒置，系统截图预览会颠倒）。
 struct CCQuoteBlock: View {
     let slot: CCRoomSlot
     let quote: CCQuoteRef
@@ -320,17 +271,17 @@ struct CCQuoteBlock: View {
         }
         .accessibilityLabel(Text(verbatim: "引用 \(CCQuoteRules.preview(quote))"))
         .accessibilityHint(Text(verbatim: quote.isAttachment ? "打开文件" : "跳到原消息"))
-        .contextMenu {
-            if !quote.isAttachment { CCQuoteMenuItems(copy: quote.text) }
-            Button { slot.quoteJump = quote } label: {
-                Label { Text(verbatim: "定位到原消息") } icon: { Image(systemName: "arrow.uturn.backward") }
-            }
-        } preview: {
-            label.frame(maxWidth: Self.blockMax)
-        }
+        // 长按 / 右键：同一张浮层卡片（12-16 二次返工）。文字有「拷贝」大按钮；「定位到原消息」放列表项。
+        .ccMessageMenu(menuActions)
         #if os(iOS) || os(macOS)
         .quickLookPreview($preview)
         #endif
+    }
+
+    private var menuActions: [CCMenuAction] {
+        var out = CCMenuAction.message(copy: quote.isAttachment ? nil : quote.text, quote: nil, select: nil)
+        out.append(.init(id: "locate", title: "定位到原消息", symbol: "arrow.uturn.backward", row: true) { slot.quoteJump = quote })
+        return out
     }
 
     private var label: some View {
