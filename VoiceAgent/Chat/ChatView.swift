@@ -1781,7 +1781,7 @@ struct CCQueuedBadge: View {
             case .cancelled: break
             case .running: show("这条正在处理，长按「处理中」卡片可以停")
             case .done: show("这条已经处理完了")
-            case .unknown: show("服务端不认识这条（可能重启过）")
+            case .unknown: show("服务刚重启过，这条已经不在队列里")
             case let .failed(why): show("没取消成功：\(why)")
             }
         }
