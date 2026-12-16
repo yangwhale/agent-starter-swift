@@ -23,6 +23,8 @@
             var reactions: [String]
             var sending: Bool
             var ts: Double
+            /// 服务端不变序号（原型里自己发：追加的行 ＝ 最后一行 ＋ 1000，补拉插中间的取前后两行之间，跟真实 oseq 一样有序不连续）。
+            var oseq: Int = 0
         }
 
         enum Change: Equatable {
@@ -37,6 +39,9 @@
         /// 每一批变化交给列表控制器（控制器自己按主线程回合合并）。
         var onChange: (([Change]) -> Void)?
         private var serial = 0
+        private var lastOseq = 0
+        private func nextOseq() -> Int { lastOseq += 1000; return lastOseq }
+        var latestOseq: Int { lastOseq }
         private var clock: Double = 1_765_000_000
 
         func row(_ id: String) -> Row? { rows[id] }
@@ -88,7 +93,7 @@
                 let id = newID(mine ? "cca" : "ccr")
                 clock += Double(20 + (i * 37) % 400)
                 rows[id] = Row(id: id, mine: mine, text: Self.synthText(mine ? min(n, 120) : n, seed: i),
-                               trev: 1, reactions: [], sending: false, ts: clock)
+                               trev: 1, reactions: [], sending: false, ts: clock, oseq: nextOseq())
                 ids.append(id)
             }
         }
@@ -100,7 +105,7 @@
         func sendMine(_ text: String) -> String {
             let id = newID("cca")
             clock += 3
-            rows[id] = Row(id: id, mine: true, text: text, trev: 1, reactions: [], sending: true, ts: clock)
+            rows[id] = Row(id: id, mine: true, text: text, trev: 1, reactions: [], sending: true, ts: clock, oseq: nextOseq())
             ids.append(id)
             onChange?([.insert(id: id, index: ids.count - 1)])
             return id
@@ -118,7 +123,7 @@
         func botReply(_ text: String) -> String {
             let id = newID("ccr")
             clock += 5
-            rows[id] = Row(id: id, mine: false, text: text, trev: 1, reactions: [], sending: false, ts: clock)
+            rows[id] = Row(id: id, mine: false, text: text, trev: 1, reactions: [], sending: false, ts: clock, oseq: nextOseq())
             ids.append(id)
             onChange?([.insert(id: id, index: ids.count - 1)])
             return id
@@ -129,7 +134,7 @@
         func botReplySilently(_ text: String) -> String {
             let id = newID("ccr")
             clock += 5
-            rows[id] = Row(id: id, mine: false, text: text, trev: 1, reactions: [], sending: false, ts: clock)
+            rows[id] = Row(id: id, mine: false, text: text, trev: 1, reactions: [], sending: false, ts: clock, oseq: nextOseq())
             ids.append(id)
             return id
         }
@@ -158,8 +163,9 @@
             let baseTs = at > 0 ? (rows[ids[at - 1]]?.ts ?? clock) : clock - 10_000
             for k in 0 ..< count {
                 let id = newID("ccr")
+                let prevO = at > 0 ? (rows[ids[at - 1]]?.oseq ?? 0) : 0
                 rows[id] = Row(id: id, mine: false, text: Self.synthText(80 + 37 * k, seed: 9000 + k), trev: 1,
-                               reactions: [], sending: false, ts: baseTs + Double(k + 1))
+                               reactions: [], sending: false, ts: baseTs + Double(k + 1), oseq: prevO + 1)
                 ids.insert(id, at: at)
                 changes.append(.insert(id: id, index: at))
                 at += 1

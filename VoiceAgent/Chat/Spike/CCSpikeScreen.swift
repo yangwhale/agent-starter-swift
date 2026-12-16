@@ -150,7 +150,8 @@
         @ObservationIgnored let probe = CCSpikeProbe()
         @ObservationIgnored weak var textView: UITextView?
         var generation = 0
-        var newCount = 0
+        var unread = 0
+        var jumpVisible = false
         var results: [String] = []
         var running = false
         var summary = "idle"
@@ -164,7 +165,7 @@
         }
 
         private func wire() {
-            controller.onNewCount = { [weak self] n in self?.newCount = n }
+            controller.onJumpButton = { [weak self] v, n in self?.jumpVisible = v; self?.unread = n }
             controller.onPositioned = { [weak self] in self?.enterDone = CACurrentMediaTime() }
             controller.probe = probe
             controller.composerView = AnyView(CCSpikeComposer(model: self))
@@ -305,8 +306,35 @@
             await sleep(0.2)
             store.ack(mine)
             await sleep(0.6)
-            allPass = verdictLine("U7 往上翻着时底下来消息", probe.stop(), tol: 1, extra: "↓ \(newCount) 条",
-                                  ok: newCount > 0) && allPass
+            allPass = verdictLine("U7 往上翻着时底下来消息", probe.stop(), tol: 1, extra: "未读 \(unread)",
+                                  ok: unread > 0) && allPass
+
+            // 一键到底 ①：往上翻 2 屏后来 N 条 ⇒ 角标 ＝ N、列表位置不动、按钮显示
+            controller.scrollToBottom(animated: false)
+            await sleep(0.3)
+            controller.scrollUp(screens: 2.5)
+            await sleep(0.3)
+            let before = unread
+            probe.start()
+            for k in 1 ... 3 { store.botReply(CCSpikeStore.synthText(150 + 40 * k, seed: 600 + k)); await sleep(0.25) }
+            await sleep(0.4)
+            let vj = probe.stop()
+            let okBadge = unread - before == 3 && jumpVisible
+            allPass = verdictLine("一键到底①：往上翻时来 3 条", vj, tol: 1,
+                                  extra: "角标 \(before)→\(unread)（应 ＋3）· 按钮显示 \(jumpVisible)", ok: okBadge) && allPass
+
+            // 一键到底 ②：点击 ⇒ 到底、角标清零、按钮隐藏（离得远先瞬移再动画，限 400 ms）
+            controller.scrollUp(screens: 3)
+            await sleep(0.3)
+            let tj0 = CACurrentMediaTime()
+            var tj1 = 0.0
+            controller.jumpToBottom { tj1 = CACurrentMediaTime() }
+            for _ in 0 ..< 40 where tj1 == 0 { await sleep(0.025) }
+            await sleep(0.2)
+            let jms = (tj1 - tj0) * 1000
+            let okJump = tj1 > 0 && jms <= 400 && controller.following && unread == 0 && !jumpVisible
+            line("\(okJump ? "✅" : "❌") 一键到底②：点击后 \(String(format: "%.0f", jms)) ms 到底（限 400）· 贴底 \(controller.following) · 角标 \(unread)（应 0）· 按钮隐藏 \(!jumpVisible)")
+            allPass = allPass && okJump
 
             // 视口上方的行加表情（锚定行上方变高）
             probe.start()
@@ -415,18 +443,6 @@
             CCSpikeListView(controller: model.controller)
                 .id(model.generation)
                 .ignoresSafeArea()
-                .overlay(alignment: .top) {
-                    if model.newCount > 0 {
-                        Button { model.controller.scrollToBottom(animated: true) } label: {
-                            Text(verbatim: "↓ \(model.newCount) 条新消息")
-                                .font(.system(size: 13, weight: .medium))
-                                .padding(.horizontal, 12).padding(.vertical, 6)
-                                .background(Capsule().fill(.regularMaterial))
-                        }
-                        .padding(.top, 48)
-                        .accessibilityIdentifier("spike.newBadge")
-                    }
-                }
             .overlay(alignment: .topTrailing) { panel }
             .overlay(alignment: .topLeading) {
                 // 探针结论给 XCUITest 读：独立的小元素，不放进列表

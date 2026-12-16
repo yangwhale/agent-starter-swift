@@ -106,8 +106,13 @@
         private(set) var keyboardAnimating = false
 
         /// 往上翻着时来了几条新消息（「↓ N 条」）。
-        var onNewCount: ((Int) -> Void)?
-        private var newCount = 0 { didSet { onNewCount?(newCount) } }
+        /// 「一键到底」按钮的状态变了（显示与否、未读条数），给自检和外层用。
+        var onJumpButton: ((Bool, Int) -> Void)?
+        private(set) var maxSeenOseq = 0
+        private(set) var unread = 0
+        private(set) var jumpVisible = false
+        private let jumpButton = UIButton(type: .custom)
+        private let badge = UILabel()
         /// 进房间：列表第一次定好位、显示出来的那一刻（S4 计时终点）。
         var onPositioned: (() -> Void)?
         var probe: CCSpikeProbe?
@@ -157,6 +162,7 @@
                 h.didMove(toParent: self)
                 composerHost = h
             }
+            setupJumpButton()
             store.onChange = { [weak self] changes in self?.enqueue(changes) }
             NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillChange(_:)),
                                                    name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
@@ -226,6 +232,8 @@
                 collectionView.layoutIfNeeded()
             }
             following = true
+            maxSeenOseq = store.latestOseq
+            refreshSeenAndButton()
             collectionView.alpha = 1
             CCSpikeLog.mark("enter", ms: (CACurrentMediaTime() - t0) * 1000)
             onPositioned?()
@@ -267,7 +275,6 @@
 
             let ids = store.ids
             var reconfigure = Set<String>()
-            var insertedWhileBrowsing = 0
             for c in now {
                 switch c {
                 case let .insert(id, _):
@@ -276,7 +283,6 @@
                         setLook(ids[k], at: k, ids: ids)
                         if ids[k] != id { reconfigure.insert(ids[k]) }
                     }
-                    if !following, i == ids.count - 1 { insertedWhileBrowsing += 1 }
                 case let .update(id, _):
                     guard let i = ids.firstIndex(of: id) else { continue }
                     setLook(id, at: i, ids: ids)
@@ -288,7 +294,7 @@
             reconfigure.subtract(inserted)
             committedIDs = ids
             commit(reconfigure: reconfigure, anchorFollow: following)
-            if insertedWhileBrowsing > 0 { newCount += insertedWhileBrowsing }
+            refreshSeenAndButton()
         }
 
         /// 一批提交：记锚点 → 快照（不带动画）→ 布局 → 补偏移，同一个回合里完成。
@@ -381,19 +387,110 @@
             }
         }
 
+        // MARK: 一键到底（Chris 12-16 21:10；样式照飞书：白色圆、轻阴影、双下箭头，右上角未读角标）
+
+        private func setupJumpButton() {
+            let b = jumpButton
+            b.translatesAutoresizingMaskIntoConstraints = false
+            b.backgroundColor = .systemBackground
+            b.layer.cornerRadius = 20
+            b.layer.shadowColor = UIColor.black.cgColor
+            b.layer.shadowOpacity = 0.12
+            b.layer.shadowRadius = 6
+            b.layer.shadowOffset = CGSize(width: 0, height: 2)
+            let img = UIImage(systemName: "chevron.down.2") ?? UIImage(systemName: "chevron.down")
+            b.setImage(img?.withConfiguration(UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)), for: .normal)
+            b.tintColor = .secondaryLabel
+            b.accessibilityIdentifier = "spike.toBottom"
+            b.alpha = 0
+            b.addAction(UIAction { [weak self] _ in self?.jumpToBottom() }, for: .touchUpInside)
+            view.addSubview(b)
+            badge.translatesAutoresizingMaskIntoConstraints = false
+            badge.font = .systemFont(ofSize: 11, weight: .semibold)
+            badge.textColor = .white
+            badge.backgroundColor = .systemRed
+            badge.textAlignment = .center
+            badge.layer.cornerRadius = 9
+            badge.layer.masksToBounds = true
+            badge.isHidden = true
+            b.addSubview(badge)
+            var cons = [
+                b.widthAnchor.constraint(equalToConstant: 40),
+                b.heightAnchor.constraint(equalToConstant: 40),
+                b.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
+                badge.centerXAnchor.constraint(equalTo: b.trailingAnchor, constant: -4),
+                badge.centerYAnchor.constraint(equalTo: b.topAnchor, constant: 4),
+                badge.heightAnchor.constraint(equalToConstant: 18),
+                badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 18),
+            ]
+            // 钉在输入栏顶上，跟着键盘一起动
+            if let h = composerHost {
+                cons.append(b.bottomAnchor.constraint(equalTo: h.view.topAnchor, constant: -12))
+            } else {
+                cons.append(b.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -12))
+            }
+            NSLayoutConstraint.activate(cons)
+        }
+
+        /// 视口里看到的最大序号推进、未读重算、按钮显隐（贴底时隐藏；往上翻离底一屏以上出现）。
+        func refreshSeenAndButton() {
+            guard loaded, collectionView != nil else { return }
+            let off = collectionView.contentOffset.y
+            if let r = layout.visibleRange(top: off, bottom: off + collectionView.bounds.height - collectionView.contentInset.bottom) {
+                let seen = r.compactMap { store.row(layout.ids[$0])?.oseq }
+                maxSeenOseq = CCChatListRules.updatedMaxSeen(previous: maxSeenOseq, visibleOseqs: seen)
+            }
+            if following { maxSeenOseq = max(maxSeenOseq, store.latestOseq) }
+            unread = CCChatListRules.unread(oseqs: committedIDs.compactMap { store.row($0)?.oseq }, maxSeen: maxSeenOseq)
+            let show = CCChatListRules.showsJumpButton(following: following, distanceFromBottom: distanceFromBottom,
+                                                       viewportHeight: Double(collectionView.bounds.height))
+            if show != jumpVisible {
+                jumpVisible = show
+                UIView.animate(withDuration: 0.15) { self.jumpButton.alpha = show ? 1 : 0 }
+            }
+            badge.isHidden = unread == 0
+            badge.text = unread > 99 ? " 99+ " : " \(unread) "
+            jumpButton.accessibilityValue = "unread=\(unread)"
+            onJumpButton?(jumpVisible, unread)
+        }
+
+        /// 点「一键到底」：离得远先瞬移到离底一屏处，再短动画走完；到底后清零。
+        func jumpToBottom(completion: (() -> Void)? = nil) {
+            let vh = Double(collectionView.bounds.height)
+            if let t = CCChatListRules.jumpTeleportOffset(distanceFromBottom: distanceFromBottom, viewportHeight: vh,
+                                                          maxOffset: Double(maxOffset())) {
+                UIView.performWithoutAnimation {
+                    collectionView.contentOffset.y = CGFloat(t)
+                    collectionView.layoutIfNeeded()
+                }
+            }
+            following = true
+            programmaticScroll = true
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut], animations: {
+                self.collectionView.contentOffset.y = self.maxOffset()
+            }, completion: { _ in
+                self.programmaticScroll = false
+                self.maxSeenOseq = max(self.maxSeenOseq, self.store.latestOseq)
+                self.refreshSeenAndButton()
+                completion?()
+            })
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            if loaded { refreshSeenAndButton() }
+        }
+
         // MARK: 程序滚动
 
         /// 自己发送：贴底时什么都不做（交给贴底提交）；往上翻着时在同一个回合里先切贴底再无动画滚到底。
         func willSendMine() {
             if !following {
                 following = true
-                newCount = 0
             }
         }
 
         func scrollToBottom(animated: Bool) {
             following = true
-            newCount = 0
             if animated {
                 programmaticScroll = true
                 UIView.animate(withDuration: 0.25, animations: {
@@ -410,6 +507,7 @@
             let target = max(-collectionView.contentInset.top,
                              collectionView.contentOffset.y - screens * collectionView.bounds.height)
             collectionView.contentOffset.y = target
+            refreshSeenAndButton()
         }
 
         /// 跳回原消息：高度全部已知，直接算目标位置，短动画滚到中间，闪一下；之后状态 ＝ 往上翻着。

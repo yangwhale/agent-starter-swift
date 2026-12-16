@@ -34,6 +34,38 @@ nonisolated enum CCChatListRules {
         d <= snapZone ? .snapToBottom : .browse
     }
 
+    // MARK: - 「一键到底」按钮与未读角标（Chris 12-16 21:10，设计稿 §4.3「一键到底」）
+
+    /// 离底超过这么多屏才出现（Chris：「往上翻离开底部一屏左右出现」；Telegram 是 40pt，见设计稿出处 [t23]）。
+    static let jumpButtonScreens: Double = 1
+
+    static func showsJumpButton(following: Bool, distanceFromBottom d: Double, viewportHeight: Double) -> Bool {
+        !following && d > viewportHeight * jumpButtonScreens
+    }
+
+    /// 未读 ＝ 序号比「看到过的最大序号」大的行数。**按行数，不直接拿序号相减**：服务端 seq 从毫秒时间戳起步、
+    /// 不连续（`app_chat_shadow.py:148-151`），相减得到的是毫秒差而不是条数；两者只在序号连续时相等。
+    /// `oseqs` 按显示顺序（升序），从尾部往前数，遇到不大于 `maxSeen` 的就停。
+    static func unread(oseqs: [Int], maxSeen: Int) -> Int {
+        var n = 0
+        for o in oseqs.reversed() {
+            if o > maxSeen { n += 1 } else { break }
+        }
+        return n
+    }
+
+    /// 视口里看到的最大序号只增不减（往回翻不会让已读变未读）。
+    static func updatedMaxSeen(previous: Int, visibleOseqs: [Int]) -> Int {
+        max(previous, visibleOseqs.max() ?? previous)
+    }
+
+    /// 点「一键到底」：离底超过 `teleportScreens` 屏时先无动画瞬移到离底一屏处，再用短动画走完最后一屏；
+    /// 否则直接短动画。返回瞬移目标偏移（nil ＝ 不瞬移）。
+    static let teleportScreens: Double = 2
+    static func jumpTeleportOffset(distanceFromBottom d: Double, viewportHeight vh: Double, maxOffset: Double) -> Double? {
+        d > vh * teleportScreens ? maxOffset - vh : nil
+    }
+
     // MARK: - 锚点补偿
 
     /// 一批更新之后，往上翻着时要把锚定行放回原来的屏幕位置：新偏移 ＝ 锚定行新的内容 y − 它原来的屏幕位置，

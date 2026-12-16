@@ -116,5 +116,18 @@ black[3].viewportHitsContent = false
 check("视口落在内容外 ⇒ 记空白帧、不通过", L.evaluate(black).blankFrames == 1 && !L.evaluate(black).pass(tolerance: 0.5))
 check("没有采样不算通过", !L.evaluate([]).pass(tolerance: 0.5))
 
+// ⑦ 一键到底与未读
+check("贴底时不显示", !L.showsJumpButton(following: true, distanceFromBottom: 5000, viewportHeight: 800))
+check("离底半屏不显示", !L.showsJumpButton(following: false, distanceFromBottom: 400, viewportHeight: 800))
+check("离底超过一屏显示", L.showsJumpButton(following: false, distanceFromBottom: 801, viewportHeight: 800))
+check("未读：尾部 3 条比看到过的大", L.unread(oseqs: [1000, 2000, 3000, 4000, 5000, 6000], maxSeen: 3000) == 3)
+check("未读：序号不连续也按条数（毫秒序号）", L.unread(oseqs: [1_765_000_000_123, 1_765_000_004_567, 1_765_000_009_001], maxSeen: 1_765_000_000_123) == 2)
+check("未读：全看过 ⇒ 0", L.unread(oseqs: [1, 2, 3], maxSeen: 3) == 0)
+check("未读：空列表 ⇒ 0", L.unread(oseqs: [], maxSeen: 0) == 0)
+check("看到过的最大序号只增不减", L.updatedMaxSeen(previous: 5000, visibleOseqs: [1000, 2000]) == 5000)
+check("看到更新的就推进", L.updatedMaxSeen(previous: 5000, visibleOseqs: [5000, 7000]) == 7000)
+check("离底 3 屏 ⇒ 先瞬移到离底一屏", L.jumpTeleportOffset(distanceFromBottom: 2400, viewportHeight: 800, maxOffset: 10000) == 9200)
+check("离底 1.5 屏 ⇒ 不瞬移，直接动画", L.jumpTeleportOffset(distanceFromBottom: 1200, viewportHeight: 800, maxOffset: 10000) == nil)
+
 print("CCChatListRules: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
