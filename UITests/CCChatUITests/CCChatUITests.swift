@@ -92,4 +92,76 @@ final class CCChatUITests: XCTestCase {
         }
         print("CCUI_SEND_SUMMARY=\(out.joined(separator: ","))")
     }
+
+    // MARK: - 真数据冒烟（连测试 bot jarvis-lab，不是判定测试：截图 ＋ 计数给人看）
+
+    @MainActor
+    private func shot(_ name: String) {
+        let png = XCUIScreen.main.screenshot().pngRepresentation
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("ccui-shots", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? png.write(to: dir.appendingPathComponent("\(name).png"))
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        a.name = name
+        a.lifetime = .keepAlways
+        add(a)
+    }
+
+    /// 打开 jarvis-lab 房间的聊天页，连发三条「hi」，截图并数「hi」气泡。房间名由启动参数临时指定（不改 App 存的设置）。
+    @MainActor
+    func testRealJarvisLabSmoke() {
+        let app = XCUIApplication(bundleIdentifier: ccAppBundleID)
+        app.terminate()
+        app.launchArguments = ["-cc.rooms", "jarvis-lab", "-cc.room", "jarvis-lab", "-cc.onlineRooms", "jarvis-lab",
+                               "-cc.chatInputVoice", "NO"]
+        app.launch()
+        RunLoop.current.run(until: Date().addingTimeInterval(8))
+        shot("01-launched")
+        // 手机上先是会话列表：点进 jarvis-lab
+        let cell = app.staticTexts["jarvis-lab"].firstMatch
+        if !app.textViews["cc.input"].exists, cell.waitForExistence(timeout: 5) { cell.tap() }
+        RunLoop.current.run(until: Date().addingTimeInterval(6))
+        shot("02-room")
+        let input = app.textViews["cc.input"]
+        guard input.waitForExistence(timeout: 10) else {
+            print("CCUI_REAL LABEL=NO_INPUT VALUE=找不到输入框（看 02-room.png）")
+            return
+        }
+        let hiBefore = app.textViews.matching(NSPredicate(format: "value == 'hi'")).count
+        input.tap()
+        _ = app.keyboards.firstMatch.waitForExistence(timeout: 3)
+        var kb: [String] = []
+        for _ in 1 ... 3 {
+            if !app.keyboards.firstMatch.exists { input.tap(); RunLoop.current.run(until: Date().addingTimeInterval(0.6)) }
+            input.typeText("hi\n")
+            RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+            kb.append(app.keyboards.firstMatch.exists ? "在" : "收了")
+        }
+        shot("03-sent")
+        RunLoop.current.run(until: Date().addingTimeInterval(25))
+        shot("04-after-25s")
+        let hiAfter = app.textViews.matching(NSPredicate(format: "value == 'hi'")).count
+        let cells = app.collectionViews["cc.chatList"].cells.count
+        print("CCUI_REAL LABEL=DONE HI_BEFORE=\(hiBefore) HI_AFTER=\(hiAfter) KEYBOARD=\(kb.joined(separator: "/")) CELLS=\(cells)")
+        // 往上翻两屏，看一键到底按钮
+        let list = app.collectionViews["cc.chatList"]
+        if list.exists {
+            list.swipeDown(velocity: .fast)
+            list.swipeDown(velocity: .fast)
+            RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+            shot("05-scrolled-up")
+            let btn = app.buttons["cc.toBottom"]
+            print("CCUI_REAL TOBOTTOM_EXISTS=\(btn.exists) VALUE=\(btn.exists ? String(describing: btn.value ?? "") : "-")")
+            if btn.exists { btn.tap(); RunLoop.current.run(until: Date().addingTimeInterval(1)); shot("06-to-bottom") }
+        }
+        // 切到后台再回来（18:29 黑屏）
+        XCUIDevice.shared.press(.home)
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        app.activate()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        shot("07-back-300ms")
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        shot("08-back-1800ms")
+    }
 }

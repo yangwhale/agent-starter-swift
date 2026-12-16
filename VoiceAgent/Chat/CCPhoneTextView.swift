@@ -35,6 +35,7 @@
             tv.textContainerInset = .zero
             tv.textContainer.lineFragmentPadding = 0
             tv.returnKeyType = .send
+            tv.accessibilityIdentifier = "cc.input"   // 界面回归找输入框用（UITests/）
             tv.isScrollEnabled = true
             tv.showsVerticalScrollIndicator = false
             tv.text = text
