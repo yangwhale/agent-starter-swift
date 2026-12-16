@@ -304,6 +304,9 @@
             var lastBottom: Double?
             var focusLost = false
             var trace: [String] = []
+            /// 输入栏顶边在跟踪窗口里的最高 / 最低（窗口坐标）。行跟着输入栏一起动 ＝ 键盘 / 输入法高度变了，不是列表在漂。
+            var inputMin = Double.infinity
+            var inputMax = -Double.infinity
         }
 
         @ObservationIgnored private var input: UITextView?
@@ -312,6 +315,9 @@
         @ObservationIgnored private var kbObservers: [NSObjectProtocol] = []
         @ObservationIgnored private var kbHides: [CFTimeInterval] = []
         @ObservationIgnored private var kbShown = false
+        /// 键盘露出来的高度随时间（`keyboardWillChangeFrame` 的终点帧）。判 U11 用「发送后 1 秒那一刻键盘还在不在」，
+        /// 不用「1 秒内有没有收起通知」：第三方输入法回车后会先发一次收起再立刻弹回（r3：收起通知 3 次，截图键盘一直在）。
+        @ObservationIgnored private var kbHeights: [(t: CFTimeInterval, h: Double)] = []
         @ObservationIgnored private var lastText = ""
         @ObservationIgnored private var sends: [SendTrack] = []
 
@@ -337,8 +343,16 @@
             tv.accessibilityIdentifier = "cc.input"
             input = tv
             kbHides = []
+            kbHeights = []
             kbObservers.forEach { NotificationCenter.default.removeObserver($0) }
             kbObservers = [
+                NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil,
+                                                       queue: .main) { [weak self] n in
+                    let end = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue ?? .zero
+                    let screenH = UIScreen.main.bounds.height
+                    let h = max(0, Double(screenH - end.minY))
+                    MainActor.assumeIsolated { self?.kbHeights.append((CACurrentMediaTime(), h)) }
+                },
                 NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil,
                                                        queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
@@ -373,6 +387,8 @@
                 sends[i].seen = true
                 let bottom = rect.bottom
                 if let lb = sends[i].lastBottom { sends[i].maxSink = max(sends[i].maxSink, bottom - lb) }
+                sends[i].inputMin = min(sends[i].inputMin, top)
+                sends[i].inputMax = max(sends[i].inputMax, top)
                 sends[i].lastBottom = bottom
                 let gap = top - bottom
                 if gap < -1 { sends[i].hidden += 1 }   // 新行底边跑到输入栏顶边下面：被盖住了
@@ -408,10 +424,17 @@
             link.stop()
             input = nil
             // 发送后 1 秒内系统发了「键盘要收起」通知 ⇒ 键盘收了（不管第一响应者怎么说）
-            for i in sends.indices where kbHides.contains(where: { $0 >= sends[i].at && $0 - sends[i].at <= CCUITest.focusWindow }) {
-                sends[i].focusLost = true
+            // 发送后 1 秒那一刻键盘露出来的高度：最后一次帧变化在那之前的那个终点高度。≈0 ⇒ 键盘收了
+            func kbHeight(at t: CFTimeInterval) -> Double? { kbHeights.last(where: { $0.t <= t })?.h }
+            for i in sends.indices {
+                if let h = kbHeight(at: sends[i].at + CCUITest.focusWindow), h < 50 { sends[i].focusLost = true }
             }
-            results.append("键盘收起通知 \(kbHides.count) 次；App 在前台：\(UIApplication.shared.applicationState == .active ? "是" : "否")")
+            let kbTrace = kbHeights.map { e in
+                let rel = sends.first.map { e.t - $0.at } ?? 0
+                return String(format: "%+.2fs→%.0fpt", rel, e.h)
+            }.joined(separator: " ")
+            results.append("键盘收起通知 \(kbHides.count) 次；App 在前台：\(UIApplication.shared.applicationState == .active ? "是" : "否")；"
+                + "键盘高度变化（相对第 1 条发送）：\(kbTrace)")
             let enough = sends.count >= 3
             var u1 = enough
             var u11 = enough
@@ -422,8 +445,9 @@
                 u11 = u11 && !s.focusLost
                 let shown = s.seen ? "出现" : "没出现"
                 results.append("第 \(k + 1) 条：U1 \(sinkOK ? "PASS" : "FAIL")（\(shown)，被输入栏盖住 \(s.hidden) 帧，出现后消失 \(s.missingAfterSeen) 帧，"
-                    + "与输入栏间距最大变化 \(Self.f1(s.glueDev))pt / \(Self.f1(CCUITest.glueLimit))，最大下沉 \(Self.f1(s.maxSink))pt）；"
-                    + "U11 \(s.focusLost ? "FAIL（发送后 1 秒内输入框不再是第一响应者）" : "PASS")")
+                    + "与输入栏间距最大变化 \(Self.f1(s.glueDev))pt / \(Self.f1(CCUITest.glueLimit))，新行随输入栏整体下移最多 \(Self.f1(s.maxSink))pt，"
+                    + "输入栏顶边在窗口里移动 \(s.inputMax.isFinite ? Self.f1(s.inputMax - s.inputMin) : "-")pt）；"
+                    + "U11 \(s.focusLost ? "FAIL（发送后 1 秒键盘已收起或输入框失去焦点）" : "PASS")")
                 if !sinkOK { results.append("   轨迹：" + s.trace.joined(separator: " | ")) }
             }
             summary = "DONE U1=\(u1 ? "PASS" : "FAIL") U11=\(u11 ? "PASS" : "FAIL")"

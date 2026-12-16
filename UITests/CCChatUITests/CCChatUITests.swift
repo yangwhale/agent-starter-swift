@@ -154,7 +154,7 @@ final class CCChatUITests: XCTestCase {
         shot("04-after-25s")
         let hiAfter = app.textViews.matching(NSPredicate(format: "value == 'hi'")).count
         let cells = app.collectionViews["cc.chatList"].cells.count
-        print("CCUI_REAL LABEL=DONE HI_BEFORE=\(hiBefore) HI_AFTER=\(hiAfter) KEYBOARD=\(kb.joined(separator: "/")) CELLS=\(cells)")
+        print("CCUI_REAL LABEL=DONE VISIBLE_HI_BEFORE=\(hiBefore) VISIBLE_HI_AFTER=\(hiAfter) XCUI_KEYBOARD_UNRELIABLE=\(kb.joined(separator: "/")) VISIBLE_CELLS=\(cells)")
         // 往上翻两屏，看一键到底按钮
         let list = app.collectionViews["cc.chatList"]
         if list.exists {

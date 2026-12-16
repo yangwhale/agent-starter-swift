@@ -230,10 +230,68 @@
 
         // MARK: 量高
 
+        /// 量好的行高跨控制器缓存（切走再回来、退出房间再进都不重量；r3 真机：每次全量 200 行，切回来 211 ms）。
+        /// 键里放所有会改高度的东西：正文版本 / 长度、表情、附件、引用、轮次、发送状态、时间分隔、宽度。
+        private static var heightCache: [String: CGFloat] = [:]
+        /// 进房间时没量、先用估值的行（显示后在空闲时补量，补量只动视口外的行）。
+        private var estimated: Set<String> = []
+        private static let estimate: CGFloat = 90
+        /// 进房间时同步量的行数（最后一屏多一点）。
+        private static let syncRows = 30
+
+        private func cacheKey(_ id: String) -> String? {
+            guard let it = store.item(id) else { return nil }
+            return "\(id)|\(Int(rowWidth))|\(showTime[id] ?? false)|\(it.trev)|\(it.text.count)|\(it.rrev)|"
+                + "\(it.reactions?.count ?? 0)|\(it.atts?.count ?? 0)|\(it.quote?.id ?? "")|\(it.turnLog ?? "")|\(it.send.rawValue)|\(it.error ?? "")"
+        }
+
         private func measure(_ id: String) -> CGFloat {
+            let key = cacheKey(id)
+            if let key, let h = Self.heightCache[key] { return h }
             sizer.rootView = row(id)
             let s = sizer.sizeThatFits(in: CGSize(width: rowWidth, height: .greatestFiniteMagnitude))
-            return max(1, ceil(s.height))
+            let h = max(1, ceil(s.height))
+            if let key {
+                if Self.heightCache.count > 3000 { Self.heightCache.removeAll(keepingCapacity: true) }
+                Self.heightCache[key] = h
+            }
+            estimated.remove(id)
+            return h
+        }
+
+        /// 缓存里有就用缓存，没有先给估值、记下来等补量。
+        private func cachedOrEstimate(_ i: Int, ids: [String]) {
+            recomputeTime(at: i, ids: ids)
+            let id = ids[i]
+            if let key = cacheKey(id), let h = Self.heightCache[key] {
+                heights[id] = h
+            } else {
+                heights[id] = Self.estimate
+                estimated.insert(id)
+            }
+        }
+
+        /// 空闲时补量估值行，每个主线程回合量一小批；贴底时视口不动，往上翻着由锚点补偿。
+        private func fillEstimated() {
+            guard !estimated.isEmpty else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.loaded else { return }
+                if self.userTouching || self.keyboardAnimating {
+                    // 手指在屏幕上 / 键盘在动：晚一点再补，不在每个回合里空转
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.fillEstimated() }
+                    return
+                }
+                let ids = self.committedIDs
+                var n = 0
+                for (i, id) in ids.enumerated().reversed() where self.estimated.contains(id) {
+                    self.setRow(i, ids: ids)
+                    n += 1
+                    if n >= 15 { break }
+                }
+                self.estimated = self.estimated.intersection(ids)
+                self.commit(reconfigure: [], anchorFollow: self.following, reloadAll: false)
+                self.fillEstimated()
+            }
         }
 
         private func recomputeTime(at i: Int, ids: [String]) {
@@ -250,7 +308,11 @@
         /// 进房间：所有行的高度先同步算完，提交、贴底，再显示（§4.3「进房间 / 切回来」）。
         func loadAll() {
             let ids = store.ids
-            for i in ids.indices { setRow(i, ids: ids) }
+            // 最后一屏多一点同步量准（定位贴底要它们），更早的有缓存用缓存、没有先估，显示后补量（§4.3「进房间」）
+            let syncFrom = max(0, ids.count - Self.syncRows)
+            for i in ids.indices {
+                if i >= syncFrom { setRow(i, ids: ids) } else { cachedOrEstimate(i, ids: ids) }
+            }
             committedIDs = ids
             layout.update(ids: ids, heights: heights)
             var snap = NSDiffableDataSourceSnapshot<Int, String>()
@@ -268,6 +330,7 @@
             maxSeenOseq = store.latestOseq
             refreshSeenAndButton()
             collectionView.alpha = 1
+            fillEstimated()
         }
 
         private func remeasureAll() {
