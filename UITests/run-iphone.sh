@@ -38,7 +38,7 @@ for T in "$@"; do
     S="/tmp/ccui-shots-$NAME-$TS"; rm -rf "$S"; mkdir -p "$S"
     xcrun devicectl device copy from --device "$DEV" --domain-type appDataContainer --domain-identifier "$RB" \
       --source Documents/ccui-shots --destination "$S" < /dev/null > /dev/null 2>&1 || true
-    find "$S" -name '*.png' -newermt "@$START" -print0 | while IFS= read -r -d '' f; do
+    find "$S" -name '*.png' -print0 | while IFS= read -r -d '' f; do
       gcloud storage cp "$f" "$G/$NAME/shots/$(basename "$f")"
     done
   fi
