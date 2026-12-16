@@ -137,7 +137,14 @@
             return caught
         }
 
+        @State private var running = false
+
         private func run() async {
+            // 防重入：r7 的 UI 测试在 10 秒没看到结论时又点了一次，两轮自检叠在一起跑
+            guard !running else { return }
+            running = true
+            defer { running = false }
+            summary = "running"   // label 立刻离开 idle，测试据此知道已经开始
             results = []
             await sleep(1.0)   // 等列表建好、贴底
             // A：没有键盘，贴底时来一条（旧代码：隐式行数动画 ＋ 当场 scrollTo）

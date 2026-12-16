@@ -220,6 +220,7 @@
         func runAll() async {
             guard !running else { return }
             running = true
+            summary = "running"   // label 立刻离开 idle
             results = []
             var allPass = true
             let coldMs = CCSpikeLog.marks.first(where: { $0.0 == "enter" })?.1 ?? -1
@@ -334,6 +335,7 @@
             let jms = (tj1 - tj0) * 1000
             let okJump = tj1 > 0 && jms <= 400 && controller.following && unread == 0 && !jumpVisible
             line("\(okJump ? "✅" : "❌") 一键到底②：点击后 \(String(format: "%.0f", jms)) ms 到底（限 400）· 贴底 \(controller.following) · 角标 \(unread)（应 0）· 按钮隐藏 \(!jumpVisible)")
+            if !okJump { line("   贴底状态最近的变化：\(CCSpikeLog.followFlips.joined(separator: " → "))") }
             allPass = allPass && okJump
 
             // 视口上方的行加表情（锚定行上方变高）

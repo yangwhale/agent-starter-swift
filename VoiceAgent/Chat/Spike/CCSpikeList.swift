@@ -88,7 +88,16 @@
         private(set) var looks: [String: CCSpikeLook] = [:]
         private var heights: [String: CGFloat] = [:]
         private(set) var committedIDs: [String] = []
-        private(set) var following = true
+        private(set) var following = true {
+            didSet {
+                if oldValue != following {
+                    CCSpikeLog.followFlips.append("\(following ? "贴底" : "翻着")@\(followReason)")
+                    if CCSpikeLog.followFlips.count > 12 { CCSpikeLog.followFlips.removeFirst() }
+                }
+            }
+        }
+        /// 诊断：最近一次改 `following` 的来由（第 7 轮有 1/10 次「一键到底」之后不是贴底，查是谁改的）。
+        private var followReason = ""
         private var pending: [CCSpikeStore.Change] = []
         private var flushScheduled = false
         private var loaded = false
@@ -470,6 +479,9 @@
                 self.collectionView.contentOffset.y = self.maxOffset()
             }, completion: { _ in
                 self.programmaticScroll = false
+                // 程序滚动到底：结束时再确认一次状态 ＝ 贴底（不被途中别的回调改掉）
+                self.followReason = "一键到底完成"
+                self.following = true
                 self.maxSeenOseq = max(self.maxSeenOseq, self.store.latestOseq)
                 self.refreshSeenAndButton()
                 completion?()
@@ -503,6 +515,7 @@
 
         /// 往上翻 `screens` 屏（测试用）。
         func scrollUp(screens: CGFloat) {
+            followReason = "测试往上翻"
             following = false
             let target = max(-collectionView.contentInset.top,
                              collectionView.contentOffset.y - screens * collectionView.bounds.height)
@@ -513,6 +526,7 @@
         /// 跳回原消息：高度全部已知，直接算目标位置，短动画滚到中间，闪一下；之后状态 ＝ 往上翻着。
         func jump(to id: String, completion: (() -> Void)? = nil) {
             guard let f = layout.frame(of: id) else { return }
+            followReason = "跳回原消息"
             following = false
             let target = min(max(f.midY - collectionView.bounds.height / 2, -collectionView.contentInset.top), maxOffset())
             programmaticScroll = true
@@ -538,6 +552,7 @@
         // MARK: 滚动代理
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            followReason = "开始拖动"
             following = false   // 非 idle 一律按往上翻着
         }
 
@@ -548,9 +563,13 @@
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settle() }
 
         private func settle() {
+            // 程序发起的滚动还在走：状态由那次滚动自己定（§4.3 状态机），不按几何改
+            guard !programmaticScroll else { return }
             switch CCChatListRules.onRelease(distanceFromBottom: distanceFromBottom) {
             case .snapToBottom: scrollToBottom(animated: true)
-            case .browse: following = false
+            case .browse:
+                followReason = String(format: "松手离底 %.0fpt", distanceFromBottom)
+                following = false
             }
             if !pending.isEmpty { flush() }
         }
@@ -626,6 +645,7 @@
     enum CCSpikeLog {
         static var marks: [(String, Double)] = []
         static var lastCommit = ""
+        static var followFlips: [String] = []
         static var corrections = 0
         static var lastCorrection = ""
         static var keyboardEvents = 0
