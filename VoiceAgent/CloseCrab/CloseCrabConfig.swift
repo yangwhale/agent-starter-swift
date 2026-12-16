@@ -70,6 +70,8 @@ final class CloseCrabConfig {
     var haptics: Bool { didSet { CCStore.haptics = haptics } }
     /// 房间名用手写体。见 `CCHandFont`。
     var handwritten: Bool { didSet { CCStore.handwritten = handwritten } }
+    /// bot「等你回话」「刚干完」时叮一声。见 `CCFaceChime`。存储位早就有，2026-12-16 才上设置页。
+    var faceChime: Bool { didSet { CCStore.faceChime = faceChime } }
 
     private init() {
         baseURL = CCStore.baseURL
@@ -84,6 +86,7 @@ final class CloseCrabConfig {
         appearance = CCStore.appearance
         haptics = CCStore.haptics
         handwritten = CCStore.handwritten
+        faceChime = CCStore.faceChime
     }
 
     /// 把内存里的勾选拉回跟磁盘一致。递归只会发生一次：
