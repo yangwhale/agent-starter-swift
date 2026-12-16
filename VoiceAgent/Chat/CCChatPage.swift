@@ -47,6 +47,8 @@ struct CCChatPage<Composer: View>: View {
         let slot: CCRoomSlot
         @State private var width: CGFloat = 0
         @State private var flash: String?
+        /// 右键浮层（含表情浮条）：跟老界面一样挂在整个聊天区上（SwiftUI 列表，坐标系连得上）。
+        @State private var menuHost = CCMessageMenuHost()
 
         var body: some View {
             let feed = slot.feed
@@ -69,6 +71,12 @@ struct CCChatPage<Composer: View>: View {
                     .padding(.vertical, 2 * .grid)
                 }
                 .defaultScrollAnchor(.bottom)
+                .onScrollPhaseChange { _, phase in
+                    if phase != .idle {
+                        menuHost.dismiss()
+                        CCBubbleSelection.clearActive()
+                    }
+                }
                 .onChange(of: ids.last) { _, last in
                     if let last { proxy.scrollTo(last, anchor: .bottom) }
                 }
@@ -84,6 +92,9 @@ struct CCChatPage<Composer: View>: View {
                     }
                 }
             }
+            .environment(\.ccMessageMenuHost, menuHost)
+            .coordinateSpace(.named(CCMessageMenuHost.space))
+            .overlay { CCMessageMenuOverlay(host: menuHost) }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         }
     }
