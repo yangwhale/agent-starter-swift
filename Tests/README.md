@@ -38,6 +38,7 @@
 | `CCTextFitRules.swift`（＋`CCBubbleWidth`） | `CCTextFitRulesTests.swift` | 63 | 气泡正文（`CCBubbleText` 的 `UITextView` / `NSTextView`）怎么回答 SwiftUI 尺寸提议（2026-12-16 17:03，Chris：iPhone 上长消息气泡只有屏宽四成）：**宽 0 是 HStack 在探最窄、不能当不限宽**（原来当不限宽 ⇒ 最窄 ＝ 最宽、伸缩性 0，跟头像平分只拿到一半）；nil / ∞ / NaN 才是理想尺寸；正常宽报 min(最宽一行, 提议宽)；探最窄报真实宽不截成 1；`.minimum` 与 `.width(1)` 分开缓存；假排版器喂截图那条多段长消息：修之前伸缩性 0、现在 >500，iPhone 一行可给的宽和宽屏 0.64 × 聊天区（≤730）都顶满、短消息照样收窄；2 条变异 2 杀；12-16 晚：探最窄不再按 1pt 真排（由理想尺寸推）、跨气泡重建的尺寸缓存 `SizeCache`（命中 / 颜色不进键 / 封顶先进先出）。开销基准另见 `CCTextMeasureBench.swift`（不是断言测试，数行片段） |
 | `CCChatListRules.swift` | `CCChatListRulesTests.swift` | 49 | 聊天列表重写（`feat/chat-pipeline`，设计稿 CloseCrab `docs/app-chat-pipeline-design.md` §4.3）的纯逻辑：贴底 ＝ 离底 ≤ 1pt、松手 40pt 内吸底、锚点补偿后锚定行回到原屏幕位置、底部 inset 变化（贴底到底 / 翻着平移）、布局排布与可见范围（二分对暴力 500 行）、邻居描述（时间分隔 / 连发合并、插入只影响自己和下一行）、探针判定（锚定行换人不算位移、拖动期间不计、丢帧照样比较、空白帧）、一键到底按钮（出现阈值一屏、未读按 oseq 数行、先瞬移到离底两屏再动画） |
 | `VoiceAgent/` 全部源码（`Spike/` 原型除外） | `CCChatGuardTests.swift` | 7 | 守护测试 R15（设计稿 §0.1 / §0.3）：扫源码，「按文字 / 时间窗 / 前 N 个字去猜」的符号（`appEchoWindow` `resolveMine` `botReactionsOnMine` `matchPrefix` `replyGrace` `isRemoteVoice`）和挂在 `rows.count` 上的整区动画出现即失败。**测试先行：第 1 步写下时 7 条全失败（G1–G9 还在），第 4 步删完必须全过**。跑法不同：要把源码目录挂进容器当参数，见文件头 |
+| `CCChatSyncRules.swift`（旧补拉合并；第 3–4 步换成 `CCChatStore`） | `CCSameTextTests.swift` | 5 | 「连发同样的 hi」（设计稿 §6 测试先行表）：多设备连发、本机一条影子三条、同 id 不多、同文不按时间窗判。**测试先行：第 1 步写下时在旧代码上 4 条失败**（G1 `appEchoWindow` 把别的设备 / 重装前的同文吞掉），换仓库后只改文件里 `visible(…)` 适配函数，必须全过 |
 | `CCMacColumns.swift` | `CCMacColumnsTests.swift` | 50 | Mac / iPad 宽屏三栏随窗口宽度（2026-12-14，照微信 Mac 版缩小）：列表拖的宽度夹 180–380、先保聊天区 ≥ 360 再压列表、放不下就单栏（Mac 600 / iPad 612 左闭）、没量到不闪单栏、从宽拖到窄列表单调变窄且聊天区始终 ≥ 360；步骤详情页并排 ↔ 浮层带回差、边界附近来回拖不跳；窗口最小宽＝图标栏＋360；**右侧 sidebar 分栏**（2026-12-14，`split`）：不限宽、聊天始终 ≥ 360、宽度加起来等于窗口；窗口变窄**先压 sidebar 到 320、再压列表、再收列表、最后浮层**（顺序逐像素扫过）；并排 ↔ 浮层回差（692 / 668）边界来回拖不跳；文档推算（约 1000 并排、收列表约 752）；全屏盖整窗含图标栏、底下照关着排；拖分隔条夹 [320, 页宽 − 360]、NaN 不炸；7 条变异 7 杀 |
 | `CCSidebarRules.swift` | `CCSidebarRulesTests.swift` | 206 | 右侧 sidebar 第一期（2026-12-14，设计 `docs/sidebar-design.md`）：**tab 状态机**（去重键聚焦、步骤同一轮不重复开并切子助手、没开过的新开在最后（12-14 22:55 起无预览 tab：连点 6 个文件＝6 个 tab、重复点只聚焦、⌥ 点原位换当前且被换的 ⌘⇧T 找回）、关当前选右 / 没右选左、关最后一个 sidebar 关并退出全屏、closed 最多 10 并报出掉出的 id、上限 20 关最久没看的（时钟回拨时刚开的当前 tab 也不关）、⌘⇧T 找回后仍不超上限、空的时候打开先放启动页、启动页原位换成别的 / 已存在就关启动页聚焦、换子助手记下来、⌃Tab 环形）；**路由** 4 类附件 × Mac / iPad / iPhone 全表、链接（⌘ 点击只在 Mac 走系统、mailto / tel 交给系统、file / data / javascript 三端都拦）、步骤图标；**地址栏**（补 https、IP / localhost:端口、一句话 / 单词 / 版本号走搜索、危险协议当搜索词、& 编码）、浏览器跳转白名单、地址显示真实主机；**链接文字冒充域名**（www / 子域名不报、后缀相同非子域名要报、不像域名不报）＋ ccwarn 改写往返；**快捷键**互不重复、不撞 App 已占用的键、⌘W / Esc 按状态解释（地址栏 → 全屏 → 收起）；**后台任务**分组（在跑只认快照、子助手 / 后台命令分开、已完成新的在前）；**WKWebView 池**（最多 3、正显示的不睡、旧的先睡、内存警告全睡、被杀重载优先）；nonisolated 编译期断言；18 条变异 16 杀 2 等价（`enforceLimit` 去掉「不关选中的」：新开的就是选中的；地址栏去掉「不含空格」：`looksLikeHost` 本来就拒空格）。12-14 23 点取消预览 tab 那轮另做 11 条变异 **11 杀 0 漏**（新开改回原位替换、插在当前右边、文件不去重、去重按文件名、⌥ 换掉的不进 closed、淘汰最新的、淘汰不保护当前〔用时钟回拨钉住，原先等价的那条现在杀得掉〕、淘汰的不进 closed、上限 19、聚焦不刷新时刻、⌘⇧T 不做上限）；「上限 19」第一次是漏的（断言全读 `maxTabs`，坑 ①），补了钉住 20 的断言；「新开改回原位替换」是靠下标越界崩掉杀的 |
 | `CCChatText.swift` | `CCChatTextTests.swift` | 41 | 气泡显示前的纯文本处理（2026-12-15）：**飞书附件标记**（服务端 CloseCrab `channels/feishu.py` 拼给 bot 的 `[Attached image: 名 (saved at 路径)]` / `[Attached file: …]` / `[Failed to download image: …]`，样本照 f-string 抄、含截图原句）显示成「[图片]」，单发附件按扩展名分图 / 语音 / 视频 / 「[文件] 名」，**路径一字不露**、音视频后的 `[NOTE: …]` 一起吞、前后正文换行原样、半截 / 跨行不认；**列表圆点**行首「- 」「* 」「+ 」→「• 」、缩进保留、`---` / `-1` / 行内 `*斜体*` / 有序列表 / ``` 代码块里不动；nonisolated 编译期断言；6 条变异 6 杀 |
@@ -169,6 +170,53 @@ check("三个键能从 nonisolated 上下文读（编译过就算过）",
 
 这类断言同样要做变异：拿掉一个 `nonisolated`，确认 docker 里复现出
 跟 CI 逐字相同的报错。不验的话你只知道它现在能编，不知道错了会不会拦。
+
+## 界面回归（真机 XCUITest，tommy 在公司 Mac 上跑）
+
+设计稿 §7.2。工程在仓库根目录 `UITests/`，**独立于 `VoiceAgent.xcodeproj`**：零 SPM 依赖、零签名配置，
+只有一个空壳 host（`CCChatUITestHost`）和 UI 测试 target（`CCChatUITests`）。被测的是装在真机上的 VoiceAgent
+本身（`XCUIApplication(bundleIdentifier:)`），带启动参数打开 App 里的测试页；**判定在 App 里做**，测试只读
+`cc.probe` 这个无障碍元素的 label（结论）和 value（明细），App 同时把明细写进 Documents 里的 JSON。
+
+只测两台：**iPhone 跑 XCUITest；Mac 不跑 XCUITest**（Santa 拦，直接命令行起 Debug 版跑原型自检）。iPad 暂缺。
+公司 Mac 上模拟器被 Santa 拦，一律真机。
+
+| 测试（`-only-testing:CCChatUITests/…`） | App 里打开什么 | 测什么 |
+|---|---|---|
+| `CCChatUITests/testU5BlankIphone5Rounds` | `-ccUITest YES` → `Chat/UITest/CCUITestScreen` | U5 / U6（18:29 切走回来黑屏）：真 `ChatView`、200 条，切走 / 切回 6 次；冷启动第一次 ≤ 300 ms、其余 ≤ 150 ms |
+| `CCChatUITests/testU1U11SendIphone5Rounds` | 同上 | U1（18:38 发出去往下沉、消失）＋ U11（18:41 发送后键盘收起）：**真点输入框、真打字回车**连发三条 hi |
+| `CCSpikeUITests/testSpikeR5Iphone10Rounds` 等 | `-ccSpike YES` / `-ccSpikeLegacy YES` | 第 0 步原型自检 / 旧代码校准（原型删掉时一起删） |
+
+「连发同样的 hi」是离线测试 `CCSameTextTests.swift`；U2（同文连发 ＋ 断线补拉 ＋ 引用 ＋ 回点）要假服务端，随第 3 步加。
+
+**旧代码对照**：分支 `test/legacy-73eb623` ＝ 73eb623（11c3f8d 之前）＋ 同一个测试页。第 1 步「四个问题在旧代码上稳定失败」
+就是拿它编、装、跑上面两条；之后不再每版重跑（Chris 12-16 21:52）。
+
+### 跑法
+
+```bash
+# 1. 编 UI 测试包（不签名）
+cd UITests
+xcodebuild -project CCChatUITests.xcodeproj -scheme CCChatUITests -destination 'generic/platform=iOS' \
+  -derivedDataPath ./dd CODE_SIGNING_ALLOWED=NO build-for-testing
+
+# 2. 手动签名 dd/Build/Products/Debug-iphoneos/ 下的 CCChatUITestHost.app 和 CCChatUITests-Runner.app
+#    （先签 Runner 里的 Frameworks、PlugIns/*.xctest，再签外层；Runner 的 entitlements 要
+#     application-identifier = <团队号>.<Runner 的 bundle id>、get-task-allow = true）。
+#    证书、描述文件、团队号只在本机，不入库（.gitignore 已挡 *.mobileprovision / *.p12 / dd/）。
+
+# 3. 编、签、装被测 App（VoiceAgent，Debug，同平时装真机的流程）
+
+# 4. 跑并上传（等解锁、只收开跑后新产生的 JSON；结果目录由派单给）
+UITests/run-iphone.sh UITests/dd/Build/Products/CCChatUITests_iphoneos*.xctestrun <UDID> gs://<结果目录> \
+  CCChatUITests/testU5BlankIphone5Rounds CCChatUITests/testU1U11SendIphone5Rounds
+```
+
+开跑前设备必须解锁（`devicectl device info lockState` 看 `passcodeRequired: false`），否则 xcodebuild 卡在 preflight；
+测试页打开时 App 会关自动锁屏。**跑完把 App main 最新正式版装回去**（测试版和正式版同一个 bundle id）。
+
+Mac：`xcodebuild … -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build`，然后
+`VoiceAgent.app/Contents/MacOS/VoiceAgent -ccSpike YES -ccSpikeAuto YES -ccSpikeQuit YES` 跑 10 次，结果在 `~/Documents/spike-mac-*.json`。
 
 ## 写不进这里的部分
 

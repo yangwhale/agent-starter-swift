@@ -11,7 +11,11 @@ struct CCLaunchRoot: View {
 
     var body: some View {
         #if os(iOS)
-            if CCSpikeLegacy.enabled {
+            if CCUITest.enabled {
+                // 第 1 步界面回归测试页（`Chat/UITest/`），跑法见 Tests/README.md「界面回归」
+                CCUITestScreen()
+                    .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+            } else if CCSpikeLegacy.enabled {
                 CCSpikeLegacyScreen()
                     // 原型自检期间不让手机自动锁屏（r8 / r8b 两次因为中途锁屏导致测试没跑起来）
                     .onAppear { UIApplication.shared.isIdleTimerDisabled = true }

@@ -69,3 +69,8 @@ fastlane/screenshots/**/*.png
 fastlane/test_output
 
 .DS_Store
+# UI 测试工程的本地产物和签名材料（不入库）
+UITests/dd/
+*.mobileprovision
+*.p12
+*.xctestrun
