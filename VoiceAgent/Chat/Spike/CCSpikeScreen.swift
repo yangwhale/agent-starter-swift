@@ -21,6 +21,11 @@
         private var gap0: Double?
         private(set) var glueDeviation: Double = 0
         private(set) var glueWorst = ""
+        /// 间距采了多少帧、输入栏在这期间实际移动了多远（证明「间距不变」不是因为根本没动 / 没采到）。
+        private(set) var glueSamples = 0
+        private var cmpMin = Double.infinity
+        private var cmpMax = -Double.infinity
+        var composerTravel: Double { cmpMax > cmpMin ? cmpMax - cmpMin : 0 }
         private(set) var skipped = 0
         private var lastGlueDiag = ""
 
@@ -32,6 +37,9 @@
             gap0 = nil
             glueDeviation = 0
             glueWorst = ""
+            glueSamples = 0
+            cmpMin = .infinity
+            cmpMax = -.infinity
             skipped = 0
             lastGlueDiag = ""
             link?.invalidate()
@@ -73,6 +81,9 @@
                     let cvTop = sv.convert(cv.frame.origin, to: nil).y
                     let rowBottomInWindow = cvTop + (f.maxY - off)
                     let cmpY = Self.presentationMinYInWindow(c)
+                    glueSamples += 1
+                    cmpMin = min(cmpMin, Double(cmpY))
+                    cmpMax = max(cmpMax, Double(cmpY))
                     let gap = Double(cmpY - rowBottomInWindow)
                     let here = String(format: "f%d gap=%.1f row=%.1f cmp=%.1f offM=%.1f offP=%.1f insB=%.1f",
                                       frameNo, gap, Double(rowBottomInWindow), Double(cmpY),
@@ -361,8 +372,9 @@
                 let v = probe.stop()
                 let glue = probe.glueDeviation
                 // 键盘弹收是容器变化：S1 不看锚定行位移，看「最后一行底边贴着输入栏顶边」（间距不变）和空白帧
-                let okK = glue <= 1 && v.blankFrames == 0
-                line("\(okK ? "✅" : "❌") U14 键盘弹收（贴底）：最后一行与输入栏间距最大变化 \(String(format: "%.2f", glue))pt（限 1）· 空白帧 \(v.blankFrames) · 键盘通知 \(CCSpikeLog.keyboardEvents) 次")
+                // 还要求输入栏真的跟着键盘走了一段（> 100pt）、间距采到足够多帧，不然「间距不变」不算数
+                let okK = glue <= 1 && v.blankFrames == 0 && probe.composerTravel > 100 && probe.glueSamples > 20
+                line("\(okK ? "✅" : "❌") U14 键盘弹收（贴底）：最后一行与输入栏间距最大变化 \(String(format: "%.2f", glue))pt（限 1）· 空白帧 \(v.blankFrames) · 键盘通知 \(CCSpikeLog.keyboardEvents) 次 · 输入栏移动 \(String(format: "%.0f", probe.composerTravel))pt · 间距采样 \(probe.glueSamples) 帧")
                 if !okK { line("   间距最坏处：\(probe.glueWorst)  · 键盘：\(CCSpikeLog.lastKeyboard)") }
                 allPass = allPass && okK
                 line("\(kept ? "✅" : "❌") U11 键盘起着连发三条：键盘全程不收 \(kept)")
