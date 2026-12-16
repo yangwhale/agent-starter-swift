@@ -118,11 +118,20 @@ final class CCChatUITests: XCTestCase {
                                "-cc.chatInputVoice", "NO"]
         app.launch()
         RunLoop.current.run(until: Date().addingTimeInterval(8))
+        // 手机在被人用（r2：23:04 Chris 正在用别的 App，我们的 App 被切到后台）⇒ 立刻停，不点、不打字、不截别人的屏
+        guard app.state == .runningForeground else {
+            print("CCUI_REAL LABEL=NOT_FOREGROUND VALUE=App 不在前台（手机可能正被人使用），没做任何操作")
+            return
+        }
         shot("01-launched")
-        // 手机上先是会话列表：点进 jarvis-lab
-        let cell = app.staticTexts["jarvis-lab"].firstMatch
+        // 手机上先是会话列表：点进 jarvis-lab（显示名可能不是房间名原样，按包含找）
+        let cell = app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] 'jarvis' AND label CONTAINS[c] 'lab'")).firstMatch
         if !app.textViews["cc.input"].exists, cell.waitForExistence(timeout: 5) { cell.tap() }
         RunLoop.current.run(until: Date().addingTimeInterval(6))
+        guard app.state == .runningForeground else {
+            print("CCUI_REAL LABEL=NOT_FOREGROUND VALUE=进房间途中 App 被切走，停")
+            return
+        }
         shot("02-room")
         let input = app.textViews["cc.input"]
         guard input.waitForExistence(timeout: 10) else {
@@ -139,6 +148,7 @@ final class CCChatUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.8))
             kb.append(app.keyboards.firstMatch.exists ? "在" : "收了")
         }
+        guard app.state == .runningForeground else { print("CCUI_REAL LABEL=NOT_FOREGROUND"); return }
         shot("03-sent")
         RunLoop.current.run(until: Date().addingTimeInterval(25))
         shot("04-after-25s")
