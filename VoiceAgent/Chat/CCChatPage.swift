@@ -107,9 +107,21 @@ struct CCChatPage<Composer: View>: View {
 struct CCWorkingStrip: View {
     let slot: CCRoomSlot
     @Environment(\.ccOpenSteps) private var openSteps
+    /// 长按 / 右键选了「停止这一轮」：卡片先显示「正在停止…」，服务端确认后随 `cc.status` 变空闲消失。
+    @State private var stopping = false
+    /// 停止失败 / 当时没有在跑的一轮：卡片上方一行提示，几秒后消失。
+    @State private var stopNote: String?
 
     var body: some View {
         let st = slot.botStatus
+        if let note = stopNote {
+            Text(verbatim: note)
+                .font(.system(size: 12))
+                .foregroundStyle(.red)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 4 * .grid)
+                .accessibilityIdentifier("cc.working.note")
+        }
         if st.snap?.on == true {
             let log = st.currentLog.flatMap { $0 == st.snap?.log ? $0 : nil }
             Group {
@@ -124,8 +136,57 @@ struct CCWorkingStrip: View {
                     card(openable: false)
                 }
             }
+            .overlay {
+                if stopping {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(.regularMaterial)
+                        .overlay(Label("正在停止这一轮…", systemImage: "stop.circle").font(.system(size: 14, weight: .medium)))
+                        .accessibilityIdentifier("cc.working.stopping")
+                }
+            }
+            // 长按（iOS）/ 右键（Mac）：系统菜单，一项红色「停止这一轮」，写清楚后台任务不受影响
+            .contextMenu {
+                if slot.feed.serverSupportsStop {
+                    Button(role: .destructive) { stop() } label: {
+                        Label("停止这一轮", systemImage: "stop.circle")
+                    }
+                    Text(verbatim: "只停当前正在跑的这一轮，后台任务不受影响")
+                }
+            }
+            .accessibilityIdentifier("cc.working")
             .padding(.horizontal, 3 * .grid)
             .padding(.vertical, .grid)
+            .onChange(of: st.snap?.on) { _, on in if on != true { stopping = false } }
+        }
+    }
+
+    private func stop() {
+        guard !stopping else { return }
+        stopping = true
+        CCHaptics.messageMenu()
+        let feed = slot.feed
+        Task { @MainActor in
+            let r = await feed.stopTurn()
+            switch r {
+            case .stopped:
+                // 卡片随 `cc.status` 变空闲消失；10 秒还没消失就撤掉「正在停止」、提示一句
+                try? await Task.sleep(for: .seconds(10))
+                if stopping { stopping = false; note("停止指令已发出，bot 还没停下来") }
+            case .idle:
+                stopping = false
+                note("当前没有正在跑的一轮")
+            case let .failed(why):
+                stopping = false
+                note("没停下来：\(why)")
+            }
+        }
+    }
+
+    private func note(_ s: String) {
+        stopNote = s
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            if stopNote == s { stopNote = nil }
         }
     }
 

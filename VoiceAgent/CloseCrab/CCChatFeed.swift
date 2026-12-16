@@ -139,6 +139,12 @@ final class CCChatFeed {
                 Task { @MainActor in CCChatFeed.registry[name]?.store.applyAtts(id: la.id, la.atts) }
             } else if topic == CCQuoteRules.lineTopic, let lq = CCQuoteRules.parseLine(data) {
                 Task { @MainActor in CCChatFeed.registry[name]?.store.applyQuote(id: lq.id, lq.quote) }
+            } else if topic == "cc.line.state",
+                      let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      let id = o["id"] as? String, let st = o["state"] as? String {
+                // 一行的状态变了（排队中 / 已交给 bot / 已取消，服务端 `core/app_queue`）
+                let trev = (o["trev"] as? NSNumber)?.intValue
+                Task { @MainActor in CCChatFeed.registry[name]?.store.apply(CCServerLine(id: id, state: st, trev: trev)) }
             }
         }
     }
@@ -302,12 +308,79 @@ final class CCChatFeed {
     }
 
     /// 本机附件消息 / 按住说话那段发完了：拿回服务端那一行（oseq、状态）。
-    func confirm(_ id: String) {
+    /// 服务端没有这一行（没人声的语音老服务端不记、老服务端没有 `cc.line.get`、gone）：按本机时间落定，
+    /// 不让它一直留在待发尾段钉在最底下（`CCChatStore.settleLocal`）。处理中 / 不知道 ⇒ 过一会再问一次。
+    func confirm(_ id: String, attempt: Int = 0) {
         Task { @MainActor in
-            guard let d = try? await rpc("cc.line.get", ["id": id]), d["status"] as? String == "line",
-                  let row = d["line"] as? [String: Any], let l = CCServerLine.parse(row) else { return }
-            store.apply(l)
-            if store.item(id)?.send == .pending { store.setSend(id, .sent) }
+            let d = try? await rpc("cc.line.get", ["id": id])
+            switch d?["status"] as? String {
+            case "line":
+                if let row = d?["line"] as? [String: Any], let l = CCServerLine.parse(row) {
+                    store.apply(l)
+                    if store.item(id)?.send == .pending { store.setSend(id, .sent) }
+                } else {
+                    store.settleLocal(id)
+                }
+            case "pending", "unknown":
+                if attempt < 3 {
+                    try? await Task.sleep(for: .seconds(3))
+                    confirm(id, attempt: attempt + 1)
+                } else {
+                    store.settleLocal(id)
+                }
+            default:   // gone / 没有这个 RPC（老服务端）/ 网络错
+                store.settleLocal(id)
+            }
+        }
+    }
+
+    // MARK: - 停止这一轮（长按「处理中」卡片，Chris 12-17 00:58）
+
+    enum StopResult: Equatable { case stopped, idle, failed(String) }
+
+    /// bot 那张嘴的 `cc.caps` 里有没有 `stop`（有 `cc.turn.stop`）。没有 ⇒ 不出入口（老服务端）。
+    var serverSupportsStop: Bool {
+        guard let raw = room.remoteParticipants[target]?.attributes[CCQuoteRules.capsAttr],
+              let arr = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [Any] else { return false }
+        return arr.contains { ($0 as? String) == "stop" }
+    }
+
+    /// RPC `cc.turn.stop`：只停当前前台这一轮（后台任务不动，服务端 `interrupt_worker` 的软中断）。
+    func stopTurn() async -> StopResult {
+        do {
+            let d = try await rpc("cc.turn.stop", [:], timeout: 12)
+            guard d["ok"] as? Bool == true else { return .failed(d["error"] as? String ?? "看不懂的回包") }
+            return (d["stopped"] as? Bool ?? false) ? .stopped : .idle
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    // MARK: - 取消排队中的消息（Chris 12-17 01:00）
+
+    enum CancelResult: Equatable { case cancelled, running, done, unknown, failed(String) }
+
+    var serverSupportsCancel: Bool {
+        guard let raw = room.remoteParticipants[target]?.attributes[CCQuoteRules.capsAttr],
+              let arr = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [Any] else { return false }
+        return arr.contains { ($0 as? String) == "cancel" }
+    }
+
+    /// RPC `cc.line.cancel {id}`：还在排队 ⇒ 服务端摘掉、不交给 bot；在跑 / 已完成照实回。
+    func cancelLine(_ id: String) async -> CancelResult {
+        do {
+            let d = try await rpc("cc.line.cancel", ["id": id])
+            guard d["ok"] as? Bool == true else { return .failed(d["error"] as? String ?? "看不懂的回包") }
+            switch d["status"] as? String {
+            case "cancelled":
+                store.setSend(id, .cancelled)
+                return .cancelled
+            case "running": return .running
+            case "done": return .done
+            default: return .unknown
+            }
+        } catch {
+            return .failed(error.localizedDescription)
         }
     }
 

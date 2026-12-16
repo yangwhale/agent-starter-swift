@@ -13,7 +13,13 @@ import Foundation
 nonisolated struct CCChatItem: Codable, Equatable, Sendable {
     enum Side: String, Codable, Sendable { case mine, bot, notice }
     /// 本机发的才有：待发 / 已送达 / 未确认 / 失败（§4.7）。其余行 `.none`。
-    enum Send: String, Codable, Sendable { case none, pending, sent, unconfirmed, failed }
+    enum Send: String, Codable, Sendable {
+        case none, pending, sent, unconfirmed, failed
+        /// 在 bot 那边排队（前面还有一轮在跑）；可以取消（`cc.line.cancel`）。
+        case queued
+        /// 排队时被取消了，没交给 bot。
+        case cancelled
+    }
 
     let id: String
     var side: Side
@@ -185,6 +191,23 @@ final class CCChatStore {
         return id
     }
 
+    /// 一条本机行服务端那边永远不会有（老服务端没有 `cc.line.get`、服务端说 gone、没人声的语音老服务端不记）：
+    /// 按它自己的时间放进已确认段（排序键 ＝ max(时间毫秒, 已确认最大键 ＋ 1)），之后来的行照常排在它下面。
+    /// 不这样做它会一直留在待发尾段、钉在最底下（Chris 12-17 01:02「没听到声音」那一行）。
+    func settleLocal(_ id: String) {
+        guard var it = items[id], it.key == nil else { return }
+        let o = Int(it.ts * 1000)
+        it.oseq = o
+        it.key = max(o, maxKey + 1)
+        if it.send == .pending || it.send == .unconfirmed { it.send = .none }
+        items[id] = it
+        let old = ids.firstIndex(of: id)!
+        ids.remove(at: old)
+        let pos = firstPendingIndex(excluding: nil)
+        ids.insert(id, at: pos)
+        emit(pos == old ? [.update(id: id, height: false)] : [.reload])
+    }
+
     /// 本机行的正文（按住说话那段转写回来了）。服务端版本到了以后（trev > 0）就以服务端为准、这里不再改。
     func setLocalText(_ id: String, _ text: String) {
         guard var it = items[id], it.trev == 0, it.text != text else { return }
@@ -215,6 +238,8 @@ final class CCChatStore {
     private func sendState(_ state: String?) -> CCChatItem.Send? {
         switch state {
         case "received", "submitted": .sent
+        case "queued": .queued
+        case "cancelled": .cancelled
         case "abandoned", "failed", "rejected": .failed
         default: nil
         }
@@ -314,7 +339,9 @@ final class CCChatStore {
         it.key = oseq
         it.trev = l.trev ?? 0
         it.rrev = l.rrev ?? 0
-        if it.side == .mine, let s = sendState(l.state) { it.send = s == .failed ? .failed : .none }
+        if it.side == .mine, let s = sendState(l.state) {
+            it.send = (s == .failed || s == .queued || s == .cancelled) ? s : .none
+        }
         mergeParked(&it)
         items[l.id] = it
         let at = insertionIndex(key: oseq, id: l.id)

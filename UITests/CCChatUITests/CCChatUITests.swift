@@ -503,6 +503,124 @@ final class CCChatUITests: XCTestCase {
     }
 }
 
+// MARK: - 停止这一轮（长按「处理中」卡片）
+
+extension CCChatUITests {
+    /// 进 jarvis-lab（环境变量 CC_ROOM），等「处理中」卡片出现（需要这时 bot 正在跑一轮：由服务端那边的脚本在 App 进房后发一条长任务），
+    /// 长按卡片 → 「停止这一轮」→ 应立刻出现「正在停止…」，10 秒内卡片消失。不打字、不发消息；收尾关掉 App。
+    @MainActor
+    func testStopTurnSmoke() {
+        clearShots()
+        let room = ProcessInfo.processInfo.environment["CC_ROOM"] ?? "jarvis-lab"
+        let app = XCUIApplication(bundleIdentifier: ccAppBundleID)
+        app.terminate()
+        app.launchArguments = ["-cc.rooms", room, "-cc.room", room, "-cc.onlineRooms", room, "-ccUITestKeepAwake", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        func fail(_ why: String) {
+            shot("t0-fail")
+            print("CCUI_STOP ROOM=\(room) LABEL=FAIL VALUE=\(why)（看 t0-fail.png）")
+            XCTFail(why)
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(8))
+        guard app.state == .runningForeground else {
+            print("CCUI_STOP ROOM=\(room) LABEL=NOT_FOREGROUND VALUE=App 不在前台或锁屏，没做任何操作")
+            return
+        }
+        let words = room.split(separator: "-").map(String.init)
+        let fmt = words.map { _ in "label CONTAINS[c] %@" }.joined(separator: " AND ")
+        let cell = app.staticTexts.containing(NSPredicate(format: fmt, argumentArray: words)).firstMatch
+        if !app.collectionViews["cc.chatList"].exists, cell.waitForExistence(timeout: 5) { cell.tap() }
+        let card = app.descendants(matching: .any)["cc.working"].firstMatch
+        guard card.waitForExistence(timeout: 120) else { return fail("120 秒内没等到「处理中」卡片（bot 没在跑？）") }
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        shot("t1-working")
+        card.press(forDuration: 1.0)
+        let item = app.buttons["停止这一轮"].firstMatch
+        guard item.waitForExistence(timeout: 3) else { return fail("长按卡片后菜单里没有「停止这一轮」") }
+        shot("t2-menu")
+        item.tap()
+        let stopping = app.descendants(matching: .any)["cc.working.stopping"].firstMatch
+        let sawStopping = stopping.waitForExistence(timeout: 2)
+        shot("t3-stopping")
+        let gone = NSPredicate(format: "exists == false")
+        let disappeared = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: card)], timeout: 12) == .completed
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        shot("t4-after")
+        let note = app.descendants(matching: .any)["cc.working.note"].firstMatch
+        if disappeared {
+            print("CCUI_STOP ROOM=\(room) LABEL=PASS VALUE=出现「正在停止」：\(sawStopping ? "是" : "否")；卡片 12 秒内消失")
+        } else {
+            fail("卡片 12 秒内没消失（正在停止：\(sawStopping ? "是" : "否")；提示：\(note.exists ? note.label : "无")）")
+        }
+    }
+}
+
+// MARK: - 取消排队中的消息
+
+extension CCChatUITests {
+    /// 进 jarvis-lab，等「处理中」卡片（服务端脚本在 App 进房后发一条长任务），只许苹果键盘、逐个点键连发三条 aa / bb / cc，
+    /// 取消中间那条（bb）：点它旁边的「排队中」→「取消发送」→ 应出现「已取消」。bot 是否只处理了 aa、cc 由服务端日志核对。收尾关掉 App。
+    @MainActor
+    func testQueueCancelSmoke() {
+        clearShots()
+        let room = ProcessInfo.processInfo.environment["CC_ROOM"] ?? "jarvis-lab"
+        let app = XCUIApplication(bundleIdentifier: ccAppBundleID)
+        app.terminate()
+        app.launchArguments = ["-cc.rooms", room, "-cc.room", room, "-cc.onlineRooms", room, "-cc.chatInputVoice", "NO",
+                               "-ccUITestKeepAwake", "YES", "-ccUITestSystemKeyboard", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        func fail(_ why: String) {
+            shot("q0-fail")
+            print("CCUI_QUEUE ROOM=\(room) LABEL=FAIL VALUE=\(why)（看 q0-fail.png）")
+            XCTFail(why)
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(8))
+        guard app.state == .runningForeground else {
+            print("CCUI_QUEUE ROOM=\(room) LABEL=NOT_FOREGROUND VALUE=App 不在前台或锁屏，没做任何操作")
+            return
+        }
+        let words = room.split(separator: "-").map(String.init)
+        let fmt = words.map { _ in "label CONTAINS[c] %@" }.joined(separator: " AND ")
+        let cell = app.staticTexts.containing(NSPredicate(format: fmt, argumentArray: words)).firstMatch
+        if !app.collectionViews["cc.chatList"].exists, cell.waitForExistence(timeout: 5) { cell.tap() }
+        let card = app.descendants(matching: .any)["cc.working"].firstMatch
+        guard card.waitForExistence(timeout: 120) else { return fail("120 秒内没等到「处理中」卡片（bot 没在跑？）") }
+        let input = app.textViews["cc.input"]
+        guard input.waitForExistence(timeout: 5) else { return fail("找不到输入框") }
+        input.tap()
+        let kb = app.keyboards.firstMatch
+        func key(_ c: String) -> XCUIElement { app.keys.matching(NSPredicate(format: "label ==[c] %@", c)).firstMatch }
+        let sendKey = kb.buttons.matching(NSPredicate(format: "label IN %@", ["send", "Send", "发送", "return", "Return", "换行"])).firstMatch
+        guard kb.waitForExistence(timeout: 5), key("a").exists, sendKey.exists else { return fail("苹果键盘上找不到按键 / 发送键") }
+        for c in ["a", "b", "c"] {
+            key(c).tap(); key(c).tap(); sendKey.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        }
+        let badges = app.descendants(matching: .any).matching(identifier: "cc.row.queued")
+        let deadline = Date().addingTimeInterval(6)
+        while badges.count < 3, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.3)) }
+        shot("q1-queued")
+        guard badges.count >= 3 else { return fail("连发三条后「排队中」标记只有 \(badges.count) 个") }
+        // 中间那条：按屏幕位置排序取第二个
+        let sorted = (0 ..< badges.count).map { badges.element(boundBy: $0) }.sorted { $0.frame.minY < $1.frame.minY }
+        sorted[sorted.count - 2].tap()
+        let confirm = app.buttons["取消发送"].firstMatch
+        guard confirm.waitForExistence(timeout: 3) else { return fail("点「排队中」后没有「取消发送」") }
+        confirm.tap()
+        let cancelled = app.descendants(matching: .any)["cc.row.cancelled"].firstMatch
+        let ok = cancelled.waitForExistence(timeout: 5)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        shot("q2-cancelled")
+        if ok {
+            print("CCUI_QUEUE ROOM=\(room) LABEL=PASS VALUE=三条都显示排队中；取消中间那条后出现「已取消」（bot 是否只处理另外两条看服务端日志）")
+        } else {
+            fail("点「取消发送」后 5 秒内没出现「已取消」")
+        }
+    }
+}
+
 /// 表情浮条一排的 7 个（同 App `CCReactionRules.common`；测试工程不链 App 代码，抄一份）。
 enum CCReactionCheck {
     static let common = ["👍", "✅", "❤️", "😂", "🎉", "❓", "❌"]

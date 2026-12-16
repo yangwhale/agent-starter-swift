@@ -1476,6 +1476,7 @@ struct CCChatRowView: View {
         } else {
             switch item.send {
             case .pending, .unconfirmed: spinner
+            case .queued: CCQueuedBadge(slot: slot, id: item.id)
             case .failed:
                 if item.id.hasPrefix("cca-") { failedButton { slot.feed.retry(item.id) } } else { EmptyView() }
             default: EmptyView()
@@ -1504,7 +1505,12 @@ struct CCChatRowView: View {
 
     @ViewBuilder
     private var failReason: some View {
-        if item.send == .failed, let why = item.error {
+        if item.send == .cancelled {
+            Text(verbatim: "已取消，没有发给 bot")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("cc.row.cancelled")
+        } else if item.send == .failed, let why = item.error {
             Text(verbatim: why)
                 .font(.system(size: 12))
                 .foregroundStyle(.red)
@@ -1593,6 +1599,7 @@ struct CCChatRowView: View {
                 .padding(.vertical, CCChatType.bubblePadV)
                 .ccBubble(mine, tailLeft: false)
                 .ccSelectableBubble(copy: CCCopyRules.text(text), quote: quoteAction(q))
+                .opacity(item.send == .cancelled ? 0.45 : 1)
                 quoteBlock(quote)
                 botReactions
                 failReason
@@ -1711,5 +1718,78 @@ struct CCChatRowView: View {
         if cal.isDateInToday(d) { return hm }
         if cal.isDateInYesterday(d) { return "昨天 " + hm }
         return "\(cal.component(.month, from: d))月\(cal.component(.day, from: d))日 " + hm
+    }
+}
+
+
+/// 自己那条还在 bot 那边排队（前面还有一轮在跑）：气泡左边一个小时钟。点一下 / 长按 ⇒ 「取消发送」（`cc.line.cancel`，按行 id）。
+/// 取消成功气泡变灰、写「已取消」；已经在跑 ⇒ 提示去长按「处理中」卡片停；已经处理完 ⇒ 提示。
+struct CCQueuedBadge: View {
+    let slot: CCRoomSlot
+    let id: String
+    @State private var asking = false
+    @State private var note: String?
+    @State private var busy = false
+
+    var body: some View {
+        Button { asking = true } label: {
+            VStack(spacing: 1) {
+                Image(systemName: busy ? "hourglass" : "clock")
+                    .font(.system(size: 16))
+                Text(verbatim: "排队中").font(.system(size: 9))
+            }
+            .foregroundStyle(.secondary)
+            .frame(width: 36, height: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!slot.feed.serverSupportsCancel || busy)
+        .accessibilityIdentifier("cc.row.queued")
+        .accessibilityLabel(Text(verbatim: "排队中，点一下可以取消发送"))
+        .contextMenu {
+            if slot.feed.serverSupportsCancel {
+                Button(role: .destructive) { cancel() } label: { Label("取消发送", systemImage: "xmark.circle") }
+            }
+        }
+        .confirmationDialog("这条还在排队，取消发送？", isPresented: $asking, titleVisibility: .visible) {
+            Button("取消发送", role: .destructive) { cancel() }
+            Button("不取消", role: .cancel) {}
+        } message: {
+            Text(verbatim: "取消后 bot 不会收到这条；正在跑的那一轮不受影响。")
+        }
+        .overlay(alignment: .top) {
+            if let note {
+                Text(verbatim: note)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.red)
+                    .fixedSize()
+                    .offset(y: -16)
+            }
+        }
+    }
+
+    private func cancel() {
+        guard !busy else { return }
+        busy = true
+        let feed = slot.feed, id = id
+        Task { @MainActor in
+            let r = await feed.cancelLine(id)
+            busy = false
+            switch r {
+            case .cancelled: break
+            case .running: show("这条正在处理，长按「处理中」卡片可以停")
+            case .done: show("这条已经处理完了")
+            case .unknown: show("服务端不认识这条（可能重启过）")
+            case let .failed(why): show("没取消成功：\(why)")
+            }
+        }
+    }
+
+    private func show(_ s: String) {
+        note = s
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            if note == s { note = nil }
+        }
     }
 }

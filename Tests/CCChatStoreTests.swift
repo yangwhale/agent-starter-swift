@@ -145,5 +145,21 @@ do {
     check("往返后一致", t.ids == s.ids && t.item("cca-z")?.send == .pending && t.headSeq == 42 && t.ready)
 }
 
+// ⑩ 服务端永远不会有的本机行（没人声的语音、老服务端）：落定后不再钉在最底下（Chris 12-17 01:02）
+do {
+    let s = CCChatStore()
+    s.apply(bot("ccr-1", "a", o: 1_000))
+    s.sendLocal(id: "ccv-C1", text: "没听到声音", voiceRef: "C1", now: 2.0)
+    s.apply(bot("ccr-2", "b", o: 3_000))
+    check("没落定前在待发尾段", s.ids == ["ccr-1", "ccr-2", "ccv-C1"], "\(s.ids)")
+    s.settleLocal("ccv-C1")
+    check("落定后进已确认段、不在待发尾段", s.item("ccv-C1")?.key != nil && s.ids.last == "ccv-C1")
+    s.apply(bot("ccr-3", "c", o: 9_000))
+    check("之后来的行排在它下面（不再钉在最底下）", s.ids == ["ccr-1", "ccr-2", "ccv-C1", "ccr-3"], "\(s.ids)")
+    s.sendLocal(id: "cca-p", text: "待发")
+    s.apply(bot("ccr-4", "d", o: 10_000))
+    check("真正待发的仍在尾段", s.ids.last == "cca-p")
+}
+
 print("CCChatStoreTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
