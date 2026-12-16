@@ -422,8 +422,8 @@
             guard summary == "armed" else { return }
             await sleep(0.3)
             link.stop()
+            let armedSerial = (input as? CCPasteTextView)?.serial ?? -1
             input = nil
-            // 发送后 1 秒内系统发了「键盘要收起」通知 ⇒ 键盘收了（不管第一响应者怎么说）
             // 发送后 1 秒那一刻键盘露出来的高度：最后一次帧变化在那之前的那个终点高度。≈0 ⇒ 键盘收了
             func kbHeight(at t: CFTimeInterval) -> Double? { kbHeights.last(where: { $0.t <= t })?.h }
             for i in sends.indices {
@@ -433,6 +433,7 @@
                 let rel = sends.first.map { e.t - $0.at } ?? 0
                 return String(format: "%+.2fs→%.0fpt", rel, e.h)
             }.joined(separator: " ")
+            results.append("输入框实例：一共建过 \(CCPasteTextView.made) 个，布防时是 #\(armedSerial)；焦点记录：\(CCPasteTextView.focusLog.joined(separator: " / "))")
             results.append("键盘收起通知 \(kbHides.count) 次；App 在前台：\(UIApplication.shared.applicationState == .active ? "是" : "否")；"
                 + "键盘高度变化（相对第 1 条发送）：\(kbTrace)")
             let enough = sends.count >= 3

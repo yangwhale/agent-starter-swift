@@ -26,6 +26,8 @@
 
         func makeUIView(context: Context) -> CCPasteTextView {
             let tv = CCPasteTextView()
+            CCPasteTextView.made += 1
+            tv.serial = CCPasteTextView.made
             tv.delegate = context.coordinator
             tv.textDropDelegate = context.coordinator
             tv.backgroundColor = .clear
@@ -149,6 +151,32 @@
         var onPasteAttachment: ((UIPasteboard) -> Bool)?
         /// 要焦点但还没进窗口（刚从「按住说话」切到打字，文本框这一帧才建出来）：进了窗口再弹键盘。
         var wantsFocus = false
+
+        /// 界面回归诊断（S8「输入框是同一个视图实例」）：一共建过几个输入框、这是第几个；
+        /// 谁撤了焦点 / 什么时候离开窗口，留最近 20 条（`CCUITestScreen` 读出来写进结论）。
+        static var made = 0
+        static var focusLog: [String] = []
+        var serial = 0
+
+        private static func note(_ s: String) {
+            focusLog.append(String(format: "%.3f ", CACurrentMediaTime()) + s)
+            if focusLog.count > 20 { focusLog.removeFirst(focusLog.count - 20) }
+        }
+
+        override func resignFirstResponder() -> Bool {
+            if isFirstResponder {
+                let caller = Thread.callStackSymbols.dropFirst().prefix(6)
+                    .map { $0.split(separator: " ", omittingEmptySubsequences: true).dropFirst(3).prefix(1).joined() }
+                    .joined(separator: "<")
+                Self.note("#\(serial) resign ← \(caller)")
+            }
+            return super.resignFirstResponder()
+        }
+
+        override func willMove(toWindow newWindow: UIWindow?) {
+            if newWindow == nil, isFirstResponder { Self.note("#\(serial) 离开窗口（带着焦点）") }
+            super.willMove(toWindow: newWindow)
+        }
 
         func focusIfPossible() {
             guard wantsFocus, window != nil, !isFirstResponder else { return }

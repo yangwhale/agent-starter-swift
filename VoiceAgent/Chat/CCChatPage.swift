@@ -5,13 +5,15 @@ import SwiftUI
 /// 只按 id 找（G3），本机没有就弹小页，列表不动。
 struct CCChatPage<Composer: View>: View {
     let slot: CCRoomSlot
+    /// 输入栏那块要整个换掉的时机（见 `CCChatTimelineView.composerKey`）。
+    var composerKey: AnyHashable = 0
     @ViewBuilder let composer: () -> Composer
     @State private var missing: CCQuoteSheetItem?
 
     var body: some View {
         Group {
             #if os(iOS)
-                CCChatTimelineView(slot: slot, composer: composer)
+                CCChatTimelineView(slot: slot, composerKey: composerKey, composer: composer)
                     .ignoresSafeArea(.keyboard)
             #else
                 VStack(spacing: 0) {

@@ -199,7 +199,14 @@
         }
 
         /// 输入栏那块的内容换了（快捷回复条出现 / 消失）：同一个托管控制器换根视图（类型不变，里面的状态保留）。
-        func setComposer(_ v: AnyView) {
+        private var composerKey: AnyHashable?
+        func setInitialComposerKey(_ k: AnyHashable) { composerKey = k }
+
+        /// 只有 key 变了才换（快捷回复条出现 / 消失）。r4：每次外层重算都换根视图，发送时输入框被拆掉重建，
+        /// 键盘掉到 0 再弹回、输入栏上下跳 344pt —— 18:41 那个现象。
+        func setComposer(_ v: AnyView, key: AnyHashable) {
+            guard key != composerKey else { return }
+            composerKey = key
             composerHost?.rootView = AnyView(v.modifier(CCChatEnvModifier(slot: slot, env: env)))
         }
 
@@ -272,9 +279,9 @@
         }
 
         /// 空闲时补量估值行，每个主线程回合量一小批；贴底时视口不动，往上翻着由锚点补偿。
-        private func fillEstimated() {
+        private func fillEstimated(after delay: Double = 0) {
             guard !estimated.isEmpty else { return }
-            DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, self.loaded else { return }
                 if self.userTouching || self.keyboardAnimating {
                     // 手指在屏幕上 / 键盘在动：晚一点再补，不在每个回合里空转
@@ -282,11 +289,11 @@
                     return
                 }
                 let ids = self.committedIDs
-                var n = 0
+                // 每个回合最多量 6 ms，不挤掉渲染（r4：一次量 15 行、紧跟在显示那一帧前面，首屏被拖到 615 ms）
+                let t0 = CACurrentMediaTime()
                 for (i, id) in ids.enumerated().reversed() where self.estimated.contains(id) {
                     self.setRow(i, ids: ids)
-                    n += 1
-                    if n >= 15 { break }
+                    if CACurrentMediaTime() - t0 > 0.006 { break }
                 }
                 self.estimated = self.estimated.intersection(ids)
                 self.commit(reconfigure: [], anchorFollow: self.following, reloadAll: false)
@@ -321,7 +328,9 @@
             UIView.performWithoutAnimation {
                 dataSource.apply(snap, animatingDifferences: false)
                 collectionView.contentInset.top = 0
-                updateBottomInset(animation: nil)
+                let b = initialBottomInset()
+                collectionView.contentInset.bottom = b
+                collectionView.verticalScrollIndicatorInsets.bottom = b
                 collectionView.layoutIfNeeded()
                 collectionView.contentOffset.y = maxOffset()
                 collectionView.layoutIfNeeded()
@@ -330,7 +339,18 @@
             maxSeenOseq = store.latestOseq
             refreshSeenAndButton()
             collectionView.alpha = 1
-            fillEstimated()
+            // 首屏那一帧先画出去，再开始补量
+            fillEstimated(after: 0.3)
+        }
+
+        /// 进房间时输入栏还没被 SwiftUI 排过（第一遍布局里托管视图高度是 0），直接问它要多高、按键盘参考线算底部 inset，
+        /// 一次就定准；不然先按 0 定位、下一遍布局再改，最后一行有几帧藏在输入栏后面（r4：U6 空白 4 帧）。
+        private func initialBottomInset() -> CGFloat {
+            guard let h = composerHost else { return 0 }
+            let ch = h.sizeThatFits(in: CGSize(width: view.bounds.width, height: .greatestFiniteMagnitude)).height
+            let guideTop = view.keyboardLayoutGuide.layoutFrame.minY
+            lastComposerTop = guideTop - ch
+            return max(0, view.bounds.maxY - lastComposerTop)
         }
 
         private func remeasureAll() {
@@ -674,6 +694,8 @@
     /// 手机聊天页：列表铺满，输入栏（`composer`）叠在列表里、钉在键盘上。环境（宽屏、步骤页、附件）在这里读出来交给 UIKit 那层。
     struct CCChatTimelineView<Composer: View>: UIViewControllerRepresentable {
         let slot: CCRoomSlot
+        /// 输入栏那块什么时候需要换（快捷回复条有没有）。别的变化输入栏自己观察，不换根视图。
+        var composerKey: AnyHashable = 0
         @ViewBuilder let composer: () -> Composer
         @Environment(\.ccWide) private var wide
         @Environment(\.ccOpenSteps) private var openSteps
@@ -683,13 +705,14 @@
         func makeUIViewController(context: Context) -> CCChatListController {
             let env = CCChatEnv(wide: wide, openSteps: openSteps, openAttachment: openAttachment, openLocalPage: openLocalPage)
             let c = CCChatListController(slot: slot, env: env, composer: AnyView(composer()))
+            c.setInitialComposerKey(composerKey)
             CCChatListRegistry.controllers[slot.name] = WeakController(c)
             return c
         }
 
         func updateUIViewController(_ vc: CCChatListController, context: Context) {
             vc.env = CCChatEnv(wide: wide, openSteps: openSteps, openAttachment: openAttachment, openLocalPage: openLocalPage)
-            vc.setComposer(AnyView(composer()))
+            vc.setComposer(AnyView(composer()), key: composerKey)
         }
     }
 
