@@ -216,6 +216,18 @@ UITests/run-iphone.sh UITests/dd/Build/Products/CCChatUITests_iphoneos*.xctestru
 开跑前设备必须解锁（`devicectl device info lockState` 看 `passcodeRequired: false`），否则 xcodebuild 卡在 preflight；
 测试页打开时 App 会关自动锁屏。**跑完把 App main 最新正式版装回去**（测试版和正式版同一个 bundle id）。
 
+### ⚠️ 测键盘不要用 `typeText`（12-17 凌晨 r3–r8 真踩过）
+
+真机上 `XCUIElement.typeText` 的输入走的是**模拟硬件键盘**那条事件路径：每打一次字，系统把软键盘收到高度 0，
+停打约 1.1 秒再弹回来，而输入框的第一响应者从头到尾没变、App 里也没有任何 resign / become / reloadInputViews。
+看起来跟「发完消息键盘自己收回去」一模一样，r3–r7 为它查了五轮（换发送方式、清空方式、输入法、拆列表侧都一样）。
+r8 对照坐实：App 自己往输入框插字再发（H）、只许苹果键盘时逐个点软键盘按键（G），三条发送键盘一次都没收。
+
+规矩：
+- **U11（发送后键盘不收）只用 `testKeyboardVerify` 的 G / H 两种方式测**；凡是用了 `typeText` 的用例，键盘相关的读数一律不算。
+- 键盘在不在看 App 内的 `keyboardWillChangeFrame` 终点高度（测试页已经记），**不看 `app.keyboards`**：第三方输入法（微信输入法）下它永远查不到。
+- 列表行的位置探针要跳过「已提交未渲染」帧（集合视图模型层偏移已变、表现层还是旧的、没有动画在跑），否则插入那一帧会读出「被输入栏盖住、差一整行」的假象；测试页的结论里会写跳过了几帧。
+
 Mac：`xcodebuild … -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build`，然后
 `VoiceAgent.app/Contents/MacOS/VoiceAgent -ccSpike YES -ccSpikeAuto YES -ccSpikeQuit YES` 跑 10 次，结果在 `~/Documents/spike-mac-*.json`。
 
