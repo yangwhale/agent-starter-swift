@@ -140,6 +140,8 @@ struct ChatView: View {
                             }
                             .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(Color.yellow.opacity(flashRow == row.id ? 0.25 : 0)))
+                            // 第 1 步测试页（`-ccUITest YES` 才开）：每行挂一个看不见的 UIKit 标记，探针读它在屏幕上的真实位置
+                            .background { if spikeMarkers { CCSpikeMarker(id: row.id) } }
                             .id(row.id)
                         }
                         // 「处理中」卡片永远在最底下
@@ -335,6 +337,8 @@ struct ChatView: View {
 
     /// 宽屏标记（`CCShell` 算好往下发）。决定气泡封不封顶（见 `bubbleLimit`）和配色。
     @Environment(\.ccWide) private var wide
+    /// 第 1 步测试页用，平时恒为 false。
+    @Environment(\.ccSpikeMarkers) private var spikeMarkers
 
     /// 聊天区宽度（含左右边距），`body` 最外层量出来的。气泡上限按它算。
     @State private var chatWidth: CGFloat = 0
