@@ -19,11 +19,7 @@ import SwiftUI
                 CCSoundSection()
 
                 Section {
-                    NavigationLink {
-                        CCConnectionForm()
-                            .navigationTitle(Text(verbatim: "服务器与密钥"))
-                            .navigationBarTitleDisplayMode(.inline)
-                    } label: {
+                    NavigationLink(value: CCSettingsRoute.connection) {
                         LabeledContent {
                             CCConnectionStatus()
                         } label: {
@@ -35,6 +31,33 @@ import SwiftUI
                 }
 
                 CCAdvancedSection()
+            }
+        }
+    }
+#endif
+
+#if !os(macOS)
+    /// 设置的二级页。值导航，好让 `CloseCrabSettingsView` 知道现在在不在二级页（见 `ccSubpage`）。
+    enum CCSettingsRoute: Hashable {
+        case connection
+        case backdrop
+        case voiceProcessing
+
+        @ViewBuilder
+        var page: some View {
+            switch self {
+            case .connection:
+                CCConnectionForm()
+                    .navigationTitle(Text(verbatim: "服务器与密钥"))
+                    .navigationBarTitleDisplayMode(.inline)
+            case .backdrop:
+                CCBackdropPicker()
+                    .navigationTitle(Text(verbatim: "背景"))
+                    .navigationBarTitleDisplayMode(.inline)
+            case .voiceProcessing:
+                Form { CCVoiceProcessingPicker() }
+                    .navigationTitle(Text(verbatim: "回声消除"))
+                    .navigationBarTitleDisplayMode(.inline)
             }
         }
     }
@@ -58,11 +81,7 @@ struct CCAppearanceSection: View {
                     Text(verbatim: "背景")
                 }
             #else
-                NavigationLink {
-                    CCBackdropPicker()
-                        .navigationTitle(Text(verbatim: "背景"))
-                        .navigationBarTitleDisplayMode(.inline)
-                } label: {
+                NavigationLink(value: CCSettingsRoute.backdrop) {
                     LabeledContent {
                         Text(verbatim: config.backdrop.label)
                     } label: {
@@ -209,16 +228,39 @@ struct CCConnectionStatus: View {
     }
 }
 
-/// 服务器、密钥、房间名单、信令。iPhone / iPad 是二级页，Mac 是「连接」pane。
+/// 服务器、密钥、信令、房间名单。iPhone / iPad 是二级页，Mac 是「连接」pane。
 struct CCConnectionForm: View {
     @Bindable private var config = CloseCrabConfig.shared
     private var directory: CCRoomDirectory { .shared }
     @State private var secretInfo = false
 
+    /// 哪个输入框在编辑。变了就把那一行滚到屏幕中间 —— 不靠 Form 自己躲键盘，
+    /// 那条路被外面挂的东西一挡就失效（Chris 2026-12-16 18:28：信令地址被盖住只露半行）。
+    private enum Field: Hashable { case address, secret, signal }
+    @FocusState private var focus: Field?
+
     var body: some View {
+        ScrollViewReader { proxy in
+            form
+                .onChange(of: focus) { _, field in
+                    guard let field else { return }
+                    // 等键盘升起、可视区缩小之后再滚，不然滚的是键盘出来之前的位置。
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(300))
+                        withAnimation { proxy.scrollTo(field, anchor: .center) }
+                    }
+                }
+        }
+    }
+
+    private var form: some View {
         Form {
             // 地址：会去请求 <地址>/api/token 和 /api/rooms。原生 app 没有浏览器的登录 cookie，
             // 所以必须是 /native 那条不走 IAP 的入口。
+            //
+            // 信令地址并进这一组（原来在页底单独一组「高级」，跟设置首页的「高级」重名，
+            // 而且放在页底一编辑就被键盘挡）。服务端返回的 serverUrl 是给浏览器用的；
+            // 手机连不上那个地址时在这里填 wss://… 直连 SFU，平时留空。
             Section {
                 LabeledContent {
                     TextField(text: $config.baseURL, prompt: Text(verbatim: CCStore.defaultBaseURL)) {
@@ -227,9 +269,11 @@ struct CCConnectionForm: View {
                     .labelsHidden()
                     .multilineTextAlignment(.trailing)
                     .ccURLField()
+                    .focused($focus, equals: .address)
                 } label: {
                     Text(verbatim: "地址")
                 }
+                .id(Field.address)
 
                 LabeledContent {
                     HStack(spacing: 8) {
@@ -238,6 +282,7 @@ struct CCConnectionForm: View {
                         }
                         .labelsHidden()
                         .multilineTextAlignment(.trailing)
+                        .focused($focus, equals: .secret)
                         Button { secretInfo = true } label: {
                             Image(systemName: "info.circle")
                         }
@@ -247,6 +292,20 @@ struct CCConnectionForm: View {
                 } label: {
                     Text(verbatim: "密钥")
                 }
+                .id(Field.secret)
+
+                LabeledContent {
+                    TextField(text: $config.signalURL, prompt: Text(verbatim: "一般不用填")) {
+                        Text(verbatim: "信令地址")
+                    }
+                    .labelsHidden()
+                    .multilineTextAlignment(.trailing)
+                    .ccURLField()
+                    .focused($focus, equals: .signal)
+                } label: {
+                    Text(verbatim: "信令地址")
+                }
+                .id(Field.signal)
             } header: {
                 Text(verbatim: "服务器")
             } footer: {
@@ -254,7 +313,7 @@ struct CCConnectionForm: View {
                 if let error = CCStore.sharedSecretSaveError, !config.sharedSecret.isEmpty {
                     Text(verbatim: error).foregroundStyle(.red)
                 } else {
-                    Text(verbatim: "密钥只存在本机钥匙串。")
+                    Text(verbatim: "密钥只存在本机钥匙串。信令地址留空＝用服务端给的。")
                 }
             }
 
@@ -299,23 +358,11 @@ struct CCConnectionForm: View {
                         .foregroundStyle(.orange)
                 }
             }
-
-            // 服务端返回的 serverUrl 是给浏览器用的；手机连不上那个地址时在这里填 wss://… 直连 SFU。
-            Section {
-                LabeledContent {
-                    TextField(text: $config.signalURL, prompt: Text(verbatim: "留空＝用服务端的")) {
-                        Text(verbatim: "信令地址")
-                    }
-                    .labelsHidden()
-                    .multilineTextAlignment(.trailing)
-                    .ccURLField()
-                } label: {
-                    Text(verbatim: "信令地址")
-                }
-            } header: {
-                Text(verbatim: "高级")
-            }
         }
+        #if !os(macOS)
+        // 列表往下拖就收键盘，跟系统设置一样。
+        .scrollDismissesKeyboard(.interactively)
+        #endif
         .alert(Text(verbatim: "密钥"), isPresented: $secretInfo) {
             Button {} label: { Text(verbatim: "好") }
         } message: {
@@ -358,11 +405,7 @@ struct CCAdvancedSection: View {
             #if os(macOS)
                 CCVoiceProcessingPicker()
             #else
-                NavigationLink {
-                    Form { CCVoiceProcessingPicker() }
-                        .navigationTitle(Text(verbatim: "回声消除"))
-                        .navigationBarTitleDisplayMode(.inline)
-                } label: {
+                NavigationLink(value: CCSettingsRoute.voiceProcessing) {
                     LabeledContent {
                         Text(verbatim: config.voiceProcessing.ccShortLabel)
                     } label: {

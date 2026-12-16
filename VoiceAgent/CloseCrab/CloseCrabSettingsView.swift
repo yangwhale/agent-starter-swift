@@ -12,6 +12,11 @@ import SwiftUI
 struct CloseCrabSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.ccDone) private var ccDone
+    @Environment(\.ccSubpage) private var ccSubpage
+    #if !os(macOS)
+        /// 推进了哪几层。用值导航而不是 `NavigationLink { 目标 }`，就是为了知道「现在在不在二级页」。
+        @State private var path: [CCSettingsRoute] = []
+    #endif
 
     var body: some View {
         #if os(macOS)
@@ -32,7 +37,7 @@ struct CloseCrabSettingsView: View {
                     .tabItem { Label { Text(verbatim: "高级") } icon: { Image(systemName: "gearshape.2") } }
             }
         #else
-            NavigationStack {
+            NavigationStack(path: $path) {
                 CCSettingsHome()
                     .navigationTitle(Text(verbatim: "设置"))
                     .navigationBarTitleDisplayMode(.inline)
@@ -41,7 +46,14 @@ struct CloseCrabSettingsView: View {
                             Button { if let ccDone { ccDone() } else { dismiss() } } label: { Text(verbatim: "完成") }
                         }
                     }
+                    .navigationDestination(for: CCSettingsRoute.self) { route in
+                        route.page
+                    }
             }
+            // 在二级页里就让手机底部标签栏让开（见 `ccSubpage`）。离开设置那一格时复位，
+            // 不然下次回来首页也没有底栏。
+            .onChange(of: path.isEmpty, initial: true) { _, home in ccSubpage?(!home) }
+            .onDisappear { ccSubpage?(false) }
         #endif
     }
 }

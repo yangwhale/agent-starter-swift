@@ -137,6 +137,8 @@ private struct CCShell: View {
     @State private var settingsPresented = false
     /// 手机底部标签当前选中哪个。「挂断」那一格不会被选中，点它只是挂断。
     @State private var phoneTab = "chat"
+    /// 手机「设置」那一格推进了二级页（服务器与密钥 / 背景 / 回声消除）。在二级页里不显示底部标签栏，见 `ccSubpage`。
+    @State private var settingsSubpage = false
     /// Mac / iPad 两栏：整块（图标栏 ＋ 列表 ＋ 聊天）现在多宽。三栏怎么排按它算（`CCMacColumns`）。0 ＝ 还没量到。
     @State private var macLayoutWidth: CGFloat = 0
     /// 会话列表拖出来的宽度，存本机（窗口窄时实际画的可能比它窄，见 `CCMacColumns.layout`）。
@@ -755,7 +757,10 @@ private struct CCShell: View {
                     if phoneTab == "settings" {
                         CloseCrabSettingsView()
                             .environment(\.ccDone, { phoneTab = "chat" })
-                            .safeAreaInset(edge: .bottom, spacing: 0) { phoneTabBar() }
+                            .environment(\.ccSubpage, { settingsSubpage = $0 })
+                            .safeAreaInset(edge: .bottom, spacing: 0) {
+                                if !settingsSubpage { phoneTabBar() }
+                            }
                     }
             }
             .tint(CCChatLook.brand)
