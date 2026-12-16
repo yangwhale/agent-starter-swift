@@ -86,7 +86,7 @@ struct CCBubbleTextStyle: Equatable {
     }
 
     /// 量字：一套离屏的 TextKit 1（跟文本控件同一套排版：无内边距、无行首留白），算给定宽度下要多宽多高。
-    /// 宽度取用到的最宽一行（短消息气泡跟着字收窄，跟原来 SwiftUI `Text` 一样）；
+    /// 宽度取用到的最宽一行（短消息气泡跟着字收窄，跟原来 SwiftUI `Text` 一样；提议宽 0 时按最窄量，见 `CCTextFitRules`）；
     /// 高度到最后一行字的底，不算最后一行下面那截行距（SwiftUI `lineSpacing` 也只加在行与行之间）。
     @MainActor
     final class CCTextMeasurer {
@@ -94,7 +94,7 @@ struct CCBubbleTextStyle: Equatable {
         private let layout = NSLayoutManager()
         private let container = NSTextContainer(size: .zero)
         private var current: NSAttributedString?
-        private var cache: [CGFloat: CGSize] = [:]
+        private var cache: [CCTextFitRules.Probe: CGSize] = [:]
 
         init() {
             container.lineFragmentPadding = 0
@@ -102,14 +102,18 @@ struct CCBubbleTextStyle: Equatable {
             storage.addLayoutManager(layout)
         }
 
+        /// `width` 就是 SwiftUI 的提议宽（nil 传进来之前已换成 ∞）。怎么解读提议见 `CCTextFitRules`：
+        /// **宽 0 是 HStack 在探最窄，不能当成不限宽** —— 原来当成不限宽，最窄 ＝ 最宽、伸缩性 0，
+        /// iPhone 上长消息气泡只分到行宽的一半（Chris 12-16 17:03）。
         func size(_ s: NSAttributedString, width: CGFloat) -> CGSize {
             if current !== s {
                 current = s
                 cache = [:]
                 storage.setAttributedString(s)
             }
-            let w = width.isFinite && width > 0 ? width : 100_000
-            if let hit = cache[w] { return hit }
+            let probe = CCTextFitRules.probe(Double(width))
+            let w = CGFloat(CCTextFitRules.layoutWidth(probe))
+            if let hit = cache[probe] { return hit }
             container.size = CGSize(width: w, height: 1_000_000)
             layout.ensureLayout(for: container)
             let used = layout.usedRect(for: container)
@@ -119,8 +123,9 @@ struct CCBubbleTextStyle: Equatable {
                 h = layout.lineFragmentUsedRect(forGlyphAt: glyphs - 1, effectiveRange: nil).maxY
                 if layout.extraLineFragmentTextContainer != nil { h = max(h, layout.extraLineFragmentUsedRect.maxY) }
             }
-            let out = CGSize(width: ceil(min(used.width, w)), height: ceil(max(h, 1)))
-            cache[w] = out
+            let out = CGSize(width: CGFloat(CCTextFitRules.reportedWidth(probe, used: Double(used.width))),
+                             height: ceil(max(h, 1)))
+            cache[probe] = out
             return out
         }
     }
