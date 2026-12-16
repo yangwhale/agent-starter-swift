@@ -21,9 +21,15 @@ for T in "$@"; do
   NAME=$(basename "$T")
   LOG="/tmp/ccui-$NAME-$TS.log"
   if [ "${NOWAIT:-0}" = "1" ]; then
-    # 不等解锁：锁着就直接报「锁屏」、不跑（Chris 放下手机后趁热跑用）
+    # 不长等解锁：每 10 秒查一次，最多 LOCKWAIT 秒（默认 120）；还锁着就报「锁屏」、不跑。
+    # 测试一启动 App 就会关自动锁屏，关键只在开头这几秒（Chris 的手机受 MDM 管，几分钟就自动锁）。
+    waited=0
+    until xcrun devicectl device info lockState --device "$DEV" 2>&1 < /dev/null | grep -q 'passcodeRequired: false'; do
+      if [ "$waited" -ge "${LOCKWAIT:-120}" ]; then break; fi
+      sleep 10; waited=$((waited + 10))
+    done
     if ! xcrun devicectl device info lockState --device "$DEV" 2>&1 < /dev/null | grep -q 'passcodeRequired: false'; then
-      echo "CCUI_ALL STEP=precheck LABEL=LOCKED VALUE=锁屏，没跑" | tee "$LOG"; gcloud storage cp "$LOG" "$G/$NAME.log"; continue
+      echo "CCUI_ALL STEP=precheck LABEL=LOCKED VALUE=等了 ${waited}s 仍锁屏，没跑" | tee "$LOG"; gcloud storage cp "$LOG" "$G/$NAME.log"; continue
     fi
   else
     wait_unlocked > "$LOG" || { gcloud storage cp "$LOG" "$G/$NAME.log"; continue; }
