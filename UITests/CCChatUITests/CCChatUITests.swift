@@ -297,4 +297,76 @@ final class CCChatUITests: XCTestCase {
         keyboardRun(app, probe, arm: "uitest.arm.F", button: false, tag: "F", insertOnly: true)
         print("CCUI_KB STEP=END")
     }
+
+    // MARK: - r8：键盘掉是不是 typeText（模拟硬件键盘）造成的假象
+
+    @MainActor
+    private func armAndFocus(_ app: XCUIApplication, _ probe: XCUIElement, _ tag: String) -> XCUIElement? {
+        if lockedOrAway(app, tag) { return nil }
+        app.buttons["uitest.send"].tap()
+        guard wait(probe, labelIn: ["armed", "ERROR"], timeout: 15), probe.label == "armed" else {
+            print("CCUI_KB MODE=\(tag) LABEL=ERROR VALUE=\(ccOneLine(probe))")
+            return nil
+        }
+        let input = app.textViews["cc.input"]
+        input.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(1.2))
+        return input
+    }
+
+    @MainActor
+    private func finish(_ app: XCUIApplication, _ probe: XCUIElement, _ tag: String) {
+        app.buttons["uitest.finish"].tap()
+        let done = wait(probe, labelPrefix: "DONE", timeout: 15)
+        print("CCUI_KB MODE=\(tag) LABEL=\(done ? probe.label : "TIMEOUT") VALUE=\(ccOneLine(probe))")
+    }
+
+    /// H：App 自己往输入框插字再发（不经 typeText）；F：只插行看首帧（已跳过「已提交未渲染」帧）；
+    /// G：重启后只许苹果键盘，逐个点软键盘上的 h、i 和发送键（不经 typeText）。
+    @MainActor
+    func testKeyboardVerify() {
+        var (app, probe) = launch()
+        if lockedOrAway(app, "launch") { return }
+        guard app.buttons["uitest.send"].waitForExistence(timeout: 20) else {
+            print("CCUI_KB MODE=launch LABEL=ERROR VALUE=测试页没出来")
+            return
+        }
+        // H
+        if armAndFocus(app, probe, "H") != nil {
+            for _ in 1 ... 3 {
+                app.buttons["uitest.hookSend"].tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+            }
+            finish(app, probe, "H")
+        }
+        // F（盖帧复核）
+        keyboardRun(app, probe, arm: "uitest.arm.F", button: false, tag: "F", insertOnly: true)
+        // G：只许苹果键盘，逐个点键
+        app.terminate()
+        app = XCUIApplication(bundleIdentifier: ccAppBundleID)
+        app.launchArguments = ["-ccUITest", "YES", "-ccUITestSystemKeyboard", "YES"]
+        app.launch()
+        probe = app.descendants(matching: .any)["cc.probe"]
+        guard app.buttons["uitest.send"].waitForExistence(timeout: 20) else {
+            print("CCUI_KB MODE=G LABEL=ERROR VALUE=测试页没出来")
+            return
+        }
+        if armAndFocus(app, probe, "G") != nil {
+            let kb = app.keyboards.firstMatch
+            let sendKey = kb.buttons.matching(NSPredicate(format: "label IN %@", ["send", "Send", "发送", "return", "Return", "换行"])).firstMatch
+            func key(_ c: String) -> XCUIElement { app.keys.matching(NSPredicate(format: "label ==[c] %@", c)).firstMatch }
+            guard kb.waitForExistence(timeout: 5), key("h").exists, sendKey.exists else {
+                print("CCUI_KB MODE=G LABEL=ERROR VALUE=苹果键盘上找不到 h / 发送键（keys=\(app.keys.count)）")
+                return
+            }
+            for _ in 1 ... 3 {
+                key("h").tap()
+                key("i").tap()
+                sendKey.tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+            }
+            finish(app, probe, "G")
+        }
+        print("CCUI_KB STEP=END")
+    }
 }

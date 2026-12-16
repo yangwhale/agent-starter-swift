@@ -188,6 +188,18 @@
             return (top, top + Double(v.bounds.height))
         }
 
+        /// 这一帧集合视图「已提交、还没渲染」：模型层偏移已经是新的、表现层还是旧的，而且没有动画在跑。
+        /// 这时按模型的行位置减表现层的偏移，读出来的位置差了整整一次补偿（第 0 步 r1 / r2 的同一个读数问题：
+        /// 漂移恰好等于新增内容高度；r6 / r7 的「盖住 1 帧、gap −44→8」差 52pt ＝ 一行 40 ＋ 行距 12）。第 0 步 r3 起跳过这种帧。
+        @ObservationIgnored private var skippedUnrendered = 0
+
+        private func listUnrendered() -> Bool {
+            guard CCChatPipeline.enabled, let c = CCChatListRegistry.controller(CCUITest.room), let cv = c.collectionView,
+                  let pres = cv.layer.presentation() else { return false }
+            let animating = !(cv.layer.animationKeys()?.isEmpty ?? true)
+            return !animating && abs(pres.bounds.minY - cv.layer.bounds.minY) > 0.5
+        }
+
         private var lastRowID: String {
             CCChatPipeline.enabled ? (slot.feed.store.ids.last ?? "") : "m-" + CCUITest.lineID(CCUITest.seedCount - 1)
         }
@@ -332,6 +344,16 @@
                 + "accessory=\(tv.inputAccessoryView.map { String(describing: type(of: $0)) } ?? "nil") inputView=\(tv.inputView == nil ? "nil" : "有")"
         }
 
+        /// H 组：不经 XCUITest 打字——App 自己往输入框里插「hi」（走文本系统的 insertText，不是模拟硬件键盘），
+        /// 再调同一个发送函数（测试页「发」按钮那条通知）。
+        func hookSend() {
+            guard summary == "armed", let tv = input else { return }
+            tv.insertText("hi")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                NotificationCenter.default.post(name: Notification.Name("cc.uitest.sendNow"), object: nil)
+            }
+        }
+
         /// F 组：只往仓库插一行（列表照常提交），不碰输入框。
         func insertOnly() {
             guard summary == "armed" else { return }
@@ -352,6 +374,7 @@
             summary = "arming"
             results = []
             sends = []
+            skippedUnrendered = 0
             if !showChat {
                 showChat = true
                 await sleep(1.5)
@@ -406,9 +429,11 @@
             if !before.isEmpty, text.isEmpty { sent(before, at: t) }
             lastText = text
             let inputTop = marker(CCUITest.inputMarker).map(CCUITestLink.minY)
+            let unrendered = listUnrendered()
+            if unrendered { skippedUnrendered += 1 }
             for i in sends.indices where t - sends[i].at <= CCUITest.trackWindow {
                 if t - sends[i].at <= CCUITest.focusWindow, !tv.isFirstResponder { sends[i].focusLost = true }
-                guard let top = inputTop else { continue }
+                guard let top = inputTop, !unrendered else { continue }
                 guard let rect = rowRect(sends[i].rowID) else {
                     if sends[i].seen { sends[i].missingAfterSeen += 1 }
                     continue
@@ -484,6 +509,7 @@
                     + "U11 \(s.focusLost ? "FAIL（发送后 1 秒键盘已收起或输入框失去焦点）" : "PASS")")
                 if !sinkOK { results.append("   轨迹：" + s.trace.joined(separator: " | ")) }
             }
+            results.append("跳过「已提交未渲染」帧 \(skippedUnrendered) 帧")
             results.append("输入框属性 布防时：\(armedTraits) ／ 结束时：\(finishTraits)")
             results.append("响应者记录：\(CCUITestResponderProbe.log.joined(separator: " / "))")
             results.append("对照组 \(variant)（\(variant == "B" ? "按钮发送" : "回车发送")、\(CCPasteTextView.clearMode == "replace" ? "按编辑操作清空" : "整段赋值清空")）；"
@@ -578,6 +604,8 @@
                             .accessibilityIdentifier("uitest.arm.F")
                         Button("插") { model.insertOnly() }
                             .accessibilityIdentifier("uitest.insertOnly")
+                        Button("H") { model.hookSend() }
+                            .accessibilityIdentifier("uitest.hookSend")
                         Button("出结论") { Task { await model.finishSend() } }
                             .accessibilityIdentifier("uitest.finish")
                     }
