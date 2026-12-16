@@ -93,6 +93,9 @@ final class CCAttachSender {
             } else if topic == CCQuoteRules.lineTopic, let lq = CCQuoteRules.parseLine(data) {
                 // 另一台设备发的带引用的一行（App 引用第一期）：紧挨在那行 lk.transcription 之前到，同 cc.line.atts
                 Task { @MainActor in CCQuoteBook.shared.note(room: room, lineID: lq.id, quote: lq.quote) }
+            } else if topic == CCReactionRules.lineTopic, let lr = CCReactionRules.parseLine(data) {
+                // bot 回复上的表情变了（任何一台设备点的，整份状态，表情回应第一期）
+                Task { @MainActor in self?.applyReactions(id: lr.id, lr.reactions) }
             }
         }
         delegate = d
@@ -110,7 +113,7 @@ final class CCAttachSender {
                               didReceiveData data: Data, forTopic topic: String,
                               encryptionType: EncryptionType) {
             guard topic == CCAttachRules.ackTopic || topic == CCAttachRules.lineAttsTopic
-                || topic == CCQuoteRules.lineTopic else { return }
+                || topic == CCQuoteRules.lineTopic || topic == CCReactionRules.lineTopic else { return }
             onData(topic, data)
         }
     }
@@ -144,6 +147,11 @@ final class CCAttachSender {
         tray.removeAll { $0.id == id }
         // 正在传的让它传完（拿不到中途取消的句柄，2.17），服务端那份自然过期；本地发件箱的文件删掉。
         if uploads[id] == nil { try? FileManager.default.removeItem(at: outboxDir(id)) }
+    }
+
+    /// 一行的表情改成这份（数据包 / RPC 回包 / 本机先改），聊天页靠 `revision` 重画。
+    func applyReactions(id: String, _ reactions: [String]) {
+        if CCChatHistory.shared.setReactions(room: roomName, id: id, reactions) { revision += 1 }
     }
 
     func showNotice(_ text: String) {

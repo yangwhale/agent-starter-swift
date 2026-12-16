@@ -228,6 +228,9 @@ private struct CCSelectableBubbleModifier: ViewModifier {
         let style: CCBubbleTextStyle
         let copyAll: String?
         let quote: (() -> Void)?
+        /// 表情回应（§13）：nil ＝ 这条不能点（不是 bot 回复 / 服务端不支持）。`reacted` ＝ 已经点了的，菜单里打勾。
+        var react: ((String) -> Void)? = nil
+        var reacted: [String] = []
 
         func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -352,13 +355,28 @@ private struct CCSelectableBubbleModifier: ViewModifier {
             /// 我们自己的那几项（引用 / 拷贝），按选区定（`CCSelectMenuRules.items`）。拷贝的字在弹菜单时就取好。
             private func ownItems(_ sel: NSRange) -> [UIMenuElement] {
                 let p = parent
-                return CCSelectMenuRules.items(sel, in: display, canQuote: p?.quote != nil).compactMap { item -> UIMenuElement? in
+                return CCSelectMenuRules.items(sel, in: display, canQuote: p?.quote != nil,
+                                               canReact: p?.react != nil).compactMap { item -> UIMenuElement? in
                     switch item {
                     case .quote:
                         return UIAction(title: "引用", image: UIImage(systemName: "quote.opening")) { [weak self] _ in
                             self?.clearSelection()
                             p?.quote?()
                         }
+                    case .react:
+                        // 子菜单：点「表情回应」系统在同一条菜单里翻到 6 个表情 ＋「更多」（§13.1，全是系统菜单，不另浮一层）
+                        guard let run = p?.react else { return nil }
+                        let on = Set(p?.reacted ?? [])
+                        let act = { (e: String) -> UIAction in
+                            UIAction(title: e, state: on.contains(e) ? .on : .off) { [weak self] _ in
+                                self?.clearSelection()
+                                run(e)
+                            }
+                        }
+                        let more = UIMenu(title: "更多", image: UIImage(systemName: "ellipsis"),
+                                          children: CCReactionRules.more.map(act))
+                        return UIMenu(title: "表情回应", image: UIImage(systemName: "face.smiling"),
+                                      children: CCReactionRules.common.map(act) + [more])
                     case .copy:
                         guard let t = CCSelectMenuRules.copyText(sel, in: display, whole: p?.copyAll) else { return nil }
                         return UIAction(title: CCCopyRules.menuTitle, image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
@@ -498,6 +516,9 @@ private struct CCSelectableBubbleModifier: ViewModifier {
         let style: CCBubbleTextStyle
         let copyAll: String?
         let quote: (() -> Void)?
+        /// 表情回应（§13）：nil ＝ 这条不能点（不是 bot 回复 / 服务端不支持）。`reacted` ＝ 已经点了的，菜单里打勾。
+        var react: ((String) -> Void)? = nil
+        var reacted: [String] = []
 
         func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -590,13 +611,38 @@ private struct CCSelectableBubbleModifier: ViewModifier {
                 let p = parent
                 let menu = NSMenu()
                 targets = []
-                for item in CCSelectMenuRules.items(sel, in: display, canQuote: p?.quote != nil) {
+                for item in CCSelectMenuRules.items(sel, in: display, canQuote: p?.quote != nil,
+                                                    canReact: p?.react != nil) {
                     switch item {
                     case .quote:
                         add(menu, "引用", "quote.opening") { [weak self] in
                             self?.clearSelection()
                             p?.quote?()
                         }
+                    case .react:
+                        // 子菜单「表情回应 ▸」：6 个 ＋「更多 ▸」（§13.1）
+                        guard let run = p?.react else { continue }
+                        let on = Set(p?.reacted ?? [])
+                        let fill = { (m: NSMenu, list: [String]) in
+                            for e in list {
+                                let item = self.add(m, e, nil) { [weak self] in
+                                    self?.clearSelection()
+                                    run(e)
+                                }
+                                item.state = on.contains(e) ? .on : .off
+                            }
+                        }
+                        let sub = NSMenu()
+                        fill(sub, CCReactionRules.common)
+                        let moreMenu = NSMenu()
+                        fill(moreMenu, CCReactionRules.more)
+                        let moreItem = NSMenuItem(title: "更多", action: nil, keyEquivalent: "")
+                        moreItem.submenu = moreMenu
+                        sub.addItem(moreItem)
+                        let top = NSMenuItem(title: "表情回应", action: nil, keyEquivalent: "")
+                        top.image = NSImage(systemSymbolName: "face.smiling", accessibilityDescription: nil)
+                        top.submenu = sub
+                        menu.addItem(top)
                     case .copy:
                         guard let t = CCSelectMenuRules.copyText(sel, in: display, whole: p?.copyAll) else { continue }
                         add(menu, CCCopyRules.menuTitle, "doc.on.doc") { CCStepsLook.copy(t) }
@@ -616,13 +662,15 @@ private struct CCSelectableBubbleModifier: ViewModifier {
                 return menu.numberOfItems > 0 ? menu : nil
             }
 
-            private func add(_ menu: NSMenu, _ title: String, _ symbol: String, _ run: @escaping () -> Void) {
+            @discardableResult
+            private func add(_ menu: NSMenu, _ title: String, _ symbol: String?, _ run: @escaping () -> Void) -> NSMenuItem {
                 let t = CCRightClickMenu.CatcherView.Target(run)
                 targets.append(t)
                 let item = NSMenuItem(title: title, action: #selector(CCRightClickMenu.CatcherView.Target.fire), keyEquivalent: "")
                 item.target = t
-                item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+                if let symbol { item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
                 menu.addItem(item)
+                return item
             }
 
             func textViewDidChangeSelection(_ notification: Notification) {
@@ -689,6 +737,9 @@ private struct CCSelectableBubbleModifier: ViewModifier {
         let style: CCBubbleTextStyle
         let copyAll: String?
         let quote: (() -> Void)?
+        /// 表情回应（§13）：nil ＝ 这条不能点（不是 bot 回复 / 服务端不支持）。`reacted` ＝ 已经点了的，菜单里打勾。
+        var react: ((String) -> Void)? = nil
+        var reacted: [String] = []
 
         var body: some View {
             Group {

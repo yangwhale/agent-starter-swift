@@ -81,6 +81,7 @@ struct ChatView: View {
         for var l in liveLines where !l.text.isEmpty {
             if l.atts == nil { l.atts = byID[l.id]?.atts }
             if l.quote == nil { l.quote = byID[l.id]?.quote }
+            if l.reactions == nil { l.reactions = byID[l.id]?.reactions }   // 表情记在存下的那份上（实时那条不带）
             byID[l.id] = l
         }
         // 本机录过的那段（`CCVoiceClips` 里有）已经画成本机的语音气泡了，同一段的转写行不再画一遍。
@@ -616,7 +617,8 @@ struct ChatView: View {
                     VStack(alignment: .leading, spacing: 2 * .grid) {
                         CCBubbleText(text: l.text,
                                      style: .init(size: bodySize, lineSpacing: bodyLineSpacing, color: bodyColor, markdown: true),
-                                     copyAll: CCCopyRules.text(l.text), quote: agentQuote(l))
+                                     copyAll: CCCopyRules.text(l.text), quote: agentQuote(l),
+                                     react: slot.reactAction(l), reacted: l.reactions ?? [])
                         // 不另起一行：放在播放控制那一排的最右边（设计稿 §1 入口 B），回复不会因此变高。
                         // 不用 Spacer 顶到最右 —— 那样短回复的气泡会被撑到最大宽度。
                         // 间距就是 `CCHitRules.Reply.tailGap`：重播键往右、步骤图标往左各吃一半，中间没有死区。
@@ -625,6 +627,10 @@ struct ChatView: View {
                             if let turn {
                                 CCStepsEntry(slot: slot, turn: turn, hovering: hovering)
                             }
+                        }
+                        // 表情回应（§13）：气泡底部一排小胶囊，点一下撤回
+                        if let r = l.reactions, !r.isEmpty {
+                            CCReactionPills(emojis: r) { slot.toggleReaction(l.id, $0) }
                         }
                     }
                 }
@@ -1206,5 +1212,29 @@ struct CCMaxWidth: Layout {
         guard let child = subviews.first else { return }
         child.place(at: bounds.origin, anchor: .topLeading,
                     proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
+/// bot 回复底部的表情胶囊「👍」「❤️」（表情回应第一期，照飞书；只有自己一个人用，不写人数）。点一下撤回。
+private struct CCReactionPills: View {
+    let emojis: [String]
+    let tap: (String) -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(emojis, id: \.self) { e in
+                Button { tap(e) } label: {
+                    Text(verbatim: e)
+                        .font(.system(size: 14))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                        .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 0.5))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: CCReactionRules.accessibilityLabel(e)))
+            }
+        }
     }
 }

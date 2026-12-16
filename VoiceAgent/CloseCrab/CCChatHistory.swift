@@ -154,6 +154,10 @@ final class CCChatHistory {
         /// 这一行引用了哪条（App「引用」第一期，2026-12-15）。nil ＝ 没引用（老数据没有这个键，照样能读）。
         /// 来源：本机发送时记下的、影子行 `quote`（补拉）、数据包 `cc.line.quote`（`CCQuoteBook`）。
         var quote: CCQuoteRef? = nil
+
+        /// bot 回复上点的表情，按点的先后（表情回应第一期，2026-12-16，`CCReactionRules`）。nil ＝ 不知道
+        /// （实时那条 / 老数据），`[]` ＝ 明确没有。来源：本机点的、数据包 `cc.line.react`、影子行 `reactions`（补拉）。
+        var reactions: [String]? = nil
     }
 
     private static let keep = 200
@@ -177,6 +181,16 @@ final class CCChatHistory {
         return out
     }
 
+    /// 改一行的表情（本机点了 / `cc.line.react` / RPC 回包）。本地没有这行 ⇒ false（补拉回来时影子行自带）。
+    @discardableResult
+    func setReactions(room: String, id: String, _ reactions: [String]) -> Bool {
+        guard var l = lines(room: room).first(where: { $0.id == id }) else { return false }
+        guard l.reactions != reactions else { return true }
+        l.reactions = reactions
+        record(room: room, [l])
+        return true
+    }
+
     /// 把这些消息并进本地记录，有变化才写盘。
     ///
     /// 按 id **覆盖**而不是「见过就跳过」：语音助手的转写是流式的，同一个 id 的文字会越长越全，
@@ -192,10 +206,11 @@ final class CCChatHistory {
                 if l.atts == nil, let old = all[i].atts { l.atts = old }
                 // 引用同理：实时那条（`lk.transcription`）不带引用，别把本机 / 补拉记下的那份冲掉。
                 if l.quote == nil, let old = all[i].quote { l.quote = old }
+                if l.reactions == nil, let old = all[i].reactions { l.reactions = old }
                 // 文字变了覆盖；同一行后来知道了 clip id（实时那条和补拉那条）也覆盖，好画成语音气泡。
                 // 附件元数据变了（后来才知道）同样覆盖。
                 if all[i].text != l.text || (l.voiceRef != nil && all[i].voiceRef != l.voiceRef)
-                    || all[i].atts != l.atts || all[i].quote != l.quote {
+                    || all[i].atts != l.atts || all[i].quote != l.quote || all[i].reactions != l.reactions {
                     all[i] = l
                     changed = true
                 }

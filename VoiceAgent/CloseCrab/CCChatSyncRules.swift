@@ -38,6 +38,8 @@ enum CCChatSyncRules {
         var atts: [CCAttachMeta]? = nil
         /// 这一行引用了哪条（影子行 `quote`，App 引用第一期 2026-12-15）。nil ＝ 没有 / 老服务端。
         var quote: CCQuoteRef? = nil
+        /// bot 行上的表情（影子行 `reactions`，表情回应第一期 2026-12-16）。bot 行缺这个键 ＝ `[]`（影子是最新版，没有就是没有）。
+        var reactions: [String]? = nil
     }
 
     struct Page: Equatable {
@@ -72,7 +74,8 @@ enum CCChatSyncRules {
                        cut: d["cut"] as? Bool ?? false,
                        log: d["log"] as? String,
                        atts: CCAttachMeta.parseList(d["atts"]),
-                       quote: CCQuoteRef.parse(d["quote"]))
+                       quote: CCQuoteRef.parse(d["quote"]),
+                       reactions: CCReactionRules.parse(d["reactions"]) ?? ((d["side"] as? String ?? "bot") == "bot" ? [] : nil))
         }
         return Page(ok: obj["ok"] as? Bool ?? false,
                     rows: rows,
@@ -119,7 +122,8 @@ enum CCChatSyncRules {
             if let atts {
                 if r.cut { text += "…" }
                 out.append(.init(id: r.id, date: Date(timeIntervalSince1970: r.ts),
-                                 agent: r.side != "user", text: text, atts: atts, quote: r.quote))
+                                 agent: r.side != "user", text: text, atts: atts, quote: r.quote,
+                                 reactions: r.reactions))
                 continue
             }
             if r.cut { text += "…" }
@@ -145,7 +149,7 @@ enum CCChatSyncRules {
                 out.append(.init(id: r.id, date: date, agent: true, text: text,
                                  kind: CCChatHistory.Line.tallyKind))
             default:
-                out.append(.init(id: r.id, date: date, agent: true, text: text))
+                out.append(.init(id: r.id, date: date, agent: true, text: text, reactions: r.reactions))
             }
         }
         return out

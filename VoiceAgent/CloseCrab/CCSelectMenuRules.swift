@@ -17,6 +17,8 @@ import Foundation
 nonisolated enum CCSelectMenuRules {
     enum Item: Equatable {
         case quote
+        /// 「表情回应 ›」子菜单（2026-12-16，§13）：只有整条、bot 回复、服务端支持时才有。
+        case react
         case copy
     }
 
@@ -43,9 +45,11 @@ nonisolated enum CCSelectMenuRules {
     }
 
     /// 菜单里我们自己的那几项（顺序就是显示顺序）。`canQuote` 为 false（没发出去的、不能引的）时整条也只有拷贝。
-    static func items(_ sel: NSRange, in s: String, canQuote: Bool) -> [Item] {
+    /// `canReact`（bot 回复且服务端 `cc.caps` 有 react）：整条时在「引用」后面加「表情回应 ›」；一段照样只有拷贝。
+    static func items(_ sel: NSRange, in s: String, canQuote: Bool, canReact: Bool = false) -> [Item] {
         guard let _ = selectedText(sel, in: s) else { return [] }
-        return canQuote && isWhole(sel, in: s) ? [.quote, .copy] : [.copy]
+        guard isWhole(sel, in: s) else { return [.copy] }
+        return (canQuote ? [.quote] : []) + (canReact ? [.react] : []) + [.copy]
     }
 
     /// 选中的那段字（越界的部分裁掉）。空选区、裁完是空的 ⇒ nil。

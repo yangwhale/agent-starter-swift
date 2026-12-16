@@ -686,6 +686,65 @@ Chris 12-16 12:37（语音转写）：「它现在长按的话，弹出的那个
 
 ---
 
+## 13. 12-16 表情回应第一期（最小可用）
+
+Chris 12-16 14:42：「长按弹出来可以点引用的那个菜单……再加一个按钮，就跟飞书里一样，可以加一个 emoji 回复的按钮。」
+14:46 补充：「如果能做好就做，不要因为这个功能去硬写一大堆代码。」所以这一期只做最小可用的那一套。
+
+### 13.1 入口：编辑菜单里加一项「表情回应 ›」（方案一）
+
+| | 长按时表情放哪 | 跟文字选择的关系 | 出处 |
+|---|---|---|---|
+| 飞书 iPad | 自绘卡片最上面一排（§11 照片） | 卡片不是系统选择菜单 | Chris 实拍 |
+| iMessage Tapback | 长按气泡，表情条浮在气泡上方 | 是系统 context menu，不是文字选区菜单 | [36] |
+| Telegram | 消息菜单顶上一排；**文字选区菜单里没有表情** | 选区菜单只有 Copy / Quote / Look Up / Translate / Share / Select All | `submodules/TextSelectionNode/Sources/TextSelectionNode.swift`（master，2026-12-16 读，`actions.append` 那一段） |
+| Slack 手机 | 长按出底部面板，顶上一排常用表情 | 不是文字选区菜单 | [31] |
+
+结论：**没有一家在系统文字选区菜单旁边再浮一排表情。** 表情条都长在各自的自绘菜单里；Telegram 进了文字选择以后干脆不给表情。
+
+两个方案的取舍：
+
+- **方案二（选区旁边另浮一排）不做**：系统编辑菜单放在选区上面还是下面由系统定，会翻转，没有 API 能查到它最后放在哪，浮起来的那一排没法保证不压住它；拖手柄、滚动、点别处时，还要自己维护一套跟系统菜单同步的显隐状态。这就是「为了这个功能硬写一大堆代码」。
+- **方案一（采用）**：在编辑菜单里加一个子菜单「表情回应 ›」（`UIMenu`，带 `face.smiling` 图标）。点它，系统在同一条菜单里翻到下一页，显示 `👍 ❤️ 😂 🎉 ❓ ❌` 和「更多 ›」，「更多」里再放 12 个。**全是系统菜单**：位置、翻页、关闭都交给系统，跟「引用 · 拷贝 · 查询」不会打架。代价是比飞书多点一下。iOS 16 起编辑菜单支持子菜单（WWDC22 10071「Adopt desktop-class editing interactions」：edit menu 建在 UIMenuElement 上，"including support for submenus and images"）。子菜单在横排编辑菜单里具体长什么样（翻页还是展开），**要真机确认**。
+- 规则不变：只有**整条选中**、而且是 **bot 回复**、服务端 `cc.caps` 有 `react` 才出这一项；拖成一段仍然只剩拷贝。
+- Mac：右键菜单加子菜单「表情回应 ▸」，内容同上。
+- 语音 / 引用块的贴边卡片：表情排本来就留了位置，换成同一组 6 个，服务端支持后自动出现。卡片只挂在 bot 那一侧时才给表情（本机语音、引用块不给）。
+- 点一个已经点过的表情 ＝ 撤回（跟点胶囊一样）。
+
+### 13.2 显示和同步
+
+- 气泡下面一排小胶囊「👍」，自己一个人用，不写人数。点一下撤回。只给 bot 回复。
+- 协议（服务端 `voice/app_react.py`）：
+  - RPC `cc.react` `{v:1, id, emoji, on}` → `{ok:true, id, reactions:{emoji: ts}}`；错误 `bad_request` / `not_found`（影子里没有这行）/ `not_bot`（不是 bot 回复）/ `not_ready`。
+  - 数据包 `cc.line.react` `{v:1, id, reactions}`：**整份状态**，发给房间里所有 App（包括点的那台），收两遍无妨。
+  - 影子行加可缺字段 `reactions: {emoji: ts}`。改表情时这行拿一个新 seq（ts 不变，位置不动），所以别的设备下次 `cc.history` 增量补拉就能拿到；行上没有这个键 ＝ 没有表情。
+  - `cc.caps` 变成 `["quote","react"]`。
+  - 表情白名单：常用 6 个 ＋ 更多 12 个，两端同一张表；`❤️` 这类带 `U+FE0F` 的服务端去掉变体符再比。
+- App 端：表情记在本地聊天记录的那一行上（`CCChatHistory.Line.reactions`，已经落盘，不另开一本账）。点了先本地改、再发 RPC，回包为准；失败退回原样并提示。
+
+### 13.3 不做的（这一期）
+
+- **同步到飞书原消息：不做。** 飞书 API 能给消息加表情（`im.v1.message_reaction.create`，bot 在群里就行，`feishu.py` 的 `_add_reaction` 已经在用），但：① 用 bot 的身份加，飞书上显示的是 **bot 给自己的消息点了 👍**，意思反了；以 Chris 身份加要用户 token，那条通道（`feishu-user-msg`）12-07 起 token 过期已断；② App 的一条回复（`ccr-<fid>`，按念的段切）跟飞书那边的消息（按文字块 / 卡片切）**没有一一对应**，服务端也没记这张对照表，要补得改飞书发消息的好几条路径。
+- **bot 触发（❓ / ❌ / 🤔 开一轮）：这一期不做。** 服务端已经是 200 行上下，触发要再加约 40 行（合成消息、防抖、带上被点的那条）。以后要做，直接复用 `feishu.py` 的 `_REACTION_TO_TEXT`。顺带发现：那张表里的 `X`、`QUESTION` **不在飞书官方表情列表里**（官方的叉是 `CrossMark`，没有问号；列表见开放平台「表情文案说明」），飞书上点 ❌ 大概率走的是通用模板，没走那两句专门的话。
+- 看谁点的、人数、任意表情面板：只有一个人用，不需要。
+
+### 13.4 改动量评估（开写前估的）
+
+| 仓库 | 文件 | 估计行数（不含测试） |
+|---|---|---|
+| CloseCrab | 新 `voice/app_react.py`（白名单、解析、数据包）≈ 80；`app_chat_shadow.py`（改表情、读回、重记时保留）≈ 45；`channels/livekit.py`（注册 RPC、处理、广播）≈ 55；`app_quote.py` caps ≈ 2 | **≈ 180**，另测试 ≈ 150、契约表 ≈ 20 |
+| App | 新 `CCReactionRules.swift`（纯逻辑）≈ 80；`CCReactionSender`（RPC、本地先改、失败退回）≈ 60；`CCBubbleText.swift`（iOS 子菜单 ＋ Mac 子菜单 ＋ 参数）≈ 50；`ChatView.swift`（胶囊、接线）≈ 50；`CCChatHistory` / `CCChatSyncRules` / `CCChatSync` / `CCAttachSender`（字段、补拉、数据包）≈ 30；`CCMessageMenu*` ≈ 10 | **≈ 280**，另测试 ≈ 120 |
+
+都在「一个中等改动」以内（App < 300、服务端 < 200），所以照这个范围写。写的过程中要是超出明显，就停下回报。
+
+**实际**（写完数的，`git diff --numstat` 新增行，不含测试）：App 244 行（`CCBubbleText` 55、`ChatView` 31、`CCReactionRules` 73、`CCReactionSender` 44、其余 41）；服务端 179 行（`app_react.py` 92、`app_chat_shadow.py` 45、`livekit.py` 41、caps 1）。
+
+### 13.5 测试和真机检查点
+
+- 服务端 `test_app_react.py` 12 条；全量 `test_*.py` 跟改之前逐文件对比，没有新增失败（原有失败的 6 个文件不变）。
+- App `Tests/CCReactionRulesTests.swift` 47 条（白名单逐字对齐服务端、谁能点、点 / 撤回、入参 / 回包 / 数据包、菜单项、补拉、聊天记录合并、存盘往返、nonisolated）；8 条变异 8 杀。依赖 `CCChatSyncRules` 的 6 个老测试加编 `CCReactionRules.swift` 后照样全绿。
+- 真机要看的：① iPhone / iPad 长按 bot 回复，菜单里有「表情回应」，点进去是 6 个表情 ＋「更多」，子菜单长什么样；② 点了气泡底部出胶囊，四台设备同步；③ 再点胶囊或菜单里打勾那个撤回；④ 杀掉 App 重开、另一台没在线的设备重连后补拉，表情都在；⑤ 拖成一段时菜单里没有表情回应；⑥ Mac 右键子菜单；⑦ 自己的消息、提示行没有这一项。
+
 ## 来源
 
 - 本仓库：`VoiceAgent/Chat/ChatView.swift`（气泡、`.textSelection`、`ScrollViewReader`）、`CCChatHistory.swift`（`keep = 200`、`Line`）、`CCAttachSender.swift` / `CCAttachRules.swift`（`cc.post`）、`CCVoiceNote.swift`（`cc.voice`）、`CCAttachViews.swift`（`CCAttachMenu`）、`CCReplyMeta.swift`、`CCCopyRules.swift`；提交 d2a13d3（自己的消息能选中拷贝）

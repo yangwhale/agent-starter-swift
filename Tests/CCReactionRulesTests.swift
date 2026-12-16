@@ -1,0 +1,122 @@
+// 表情回应第一期的纯逻辑（`CCReactionRules` ＋ 菜单项 `CCSelectMenuRules.items(canReact:)` ＋ 聊天记录 / 补拉里的 `reactions`），
+// 2026-12-16，设计见 docs/quote-design.md §13。
+//
+// 要钉住的：
+//   ① 白名单两张表跟服务端 `app_react.COMMON / MORE` 逐字一样；❤ 带不带 U+FE0F 都认；卡片那一排 ＝ 编辑菜单第一页
+//   ② 只有 bot 的行能点（ccr- / ccm- / ccf-）
+//   ③ 点 / 撤回；RPC 入参、回包、数据包 `cc.line.react` 解析（样本照服务端紧凑 JSON 抄）、按 ts 排
+//   ④ 菜单：整条 ＋ 能点 ⇒ 引用 · 表情回应 · 拷贝；一段只有拷贝；老调用不受影响
+//   ⑤ 补拉：bot 行缺 `reactions` ＝ []（撤光了），user 行 nil；聊天记录合并时实时那条（nil）不冲掉表情、[] 能撤
+//
+// 跑法（同 Tests/README.md）：
+//
+//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/{CCReactionRules,CCSelectMenuRules,CCMessageMenuRules,CCChatSyncRules,CCChatHistory}.swift /tmp/swtest/
+//   cp Tests/CCReactionRulesTests.swift /tmp/swtest/main.swift
+//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
+//     CCReactionRules.swift CCSelectMenuRules.swift CCMessageMenuRules.swift CCChatSyncRules.swift CCChatHistory.swift main.swift -o t && ./t'
+
+import Foundation
+
+var passed = 0
+var failed = 0
+
+func check(_ label: String, _ cond: Bool, _ detail: String = "") {
+    if cond {
+        passed += 1
+    } else {
+        failed += 1
+        print("FAIL \(label) \(detail)")
+    }
+}
+
+typealias R = CCReactionRules
+
+// ① 白名单（照 CloseCrab voice/app_react.py 抄）
+check("常用 6 个", R.common == ["👍", "❤️", "😂", "🎉", "❓", "❌"])
+check("更多 12 个", R.more == ["🤔", "👌", "👏", "🙏", "🔥", "💯", "👀", "✅", "😅", "😮", "😢", "👎"])
+check("不重复", Set(R.common + R.more).count == 18)
+check("卡片那一排 ＝ 编辑菜单第一页", CCMessageMenuRules.reactions == R.common)
+check("❤ 不带变体符也认", R.canonical("\u{2764}") == "❤️")
+check("❤️ 原样", R.canonical("❤️") == "❤️")
+check("不在表里", R.canonical("💩") == nil && R.canonical("") == nil)
+check("协议名", R.rpcMethod == "cc.react" && R.lineTopic == "cc.line.react")
+
+// ② 谁能点
+check("ccr 能点", R.canReact(lineID: "ccr-1a2b"))
+check("ccm 能点", R.canReact(lineID: "ccm-19ab"))
+check("ccf 能点", R.canReact(lineID: "ccf-19ab"))
+for id in ["cca-1", "ccv-x", "ccu-1", "ccn-1", "cct-1", "B1C2-UUID"] {
+    check("\(id) 不能点", !R.canReact(lineID: id))
+}
+
+// ③ 点 / 撤回、协议
+check("点", R.toggled([], "👍") == (["👍"], true))
+check("再点一个加在后面", R.toggled(["👍"], "❤️") == (["👍", "❤️"], true))
+check("再点一下撤回", R.toggled(["👍", "❤️"], "👍") == (["❤️"], false))
+if let d = R.request(id: "ccr-1a", emoji: "👍", on: false).data(using: .utf8),
+   let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+    check("入参键", o["v"] as? Int == 1 && o["id"] as? String == "ccr-1a" && o["emoji"] as? String == "👍"
+        && o["on"] as? Bool == false)
+} else { check("入参是 JSON", false) }
+// 服务端 `line_payload` / RPC 回包的紧凑 JSON（ensure_ascii=False）
+let pkt = #"{"v":1,"id":"ccr-1a","reactions":{"❤️":1765870000.5,"👍":1765860000.0,"💩":1}}"#
+if let l = R.parseLine(Data(pkt.utf8)) {
+    check("数据包 id", l.id == "ccr-1a")
+    check("按 ts 排、丢不认识的", l.reactions == ["👍", "❤️"])
+} else { check("数据包能解", false) }
+check("数据包全撤", R.parseLine(Data(#"{"v":1,"id":"ccr-1a","reactions":{}}"#.utf8))?.reactions == [])
+check("数据包版本不对", R.parseLine(Data(#"{"v":2,"id":"ccr-1a","reactions":{}}"#.utf8)) == nil)
+check("数据包没 reactions", R.parseLine(Data(#"{"v":1,"id":"ccr-1a"}"#.utf8)) == nil)
+check("回包 ok", R.parseReply(#"{"ok":true,"id":"ccr-1a","reactions":{"👍":1.0}}"#) == ["👍"])
+check("回包 ok 全撤", R.parseReply(#"{"ok":true,"id":"ccr-1a","reactions":{}}"#) == [])
+check("回包失败", R.parseReply(#"{"ok":false,"id":"ccr-1a","error":"not_found"}"#) == nil)
+check("回包看不懂", R.parseReply("x") == nil)
+check("不是字典 ⇒ nil（不冲掉本地）", R.parse("x") == nil && R.parse(nil) == nil)
+
+// ④ 菜单
+typealias M = CCSelectMenuRules
+let s = "方案 B 的显存估算"
+let all = M.selectAllRange(s)
+check("整条 ＋ 能点", M.items(all, in: s, canQuote: true, canReact: true) == [.quote, .react, .copy])
+check("整条不能引但能点", M.items(all, in: s, canQuote: false, canReact: true) == [.react, .copy])
+check("一段只有拷贝", M.items(NSRange(location: 0, length: 2), in: s, canQuote: true, canReact: true) == [.copy])
+check("老调用不变", M.items(all, in: s, canQuote: true) == [.quote, .copy])
+check("没选没菜单", M.items(NSRange(location: 0, length: 0), in: s, canQuote: true, canReact: true).isEmpty)
+
+// ⑤ 补拉 ＋ 聊天记录
+let page = #"{"ok":true,"lines":[{"id":"ccr-a","ts":100.0,"side":"bot","source":"voice","text":"回复","voice_ref":"","seq":5,"reactions":{"👍":1.0}},{"id":"ccr-b","ts":101.0,"side":"bot","source":"voice","text":"回复 B","voice_ref":"","seq":6},{"id":"ccu-c","ts":102.0,"side":"user","source":"feishu","text":"我","voice_ref":"","seq":7}],"more":false,"last_seq":7,"head_seq":7}"#
+if let p = CCChatSyncRules.parse(page) {
+    check("影子行带表情", p.rows[0].reactions == ["👍"])
+    check("bot 行缺键 ＝ 撤光了", p.rows[1].reactions == [])
+    check("user 行 nil", p.rows[2].reactions == nil)
+    let lines = CCChatSyncRules.lines(from: p.rows, local: [], clipIDs: [])
+    check("补拉成行带上表情", lines.first { $0.id == "ccr-a" }?.reactions == ["👍"])
+} else { check("回包能解", false) }
+
+let h = CCChatHistory.shared
+let room = "test-react-\(UUID().uuidString)"
+let d0 = Date(timeIntervalSince1970: 100)
+h.record(room: room, [.init(id: "ccr-a", date: d0, agent: true, text: "回复")])
+check("本地有这行才改", h.setReactions(room: room, id: "ccr-a", ["👍"]))
+check("没这行 false", !h.setReactions(room: room, id: "ccr-zz", ["👍"]))
+h.record(room: room, [.init(id: "ccr-a", date: d0, agent: true, text: "回复")])   // 实时那条：不带表情
+check("实时那条不冲掉表情", h.lines(room: room).first?.reactions == ["👍"])
+h.record(room: room, [.init(id: "ccr-a", date: d0, agent: true, text: "回复", reactions: [])])   // 补拉：撤光
+check("补拉的 [] 能撤", h.lines(room: room).first?.reactions == [])
+let enc = JSONEncoder()
+let dec = JSONDecoder()
+if let data = try? enc.encode([CCChatHistory.Line(id: "ccr-x", date: d0, agent: true, text: "t", reactions: ["🎉"])]),
+   let back = try? dec.decode([CCChatHistory.Line].self, from: data) {
+    check("存盘往返", back.first?.reactions == ["🎉"])
+}
+let old = #"[{"id":"ccr-o","date":100,"agent":true,"text":"老"}]"#
+let dec2 = JSONDecoder()
+dec2.dateDecodingStrategy = .secondsSince1970
+check("老数据能读", (try? dec2.decode([CCChatHistory.Line].self, from: Data(old.utf8)))?.first?.reactions == nil)
+
+// nonisolated 编译期断言：数据包回调在 SDK 后台任务里解析
+nonisolated func parseFromBackground(_ d: Data) -> Int { CCReactionRules.parseLine(d)?.reactions.count ?? -1 }
+check("能从 nonisolated 上下文解析（编译过就算过）", parseFromBackground(Data(pkt.utf8)) == 2)
+
+print("\(passed) passed, \(failed) failed")
+exit(failed == 0 ? 0 : 1)
