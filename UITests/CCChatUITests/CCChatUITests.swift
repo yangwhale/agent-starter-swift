@@ -85,7 +85,8 @@ final class CCChatUITests: XCTestCase {
             let done = wait(probe, labelPrefix: "DONE", timeout: 15)
             let label = probe.exists ? probe.label : "MISSING"
             let kb = kbAfter.map { $0 ? "在" : "收了" }.joined(separator: "/")
-            print("CCUI_SEND_ROUND=\(r)/5 LABEL=\(done ? label : "TIMEOUT") KEYBOARD_AFTER_SEND=\(kb) VALUE=\(ccOneLine(probe))")
+            // KEYBOARD_AFTER_SEND 是 XCUITest 的 app.keyboards，第三方输入法下查不到（r2 实测），只作参考；判定以 App 内的系统键盘通知为准
+            print("CCUI_SEND_ROUND=\(r)/5 LABEL=\(done ? label : "TIMEOUT") XCUI_KEYBOARD_UNRELIABLE=\(kb) VALUE=\(ccOneLine(probe))")
             out.append(done ? label : "TIMEOUT")
             XCTAssertTrue(label.contains("U1=PASS"), "U1 round \(r)")
             XCTAssertTrue(label.contains("U11=PASS"), "U11 round \(r)")

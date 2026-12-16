@@ -307,6 +307,11 @@
         }
 
         @ObservationIgnored private var input: UITextView?
+        /// 真实键盘状态看系统通知（第三方输入法也会发），不看 XCUITest 的 `app.keyboards`——
+        /// r2（12-16 23:0x）实测第三方输入法下 `app.keyboards` 一直查不到，点了输入框也查不到，读数不可信。
+        @ObservationIgnored private var kbObservers: [NSObjectProtocol] = []
+        @ObservationIgnored private var kbHides: [CFTimeInterval] = []
+        @ObservationIgnored private var kbShown = false
         @ObservationIgnored private var lastText = ""
         @ObservationIgnored private var sends: [SendTrack] = []
 
@@ -331,6 +336,21 @@
             }
             tv.accessibilityIdentifier = "cc.input"
             input = tv
+            kbHides = []
+            kbObservers.forEach { NotificationCenter.default.removeObserver($0) }
+            kbObservers = [
+                NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil,
+                                                       queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.kbHides.append(CACurrentMediaTime())
+                        self?.kbShown = false
+                    }
+                },
+                NotificationCenter.default.addObserver(forName: UIResponder.keyboardDidShowNotification, object: nil,
+                                                       queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.kbShown = true }
+                },
+            ]
             lastText = tv.text ?? ""
             link.start { [weak self] t in self?.sendFrame(t) }
             summary = "armed"
@@ -387,6 +407,11 @@
             await sleep(0.3)
             link.stop()
             input = nil
+            // 发送后 1 秒内系统发了「键盘要收起」通知 ⇒ 键盘收了（不管第一响应者怎么说）
+            for i in sends.indices where kbHides.contains(where: { $0 >= sends[i].at && $0 - sends[i].at <= CCUITest.focusWindow }) {
+                sends[i].focusLost = true
+            }
+            results.append("键盘收起通知 \(kbHides.count) 次；App 在前台：\(UIApplication.shared.applicationState == .active ? "是" : "否")")
             let enough = sends.count >= 3
             var u1 = enough
             var u11 = enough
