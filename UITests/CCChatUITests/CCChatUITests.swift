@@ -115,7 +115,7 @@ final class CCChatUITests: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: ccAppBundleID)
         app.terminate()
         app.launchArguments = ["-cc.rooms", "jarvis-lab", "-cc.room", "jarvis-lab", "-cc.onlineRooms", "jarvis-lab",
-                               "-cc.chatInputVoice", "NO"]
+                               "-cc.chatInputVoice", "NO", "-ccUITestKeepAwake", "YES"]
         app.launch()
         RunLoop.current.run(until: Date().addingTimeInterval(8))
         // 手机在被人用（r2：23:04 Chris 正在用别的 App，我们的 App 被切到后台）⇒ 立刻停，不点、不打字、不截别人的屏
@@ -174,5 +174,55 @@ final class CCChatUITests: XCTestCase {
         shot("07-back-300ms")
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
         shot("08-back-1800ms")
+    }
+
+    // MARK: - 一次连续跑完（Chris 放下手机充电时用）
+
+    /// 设备锁着 / App 没到前台 ⇒ true（调用方立刻停，报「锁屏」，不出假结果）。
+    @MainActor
+    private func lockedOrAway(_ app: XCUIApplication, _ tag: String) -> Bool {
+        if app.wait(for: .runningForeground, timeout: 8) { return false }
+        let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let locked = sb.otherElements["CoverSheetView"].exists || sb.staticTexts["Swipe up to open"].exists
+            || sb.staticTexts["向上轻扫以打开"].exists
+        print("CCUI_ALL STEP=\(tag) LABEL=\(locked ? "LOCKED" : "NOT_FOREGROUND") VALUE=\(locked ? "锁屏" : "App 不在前台（手机可能正被人使用）")，停")
+        return true
+    }
+
+    /// U5（切回来不黑）→ U1/U11（连发三条、键盘按系统通知判）在同一次启动里接着跑，再换真数据冒烟（jarvis-lab）。
+    /// 全程 App 在前台、不自动锁屏（测试页和真数据冒烟都关了自动锁屏）；每段开头先查锁屏 / 前台。
+    @MainActor
+    func testIphoneAllOnce() {
+        let (app, probe) = launch()
+        if lockedOrAway(app, "launch") { return }
+        // U5 / U6
+        let u5 = app.buttons["uitest.U5"]
+        if u5.waitForExistence(timeout: 20) {
+            u5.tap()
+            let done = wait(probe, labelIn: ["PASS", "FAIL"], timeout: 60)
+            print("CCUI_ALL STEP=U5 LABEL=\(done ? probe.label : "TIMEOUT") VALUE=\(ccOneLine(probe))")
+        } else {
+            print("CCUI_ALL STEP=U5 LABEL=ERROR VALUE=uitest.U5 not found")
+        }
+        if lockedOrAway(app, "U1U11") { return }
+        // U1 / U11（同一次启动接着跑）
+        app.buttons["uitest.send"].tap()
+        if wait(probe, labelIn: ["armed", "ERROR"], timeout: 15), probe.label == "armed" {
+            let input = app.textViews["cc.input"]
+            input.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(1.0))
+            for _ in 1 ... 3 {
+                input.typeText("hi\n")
+                RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+            }
+            app.buttons["uitest.finish"].tap()
+            let done = wait(probe, labelPrefix: "DONE", timeout: 15)
+            print("CCUI_ALL STEP=U1U11 LABEL=\(done ? probe.label : "TIMEOUT") VALUE=\(ccOneLine(probe))")
+        } else {
+            print("CCUI_ALL STEP=U1U11 LABEL=ERROR VALUE=\(ccOneLine(probe))")
+        }
+        // 真数据冒烟（换启动参数，得重启一次 App）
+        testRealJarvisLabSmoke()
+        print("CCUI_ALL STEP=END")
     }
 }

@@ -1,6 +1,6 @@
 #!/bin/bash
 # 真机 iPhone 跑界面回归：等解锁 → 逐个跑测试 → 只收开跑后新产生的 JSON → 传 GCS。
-# 用法：UITests/run-iphone.sh <xctestrun 文件> <设备 UDID> <gs://结果目录> <测试名>...
+# 用法：[NOWAIT=1] UITests/run-iphone.sh <xctestrun 文件> <设备 UDID> <gs://结果目录> <测试名>...
 #   测试名例：CCChatUITests/testU5BlankIphone5Rounds  CCChatUITests/testU1U11SendIphone5Rounds
 # 签名、编译见 Tests/README.md「界面回归」。本脚本不含任何证书 / 描述文件 / 团队号。
 set -u
@@ -20,7 +20,14 @@ wait_unlocked() {
 for T in "$@"; do
   NAME=$(basename "$T")
   LOG="/tmp/ccui-$NAME-$TS.log"
-  wait_unlocked > "$LOG" || { gcloud storage cp "$LOG" "$G/$NAME.log"; continue; }
+  if [ "${NOWAIT:-0}" = "1" ]; then
+    # 不等解锁：锁着就直接报「锁屏」、不跑（Chris 放下手机后趁热跑用）
+    if ! xcrun devicectl device info lockState --device "$DEV" 2>&1 < /dev/null | grep -q 'passcodeRequired: false'; then
+      echo "CCUI_ALL STEP=precheck LABEL=LOCKED VALUE=锁屏，没跑" | tee "$LOG"; gcloud storage cp "$LOG" "$G/$NAME.log"; continue
+    fi
+  else
+    wait_unlocked > "$LOG" || { gcloud storage cp "$LOG" "$G/$NAME.log"; continue; }
+  fi
   START=$(date +%s)
   xcodebuild test-without-building -xctestrun "$XCRUN" -only-testing:"CCChatUITests/$T" \
     -destination "id=$DEV" >> "$LOG" 2>&1 < /dev/null

@@ -24,6 +24,9 @@ struct CCLaunchRoot: View {
                     .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
             } else {
                 CCRootView(rooms: rooms)
+                    // 真机界面回归（真数据冒烟）带 `-ccUITestKeepAwake YES` 启动：测试期间 App 在前台不自动锁屏。
+                    // 只认这个启动参数，正式使用不受影响（公司 MDM 不让把自动锁定设成「永不」）。
+                    .onAppear { if UserDefaults.standard.bool(forKey: "ccUITestKeepAwake") { UIApplication.shared.isIdleTimerDisabled = true } }
             }
         #elseif os(macOS)
             if CCSpike.enabled {
