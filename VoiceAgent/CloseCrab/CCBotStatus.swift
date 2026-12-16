@@ -28,7 +28,7 @@ import LiveKit
 /// 隔离按**声明位置**算，跟内容有没有可变状态无关。一个 `let String`
 /// 读一下怎么会不安全？编译器不看这个。
 ///
-/// 跟 `CCAvatarAttr` 同一个形状 —— 那边的注释里记着同样的坑，
+/// 跟当年的 `CCAvatarAttr`（数字人属性键，2026-12-16 已删）同一个形状，那边记过同样的坑，
 /// 我这次还是又踩了一遍（2026-09-20，tommy 编译时抓到）。
 enum CCBotAttr {
     nonisolated static let state = "cc.bot.state"

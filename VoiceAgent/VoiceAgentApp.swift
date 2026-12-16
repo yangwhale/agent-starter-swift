@@ -7,11 +7,6 @@ struct VoiceAgentApp: App {
     /// 由 `CCRoomSlot` 持有 —— 上游 starter 在这里各建一个，那是单房间时代的写法。
     private let rooms: CCRooms
 
-    /// 数字人开关的客户端这一半：上报「想要吗 / 看得见吗」，收服务端的结论。
-    /// 在这一层接线是因为它要跟着 `scenePhase` 走 —— 而 scenePhase 的
-    /// 权威来源就在这里，往下传只会让每个 View 各读一份、各判一次。
-    private let avatar = CCAvatarLink.shared
-
     /// 深浅色三档。要订阅 —— 在设置里拨了开关得立刻翻过来。
     ///
     /// 用 `@StateObject` 而不是 `@ObservedObject`：`App` 不像 View 那样会被
@@ -19,14 +14,9 @@ struct VoiceAgentApp: App {
     /// 包的是单例，`wrappedValue` 那个 autoclosure 只求值一次也无所谓。
     private var config: CloseCrabConfig { .shared }
 
-    /// app 在前台还是后台。**这是 `cc.client.visible` 的唯一来源** ——
-    /// 别在下层 View 里再读一遍 scenePhase 自己判，两份判断迟早会错开。
-    @Environment(\.scenePhase) private var scenePhase
-
     init() {
         let rooms = CCRooms()
         self.rooms = rooms
-        CCAvatarLink.shared.attach(rooms: rooms)
         #if os(iOS) && canImport(ActivityKit)
         // 锁屏 / 灵动岛实时活动：连上开、挂断关，跟着当前房间走。规则在 `CCLiveActivityPolicy`。
         CCLiveActivity.shared.attach(rooms: rooms)
@@ -79,9 +69,6 @@ struct VoiceAgentApp: App {
                 // 文字这一路留着 —— 它同时是**字幕**：控制栏上那个聊天按钮打开的
                 // 就是转写记录，出问题时想知道「它到底听成了什么」全靠它。
                 .environment(\.textEnabled, true)
-                // 进后台不等于立刻不可见 —— 去抖在 `CCVisibilityPolicy` 里，
-                // 「关要慢、开要快」。这里只负责把原始相位喂进去。
-                .onChange(of: scenePhase) { _, phase in avatar.note(phase: phase) }
                 #if os(macOS)
                 // 红黄绿挤紧收进图标栏（`CCMacWindowControls.swift`）。
                 .ccCompactWindowControls()

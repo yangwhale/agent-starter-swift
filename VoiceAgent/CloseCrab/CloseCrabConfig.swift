@@ -58,25 +58,18 @@ final class CloseCrabConfig {
 
     // MARK: - 外观
     //
-    // 这四个都是纯显示偏好，跟连接无关，所以不像 `room` 那样要回读对齐 ——
+    // 这几个都是纯显示偏好，跟连接无关，所以不像 `room` 那样要回读对齐 ——
     // 没有任何后台任务会去改它们。
 
     /// 背景图。见 `CCBackdrop`。
     var backdrop: CCBackdropChoice { didSet { CCStore.backdrop = backdrop } }
 
-    /// macOS 按住说话的触发键。写死一个键等于替用户做了个他没同意的决定。
-    var pushToTalkKey: CCPushToTalkKey { didSet { CCStore.pushToTalkKey = pushToTalkKey } }
     /// 深浅色三档。见 `CCAppearance`。
     var appearance: CCAppearance { didSet { CCStore.appearance = appearance } }
     /// 手势震动。见 `CCHaptics`。
     var haptics: Bool { didSet { CCStore.haptics = haptics } }
     /// 房间名用手写体。见 `CCHandFont`。
     var handwritten: Bool { didSet { CCStore.handwritten = handwritten } }
-
-    // ⚠️ Avatar 开关**不在这里** —— 它是**每个房间、每个角色**一个，
-    //    住在 `CCAvatarLink.wants(room:)`，界面在房间里那排牌子上（双击）。
-    //    放全局曾经是对的（当时只有一个「要不要脸」），加了角色之后就不对了：
-    //    一个全局布尔表达不了「给谁」，而房间里有两路声音。
 
     private init() {
         baseURL = CCStore.baseURL
@@ -88,7 +81,6 @@ final class CloseCrabConfig {
         releaseMicWhenIdle = CCStore.releaseMicWhenIdle
         voiceProcessing = CCStore.voiceProcessing
         backdrop = CCStore.backdrop
-        pushToTalkKey = CCStore.pushToTalkKey
         appearance = CCStore.appearance
         haptics = CCStore.haptics
         handwritten = CCStore.handwritten

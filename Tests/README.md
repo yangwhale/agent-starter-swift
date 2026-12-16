@@ -11,9 +11,6 @@
 | `CCRoomSelection.swift` | `CCRoomSelectionTests.swift` | 26 | 名单规范化的两条不变量、顺序稳定性、去重、幂等、勾选 toggle 四种情形、方块那圈颜色的优先级、多房间槽位增删计划 |
 | `CCLook.swift` | `CCLookTests.swift` | 45 | 四段天色的八个边界、越界输入折回、「还有多久换」含跨夜、背景选项解析、rawValue 往返无损 |
 | `CCMotionPolicy.swift` | `CCMotionPolicyTests.swift` | 56 | 「减弱动态效果」的 2×2 真值表、开关关闭时 decorative 不参与决策、开关打开时两档必须有区分度、幂等 |
-| `CCVisibilityPolicy.swift` | `CCVisibilityPolicyTests.swift` | 93 | 「关要慢、开要快」的不对称、宽限期边界、回前台清零不累计、inactive→background 不重置、deadline 排定时器（含已隐藏返回 nil、晚醒不为负）|
-| `CCAvatarState.swift` | `CCAvatarStateTests.swift` | 75 | 四个状态的解析（大小写/空白/未知值）、`unknown` 与 `off` 不能合并、「报错」和「显示画面」都必须同时看用户自己的开关、rawValue 与服务端逐字对齐 |
-| `CCAvatarRoles.swift` | `CCAvatarRolesTests.swift` | 48 | 双击的互斥语义（含「抢过来再双击是全关不是弹回」）、**关掉的角色必须显式写 `false`**、老键只镜像 principal、存盘规范形与解析容错、角色 rawValue 与服务端 `policy.py` 逐字对齐 |
 | `CCReconnectPolicy.swift` | `CCReconnectPolicyTests.swift` | 18 | 断线重连：退避单调、封顶、**不设次数上限**、2×2×2 真值表（用户挂断不连、SDK 自己重连时 app 不插手、已在连时不重复发起）|
 | `CCPresence.swift` | `CCPresenceTests.swift` | 52 | 在线小圆点五态：挂断灰不是红、断线想连是红、刚连上质量未知是绿、SDK 重连是黄；非 connected 时不看 bot/质量；读屏文字齐全且互异 |
 | `CCFaceMood.swift`（＋`CCPresence.swift`） | `CCFaceMoodTests.swift` | 311 | 活脸八张脸：没连上不看残值、**连着但 bot 不在＝睡着**、**「在听」压过「等你」**（原固件 listening 压过 needs_you）、「等你」压过「在说话」、静音不画说话、「刚干完」3 秒窗口左闭右开且时间倒退不算；128 行真值表对照参考实现；叮声只认边沿（刚连上第一份不叮、wait 挂着不重复叮、干完必须带总结）、3 秒去重按房间×事件分键 |
@@ -54,10 +51,9 @@
 | `CCFileViewerSyntax.swift`（＋`CCFileViewerRules` `CCHighlightJS`） | `CCFileViewerSyntaxTests.swift` | 175 | 文件查看页配色 / 表格 / 折叠（2026-12-14 晚，Chris：「没有任何 language 识别和配色」）：扩展名 / 文件名（Makefile、CMakeLists.txt）/ mime → highlight.js 语言名，**映射表用到的每个语言逐个在打包的 JS 里找到注册点**（47 个）、txt 不配色、认不出的代码扩展名自动检测、`.log` / 轮转日志走日志规则；**512 KiB 左闭**配色、超出不配色并提示、自动检测 64 KiB 左闭；highlight.js 输出按行切（跨行 span 行尾补关下行重开、每行配平、去标签逐字等于原文、末尾换行不多一行，300 组随机）；日志级别（glog 前缀、全大写取最左、小写只认标签样式、Python / Java 异常行、堆栈续行沿用错 / 警告色）；CSV（引号、引号里的逗号和换行、`""`、CRLF / CR、BOM、空行、截断、分号嗅探、千分位与百分号数字列判定）；JSON 折叠树（键顺序与 `1.0` / 大整数原样、空容器、「N 项」、逗号位置、尾逗号拦、太深退回、防注入，300 组随机 token 一致）；拼页（CSP、无 script、行号是 CSS 计数器不进正文、表头吸顶、深色底色同终端）；nonisolated 编译期断言；18 条变异 18 杀 |
 | `CCHitRules.swift` | `CCHitRulesTests.swift` | 67 | 小图标按钮的点击区（2026-12-15，Chris 12:48「这三个小点点的点击范围太狭窄了，必须点到点点本体才行」）：下限鼠标 28、触屏 44；外扩只补不够的一边、对半分、永不为负（扫 0–60 全格）；空隙对半分加起来正好等于空隙；尺子自检（原来手机「在跑的任务 ↔ ＋」重叠 4pt、Mac 播放键键间 12pt 死区都得报出来）；标题栏 Mac 28 / iPad 44 且相邻不重叠；Mac 输入栏图标中心不挪（26＋16 ＝ 28＋14）；**回复气泡播放键 ＋ 步骤图标两个平台每颗 ≥ 下限、相邻不重叠也不留缝**（有没有「跳过本段」两种排法）、外扩不盖正文不出气泡、iPhone 整排总宽不变 268；手机输入行三颗 ≥ 44×44、「在跑的任务 ↔ ＋」不重叠不留缝、不越过输入框和内边距；nonisolated 编译期断言；16 条变异 16 杀 |
 
-> `CCVisibilityPolicy` 那条不对称最值得留意：**两个方向的代价完全不一样。**
-> 误判成「看不见」会让正在看的人画面断掉并重起（首帧 1.26 秒 + 重抢槽位），
-> 误判成「看得见」只是多渲染几秒。写成对称的（两边都等、或两边都立刻）
-> 编译一样过、日常用一样顺 —— 只有「扫一眼通知再回来」时才现形。
+> 数字人那三个（`CCVisibilityPolicy` / `CCAvatarState` / `CCAvatarRoles`）连同测试
+> 2026-12-16 随数字人归档一起删了（见 `docs/settings-cleanup-design.md`）。下文几处
+> 拿它们举的例子留着当教训，代码去 git 历史里找。
 >
 > `CCMotionPolicy` 被抽出来的理由值得单独说一句：它**只在用户打开了辅助功能
 > 开关时才生效**。开发、演示、给人看 demo 永远走不到那条分支 —— 写反了
@@ -89,9 +85,7 @@ docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
 测试全绿只说明「现在没红」，不说明「错了会红」。加完规则要手动改坏源码、
 确认测试真的会炸。`CCLook` 现有 10 条变异（区间开闭、边界值挪位、比较符方向、
 跨夜漏加、负数不折回、auto 不看时钟、off 也给图、秒数不参与、两档标签撞名），
-**10 杀 0 漏**。`CCVisibilityPolicy` 11 杀 0 漏，`CCAvatarState` 9 杀 0 漏，
-`CCAvatarRoles` 9 杀 0 漏（互斥失效、漏写 `false`、老键镜像错、存盘顺序反、
-解析不去空白、属性键少个点、缓存键不带角色、双击关不掉、空集合存占位串）。
+**10 杀 0 漏**。
 `CCFaceMood` 15 杀 0 漏（优先级挪位、静音不管、窗口开闭、时间倒退、红点当睡着、
 首份状态算事件、没总结也叮、干完压过等你、电平触发、去重刷新起点、去重不分键、
 打字点不封顶、拿掉 `nonisolated`）。`CCFaceMotion` 32 条变异 31 杀：眨眼比例 / 时长 /

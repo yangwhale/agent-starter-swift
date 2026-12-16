@@ -10,9 +10,6 @@ struct CloseCrabSettingsView: View {
     private var directory: CCRoomDirectory { .shared }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.ccDone) private var ccDone
-    /// 数字人那一路。**读单例不用 `@EnvironmentObject`** —— 后者忘了注入是
-    /// 运行时崩溃而不是编译错误，而下面那个 `#Preview` 必然注入不了。
-    private var avatar: CCAvatarLink { .shared }
 
     #if os(macOS)
         /// 读单例。**这里用单例是对的**：底下那个全局事件监听本来就只该有一个，
@@ -140,17 +137,6 @@ struct CloseCrabSettingsView: View {
                     }
                 }
 
-                // ⚠️ Avatar 开关**不在设置页里了**（2026-09-18）。
-                //    它现在是「每个房间、每个角色」一个，界面在房间顶上那排
-                //    牌子上：双击本人 / 双击语音助手。理由见 `CCAvatarRoles.swift`
-                //    ——一个全局布尔表达不了「给谁」，而房间里有两路声音。
-                //
-                //    只留下面这条上报失败：那是**静默**的（服务端读不到属性，
-                //    现象就是「双击了没反应」），牌子上那个标记只能说明
-                //    本地状态，说明不了报上去没有。
-
-
-
                 Section {
                     Toggle(isOn: $config.netReadout) {
                         Text(verbatim: "显示网络读数")
@@ -165,14 +151,9 @@ struct CloseCrabSettingsView: View {
                 } footer: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: "在控制栏上方显示抖动缓冲深度和丢包率。信号差时用来分辨是「缓冲没涨上去」还是「整段断流」—— 这两种听起来一模一样，但处理方式完全相反。平时建议关掉。")
-                        Text(verbatim: "Avatar 开关在房间里那排牌子上：双击「本人」或「语音助手」开关，开着的那个名字后面会有一个小屏幕标记。")
                         #if os(iOS) || os(visionOS)
                         Text(verbatim: "「让出麦克风」开着时，闭麦期间别的 App（比如语音输入法）能立刻拿到麦克风；代价是重新开口说话要多等一下引擎重启。关掉它会退回 LiveKit 原来的行为 —— 只要这次连接里录过一次音，麦克风就一直被占着直到断开。改完要重启 App 才生效。")
                         #endif
-                        if let err = avatar.lastPublishError {
-                            Text(verbatim: "Avatar 开关没能报给服务端：\(err)")
-                                .foregroundStyle(.orange)
-                        }
                     }
                 }
 

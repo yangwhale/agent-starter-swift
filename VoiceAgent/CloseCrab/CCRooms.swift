@@ -261,8 +261,6 @@ final class CCRoomSlot: Identifiable {
 
     /// 连上了没有。**界面用这个**，别读 `session.isConnected`。
     private(set) var isConnected: Bool = false
-    /// 这一路数字人视频轨。
-    private(set) var avatarVideoTrack: (any VideoTrack)?
     /// 语音助手那一路连上没有。**跟 `isConnected` 不是一回事** ——
     /// 房间连着不代表助手 worker 已经进来了，控制栏那几个按钮看的是后者。
     private(set) var agentConnected: Bool = false
@@ -400,9 +398,6 @@ final class CCRoomSlot: Identifiable {
         // 轨道比 id 不比对象：重连会换新对象但内容没变，比对象会误判成「变了」。
         let tracks = session.ccBotAudioTracks
         if tracks.map(\.id) != botAudioTracks.map(\.id) { botAudioTracks = tracks }
-
-        let av = session.ccAvatarVideoTrack
-        if av?.id != avatarVideoTrack?.id { avatarVideoTrack = av }
 
         // Error 没法直接比，比文案 —— 错误条显示的本来也就是这个。
         let e = connectFailure ?? session.error
@@ -621,36 +616,6 @@ extension Session {
             .compactMap { $0.track as? (any AudioTrack) }
     }
 
-    /// 房间里那条**数字人视频轨** —— 不能只问 `session.agent`。
-    ///
-    /// ## 为什么 SDK 那条找不到
-    ///
-    /// `session.agent.avatarVideoTrack` 走的是
-    /// `participant.avatarWorker?.firstCameraVideoTrack`，而 `avatarWorker`
-    /// 是按 `lk.publish_on_behalf == 那个 agent 的 identity` 关联的。
-    ///
-    /// 我们的数字人 2026-09-18 起挂在**本体播报旁路**（`<bot>-speaker`）名下，
-    /// 不是挂在语音助手名下 —— 因为对口型的音频来自播报那一路。
-    /// 于是 SDK 那条关联查不到它，`avatarVideoTrack` 恒为 nil：
-    /// **数字人明明在房间里、视频轨也发着（实测 384×704），屏幕上却只有柱子。**
-    ///
-    /// 所以这里按 `lk.avatar_provider` 全房扫 —— 认 Avatar 只看这个属性，
-    /// 将来再挪归属也不用改这里。
-    var ccAvatarVideoTrack: (any VideoTrack)? {
-        // SDK 能找到就用它的（标准接法，比如换回挂语音助手时）。
-        if let t = agent.avatarVideoTrack { return t }
-        for p in room.remoteParticipants.values
-            where p.attributes["lk.avatar_provider"] != nil
-        {
-            // 优先 camera source；退而求其次拿第一条视频轨 ——
-            // source 的标法各家供应商不一定一致，不该因此显示不出来。
-            let pubs = p.videoTracks
-            if let t = (pubs.first { $0.source == .camera } ?? pubs.first)?
-                .track as? VideoTrack { return t }
-        }
-        return nil
-    }
-
     /// 这一路在不在出声。语义状态优先，旁路退回服务端的活跃说话人检测。
     var ccIsSpeaking: Bool {
         if case .speaking = agent.agentState { return true }
@@ -692,15 +657,6 @@ final class CCRooms {
 
     var active: CCRoomSlot? { slots.first { $0.name == activeName } }
     var isAnyConnected: Bool { slots.contains { $0.session.isConnected } }
-
-    /// 槽位增删、连接状态变化时叫一声。
-    ///
-    /// ⚠️ **这是替掉 `CCAvatarLink` 原来那条 `rooms.objectWillChange` 订阅的。**
-    /// `@Observable` 没有 `objectWillChange`，而且就算有也不该那么用 ——
-    /// 那条订阅的本意是「槽位变了要重挂 delegate、重发属性」，
-    /// 用「这个对象的任何属性变了」去代表它，**范围大了一个数量级**。
-    /// 显式回调把「什么时候需要」写清楚了，也少一条 Combine 订阅。
-    var onRoomsChanged: (() -> Void)?
 
     private let config = CloseCrabConfig.shared
 
@@ -831,7 +787,6 @@ final class CCRooms {
 
         slots.sort { (plan.order.firstIndex(of: $0.name) ?? 0) < (plan.order.firstIndex(of: $1.name) ?? 0) }
         if activeName != plan.active { activeName = plan.active }
-        onRoomsChanged?()
     }
 
     // MARK: - 连接
@@ -897,7 +852,6 @@ final class CCRooms {
         //    总闸是幂等的，多跑一次不花什么。
         enforceGlobalMic(foreground: true)
         connecting.remove(slot.name)
-        onRoomsChanged?()      // 连上了 —— 该把 avatar 开关报给这个房间
         // 没连上（网络不通、取 token 失败）：交给重连循环。
         // 如果本来就是重连循环调进来的，那条循环还在，这里的调用会被它挡掉。
         if !slot.session.isConnected { scheduleReconnect(slot) }

@@ -304,7 +304,7 @@
     /// （含「推断隔离的协议遵循」）：要是让 `CCAskNotifier`（MainActor）自己当 delegate，遵循会被推断成
     /// MainActor 隔离的，回调一旦被当成 MainActor 的来跑，就会撞上「期望在主线程」的断言
     /// （Xcode 16 起 `UNUserNotificationCenterDelegate` 最常见的那个崩溃）。
-    /// ⇒ 跟 `CCAvatarDelegate` / `CCBotStatus.Delegate` 同一个套路：一个只做转发的 `NSObject`，
+    /// ⇒ 跟 `CCBotStatus.Delegate` 同一个套路：一个只做转发的 `NSObject`，
     /// 这里更进一步整个类型标 `nonisolated`，遵循也就不带隔离。回调里先把 action id、userInfo 里的
     /// 房间和句子抠成 String（`UNNotificationResponse` 不是 Sendable，不带过隔离边界），
     /// 再交给一个 `@Sendable` 闭包，由它自己 `await` 进 MainActor。

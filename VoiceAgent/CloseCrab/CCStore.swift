@@ -37,15 +37,10 @@ nonisolated enum CCStore {
         static let headsetControl = "cc.audio.headsetControl"
         static let voiceProcessing = "cc.voiceProcessing"
         static let backdrop = "cc.backdrop"
-        static let pushToTalkKey = "cc.pttKey"
         static let appearance = "cc.appearance"
         /// **存的是「关掉了吗」，不是「开着吗」** —— 见 `CCStore.haptics` 的注释。
         static let hapticsOff = "cc.haptics.off"
         static let handwritten = "cc.handwritten"
-        /// **只读的迁移种子**，见 `avatarWants(room:)`。2026-09-18 起没人再写它。
-        static let legacyLiveAvatar = "cc.liveAvatar"
-        /// 每个房间一条，键是 `cc.avatar.roles.<房间名>`。
-        static func avatarRoles(room: String) -> String { "cc.avatar.roles.\(room)" }
         /// 活脸皮肤，每个房间一条：`cc.face.skin.<房间名>`。没有这条＝这个房间不用活脸。
         static let faceSkinPrefix = "cc.face.skin."
         static func faceSkin(room: String) -> String { faceSkinPrefix + room }
@@ -226,16 +221,6 @@ nonisolated enum CCStore {
     ///
     /// 存 rawValue 字符串而不是下标：加一张图、调一次顺序都不会让老用户
     /// 存的值指到别的地方去。读不出来就退回默认，不崩。
-    /// macOS 按住说话的触发键。iOS 上没有键盘热键这回事，存了也不读。
-    static var pushToTalkKey: CCPushToTalkKey {
-        get {
-            guard let raw = UserDefaults.standard.string(forKey: Key.pushToTalkKey),
-                  let v = CCPushToTalkKey(rawValue: raw) else { return .rightOption }
-            return v
-        }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: Key.pushToTalkKey) }
-    }
-
     static var backdrop: CCBackdropChoice {
         get {
             guard let raw = UserDefaults.standard.string(forKey: Key.backdrop),
@@ -274,45 +259,12 @@ nonisolated enum CCStore {
         set { UserDefaults.standard.set(newValue, forKey: Key.handwritten) }
     }
 
-    /// 这个房间里，用户想让哪几个角色有脸。**默认一个都不开。**
-    ///
-    /// 默认关有两个理由，缺一个都不够：
-    ///
-    /// 1. 服务端 GPU 槽位有限。默认开的话，每个装了 app 的人一进房就抢一路，
-    ///    而多数时候他只是想听个声。
-    /// 2. 这是个「多给一点」的功能，不是修好一个缺陷。默认开等于替人做主。
-    ///
-    /// 结果会经 `cc.avatar.principal` / `cc.avatar.assistant` 发给服务端，
-    /// 由它按资源合成最终决定 —— 见 `CCAvatarLink` 和服务端 `policy.py`。
-    ///
-    /// ## 迁移：老的全局开关
-    ///
-    /// 2026-09-18 之前是设置页里一个全局 `cc.liveAvatar`。**没存过这个房间的
-    /// 新键、而老开关是开着的**，就当成「这个房间要本体」—— 老开关本来就只能
-    /// 驱动本体那一路。不这么做的话，升级完 app 的人会发现功能凭空没了，
-    /// 而新开关藏在一个他还不知道的双击手势后面。
-    ///
-    /// ⚠️ 判据是 `string(forKey:) == nil`（从来没存过），**不能用「空集合」**：
-    /// 用户主动关掉之后存的就是空串，拿空集合当「没存过」的话，
-    /// 他每次重启 app 都会看到 Avatar 自己又开回来。
-    static func avatarWants(room: String) -> CCAvatarWants {
-        let raw = UserDefaults.standard.string(forKey: Key.avatarRoles(room: room))
-        if raw == nil, UserDefaults.standard.bool(forKey: Key.legacyLiveAvatar) {
-            return CCAvatarWants([.principal])
-        }
-        return CCAvatarWants.parse(raw)
-    }
-
-    static func setAvatarWants(_ wants: CCAvatarWants, room: String) {
-        UserDefaults.standard.set(wants.storageValue, forKey: Key.avatarRoles(room: room))
-    }
-
     // MARK: - 活脸
 
     /// 这个房间选了哪套活脸皮肤。nil ＝ 没选（方块还是 emoji / 照片 / 首字母）。
     ///
     /// **默认不开**：Chris 2026-10-05 的决定是「做成图标的一个选项，默认不改现有图标」。
-    /// 跟 `avatarWants(room:)` 同样按房间各存一份 —— 每个 bot 可以穿不同的皮肤。
+    /// 按房间各存一份 —— 每个 bot 可以穿不同的皮肤。
     static func faceSkin(room: String) -> CCFaceSkin? {
         CCFaceSkin.parse(UserDefaults.standard.string(forKey: Key.faceSkin(room: room)))
     }

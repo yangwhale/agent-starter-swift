@@ -20,7 +20,7 @@ import WatchConnectivity
 /// 录音阶段放进 `state` 消息（`n`）推给手表。旧版手表发的 begin / end 按同样处理；
 /// 手表录好传文件那条（`relayVoice`）：2026-12-08 16:30 起又是**主路**（手表自己录、手机只转发）。
 ///
-/// 手表只是又一个外部触发源，跟 Mac 的全局热键（`CCMacHotkey.apply`）同一个用法：
+/// 手表只是又一个外部触发源，跟当年 Mac 的全局热键（2026-12-10 已删）同一个用法：
 /// 按下 → 当前房间 `micPolicy.beginHold`，松手 → `endHold`（**900ms 尾巴照留**，
 /// 那是给模型判断「说完了」的静音，见 `CCMicPolicy.releaseTailMs`）。不另起一套开麦逻辑。
 ///
