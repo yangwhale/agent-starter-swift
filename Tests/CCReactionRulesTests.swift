@@ -2,6 +2,7 @@
 // 2026-12-16，设计见 docs/quote-design.md §13。
 //
 // 要钉住的：
+//   ⑦ 第三轮（§13.7）：数据包 by/hint、resolveMine、补拉里 bot 点的、胶囊数字 / 宽度 / 选中圈
 //   ① 白名单两张表跟服务端 `app_react.COMMON / MORE` 逐字一样；❤ 带不带 U+FE0F 都认；卡片那一排 ＝ 编辑菜单第一页
 //   ② 只有 bot 的行能点（ccr- / ccm- / ccf-）
 //   ③ 点 / 撤回；RPC 入参、回包、数据包 `cc.line.react` 解析（样本照服务端紧凑 JSON 抄）、按 ts 排
@@ -32,9 +33,9 @@ func check(_ label: String, _ cond: Bool, _ detail: String = "") {
 typealias R = CCReactionRules
 
 // ① 白名单（照 CloseCrab voice/app_react.py 抄）
-check("常用 6 个", R.common == ["👍", "❤️", "😂", "🎉", "❓", "❌"])
-check("更多 12 个", R.more == ["🤔", "👌", "👏", "🙏", "🔥", "💯", "👀", "✅", "😅", "😮", "😢", "👎"])
-check("不重复", Set(R.common + R.more).count == 18)
+check("常用 7 个（第二期加 ✅）", R.common == ["👍", "✅", "❤️", "😂", "🎉", "❓", "❌"])
+check("更多 12 个（✅ 挪走补 💪）", R.more == ["🤔", "👌", "👏", "🙏", "🔥", "💯", "👀", "😅", "😮", "😢", "👎", "💪"])
+check("不重复", Set(R.common + R.more).count == 19)
 check("卡片那一排 ＝ 编辑菜单第一页", CCMessageMenuRules.reactions == R.common)
 check("❤ 不带变体符也认", R.canonical("\u{2764}") == "❤️")
 check("❤️ 原样", R.canonical("❤️") == "❤️")
@@ -115,7 +116,7 @@ dec2.dateDecodingStrategy = .secondsSince1970
 check("老数据能读", (try? dec2.decode([CCChatHistory.Line].self, from: Data(old.utf8)))?.first?.reactions == nil)
 
 // ⑥ 横排表情浮条（§13.6）
-check("浮条宽：一排 6 ＋「+」正好放下", R.barWidth(container: 1200) == 304.0)   // 7×40 ＋ 6×2 ＋ 2×6
+check("浮条宽：一排 7 ＋「+」正好放下", R.barWidth(container: 1200) == 346.0)   // 8×40 ＋ 7×2 ＋ 2×6
 check("浮条宽：窄容器收到容器减边距", R.barWidth(container: 300) == 284)
 check("浮条宽：不为负", R.barWidth(container: 10) == 0)
 check("网格两整行", R.more.count % R.gridColumns == 0 && R.more.count / R.gridColumns == 2)
@@ -130,6 +131,34 @@ check("浮条上点已点的 ⇒ 撤回（on=false）", undo.list.isEmpty && !un
 // 闪退根因的那条判断：菜单还开着（点的是菜单本身）不取消选择
 check("菜单开着不取消", !M.clearsOnOutsideTap(menuShown: true))
 check("菜单收了才取消", M.clearsOnOutsideTap(menuShown: false))
+
+// ⑦ 第三轮（§13.7）：bot 回点、胶囊
+let botPkt = #"{"v":1,"id":"cca-TS_1","reactions":{"❤️":1.0},"by":"bot","hint":"你真棒"}"#
+if let l = R.parseLine(Data(botPkt.utf8)) {
+    check("bot 点的：byBot", l.byBot && l.hint == "你真棒" && l.reactions == ["❤️"] && l.id == "cca-TS_1")
+} else { check("bot 数据包能解", false) }
+check("App 点的那包：不是 byBot、没 hint", R.parseLine(Data(pkt.utf8)).map { !$0.byBot && $0.hint == nil } == true)
+check("hint 空串当没有", R.parseLine(Data(#"{"v":1,"id":"x","reactions":{},"by":"bot","hint":"  "}"#.utf8))?.hint == nil)
+let mine = [R.MineRow(id: "UUID-OLD", text: "你真棒，这个方案很好"), R.MineRow(id: "ccu-1", text: "飞书说的"),
+            R.MineRow(id: "UUID-NEW", text: "你真棒，这个方案很好"), R.MineRow(id: "UUID-X", text: "别的")]
+check("同 id 直接是它", R.resolveMine(id: "ccu-1", hint: "随便", rows: mine) == "ccu-1")
+check("cca 对不上按 hint 找最新的", R.resolveMine(id: "cca-TS_1", hint: "你真棒", rows: mine) == "UUID-NEW")
+check("cca 没 hint ⇒ 原 id", R.resolveMine(id: "cca-TS_1", hint: nil, rows: mine) == "cca-TS_1")
+check("hint 对不上 ⇒ 原 id", R.resolveMine(id: "cca-TS_1", hint: "没有这句", rows: mine) == "cca-TS_1")
+check("ccv 不按 hint 猜（语音气泡按 clip id 查）", R.resolveMine(id: "ccv-C1", hint: "别的", rows: mine) == "ccv-C1")
+let page2 = #"{"ok":true,"lines":[{"id":"cca-TS_9","ts":100.0,"side":"user","source":"app","text":"  你真棒  ","voice_ref":"","seq":5,"reactions":{"❤️":1.0}},{"id":"ccu-2","ts":101.0,"side":"user","source":"feishu","text":"无","voice_ref":"","seq":6},{"id":"ccr-z","ts":102.0,"side":"bot","source":"voice","text":"回复","voice_ref":"","seq":7,"reactions":{"👍":1.0}}],"more":false,"last_seq":7,"head_seq":7}"#
+if let p = CCChatSyncRules.parse(page2) {
+    let got = CCChatSyncRules.botReactionsOnMine(p.rows)
+    check("补拉：只出 user 行有表情的", got.count == 1 && got[0].id == "cca-TS_9" && got[0].hint == "你真棒" && got[0].reactions == ["❤️"])
+} else { check("回包 2 能解", false) }
+check("胶囊：一个人不写数字", R.pillCount(1) == nil && R.pillCount(0) == nil)
+check("胶囊：两个以上写数字", R.pillCount(3) == "3")
+check("胶囊宽：没数字", R.pillWidth(count: 1) == 2 * R.pillPadH + R.pillEmojiBox)
+check("胶囊宽：两位数", R.pillWidth(count: 12, digitWidth: 7) == 2 * R.pillPadH + R.pillEmojiBox + R.pillCountGap + 14)
+check("表情框比字号大（居中有余量）", R.pillEmojiBox > R.pillEmojiSize && R.pillEmojiBox < R.pillHeight)
+check("浮条选中圈比格子小一圈", R.barSelectedDiameter() == R.barCell - 6)
+check("竖直修正先是 0", R.emojiNudgeY(size: 24) == 0)
+check("读屏：bot 回应", R.botAccessibilityLabel("❤️", botName: "jarvis") == "jarvis 回应了 ❤️")
 
 // nonisolated 编译期断言：数据包回调在 SDK 后台任务里解析
 nonisolated func parseFromBackground(_ d: Data) -> Int { CCReactionRules.parseLine(d)?.reactions.count ?? -1 }

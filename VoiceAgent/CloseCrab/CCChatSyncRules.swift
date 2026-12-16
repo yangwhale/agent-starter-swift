@@ -93,6 +93,15 @@ enum CCChatSyncRules {
         }
     }
 
+    /// 补拉回来的 user 行上 bot 点的表情（表情回应第二期，`<react/>`）：`(段 id, 正文开头当 hint, 表情)`。没有表情的不出。
+    /// 这些行常被下面 `lines(from:)` 当成「本机已经有了」跳过，表情另记进 `CCBotReactionBook`（按 hint 找本机那行）。
+    static func botReactionsOnMine(_ rows: [Row]) -> [(id: String, hint: String, reactions: [String])] {
+        rows.compactMap { r in
+            guard r.side == "user", let e = r.reactions, !e.isEmpty else { return nil }
+            return (r.id, String(r.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40)), e)
+        }
+    }
+
     static func startSeq(stored: Int, localEmpty: Bool) -> Int {
         localEmpty ? 0 : max(0, stored)
     }

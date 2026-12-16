@@ -94,8 +94,15 @@ final class CCAttachSender {
                 // 另一台设备发的带引用的一行（App 引用第一期）：紧挨在那行 lk.transcription 之前到，同 cc.line.atts
                 Task { @MainActor in CCQuoteBook.shared.note(room: room, lineID: lq.id, quote: lq.quote) }
             } else if topic == CCReactionRules.lineTopic, let lr = CCReactionRules.parseLine(data) {
-                // bot 回复上的表情变了（任何一台设备点的，整份状态，表情回应第一期）
-                Task { @MainActor in self?.applyReactions(id: lr.id, lr.reactions) }
+                if lr.byBot {
+                    // bot 给「我」的一行点了表情（第二期 `<react/>`）：记进小本子，「我」的气泡下面画出来
+                    Task { @MainActor in
+                        CCBotReactionBook.shared.note(room: room, id: lr.id, hint: lr.hint, reactions: lr.reactions)
+                    }
+                } else {
+                    // bot 回复上的表情变了（任何一台设备点的，整份状态，表情回应第一期）
+                    Task { @MainActor in self?.applyReactions(id: lr.id, lr.reactions) }
+                }
             }
         }
         delegate = d

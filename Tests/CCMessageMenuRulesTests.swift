@@ -149,7 +149,7 @@ check("caps 没 react", !R.supportsReact(capsRaw: #"["quote"]"#))
 check("caps 缺失", !R.supportsReact(capsRaw: nil))
 check("caps 坏 JSON", !R.supportsReact(capsRaw: "react"))
 check("caps 不是字符串", !R.supportsReact(capsRaw: #"[1,{"react":true}]"#))
-check("表情 6 个且不重复", R.reactions.count == 6 && Set(R.reactions).count == 6)
+check("表情 7 个且不重复（第二期加 ✅）", R.reactions.count == 7 && Set(R.reactions).count == 7)
 check("长按 0.35 s", R.pressDuration == 0.35)
 
 print("CCMessageMenuRules: \(passed) passed, \(failed) failed")

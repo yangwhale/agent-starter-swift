@@ -254,6 +254,8 @@ struct ChatView: View {
                                         mine: mine, quote: quoteAction(CCQuoteRules.make(line: l, botName: slot.name))) { myAvatar }
                     quoteBlock(l.quote)
                         .padding(.trailing, Self.avatarSide + Self.avatarGap)
+                    botReactions(l.id)
+                        .padding(.trailing, Self.avatarSide + Self.avatarGap)
                 }
             } else {
                 userBubble(l)
@@ -522,6 +524,7 @@ struct ChatView: View {
                 .ccBubble(mine, tailLeft: false)
                 .ccSelectableBubble(copy: CCCopyRules.text(text), quote: quoteAction(q))
                 quoteBlock(quote)
+                botReactions(l.id)
                 if let msg, msg.state == .failed, let why = msg.error {
                     Text(verbatim: why)
                         .font(.system(size: 12))
@@ -568,7 +571,10 @@ struct ChatView: View {
                     .ccBubble(mineSide ? mine : theirs, tailLeft: !mineSide)
                     .ccSelectableBubble(copy: CCCopyRules.text(cap), quote: quoteAction(capQuote))
                 }
-                if mineSide { quoteBlock(l.quote) }
+                if mineSide {
+                    quoteBlock(l.quote)
+                    botReactions(l.id)
+                }
                 if let msg, msg.state == .failed, let why = msg.error {
                     Text(verbatim: why)
                         .font(.system(size: 12))
@@ -630,7 +636,7 @@ struct ChatView: View {
                         }
                         // 表情回应（§13）：气泡底部一排小胶囊，点一下撤回
                         if let r = l.reactions, !r.isEmpty {
-                            CCReactionPills(emojis: r) { slot.toggleReaction(l.id, $0) }
+                            CCReactionPills(emojis: r, mine: true) { slot.toggleReaction(l.id, $0) }
                         }
                     }
                 }
@@ -643,6 +649,15 @@ struct ChatView: View {
                 .ccSelectableBubble(copy: CCCopyRules.text(l.text), quote: agentQuote(l))
                 Spacer(minLength: 12 * .grid)
             }
+        }
+    }
+
+    /// bot 给「我」这一行点的表情（第二期 `<react/>`，`CCBotReactionBook`）：「我」的气泡下面、靠右一排胶囊，只能看不能点。
+    @ViewBuilder
+    private func botReactions(_ lineID: String) -> some View {
+        let r = CCBotReactionBook.shared.reactions(room: slot.name, lineID: lineID)
+        if !r.isEmpty {
+            CCReactionPills(emojis: r, mine: false, botName: slot.name, tap: nil)
         }
     }
 
@@ -702,6 +717,7 @@ struct ChatView: View {
                 }
             }
             quoteBlock(own)
+            botReactions("ccv-\(clip.id)")
             }
             myAvatar
         }
@@ -1215,26 +1231,69 @@ struct CCMaxWidth: Layout {
     }
 }
 
-/// bot 回复底部的表情胶囊「👍」「❤️」（表情回应第一期，照飞书；只有自己一个人用，不写人数）。点一下撤回。
-private struct CCReactionPills: View {
+/// 表情胶囊（12-16 第二期照飞书 / 微信重画，§13.7）：浅灰底圆角胶囊，表情在胶囊里上下左右居中，有人数时右边写数字。
+///
+/// - `mine == true`：bot 回复底部、你自己点的 —— 浅灰底 ＋ 一圈淡强调色细描边（不再是实心蓝底），点一下撤回；
+/// - `mine == false`：你的消息下面、bot 点的（`<react/>`）—— 浅灰底、无描边，只能看。
+/// 表情放进 `pillEmojiBox` 见方的框里居中（`CCEmojiGlyph`），不靠字形自己的基线和左右留白。
+struct CCReactionPills: View {
     let emojis: [String]
-    let tap: (String) -> Void
+    var mine: Bool = true
+    var botName: String = ""
+    let tap: ((String) -> Void)?
 
     var body: some View {
         HStack(spacing: 6) {
             ForEach(emojis, id: \.self) { e in
-                Button { tap(e) } label: {
-                    Text(verbatim: e)
-                        .font(.system(size: 14))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                        .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 0.5))
-                        .contentShape(Capsule())
+                if let tap {
+                    Button { tap(e) } label: { pill(e) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(verbatim: CCReactionRules.accessibilityLabel(e)))
+                } else {
+                    pill(e)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: CCReactionRules.botAccessibilityLabel(e, botName: botName)))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: CCReactionRules.accessibilityLabel(e)))
             }
         }
+    }
+
+    private func pill(_ e: String, count: Int = 1) -> some View {
+        HStack(spacing: CGFloat(CCReactionRules.pillCountGap)) {
+            CCEmojiGlyph(emoji: e, size: CCReactionRules.pillEmojiSize, box: CCReactionRules.pillEmojiBox)
+            if let n = CCReactionRules.pillCount(count) {
+                Text(verbatim: n)
+                    .font(.system(size: 12, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, CGFloat(CCReactionRules.pillPadH))
+        .frame(height: CGFloat(CCReactionRules.pillHeight))
+        .background(Capsule().fill(Color.primary.opacity(mine ? 0.06 : 0.08)))
+        .overlay {
+            if mine { Capsule().strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1) }
+        }
+        .contentShape(Capsule())
+    }
+}
+
+/// 一个表情字形，放进 `box` 见方的框里上下左右居中。
+///
+/// 直接 `Text(e).padding()` 会偏：emoji 字形坐在基线上、行框下面还留着下行部的空，左右留白也不对称 ——
+/// 第一期胶囊和浮条选中圈「表情不居中」就是这个。`fixedSize` 先让字形按自然大小排好，再放进定宽定高的框居中；
+/// 剩下的竖直偏差用 `CCReactionRules.emojiNudgeY` 修（真机截图量出来的，见 §13.7）。
+struct CCEmojiGlyph: View {
+    let emoji: String
+    let size: Double
+    let box: Double
+
+    var body: some View {
+        Text(verbatim: emoji)
+            .font(.system(size: CGFloat(size)))
+            .lineLimit(1)
+            .fixedSize()
+            .offset(y: CGFloat(CCReactionRules.emojiNudgeY(size: size)))
+            .frame(width: CGFloat(box), height: CGFloat(box))
     }
 }

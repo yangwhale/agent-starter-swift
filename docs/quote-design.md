@@ -777,6 +777,27 @@ Chris 12-16 15:47：「MacBook 的 App OK。iPhone 的 App 上，我点表情回
 
 **测试**：`CCReactionRulesTests` 加 13 条（60 条全绿，新加的 4 条变异 4 杀），`CCMessageMenuRulesTests` 加 6 条 `preferAbove`（43 条全绿，2 条变异 2 杀），`CCSelectMenuRulesTests` 34 条照旧全绿；`CCBubbleText.swift` / `CCMessageMenu.swift` 只过了 `swiftc -parse`，类型检查和界面交给 tommy 真机编。
 
+### 13.7 12-16 第三轮：胶囊样式、加 ✅、bot 会响应、bot 也会回点
+
+Chris 12-16 16:02：「表情外面套的那个小蓝背景不好看，而且偏了，不居中……点了也就白点嘛，你不得给个响应啊？……如果你对我的话有什么看法，也可以适时给我的话加一个表情。」
+
+**胶囊**（`ChatView.swift` 的 `CCReactionPills`）：照飞书 / 微信改成浅灰底圆角胶囊（`Color.primary` 6–8%），高 24pt，有人数时右边写数字（`CCReactionRules.pillCount`：只有一个人点不写）。自己点的加一圈淡强调色 1pt 描边，不再是实心蓝底；bot 点的不描边、不能点。浮条上「已点」的圈同一个风格（浅灰底 ＋ 淡强调色描边，直径 = 格子 − 6pt）。
+
+**居中**：第一期是 `Text(e).padding(...)`，emoji 字形坐在基线上、行框下面留着下行部的空、左右留白也不对称，所以偏。现在统一用 `CCEmojiGlyph`：`fixedSize` 后放进见方框（胶囊 18pt、浮条 34pt）居中；浮条的圈和表情叠在同一个 `ZStack` 里，中心重合。剩下的竖直偏差留了 `CCReactionRules.emojiNudgeRatio`（先取 0），等真机截图量出来再填 —— **这一条没有真机验证**。
+
+**加 ✅**：常用排扩到 7 个 `👍 ✅ ❤️ 😂 🎉 ❓ ❌`，✅ 排在 👍 后面（同是「认可」）。没替换掉谁：Chris 给的语义表里正好这 7 个会让 bot 开一轮，常用排 ＝ 会响应的那排，网格 ＝ 只记录，规则一眼看得出来。飞书默认常用表情的顺序我没查到官方说明，没照搬。✅ 从网格挪走后网格补 💪（飞书官方表情里有 MUSCLE），保持 6 × 2。浮条宽 8 格 ＝ 346pt，iPhone 窄屏照旧收窄。服务端白名单同步改（CloseCrab `app_react.COMMON / MORE`）。
+
+**bot 响应**（服务端，CloseCrab `core/reactions.py` ＋ `channels/livekit.py`）：👍 ✅ 认可照办、❌ 否决、❓ 要解释、❤️ 😂 🎉 情绪简短回应；网格里的只记录；撤回不触发；同一条回复 2 秒内连点合并成一条系统通知。格式跟飞书 reaction 那条共用一张语义表。App 这边什么都不用改，回包照旧。
+
+**bot 回点**：bot 回复里写 `<react emoji="❤️"/>`，服务端剥掉后挂到触发这一轮的用户消息上，App 收 `cc.line.react`，多两个键 `by:"bot"`、`hint`（那行正文前 40 字）。App：
+
+- 记进 `CCBotReactionBook`（按房间、按本机那行的 id，存盘）。不记在 `CCChatHistory.Line.reactions` 上 —— 本机语音气泡是 `CCVoiceClips` 画的，不是聊天记录里的一行。
+- id 对法 `CCReactionRules.resolveMine`：本机有同 id 的就是它；`cca-` 对不上（本机打的字是 SDK 的 UUID）就按 hint 找「我」这一侧最新一条正文以它开头的；都找不到用原 id（补拉回来那行就叫这个）。
+- 补拉：影子 user 行带 `reactions` 的另记一份（`CCChatSyncRules.botReactionsOnMine`），因为这些行常被「本机已有」去重跳过。
+- 画在「我」的气泡下面、靠右：打字、语音（`ccv-<clip id>`）、带附件的、另一台设备的语音都挂。
+
+**测试**：`CCReactionRulesTests` 改白名单和浮条宽、加 `parseLine` 的 `by/hint`、`resolveMine`、`botReactionsOnMine`、胶囊数字 / 宽度；界面文件只过 `swiftc -parse`，真机交给 tommy（检查点：胶囊和浮条选中圈是否居中、三台设备截图）。
+
 ## 来源
 
 - 本仓库：`VoiceAgent/Chat/ChatView.swift`（气泡、`.textSelection`、`ScrollViewReader`）、`CCChatHistory.swift`（`keep = 200`、`Line`）、`CCAttachSender.swift` / `CCAttachRules.swift`（`cc.post`）、`CCVoiceNote.swift`（`cc.voice`）、`CCAttachViews.swift`（`CCAttachMenu`）、`CCReplyMeta.swift`、`CCCopyRules.swift`；提交 d2a13d3（自己的消息能选中拷贝）

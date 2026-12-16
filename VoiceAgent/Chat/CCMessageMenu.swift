@@ -273,7 +273,7 @@ private struct CCMessageMenuCard: View {
         .buttonStyle(.plain)
     }
 
-    /// 表情一排（6 个常用 ＋「…」）。只有服务端支持表情回应才会画（`request.react != nil`）。
+    /// 表情一排（7 个常用 ＋「…」）。只有服务端支持表情回应才会画（`request.react != nil`）。
     private func reactionRow(_ react: @escaping (String) -> Void) -> some View {
         HStack(spacing: 0) {
             ForEach(CCMessageMenuRules.reactions, id: \.self) { e in
@@ -281,8 +281,7 @@ private struct CCMessageMenuCard: View {
                     close()
                     react(e)
                 } label: {
-                    Text(verbatim: e)
-                        .font(.system(size: 24))
+                    CCEmojiGlyph(emoji: e, size: 24, box: 32)
                         .frame(maxWidth: .infinity, minHeight: 40)
                         .contentShape(Rectangle())
                 }
@@ -303,8 +302,8 @@ private struct CCMessageMenuCard: View {
 
 // MARK: - 横排表情浮条（12-16 第二期，§13.6）
 
-/// 照飞书 / 微信 / iMessage Tapback：一排 6 个常用表情 ＋ 最右「+」，点「+」在下面展开 12 个的网格。
-/// 点过的表情底下垫一个圆（选中态），再点一下 ＝ 撤回（`toggleReaction` 本来就是开关）。点了就关；点外面由浮层关。
+/// 照飞书 / 微信 / iMessage Tapback：一排 7 个常用表情（第二期加 ✅）＋ 最右「+」，点「+」在下面展开 12 个的网格。
+/// 点过的表情底下垫一个浅灰圆 ＋ 淡强调色描边（选中态，第二期改，§13.7），再点一下 ＝ 撤回（`toggleReaction` 本来就是开关）。点了就关；点外面由浮层关。
 /// 自己画、不走系统子菜单 —— 系统子菜单在 iPhone / iPad 上被我们「点别处取消选择」的点按误关（§13.6 根因）。
 private struct CCReactionBar: View {
     let reacted: [String]
@@ -361,21 +360,23 @@ private struct CCReactionBar: View {
     private func emoji(_ e: String) -> some View {
         let on = CCReactionRules.isOn(e, reacted: reacted)
         let cell = CGFloat(CCReactionRules.barCell)
+        let d = CGFloat(CCReactionRules.barSelectedDiameter(cell: CCReactionRules.barCell))
         return Button {
             close()
             pick(e)
         } label: {
-            Text(verbatim: e)
-                .font(.system(size: 24))
-                .frame(maxWidth: .infinity, minHeight: cell)
-                .background {
-                    if on {
-                        Circle().fill(Color.accentColor.opacity(0.18))
-                            .overlay(Circle().strokeBorder(Color.accentColor.opacity(0.5), lineWidth: 1))
-                            .frame(width: cell - 2, height: cell - 2)
-                    }
+            // 选中态跟气泡底下的胶囊一个风格（§13.7）：浅灰底 ＋ 淡强调色细描边，不再是蓝底。
+            // 圈和表情叠在同一个 ZStack 里、表情放进见方框居中（`CCEmojiGlyph`），两者中心重合。
+            ZStack {
+                if on {
+                    Circle().fill(Color.primary.opacity(0.07))
+                        .overlay(Circle().strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1))
+                        .frame(width: d, height: d)
                 }
-                .contentShape(Rectangle())
+                CCEmojiGlyph(emoji: e, size: 24, box: Double(d))
+            }
+            .frame(maxWidth: .infinity, minHeight: cell)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: CCReactionRules.barLabel(e, on: on)))

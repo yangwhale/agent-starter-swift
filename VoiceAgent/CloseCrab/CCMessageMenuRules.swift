@@ -16,8 +16,8 @@ nonisolated enum CCMessageMenuRules {
     /// 长按时手指能挪多远还算长按（超过就当在滚动）。
     static let pressSlop: Double = 10
 
-    /// 表情那一排的 6 个，同 `CCReactionRules.common`（§13 定的那组，跟编辑菜单第一页一样）。最右边另有一个「…」。
-    static let reactions = ["👍", "❤️", "😂", "🎉", "❓", "❌"]
+    /// 表情那一排的 7 个，同 `CCReactionRules.common`（§13 定的那组，第二期加了 ✅）。最右边另有一个「…」。
+    static let reactions = ["👍", "✅", "❤️", "😂", "🎉", "❓", "❌"]
     /// `cc.caps` 里表示服务端支持表情回应的那一项（CloseCrab `app_react`，2026-12-16 起服务端有）。
     static let capReact = "react"
 

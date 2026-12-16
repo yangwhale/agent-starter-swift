@@ -99,6 +99,10 @@ final class CCChatSync {
                 print("[CCChatSync] \(roomName) 回包看不懂或服务端没有影子")
                 break
             }
+            // bot 给「我」的行点的表情（第二期）：这些行常被当成「本机已有」跳过，表情另记一份
+            for r in CCChatSyncRules.botReactionsOnMine(page.rows) {
+                CCBotReactionBook.shared.note(room: roomName, id: r.id, hint: r.hint, reactions: r.reactions)
+            }
             let logs = CCChatSyncRules.replyLogs(page.rows)
             if !logs.isEmpty { onReplyLogs?(logs) }
             let clipIDs = Set(voiceNote.clips.clips.map(\.id))
