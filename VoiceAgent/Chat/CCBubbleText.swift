@@ -399,6 +399,23 @@ private struct CCSelectableBubbleModifier: ViewModifier {
 
             // MARK: 菜单
 
+            /// 表情选单（没有浮层 host 时的退路）：常用 7 个 ＋ 其余 12 个，点过的打勾、再点撤回。
+            func presentReactionSheet(run: @escaping (String) -> Void, reacted: [String]) {
+                guard let tv, var top = tv.window?.rootViewController else { return }
+                while let next = top.presentedViewController { top = next }
+                let sheet = UIAlertController(title: "表情回应", message: nil, preferredStyle: .actionSheet)
+                for e in CCReactionRules.common + CCReactionRules.more {
+                    let on = reacted.contains(e)
+                    sheet.addAction(UIAlertAction(title: on ? "\(e)  ✓（再点撤回）" : e, style: .default) { _ in run(e) })
+                }
+                sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+                if let pop = sheet.popoverPresentationController {
+                    pop.sourceView = tv
+                    pop.sourceRect = tv.bounds
+                }
+                top.present(sheet, animated: true)
+            }
+
             /// 我们自己的那几项（引用 / 拷贝），按选区定（`CCSelectMenuRules.items`）。拷贝的字在弹菜单时就取好。
             private func ownItems(_ sel: NSRange) -> [UIMenuElement] {
                 let p = parent
@@ -419,6 +436,9 @@ private struct CCSelectableBubbleModifier: ViewModifier {
                             self.clearSelection()
                             if let host = self.host, let anchor = self.box?.anchor {
                                 host.presentReactions(anchor: anchor, react: run, reacted: reacted)
+                            } else {
+                                // 新聊天页的 UIKit 格子里没有浮层（坐标系过不了 UIKit 那层）：退回一张系统选单
+                                self.presentReactionSheet(run: run, reacted: reacted)
                             }
                         }
                     case .copy:
