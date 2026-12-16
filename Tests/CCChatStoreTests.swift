@@ -1,0 +1,149 @@
+// CCChatStore（设计稿 CloseCrab docs/app-chat-pipeline-design.md §4.6 / §4.7 / §4.9）的纯逻辑。
+//
+// 跑法：
+//   mkdir -p /tmp/swtest-store && cp VoiceAgent/CloseCrab/{CCChatHistory,CCReactionRules,CCChatStore}.swift /tmp/swtest-store/
+//   cp Tests/CCChatStoreTests.swift /tmp/swtest-store/main.swift
+//   docker run --rm -v /tmp/swtest-store:/w -w /w swift:6.2-noble \
+//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor *.swift -o t && ./t'
+
+import Foundation
+
+var passed = 0
+var failed = 0
+func check(_ label: String, _ cond: Bool, _ detail: String = "") {
+    if cond { passed += 1 } else { failed += 1; print("  ✗ \(label)\(detail.isEmpty ? "" : ": \(detail)")") }
+}
+
+func bot(_ id: String, _ text: String, o: Int, trev: Int? = nil, rrev: Int? = nil, r: [String]? = nil, log: String? = nil) -> CCServerLine {
+    CCServerLine(id: id, side: .bot, text: text, reactions: r, log: log, oseq: o, trev: trev ?? o, rrev: rrev, ts: Double(o) / 1000)
+}
+
+// ① 合并交换律：同一批已确认行任意顺序到达，结果一样
+do {
+    let lines = [bot("ccr-a", "一", o: 100), bot("ccr-b", "二", o: 200), bot("ccr-c", "三", o: 300),
+                 bot("ccr-b", "二二", o: 200, trev: 250), bot("ccr-a", "一", o: 100, rrev: 260, r: ["👍"])]
+    var results = Set<String>()
+    func perms(_ a: [CCServerLine]) -> [[CCServerLine]] {
+        if a.count <= 1 { return [a] }
+        return a.indices.flatMap { i -> [[CCServerLine]] in
+            var rest = a; let x = rest.remove(at: i)
+            return perms(rest).map { [x] + $0 }
+        }
+    }
+    for p in perms(lines) {
+        let s = CCChatStore()
+        for l in p { s.apply(l) }
+        results.insert(s.ids.map { "\($0)=\(s.item($0)!.text)|\(s.item($0)!.reactions ?? [])" }.joined(separator: ","))
+    }
+    check("120 种到达顺序结果相同", results.count == 1, "\(results)")
+    check("结果对", results.first == "ccr-a=一|[\"👍\"],ccr-b=二二|[],ccr-c=三|[]", results.first ?? "")
+}
+
+// ② 旧版本不覆盖新版本；截短版不覆盖完整版；不带表情的数据不吃掉表情
+do {
+    let s = CCChatStore()
+    s.apply(bot("ccr-x", "完整正文", o: 10, trev: 20))
+    s.apply(bot("ccr-x", "旧", o: 10, trev: 15))
+    check("旧 trev 不覆盖", s.item("ccr-x")?.text == "完整正文")
+    var cut = bot("ccr-x", "完整", o: 10, trev: 20); cut.cut = true
+    s.apply(cut)
+    check("同 trev 截短版不覆盖完整版", s.item("ccr-x")?.text == "完整正文" && s.item("ccr-x")?.cut == false)
+    s.applyReactions(id: "ccr-x", ["❤️"], rrev: 30)
+    s.apply(bot("ccr-x", "完整正文更长", o: 10, trev: 40))
+    check("正文更新不吃掉表情", s.item("ccr-x")?.reactions == ["❤️"] && s.item("ccr-x")?.text == "完整正文更长")
+    s.applyReactions(id: "ccr-x", [], rrev: 25)
+    check("旧 rrev 不覆盖表情", s.item("ccr-x")?.reactions == ["❤️"])
+    s.applyReactions(id: "ccr-x", [], rrev: 50)
+    check("新 rrev 能撤掉表情", s.item("ccr-x")?.reactions == nil)
+}
+
+// ③ 待发尾段：永远在已确认段下面；回执不挪位置；回执期间来了更大 oseq 的行，留在它下面
+do {
+    let s = CCChatStore()
+    s.apply(bot("ccr-1", "a", o: 100))
+    s.sendLocal(id: "cca-m1", text: "hi")
+    s.sendLocal(id: "cca-m2", text: "hi")
+    s.apply(bot("ccr-2", "b", o: 200))
+    check("补来的行插在待发行上面", s.ids == ["ccr-1", "ccr-2", "cca-m1", "cca-m2"], "\(s.ids)")
+    var got: [CCChatStore.Change] = []
+    s.onChange = { got += $0 }
+    s.apply(CCServerLine(id: "cca-m1", state: "received", oseq: 150, trev: 150, ts: 0.15))
+    check("回执位置不变", s.ids == ["ccr-1", "ccr-2", "cca-m1", "cca-m2"], "\(s.ids)")
+    check("回执只改一行、不改高度", got == [.update(id: "cca-m1", height: false)], "\(got)")
+    check("回执后排序键 ≥ 已确认最大键 ＋ 1", (s.item("cca-m1")?.key ?? 0) == 201 && s.item("cca-m1")?.send == .sent)
+    s.apply(CCServerLine(id: "cca-m2", state: "submitted", oseq: 160, trev: 160, ts: 0.16))
+    check("第二条回执也在原位", s.ids == ["ccr-1", "ccr-2", "cca-m1", "cca-m2"])
+    s.apply(CCServerLine(id: "cca-m2", state: "failed", trev: 170))
+    check("状态 failed 改成失败、正文保留", s.item("cca-m2")?.send == .failed && s.item("cca-m2")?.text == "hi")
+}
+
+// ④ 来一条只动一行（铁律三）：插入只发一个 insert
+do {
+    let s = CCChatStore()
+    for i in 0 ..< 200 { s.apply(bot("ccr-\(i)", "x\(i)", o: 1000 + i)) }
+    var got: [CCChatStore.Change] = []
+    s.onChange = { got += $0 }
+    s.apply(bot("ccr-new", "新", o: 5000))
+    check("新行只发一个 insert 到末尾", got == [.insert(id: "ccr-new", index: 200)], "\(got)")
+    got = []
+    s.apply(bot("ccr-mid", "补拉中间", o: 1100))
+    check("中间插入按 oseq 落位", got == [.insert(id: "ccr-mid", index: 101)], "\(got)")
+}
+
+// ⑤ 待挂：附属物先到、行后到，行第一次出现就是完整的
+do {
+    let s = CCChatStore()
+    s.applyReactions(id: "ccr-p", ["👍"], rrev: 9)
+    s.applyAtts(id: "ccr-p", [CCAttachMeta(id: "a1", kind: "image", name: "x.png", mime: "image/png", size: 1)])
+    check("没行时不上屏", s.ids.isEmpty && s.parked["ccr-p"] != nil)
+    var got: [CCChatStore.Change] = []
+    s.onChange = { got += $0 }
+    s.apply(bot("ccr-p", "图", o: 5))
+    check("行到时带着表情和附件、只发一个 insert", s.item("ccr-p")?.reactions == ["👍"] && s.item("ccr-p")?.hasAtts == true
+        && got == [.insert(id: "ccr-p", index: 0)])
+}
+
+// ⑥ 只写一次：附件 / 引用 / log 不被后来的覆盖
+do {
+    let s = CCChatStore()
+    s.apply(bot("ccr-l", "x", o: 1, log: "L1"))
+    s.apply(bot("ccr-l", "xy", o: 1, trev: 5, log: "L2"))
+    check("log 只写一次", s.item("ccr-l")?.turnLog == "L1" && s.item("ccr-l")?.text == "xy")
+}
+
+// ⑦ 墓碑、同号排序、设备时钟无关
+do {
+    let s = CCChatStore()
+    s.apply(bot("ccr-b", "b", o: 7))
+    s.apply(bot("ccr-a", "a", o: 7))
+    check("同 oseq 按 id 排", s.ids == ["ccr-a", "ccr-b"])
+    s.apply(CCServerLine(id: "ccr-a", state: "deleted"))
+    check("deleted 移除", s.ids == ["ccr-b"])
+}
+
+// ⑧ 解析：影子行 / 实时属性
+do {
+    let d: [String: Any] = ["id": "ccv-C1", "ts": 1.5, "side": "user", "source": "voice", "text": "开灯", "voice_ref": "C1",
+                            "seq": 9, "oseq": 7, "trev": 8, "rrev": 0, "state": "submitted", "reactions": ["👍": 2.0]]
+    let l = CCServerLine.parse(d)
+    check("影子行解析", l?.oseq == 7 && l?.trev == 8 && l?.side == .mine && l?.voiceRef == "C1" && l?.text == "🎤 开灯"
+        && l?.reactions == ["👍"] && l?.state == "submitted")
+    let v = CCServerLine.live(id: "ccr-1a-2b", text: " 你好 ", attributes: ["cc.oseq": "11", "cc.trev": "12", "cc.rrev": "0",
+                                                                         "cc.ts": "1.25", "cc.log": "LOG"])
+    check("实时属性解析", v.oseq == 11 && v.trev == 12 && v.rrev == 0 && v.ts == 1.25 && v.log == "LOG" && v.text == "你好" && v.side == .bot)
+}
+
+// ⑨ 持久化往返
+do {
+    let s = CCChatStore()
+    s.apply(bot("ccr-1", "a", o: 1))
+    s.sendLocal(id: "cca-z", text: "待发")
+    s.headSeq = 42; s.ready = true
+    let data = try! JSONEncoder().encode(s.snapshot())
+    let t = CCChatStore()
+    t.restore(try! JSONDecoder().decode(CCChatStore.Snapshot.self, from: data))
+    check("往返后一致", t.ids == s.ids && t.item("cca-z")?.send == .pending && t.headSeq == 42 && t.ready)
+}
+
+print("CCChatStoreTests: \(passed) passed, \(failed) failed")
+exit(failed == 0 ? 0 : 1)

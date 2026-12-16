@@ -7,7 +7,7 @@
 // 第 3–4 步换成 `CCChatStore` 后，只改下面 `visible(…)` 这一个适配函数，断言一条不动，必须全过。
 //
 // 跑法：
-//   mkdir -p /tmp/swtest-same && cp VoiceAgent/CloseCrab/{CCChatSyncRules,CCChatHistory,CCReactionRules}.swift /tmp/swtest-same/
+//   mkdir -p /tmp/swtest-same && cp VoiceAgent/CloseCrab/{CCChatSyncRules,CCChatHistory,CCReactionRules,CCChatStore}.swift /tmp/swtest-same/
 //   cp Tests/CCSameTextTests.swift /tmp/swtest-same/main.swift
 //   docker run --rm -v /tmp/swtest-same:/w -w /w swift:6.2-noble \
 //     bash -c 'swiftc -swift-version 6 -default-isolation MainActor *.swift -o t && ./t'
@@ -42,12 +42,17 @@ func mine(_ id: String, _ text: String, at: Double) -> Line {
 }
 
 /// 适配函数：本机记录 ＋ 一页补拉 ⇒ 屏幕上「我」那一侧的行（id 列表）。
-/// 现在接的是旧规则（本机行原样保留，补拉行经 `lines(from:)` 过滤后并进来）；第 3–4 步改接 `CCChatStore`。
+/// 第 1 步写下时接的是旧规则 `R.lines(from:local:…)`（4 条失败）；第 3 步起接 `CCChatStore`：
+/// 本机记录当成本机发出、已有回执的行，补拉行按 id 合并。
 func visible(local: [Line], backfill: [R.Row]) -> [String] {
-    let added = R.lines(from: backfill, local: local, clipIDs: [])
-    var ids = local.map(\.id)
-    for l in added where !ids.contains(l.id) { ids.append(l.id) }
-    return ids
+    let store = CCChatStore()
+    for l in local {
+        store.sendLocal(id: l.id, text: l.text, now: l.date.timeIntervalSince1970)
+    }
+    store.apply(backfill.map { r in
+        CCServerLine(id: r.id, side: .mine, text: r.text, oseq: r.seq, trev: r.seq, ts: r.ts)
+    })
+    return store.ids
 }
 
 // ① 多设备：iPhone 发了一条「hi」，Mac 几秒后又发了两条「hi」；iPhone 补拉回来应该看到三条。

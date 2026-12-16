@@ -1,0 +1,423 @@
+import Foundation
+
+// 每房间一个消息仓库（设计稿 CloseCrab docs/app-chat-pipeline-design.md §1、§4.1、§4.6、§4.7、§4.9）。
+// 只依赖 Foundation，离线可测（Tests/CCChatStoreTests.swift、Tests/CCSameTextTests.swift）。
+//
+// 三条铁律在这里落地：
+//   · 编号：每一行只有一个 id（本机打字 `cca-<cid>`、服务端起的原样用），只按 id 合并，**不按文字 / 时间窗猜**；
+//   · 顺序：已确认段按（排序键，id）升序，排序键 ＝ 服务端 `oseq`（待发行拿到回执时取 max(oseq, 已确认最大键 ＋ 1)，
+//     不往上挪）；待发尾段永远在下面、按发送先后；已上屏行之间的先后永不改变；
+//   · 增量：一份数据只改它带了的字段组（正文跟 `trev`、表情跟 `rrev`，附件 / 引用 / 轮次 / 首次时间只写一次），
+//     对外发细粒度变化（插在哪、改了哪行、会不会改高度），列表只动那一两行。
+
+nonisolated struct CCChatItem: Codable, Equatable, Sendable {
+    enum Side: String, Codable, Sendable { case mine, bot, notice }
+    /// 本机发的才有：待发 / 已送达 / 未确认 / 失败（§4.7）。其余行 `.none`。
+    enum Send: String, Codable, Sendable { case none, pending, sent, unconfirmed, failed }
+
+    let id: String
+    var side: Side
+    var text: String
+    var cut: Bool = false
+    var atts: [CCAttachMeta]? = nil
+    var quote: CCQuoteRef? = nil
+    /// 这一行上的表情（bot 行：App 用户点的；我这一侧：bot 回点的），按先后。nil ＝ 没有。
+    var reactions: [String]? = nil
+    /// 语音行的 clip id（`ccv-<clip>`）。
+    var voiceRef: String? = nil
+    /// 属于哪一轮（步骤入口，服务端 `log` / `cc.log`）。nil ＝ 不知道，"" ＝ 明确不属于任何一轮。
+    var turnLog: String? = nil
+    var send: Send = .none
+    /// 服务端不变序号；待发行为 nil。
+    var oseq: Int? = nil
+    /// 已确认段的排序键（通常 ＝ oseq）。待发行为 nil。
+    var key: Int? = nil
+    var trev: Int = 0
+    var rrev: Int = 0
+    /// unix 秒，只用来显示。
+    var ts: Double
+    /// 待发尾段里的先后。
+    var local: Int = 0
+    /// 发送失败的原因（显示用）。
+    var error: String? = nil
+
+    var isPending: Bool { key == nil }
+    var isNotice: Bool { side == .notice }
+    var hasAtts: Bool { !(atts?.isEmpty ?? true) }
+
+    /// 段 id 前缀 → 哪一侧（服务端 `_SIDE_BY_PREFIX`）。
+    static func side(forID id: String) -> Side {
+        switch id.split(separator: "-", maxSplits: 1).first.map(String.init) ?? "" {
+        case "cca", "ccv", "ccu": .mine
+        case "ccn", "cct": .notice
+        default: .bot
+        }
+    }
+}
+
+/// 服务端来的一份行数据（实时 `lk.transcription` 的属性、`cc.history` 的一行、`cc.post` 回执、`cc.line.get`）。
+/// 没带的字段是 nil ＝ 这份数据不管那一组。
+nonisolated struct CCServerLine: Equatable, Sendable {
+    var id: String
+    var side: CCChatItem.Side? = nil
+    var text: String? = nil
+    var cut: Bool = false
+    var atts: [CCAttachMeta]? = nil
+    var quote: CCQuoteRef? = nil
+    var reactions: [String]? = nil
+    var voiceRef: String? = nil
+    var log: String? = nil
+    var state: String? = nil
+    var oseq: Int? = nil
+    var trev: Int? = nil
+    var rrev: Int? = nil
+    var ts: Double? = nil
+
+    /// `cc.history` / `cc.line.get` 回包里的一行（服务端影子行）。
+    static func parse(_ d: [String: Any]) -> CCServerLine? {
+        guard let id = d["id"] as? String, !id.isEmpty else { return nil }
+        func int(_ k: String) -> Int? {
+            guard let n = d[k] as? NSNumber, !(d[k] is Bool) else { return nil }
+            return n.intValue
+        }
+        var side: CCChatItem.Side?
+        switch d["side"] as? String {
+        case "user": side = .mine
+        case "notice", "tally": side = .notice
+        case "bot": side = .bot
+        default: side = nil
+        }
+        let ref = (d["voice_ref"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        var text = d["text"] as? String
+        if let t = text { text = t.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if side == .mine, ref != nil, let t = text, !t.hasPrefix("🎤") { text = "🎤 " + t }
+        return CCServerLine(id: id, side: side, text: text, cut: d["cut"] as? Bool ?? false,
+                            atts: CCAttachMeta.parseList(d["atts"]), quote: CCQuoteRef.parse(d["quote"]),
+                            reactions: CCReactionRules.parse(d["reactions"]) ?? (d["reactions"] == nil && int("rrev") != nil ? [] : nil),
+                            voiceRef: ref, log: d["log"] as? String, state: d["state"] as? String,
+                            oseq: int("oseq"), trev: int("trev"), rrev: int("rrev"),
+                            ts: (d["ts"] as? NSNumber)?.doubleValue)
+    }
+
+    /// 实时 `lk.transcription` 一行：正文 ＋ 属性 `cc.oseq` / `cc.trev` / `cc.rrev` / `cc.ts` / `cc.log` / `cc.state`（S7）。
+    static func live(id: String, text: String, attributes a: [String: String]) -> CCServerLine {
+        func int(_ k: String) -> Int? { a[k].flatMap { Int($0) } }
+        var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ref = CCChatStore.clipID(lineID: id)
+        if ref != nil, !t.hasPrefix("🎤") { t = "🎤 " + t }
+        return CCServerLine(id: id, side: CCChatItem.side(forID: id), text: t, voiceRef: ref,
+                            log: a["cc.log"], state: a["cc.state"], oseq: int("cc.oseq"), trev: int("cc.trev"),
+                            rrev: int("cc.rrev"), ts: a["cc.ts"].flatMap { Double($0) })
+    }
+}
+
+nonisolated final class CCChatStore {
+    enum Change: Equatable, Sendable {
+        /// 新行插在显示顺序的 `index` 处。
+        case insert(id: String, index: Int)
+        /// 已有行变了；`height` ＝ 会不会改高度（正文、表情、附件、引用）。
+        case update(id: String, height: Bool)
+        case remove(id: String)
+        /// 顺序要整体重排（只在极少的情况：待发行回执乱序）。列表整份重提交。
+        case reload
+    }
+
+    /// 本机保留多少行（裁剪只在调用方说「现在可以裁」时做，§4.6 规则 2b）。
+    static let keep = 300
+
+    private(set) var ids: [String] = []
+    private(set) var items: [String: CCChatItem] = [:]
+    /// 待挂（§4.9）：行还没到，附属物先到了。
+    private(set) var parked: [String: Parked] = [:]
+    /// 补拉游标（S9：拉全以后从 `head_seq` 起增量）。
+    var headSeq: Int = 0
+    /// 第一次拉全了没有（R11）。没拉全之前新仓库不当正式记录用。
+    var ready = false
+    private var localCounter = 0
+    /// 设备与服务端时差（秒，服务端 − 本机），最近一次回包估出来的。待发行的显示时间用。
+    var clockSkew: Double = 0
+
+    var onChange: (([Change]) -> Void)?
+
+    struct Parked: Codable, Equatable, Sendable {
+        var atts: [CCAttachMeta]? = nil
+        var quote: CCQuoteRef? = nil
+        var reactions: [String]? = nil
+        var rrev: Int = 0
+        var log: String? = nil
+    }
+
+    init() {}
+
+    func item(_ id: String) -> CCChatItem? { items[id] }
+    func index(of id: String) -> Int? { ids.firstIndex(of: id) }
+
+    /// 已确认段里最大的排序键。
+    var maxKey: Int { ids.reversed().lazy.compactMap { self.items[$0]?.key }.first ?? 0 }
+    /// 已确认的最大 oseq（未读角标用）。
+    var latestOseq: Int { ids.reversed().lazy.compactMap { self.items[$0]?.oseq }.first ?? 0 }
+
+    static func clipID(lineID: String) -> String? {
+        guard lineID.hasPrefix("ccv-") else { return nil }
+        let c = String(lineID.dropFirst(4))
+        return c.isEmpty ? nil : c
+    }
+
+    // MARK: - 本机发送
+
+    /// 按下发送：同步插到最后（S10），状态「待发」。返回行 id。
+    @discardableResult
+    func sendLocal(id: String, text: String, quote: CCQuoteRef? = nil, atts: [CCAttachMeta]? = nil,
+                   voiceRef: String? = nil, now: Double = Date().timeIntervalSince1970) -> String {
+        if items[id] != nil { return id }
+        localCounter += 1
+        var it = CCChatItem(id: id, side: .mine, text: text, ts: now + clockSkew)
+        it.quote = quote
+        it.atts = (atts?.isEmpty ?? true) ? nil : atts
+        it.voiceRef = voiceRef
+        it.send = .pending
+        it.local = localCounter
+        mergeParked(&it)
+        items[id] = it
+        ids.append(id)
+        emit([.insert(id: id, index: ids.count - 1)])
+        return id
+    }
+
+    func setSend(_ id: String, _ s: CCChatItem.Send, error: String? = nil) {
+        guard var it = items[id], it.send != s || it.error != error else { return }
+        it.send = s
+        it.error = error
+        items[id] = it
+        emit([.update(id: id, height: false)])
+    }
+
+    // MARK: - 服务端数据
+
+    func apply(_ lines: [CCServerLine]) {
+        var changes: [Change] = []
+        for l in lines { changes += applyOne(l) }
+        if changes.contains(.reload) { changes = [.reload] }
+        emit(changes)
+    }
+
+    func apply(_ l: CCServerLine) { apply([l]) }
+
+    private func sendState(_ state: String?) -> CCChatItem.Send? {
+        switch state {
+        case "received", "submitted": .sent
+        case "abandoned", "failed", "rejected": .failed
+        default: nil
+        }
+    }
+
+    private func applyOne(_ l: CCServerLine) -> [Change] {
+        if l.state == "deleted" {
+            guard items[l.id] != nil, let i = ids.firstIndex(of: l.id) else { return [] }
+            items[l.id] = nil
+            ids.remove(at: i)
+            return [.remove(id: l.id)]
+        }
+        if var it = items[l.id] {
+            var height = false
+            var any = false
+            // 正文组：跟 trev，大的赢；相同时完整的赢；老服务端没有 trev ⇒ 文字不同就换（但截短版不覆盖完整版）
+            if let t = l.text, !t.isEmpty {
+                let newer: Bool
+                if let tr = l.trev {
+                    newer = tr > it.trev || (tr == it.trev && it.cut && !l.cut)
+                } else {
+                    newer = t != it.text && !(l.cut && !it.cut)
+                }
+                if newer {
+                    if t != it.text || it.cut != l.cut { height = true }
+                    it.text = t
+                    it.cut = l.cut
+                    if let tr = l.trev { it.trev = tr }
+                    if it.side == .mine, let s = sendState(l.state), s != it.send { it.send = s; any = true }
+                    any = true
+                }
+            } else if let tr = l.trev, tr >= it.trev, it.side == .mine, let s = sendState(l.state), s != it.send {
+                it.send = s
+                it.trev = tr
+                any = true
+            }
+            // 表情组：跟 rrev
+            if let r = l.reactions {
+                let newer = l.rrev.map { $0 > it.rrev } ?? true
+                if newer, r != (it.reactions ?? []) || l.rrev != nil {
+                    if (it.reactions ?? []).isEmpty != r.isEmpty || it.reactions != r { height = true }
+                    it.reactions = r.isEmpty ? nil : r
+                    if let rr = l.rrev { it.rrev = rr }
+                    any = true
+                }
+            }
+            // 只写一次的组
+            if it.atts == nil, let a = l.atts, !a.isEmpty { it.atts = a; height = true; any = true }
+            if it.quote == nil, let q = l.quote { it.quote = q; height = true; any = true }
+            if it.turnLog == nil, let g = l.log { it.turnLog = g; any = true }
+            if it.voiceRef == nil, let v = l.voiceRef { it.voiceRef = v; any = true }
+            // 回执 / 第一次见到服务端版本：拿到 oseq，从待发尾段移进已确认段（§4.6 规则 4）
+            var moved = false
+            if it.oseq == nil, let o = l.oseq ?? l.ts.map({ Int($0 * 1000) }) {
+                it.oseq = o
+                if it.key == nil {
+                    it.key = max(o, maxKey + 1)
+                    moved = true
+                }
+                if let t = l.ts {
+                    clockSkew = t - Date().timeIntervalSince1970
+                    it.ts = t
+                }
+                if it.side == .mine, it.send == .pending || it.send == .unconfirmed {
+                    it.send = sendState(l.state) ?? .sent
+                }
+                any = true
+            }
+            guard any else { return [] }
+            items[l.id] = it
+            if moved {
+                // 待发行变成已确认：放到已确认段末尾（排序键 ≥ 最大键 ＋ 1）。最老的那条待发行回执时位置不变。
+                let old = ids.firstIndex(of: l.id)!
+                ids.remove(at: old)
+                let pos = firstPendingIndex(excluding: nil)
+                ids.insert(l.id, at: pos)
+                return pos == old ? [.update(id: l.id, height: height)] : [.reload]
+            }
+            return [.update(id: l.id, height: height)]
+        }
+        // 新行
+        guard let text = l.text, !text.isEmpty || l.atts != nil else {
+            // 只有附属物（表情 / 附件 / 引用）：进待挂
+            park(l)
+            return []
+        }
+        let oseq = l.oseq ?? l.ts.map { Int($0 * 1000) } ?? Int(Date().timeIntervalSince1970 * 1000)
+        var it = CCChatItem(id: l.id, side: l.side ?? CCChatItem.side(forID: l.id), text: text,
+                            ts: l.ts ?? Date().timeIntervalSince1970)
+        it.cut = l.cut
+        it.atts = l.atts
+        it.quote = l.quote
+        it.reactions = (l.reactions?.isEmpty ?? true) ? nil : l.reactions
+        it.voiceRef = l.voiceRef
+        it.turnLog = l.log
+        it.oseq = oseq
+        it.key = oseq
+        it.trev = l.trev ?? 0
+        it.rrev = l.rrev ?? 0
+        if it.side == .mine, let s = sendState(l.state) { it.send = s == .failed ? .failed : .none }
+        mergeParked(&it)
+        items[l.id] = it
+        let at = insertionIndex(key: oseq, id: l.id)
+        ids.insert(l.id, at: at)
+        return [.insert(id: l.id, index: at)]
+    }
+
+    /// 已确认段里按（键，id）二分找插入位置；永远在待发尾段上面。
+    private func insertionIndex(key: Int, id: String) -> Int {
+        let end = firstPendingIndex(excluding: nil)
+        var lo = 0, hi = end
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let m = items[ids[mid]]!
+            let mk = m.key ?? Int.max
+            if mk < key || (mk == key && m.id < id) { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+
+    private func firstPendingIndex(excluding: String?) -> Int {
+        for (i, id) in ids.enumerated() where id != excluding {
+            if items[id]?.key == nil { return i }
+        }
+        return ids.count
+    }
+
+    // MARK: - 附属物（数据包 `cc.line.react` / `cc.line.atts` / `cc.line.quote`）
+
+    func applyReactions(id: String, _ r: [String], rrev: Int? = nil) {
+        apply(CCServerLine(id: id, reactions: r, rrev: rrev))
+    }
+
+    func applyAtts(id: String, _ a: [CCAttachMeta]) { apply(CCServerLine(id: id, atts: a)) }
+    func applyQuote(id: String, _ q: CCQuoteRef) { apply(CCServerLine(id: id, quote: q)) }
+    func applyLog(id: String, _ g: String) { apply(CCServerLine(id: id, log: g)) }
+
+    /// 本机先改表情（点了 / 撤回），RPC 回包再按服务端为准。
+    func setReactionsLocally(id: String, _ r: [String]) {
+        guard var it = items[id] else { return }
+        let new = r.isEmpty ? nil : r
+        guard it.reactions != new else { return }
+        it.reactions = new
+        items[id] = it
+        emit([.update(id: id, height: true)])
+    }
+
+    private func park(_ l: CCServerLine) {
+        var p = parked[l.id] ?? Parked()
+        if p.atts == nil { p.atts = l.atts }
+        if p.quote == nil { p.quote = l.quote }
+        if p.log == nil { p.log = l.log }
+        if let r = l.reactions, (l.rrev ?? Int.max) >= p.rrev {
+            p.reactions = r
+            p.rrev = l.rrev ?? p.rrev
+        }
+        parked[l.id] = p
+        if parked.count > 500 { parked.removeValue(forKey: parked.keys.first!) }
+    }
+
+    private func mergeParked(_ it: inout CCChatItem) {
+        guard let p = parked.removeValue(forKey: it.id) else { return }
+        if it.atts == nil { it.atts = p.atts }
+        if it.quote == nil { it.quote = p.quote }
+        if it.turnLog == nil { it.turnLog = p.log }
+        if let r = p.reactions, p.rrev >= it.rrev {
+            it.reactions = r.isEmpty ? nil : r
+            it.rrev = p.rrev
+        }
+    }
+
+    // MARK: - 裁剪与持久化
+
+    /// 裁到 `keep` 行（只裁最老的已确认行）。贴底时 / 退后台时由调用方调。返回裁掉的 id。
+    @discardableResult
+    func trim() -> [String] {
+        guard ids.count > Self.keep else { return [] }
+        let drop = Array(ids.prefix(ids.count - Self.keep)).filter { items[$0]?.key != nil }
+        guard !drop.isEmpty else { return [] }
+        let set = Set(drop)
+        ids.removeAll { set.contains($0) }
+        for d in drop { items[d] = nil }
+        emit(drop.map { .remove(id: $0) })
+        return drop
+    }
+
+    struct Snapshot: Codable {
+        var v = 1
+        var items: [CCChatItem]
+        var parked: [String: Parked]
+        var headSeq: Int
+        var ready: Bool
+        var localCounter: Int
+    }
+
+    func snapshot() -> Snapshot {
+        Snapshot(items: ids.compactMap { items[$0] }, parked: parked, headSeq: headSeq, ready: ready,
+                 localCounter: localCounter)
+    }
+
+    func restore(_ s: Snapshot) {
+        ids = s.items.map(\.id)
+        items = Dictionary(s.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        parked = s.parked
+        headSeq = s.headSeq
+        ready = s.ready
+        localCounter = s.localCounter
+        emit([.reload])
+    }
+
+    private func emit(_ c: [Change]) {
+        guard !c.isEmpty else { return }
+        onChange?(c)
+    }
+}
