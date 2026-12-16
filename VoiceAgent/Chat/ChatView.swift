@@ -1397,6 +1397,9 @@ struct CCChatRowView: View {
         }
         .padding(.horizontal, Self.sideInset)
         .background(Color.yellow.opacity(flash ? 0.25 : 0))
+        // 界面回归按它找行（不按文字 / 下标）：cc.row.<bot|mine|notice>，里面的元素照常可访问
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("cc.row.\(item.side.rawValue)")
     }
 
     @ViewBuilder

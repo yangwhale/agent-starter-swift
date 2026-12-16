@@ -433,16 +433,29 @@ final class CCChatUITests: XCTestCase {
         app.terminate()
     }
 
-    // MARK: - 表情浮条（真房间，只看不点：长按 bot 回复 → 「表情回应」→ 截图 → 点空白关掉）
+    // MARK: - 表情浮条（真房间，只看不点：长按最后一条 bot 回复 → 「表情回应」→ 截图 → 点空白关掉）
+
+    /// 截图目录先清空，免得把上一轮的同名旧图当成这次的拷回去（r9 就这样混进了 13 张旧图）。
+    private func clearShots() {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("ccui-shots", isDirectory: true)
+        try? FileManager.default.removeItem(at: dir)
+    }
 
     @MainActor
     func testReactionBarSmoke() {
+        clearShots()
         let room = ProcessInfo.processInfo.environment["CC_ROOM"] ?? "jarvis"
         let app = XCUIApplication(bundleIdentifier: ccAppBundleID)
         app.terminate()
         app.launchArguments = ["-cc.rooms", room, "-cc.room", room, "-cc.onlineRooms", room, "-ccUITestKeepAwake", "YES"]
         app.launch()
         defer { app.terminate() }   // 带测试启动参数的进程不能留给人接着用
+        func fail(_ why: String) {
+            shot("r0-fail")
+            print("CCUI_REACT ROOM=\(room) LABEL=FAIL VALUE=\(why)（看 r0-fail.png）")
+            XCTFail(why)
+        }
         RunLoop.current.run(until: Date().addingTimeInterval(8))
         guard app.state == .runningForeground else {
             print("CCUI_REACT ROOM=\(room) LABEL=NOT_FOREGROUND VALUE=App 不在前台或锁屏，没做任何操作")
@@ -451,34 +464,46 @@ final class CCChatUITests: XCTestCase {
         let words = room.split(separator: "-").map(String.init)
         let fmt = words.map { _ in "label CONTAINS[c] %@" }.joined(separator: " AND ")
         let cell = app.staticTexts.containing(NSPredicate(format: fmt, argumentArray: words)).firstMatch
-        if !app.collectionViews["cc.chatList"].exists, cell.waitForExistence(timeout: 5) { cell.tap() }
-        RunLoop.current.run(until: Date().addingTimeInterval(5))
         let list = app.collectionViews["cc.chatList"]
-        guard list.waitForExistence(timeout: 10) else {
-            print("CCUI_REACT ROOM=\(room) LABEL=NO_LIST VALUE=没进到聊天页")
-            return
+        if !list.exists, cell.waitForExistence(timeout: 5) { cell.tap() }
+        guard list.waitForExistence(timeout: 10) else { return fail("没进到聊天页") }
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        // 屏幕上能按到的最后一条 bot 回复（按行的无障碍 id 找，不按文字 / 下标）
+        let botRows = list.descendants(matching: .any).matching(identifier: "cc.row.bot")
+        let n = botRows.count
+        guard n > 0 else { return fail("屏幕上没有 bot 回复（cc.row.bot 0 个）") }
+        var target: XCUIElement?
+        for k in stride(from: n - 1, through: max(0, n - 4), by: -1) {
+            let r = botRows.element(boundBy: k)
+            if r.exists, r.isHittable { target = r; break }
         }
-        // 从最后一行往上找一条能「表情回应」的（bot 回复）
-        let bubbles = list.textViews.allElementsBoundByIndex.filter { $0.isHittable }
-        for b in bubbles.reversed().prefix(6) {
-            b.press(forDuration: 0.6)
-            let item = app.menuItems["表情回应"].exists ? app.menuItems["表情回应"] : app.buttons["表情回应"]
-            if item.waitForExistence(timeout: 2) {
-                item.tap()
-                RunLoop.current.run(until: Date().addingTimeInterval(0.8))
-                shot("r1-reaction-bar")
-                let barButtons = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '回应'")).count
-                print("CCUI_REACT ROOM=\(room) LABEL=SHOWN VALUE=浮条上的表情按钮 \(barButtons) 个（看 r1-reaction-bar.png）")
-                // 点左上角空白关掉，不点表情
-                app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.12)).tap()
-                RunLoop.current.run(until: Date().addingTimeInterval(0.6))
-                shot("r2-dismissed")
-                return
-            }
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.12)).tap()   // 关掉不含表情的菜单
-            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        guard let row = target else { return fail("最后几条 bot 回复都不在可按的位置") }
+        let bubble = row.textViews.firstMatch.exists ? row.textViews.firstMatch : row
+        bubble.press(forDuration: 0.6)
+        let item = app.menuItems["表情回应"].exists ? app.menuItems["表情回应"] : app.buttons["表情回应"]
+        guard item.waitForExistence(timeout: 3) else { return fail("长按后菜单里没有「表情回应」") }
+        item.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        shot("r1-reaction-bar")
+        // 横排浮条：7 个常用表情在同一行（y 差不超过 4pt）；竖排系统选单会一行一个
+        let pills = CCReactionCheck.common.compactMap { e -> XCUIElement? in
+            let q = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", e)).firstMatch
+            return q.exists ? q : nil
         }
-        shot("r0-no-reaction-item")
-        print("CCUI_REACT ROOM=\(room) LABEL=NO_ITEM VALUE=最后 6 条里没找到「表情回应」（看 r0-no-reaction-item.png）")
+        let ys = pills.map { $0.frame.midY }
+        let horizontal = pills.count >= 5 && (ys.max() ?? 0) - (ys.min() ?? 0) <= 4
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.12)).tap()   // 点空白关掉，不点表情
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        shot("r2-dismissed")
+        if horizontal {
+            print("CCUI_REACT ROOM=\(room) LABEL=PASS VALUE=横排浮条：找到 \(pills.count) 个常用表情、同一行（y \(Int(ys.min() ?? 0))–\(Int(ys.max() ?? 0))）")
+        } else {
+            fail("不是横排浮条：找到 \(pills.count) 个常用表情，y 跨度 \(Int((ys.max() ?? 0) - (ys.min() ?? 0)))pt")
+        }
     }
+}
+
+/// 表情浮条一排的 7 个（同 App `CCReactionRules.common`；测试工程不链 App 代码，抄一份）。
+enum CCReactionCheck {
+    static let common = ["👍", "✅", "❤️", "😂", "🎉", "❓", "❌"]
 }
