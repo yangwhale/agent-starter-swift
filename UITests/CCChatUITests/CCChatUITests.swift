@@ -229,7 +229,8 @@ final class CCChatUITests: XCTestCase {
     // MARK: - 键盘对照（r6：发送时键盘掉到 0 再弹回，是发送方式、清空方式还是输入法）
 
     @MainActor
-    private func keyboardRun(_ app: XCUIApplication, _ probe: XCUIElement, arm: String, button: Bool, tag: String) {
+    private func keyboardRun(_ app: XCUIApplication, _ probe: XCUIElement, arm: String, button: Bool, tag: String,
+                             insertOnly: Bool = false) {
         if lockedOrAway(app, tag) { return }
         app.buttons[arm].tap()
         guard wait(probe, labelIn: ["armed", "ERROR"], timeout: 15), probe.label == "armed" else {
@@ -240,7 +241,9 @@ final class CCChatUITests: XCTestCase {
         input.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(1.0))
         for _ in 1 ... 3 {
-            if button {
+            if insertOnly {
+                app.buttons["uitest.insertOnly"].tap()
+            } else if button {
                 input.typeText("hi")
                 app.buttons["uitest.sendNow"].tap()
             } else {
@@ -276,6 +279,22 @@ final class CCChatUITests: XCTestCase {
             return
         }
         keyboardRun(app, probe, arm: "uitest.send", button: false, tag: "A-sys")
+        print("CCUI_KB STEP=END")
+    }
+
+    /// r7 二分：A（现状）→ E（回车只清空输入框，不写仓库、不动列表）→ F（只往列表插一行，不碰输入框）。
+    /// 结论看每组的「键盘高度变化」和「响应者记录」（所有 UIResponder 的 become / resign / reloadInputViews ＋ 键盘通知时的第一响应者）。
+    @MainActor
+    func testKeyboardBisect() {
+        let (app, probe) = launch()
+        if lockedOrAway(app, "launch") { return }
+        guard app.buttons["uitest.send"].waitForExistence(timeout: 20) else {
+            print("CCUI_KB MODE=launch LABEL=ERROR VALUE=测试页没出来")
+            return
+        }
+        keyboardRun(app, probe, arm: "uitest.send", button: false, tag: "A")
+        keyboardRun(app, probe, arm: "uitest.arm.E", button: false, tag: "E")
+        keyboardRun(app, probe, arm: "uitest.arm.F", button: false, tag: "F", insertOnly: true)
         print("CCUI_KB STEP=END")
     }
 }

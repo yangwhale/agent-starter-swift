@@ -299,6 +299,10 @@ struct ChatInputView: View {
         }
         guard !messageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return true }
         #if os(iOS)
+            if CCPasteTextView.sendClearOnly {   // 界面回归对照（r7 E 组）
+                messageText = ""
+                return true
+            }
             CCChatListRegistry.controller(slot.name)?.willSendMine()
         #endif
         if slot.feed.send(text: messageText, quote: slot.quote) {

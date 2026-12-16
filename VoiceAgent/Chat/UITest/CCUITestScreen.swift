@@ -149,6 +149,7 @@
         init() {
             // 打字模式（`ChatInputView` 默认是「按住说话」，记在这个键上）
             UserDefaults.standard.set(false, forKey: "cc.chatInputVoice")
+            CCUITestResponderProbe.install()
             try? FileManager.default.removeItem(at: CCUITest.historyFile())
             try? FileManager.default.removeItem(at: CCUITest.feedFile())
             slot = CCRoomSlot(name: CCUITest.room)
@@ -324,11 +325,29 @@
         /// 布防：显示聊天页、找到输入框并挂上 `cc.input`，之后每帧看输入框和新行。UI 测试看到 label 变成 armed 再动手。
         /// 对照组（r6）：A ＝ 回车发送 ＋ 整段赋值清空（现在的写法）；B ＝ 按钮发送 ＋ 整段赋值；C ＝ 回车 ＋ 按编辑操作清空。
         @ObservationIgnored private var variant = "A"
+        @ObservationIgnored private var armedTraits = ""
+
+        private static func traits(_ tv: UITextView) -> String {
+            "return=\(tv.returnKeyType.rawValue) kb=\(tv.keyboardType.rawValue) auto=\(tv.enablesReturnKeyAutomatically) "
+                + "accessory=\(tv.inputAccessoryView.map { String(describing: type(of: $0)) } ?? "nil") inputView=\(tv.inputView == nil ? "nil" : "有")"
+        }
+
+        /// F 组：只往仓库插一行（列表照常提交），不碰输入框。
+        func insertOnly() {
+            guard summary == "armed" else { return }
+            CCChatListRegistry.controller(CCUITest.room)?.willSendMine()
+            let id = "cca-" + UUID().uuidString.lowercased()
+            sends.append(SendTrack(rowID: id, at: CACurrentMediaTime()))
+            slot.feed.store.sendLocal(id: id, text: "hi")
+        }
 
         func armSend(variant v: String = "A") async {
             guard !running else { return }
             variant = v
             CCPasteTextView.clearMode = v == "C" ? "replace" : "assign"
+            CCPasteTextView.sendClearOnly = v == "E"
+            CCUITestResponderProbe.log = []
+            CCUITestResponderProbe.recording = true
             running = true
             summary = "arming"
             results = []
@@ -347,6 +366,7 @@
             }
             tv.accessibilityIdentifier = "cc.input"
             input = tv
+            armedTraits = Self.traits(tv)
             kbHides = []
             kbHeights = []
             kbObservers.forEach { NotificationCenter.default.removeObserver($0) }
@@ -359,6 +379,7 @@
                     MainActor.assumeIsolated {
                         let fr = self?.input?.isFirstResponder ?? false
                         self?.kbHeights.append((CACurrentMediaTime(), h, fr))
+                        CCUITestResponderProbe.note("键盘帧→\(Int(h))pt，第一响应者 \(CCUITestResponderProbe.firstResponderName())", UIApplication.shared)
                     }
                 },
                 NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil,
@@ -432,6 +453,9 @@
             link.stop()
             let armedSerial = (input as? CCPasteTextView)?.serial ?? -1
             let armedInputMode = (input as? CCPasteTextView)?.inputModeNote ?? "?"
+            let finishTraits = input.map { Self.traits($0) } ?? "?"
+            CCUITestResponderProbe.recording = false
+            CCPasteTextView.sendClearOnly = false
             input = nil
             // 发送后 1 秒那一刻键盘露出来的高度：最后一次帧变化在那之前的那个终点高度。≈0 ⇒ 键盘收了
             func kbHeight(at t: CFTimeInterval) -> Double? { kbHeights.last(where: { $0.t <= t })?.h }
@@ -460,6 +484,8 @@
                     + "U11 \(s.focusLost ? "FAIL（发送后 1 秒键盘已收起或输入框失去焦点）" : "PASS")")
                 if !sinkOK { results.append("   轨迹：" + s.trace.joined(separator: " | ")) }
             }
+            results.append("输入框属性 布防时：\(armedTraits) ／ 结束时：\(finishTraits)")
+            results.append("响应者记录：\(CCUITestResponderProbe.log.joined(separator: " / "))")
             results.append("对照组 \(variant)（\(variant == "B" ? "按钮发送" : "回车发送")、\(CCPasteTextView.clearMode == "replace" ? "按编辑操作清空" : "整段赋值清空")）；"
                 + "系统键盘限定：\(UserDefaults.standard.bool(forKey: "ccUITestSystemKeyboard") ? "是" : "否")；输入法：\(armedInputMode)")
             summary = "DONE U1=\(u1 ? "PASS" : "FAIL") U11=\(u11 ? "PASS" : "FAIL")"
@@ -546,6 +572,12 @@
                             .accessibilityIdentifier("uitest.arm.C")
                         Button("发") { NotificationCenter.default.post(name: Notification.Name("cc.uitest.sendNow"), object: nil) }
                             .accessibilityIdentifier("uitest.sendNow")
+                        Button("E") { Task { await model.armSend(variant: "E") } }
+                            .accessibilityIdentifier("uitest.arm.E")
+                        Button("F") { Task { await model.armSend(variant: "F") } }
+                            .accessibilityIdentifier("uitest.arm.F")
+                        Button("插") { model.insertOnly() }
+                            .accessibilityIdentifier("uitest.insertOnly")
                         Button("出结论") { Task { await model.finishSend() } }
                             .accessibilityIdentifier("uitest.finish")
                     }

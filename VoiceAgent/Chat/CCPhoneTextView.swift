@@ -163,6 +163,8 @@
         static var made = 0
         /// 界面回归对照（r6）："assign"（默认，`tv.text = ""`）/ "replace"（`replace(range, withText: "")`）。
         static var clearMode = "assign"
+        /// 界面回归对照（r7 E 组）：发送只清空输入框，不写仓库、不动列表。
+        static var sendClearOnly = false
         /// 测试页记录用：当前输入法。
         var inputModeNote: String {
             let m = textInputMode
