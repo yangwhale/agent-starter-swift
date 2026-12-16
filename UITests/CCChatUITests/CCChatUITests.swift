@@ -369,4 +369,59 @@ final class CCChatUITests: XCTestCase {
         }
         print("CCUI_KB STEP=END")
     }
+
+    // MARK: - 上线冒烟（真 App、真房间；不用 typeText：只许苹果键盘、逐个点键，键盘读数可信）
+
+    /// 房间名由环境变量给：`TEST_RUNNER_CC_ROOM=jarvis xcodebuild …`（xcodebuild 把 TEST_RUNNER_ 前缀去掉传给测试），默认 jarvis-lab。
+    /// 发一条「ok」：会让 bot 开一轮，正式房间上只发这一条。
+    @MainActor
+    func testRealSmokeG() {
+        let room = ProcessInfo.processInfo.environment["CC_ROOM"] ?? "jarvis-lab"
+        let app = XCUIApplication(bundleIdentifier: ccAppBundleID)
+        app.terminate()
+        app.launchArguments = ["-cc.rooms", room, "-cc.room", room, "-cc.onlineRooms", room,
+                               "-cc.chatInputVoice", "NO", "-ccUITestKeepAwake", "YES", "-ccUITestSystemKeyboard", "YES"]
+        app.launch()
+        RunLoop.current.run(until: Date().addingTimeInterval(8))
+        guard app.state == .runningForeground else {
+            print("CCUI_SMOKE ROOM=\(room) LABEL=NOT_FOREGROUND VALUE=App 不在前台或锁屏，没做任何操作")
+            return
+        }
+        shot("s1-launched")
+        let words = room.split(separator: "-").map(String.init)
+        let fmt = words.map { _ in "label CONTAINS[c] %@" }.joined(separator: " AND ")
+        let cell = app.staticTexts.containing(NSPredicate(format: fmt, argumentArray: words)).firstMatch
+        if !app.textViews["cc.input"].exists, cell.waitForExistence(timeout: 5) { cell.tap() }
+        RunLoop.current.run(until: Date().addingTimeInterval(5))
+        shot("s2-room")
+        let input = app.textViews["cc.input"]
+        guard input.waitForExistence(timeout: 10) else {
+            print("CCUI_SMOKE ROOM=\(room) LABEL=NO_INPUT VALUE=找不到输入框（看 s2-room.png）")
+            return
+        }
+        let cellsBefore = app.collectionViews["cc.chatList"].cells.count
+        input.tap()
+        let kb = app.keyboards.firstMatch
+        func key(_ c: String) -> XCUIElement { app.keys.matching(NSPredicate(format: "label ==[c] %@", c)).firstMatch }
+        let sendKey = kb.buttons.matching(NSPredicate(format: "label IN %@", ["send", "Send", "发送", "return", "Return", "换行"])).firstMatch
+        guard kb.waitForExistence(timeout: 5), key("o").exists, sendKey.exists else {
+            print("CCUI_SMOKE ROOM=\(room) LABEL=ERROR VALUE=苹果键盘上找不到 o / 发送键")
+            return
+        }
+        key("o").tap()
+        key("k").tap()
+        sendKey.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(1.2))
+        let kbAfter = kb.exists
+        shot("s3-sent-1.2s")
+        RunLoop.current.run(until: Date().addingTimeInterval(30))
+        shot("s4-after-30s")
+        let cellsAfter = app.collectionViews["cc.chatList"].cells.count
+        print("CCUI_SMOKE ROOM=\(room) LABEL=DONE KEYBOARD_AFTER_SEND=\(kbAfter ? "在" : "收了") VISIBLE_CELLS=\(cellsBefore)->\(cellsAfter)")
+        XCUIDevice.shared.press(.home)
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        app.activate()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        shot("s5-back-300ms")
+    }
 }
