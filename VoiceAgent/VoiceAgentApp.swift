@@ -51,7 +51,8 @@ struct VoiceAgentApp: App {
         // 全平台统一给 id —— `#if` 不能把 `WindowGroup {` 的花括号劈成两半，
         // 那不是合法 Swift，而两边写两份又要维护两遍。
         WindowGroup(id: CCWindowID.main) {
-            CCRootView(rooms: rooms)
+            // 第 0 步原型（iOS 上 `-ccSpike YES` 才出现，见 `Chat/Spike/`）；平时就是 `CCRootView`。
+            CCLaunchRoot(rooms: rooms)
                 // 挂在 WindowGroup 的根上而不是 CCRootView 内部：
                 // sheet 是另起一棵视图树的，挂在里层的话设置页、房间抽屉、
                 // 诊断页**不会跟着变** —— 主界面深色、弹出来的表单浅色。

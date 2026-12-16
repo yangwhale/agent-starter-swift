@@ -103,6 +103,8 @@ struct CCBubbleTextStyle: Equatable {
         /// storage 里现在装的是哪段字。
         private var loaded: CCTextFitRules.TextKey?
         private var cache = CCTextFitRules.SizeCache<CGSize>()
+        /// 缓存未命中、真去排版的次数（铁律三 S11 的「重新量」口径；测试读，生产不用）。
+        private(set) var misses = 0
 
         private init() {
             container.lineFragmentPadding = 0
@@ -125,6 +127,7 @@ struct CCBubbleTextStyle: Equatable {
                                                    fontSize: Double(style.size))
                 out = CGSize(width: CGFloat(m.width), height: CGFloat(m.height))
             } else {
+                misses += 1
                 if loaded != key {
                     storage.setAttributedString(attributed())
                     loaded = key

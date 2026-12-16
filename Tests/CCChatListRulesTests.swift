@@ -1,0 +1,120 @@
+// 聊天列表纯逻辑（`CCChatListRules`，设计稿 CloseCrab docs/app-chat-pipeline-design.md §4.3 / §4.6 / §7.2）。
+//
+// 要钉住的：
+//   ① 贴底 ＝ 离底 ≤ 1pt；松手 40pt 内吸底；内容不满一屏时最大偏移 ＝ −insetTop；
+//   ② 锚点补偿：往上翻着时一批更新之后锚定行回到原屏幕位置；夹在合法范围内；
+//   ③ 底部 inset 变化：贴底 ⇒ 到底；往上翻着 ⇒ 按变化量平移；
+//   ④ 布局排布与可见范围；
+//   ⑤ 邻居描述：时间分隔 / 连发合并；插入只影响自己和下面一行；
+//   ⑥ 探针判定：锚定行换了不算位移；静止期外不计；空白帧计数。
+//
+// 跑法：
+//   mkdir -p /tmp/swtest-list && cp VoiceAgent/CloseCrab/CCChatListRules.swift /tmp/swtest-list/
+//   cp Tests/CCChatListRulesTests.swift /tmp/swtest-list/main.swift
+//   docker run --rm -v /tmp/swtest-list:/w -w /w swift:6.2-noble \
+//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor CCChatListRules.swift main.swift -o t && ./t'
+
+import Foundation
+
+var passed = 0
+var failed = 0
+func check(_ label: String, _ cond: Bool, _ detail: String = "") {
+    if cond { passed += 1 } else { failed += 1; print("  ✗ \(label)\(detail.isEmpty ? "" : ": \(detail)")") }
+}
+typealias L = CCChatListRules
+
+// ① 贴底
+check("最大偏移：内容超一屏", L.maxOffset(contentHeight: 2000, viewportHeight: 800, insetTop: 0, insetBottom: 100) == 1300)
+check("最大偏移：内容不满一屏 ⇒ −insetTop", L.maxOffset(contentHeight: 300, viewportHeight: 800, insetTop: 10, insetBottom: 100) == -10)
+let d0 = L.distanceFromBottom(offsetY: 1300, contentHeight: 2000, viewportHeight: 800, insetTop: 0, insetBottom: 100)
+check("在底部 ⇒ 离底 0", d0 == 0)
+check("离底 0.8 算贴底", L.isFollowing(distanceFromBottom: 0.8))
+check("离底 1.5 不算贴底", !L.isFollowing(distanceFromBottom: 1.5))
+check("离底不会是负数（弹性滚动超出底部）",
+      L.distanceFromBottom(offsetY: 1350, contentHeight: 2000, viewportHeight: 800, insetTop: 0, insetBottom: 100) == 0)
+check("松手 30pt ⇒ 吸底", L.onRelease(distanceFromBottom: 30) == .snapToBottom)
+check("松手 40pt ⇒ 吸底（闭区间）", L.onRelease(distanceFromBottom: 40) == .snapToBottom)
+check("松手 41pt ⇒ 往上翻着", L.onRelease(distanceFromBottom: 41) == .browse)
+
+// ② 锚点补偿：锚定行原来在屏幕 y=120，内容上方插入 300pt 后它的内容 y 从 900 变成 1200
+let off = L.compensatedOffset(anchorOldScreenY: 120, anchorNewContentY: 1200, contentHeight: 5000,
+                              viewportHeight: 800, insetTop: 0, insetBottom: 100)
+check("补偿后锚定行回到原屏幕位置", 1200 - off == 120, "\(off)")
+let offHi = L.compensatedOffset(anchorOldScreenY: -500, anchorNewContentY: 4900, contentHeight: 5000,
+                                viewportHeight: 800, insetTop: 0, insetBottom: 100)
+check("补偿结果不超过最大偏移", offHi == L.maxOffset(contentHeight: 5000, viewportHeight: 800, insetTop: 0, insetBottom: 100))
+let offLo = L.compensatedOffset(anchorOldScreenY: 900, anchorNewContentY: 100, contentHeight: 5000,
+                                viewportHeight: 800, insetTop: 20, insetBottom: 100)
+check("补偿结果不低于 −insetTop", offLo == -20)
+
+// ③ 底部 inset 变化（键盘弹出 300pt）
+let f1 = L.offsetAfterInsetChange(offsetY: 1300, oldInsetBottom: 100, newInsetBottom: 400, following: true,
+                                  contentHeight: 2000, viewportHeight: 800, insetTop: 0)
+check("贴底时 inset 变大 ⇒ 仍在底部", f1 == 1600, "\(f1)")
+let f2 = L.offsetAfterInsetChange(offsetY: 500, oldInsetBottom: 100, newInsetBottom: 400, following: false,
+                                  contentHeight: 2000, viewportHeight: 800, insetTop: 0)
+check("往上翻着时按变化量平移", f2 == 800, "\(f2)")
+let f3 = L.offsetAfterInsetChange(offsetY: 1500, oldInsetBottom: 400, newInsetBottom: 100, following: false,
+                                  contentHeight: 2000, viewportHeight: 800, insetTop: 0)
+check("往上翻着时 inset 变小，夹到新的最大偏移", f3 == 1200, "\(f3)")
+
+// ④ 布局
+let lay = L.origins(heights: [40, 60, 100], spacing: 12, pad: 8)
+check("行顶边", lay.ys == [8, 60, 132], "\(lay.ys)")
+check("内容总高 ＝ 最后一行底 ＋ pad", lay.contentHeight == 240, "\(lay.contentHeight)")
+check("空列表内容高 0", L.origins(heights: [], spacing: 12, pad: 8).contentHeight == 0)
+check("可见范围", L.visibleRange(ys: lay.ys, heights: [40, 60, 100], top: 50, bottom: 140) == 1 ... 2)
+check("可见范围：完全在内容下面 ⇒ nil", L.visibleRange(ys: lay.ys, heights: [40, 60, 100], top: 300, bottom: 400) == nil)
+check("可见范围：刚好卡在行缝里", L.visibleRange(ys: lay.ys, heights: [40, 60, 100], top: 49, bottom: 59) == nil)
+// 大列表随机核对：二分结果与暴力一致
+var hs: [Double] = []
+var seed: UInt64 = 42
+for _ in 0 ..< 500 { seed = seed &* 6364136223846793005 &+ 1; hs.append(Double(30 + Int(seed >> 33) % 400)) }
+let big = L.origins(heights: hs, spacing: 12, pad: 8)
+var agree = true
+for t in stride(from: 0.0, to: big.contentHeight, by: 337) {
+    let r = L.visibleRange(ys: big.ys, heights: hs, top: t, bottom: t + 800)
+    let brute = big.ys.indices.filter { big.ys[$0] < t + 800 && big.ys[$0] + hs[$0] > t }
+    if (r.map { Array($0) } ?? []) != brute { agree = false; break }
+}
+check("可见范围二分与暴力一致（500 行）", agree)
+
+// ⑤ 邻居描述
+typealias S = L.Stamp
+check("第一行画时间", L.neighbors(previous: nil, current: S(mine: true, ts: 0)) == .init(showsTime: true, grouped: false))
+check("同侧 30 秒内 ⇒ 连发合并、不画时间",
+      L.neighbors(previous: S(mine: true, ts: 0), current: S(mine: true, ts: 30)) == .init(showsTime: false, grouped: true))
+check("异侧不合并", L.neighbors(previous: S(mine: false, ts: 0), current: S(mine: true, ts: 30)).grouped == false)
+check("同侧 2 分钟 ⇒ 不合并、不画时间",
+      L.neighbors(previous: S(mine: true, ts: 0), current: S(mine: true, ts: 120)) == .init(showsTime: false, grouped: false))
+check("隔 6 分钟 ⇒ 画时间、不合并",
+      L.neighbors(previous: S(mine: true, ts: 0), current: S(mine: true, ts: 360)) == .init(showsTime: true, grouped: false))
+check("插在中间 ⇒ 影响自己和下面一行", L.neighborsAffectedByInsert(at: 3, countAfterInsert: 10) == [3, 4])
+check("插在末尾 ⇒ 只影响自己（≤ 2 行）", L.neighborsAffectedByInsert(at: 9, countAfterInsert: 10) == [9])
+check("删掉中间一行 ⇒ 只影响挪上来的那行", L.neighborsAffectedByRemove(at: 3, countAfterRemove: 9) == [3])
+check("删掉最后一行 ⇒ 不影响别的行", L.neighborsAffectedByRemove(at: 9, countAfterRemove: 9) == [])
+
+// ⑥ 探针判定
+typealias P = L.Sample
+let steady = (0 ..< 10).map { P(frame: $0, anchorID: "a", anchorScreenY: 700, quiet: true, viewportHitsContent: true) }
+check("纹丝不动 ⇒ 0", L.evaluate(steady).maxQuietDelta == 0 && L.evaluate(steady).pass(tolerance: 0.5))
+var sink = steady
+sink[5].anchorScreenY = 712   // 18:38 那种「往下蹲」
+check("中途下沉 12pt ⇒ 抓到", L.evaluate(sink).maxQuietDelta == 12 && !L.evaluate(sink).pass(tolerance: 0.5))
+var swap = steady
+for i in 5 ..< 10 { swap[i].anchorID = "b"; swap[i].anchorScreenY = 650 }   // 新行成了最后一行：锚定行换人
+check("锚定行换了不算位移", L.evaluate(swap).maxQuietDelta == 0)
+var drag = steady
+drag[5].quiet = false; drag[5].anchorScreenY = 400; drag[6].quiet = false; drag[6].anchorScreenY = 300
+check("手指拖动期间不计", L.evaluate(drag).maxQuietDelta == 0)
+var gap = steady
+gap.remove(at: 5)   // 丢帧：不同帧号之间不比较
+for i in 5 ..< gap.count { gap[i].anchorScreenY = 705 }   // 丢掉的那一帧里挪了 5pt，之后不动
+check("跨丢帧照样比较（用户看到的仍是一跳）", L.evaluate(gap).maxQuietDelta == 5)
+var black = steady
+black[3].viewportHitsContent = false
+check("视口落在内容外 ⇒ 记空白帧、不通过", L.evaluate(black).blankFrames == 1 && !L.evaluate(black).pass(tolerance: 0.5))
+check("没有采样不算通过", !L.evaluate([]).pass(tolerance: 0.5))
+
+print("CCChatListRules: \(passed) passed, \(failed) failed")
+exit(failed == 0 ? 0 : 1)
