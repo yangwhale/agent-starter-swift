@@ -349,6 +349,16 @@ extension CCChatListRow {
     /// 这个房间最后一条消息：文字和时间。会话里最后一条、本地记录最后一条（跳过总结行）、
     /// 最后一段语音，三者取最新。行上的预览和列表排序（`CCChatListView.shown`）都用它，口径一致。
     static func lastMessage(_ slot: CCRoomSlot) -> (String, Date)? {
+        // 新聊天页：仓库最后一行就是最新的（读 revision 挂依赖，来新消息时预览跟着变）
+        if CCChatPipeline.enabled {
+            _ = slot.feed.revision
+            let store = slot.feed.store
+            if let id = store.ids.last, let it = store.item(id) {
+                var t = it.text
+                if it.voiceRef != nil { t = "[语音] " + CCHistoryAudioRules.transcript(t) }
+                return (CCChatText.attachments(t), Date(timeIntervalSince1970: it.ts))
+            }
+        }
         var best: (String, Date)?
         if let m = slot.session.messages.last {
             switch m.content {
