@@ -609,7 +609,7 @@
     // MARK: - SwiftUI 包装
 
     /// 手机聊天页：列表铺满，输入栏（`composer`）叠在列表里、钉在键盘上。环境（宽屏、步骤页、附件）在这里读出来交给 UIKit 那层。
-    struct CCChatListView<Composer: View>: UIViewControllerRepresentable {
+    struct CCChatTimelineView<Composer: View>: UIViewControllerRepresentable {
         let slot: CCRoomSlot
         @ViewBuilder let composer: () -> Composer
         @Environment(\.ccWide) private var wide

@@ -11,7 +11,7 @@ struct CCChatPage<Composer: View>: View {
     var body: some View {
         Group {
             #if os(iOS)
-                CCChatListView(slot: slot, composer: composer)
+                CCChatTimelineView(slot: slot, composer: composer)
                     .ignoresSafeArea(.keyboard)
             #else
                 VStack(spacing: 0) {
