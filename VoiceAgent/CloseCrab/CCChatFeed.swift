@@ -219,8 +219,10 @@ final class CCChatFeed {
                 if got > 0 { print("[CCChatFeed] \(roomName) 补拉 \(got) 行（\(reason)）") }
             }
             scheduleSave()
+            dumpIfAsked(reason)
         } catch {
             print("[CCChatFeed] \(roomName) 补拉失败（\(reason)）：\(error.localizedDescription)")
+            dumpIfAsked("补拉失败：\(error.localizedDescription)")
         }
         await checkUnconfirmed()
     }
@@ -326,6 +328,23 @@ final class CCChatFeed {
             } else {
                 store.setReactionsLocally(id: id, before)
             }
+        }
+    }
+
+    /// 验证用（启动参数 `-ccDumpChat YES`）：补拉完把仓库里的行写一份到 Documents/chat-dump-<房间>.json，
+    /// 不靠截屏也能核「历史出来没有、每行一个 id、顺序对不对」（Mac 上截屏要录屏权限，r2 / r3 都没截到）。
+    private func dumpIfAsked(_ reason: String) {
+        guard UserDefaults.standard.bool(forKey: "ccDumpChat"),
+              let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let rows: [[String: Any]] = store.ids.compactMap { id in
+            guard let it = store.item(id) else { return nil }
+            return ["id": id, "side": it.side.rawValue, "oseq": it.oseq ?? -1, "send": it.send.rawValue,
+                    "text": String(it.text.prefix(40))]
+        }
+        let obj: [String: Any] = ["room": roomName, "reason": reason, "at": Date().timeIntervalSince1970,
+                                  "ready": store.ready, "headSeq": store.headSeq, "count": rows.count, "rows": rows]
+        if let d = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted]) {
+            try? d.write(to: dir.appendingPathComponent("chat-dump-\(roomName).json"))
         }
     }
 
