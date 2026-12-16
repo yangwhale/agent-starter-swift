@@ -2,9 +2,10 @@ import SwiftUI
 
 /// 设置页。结构照 `docs/settings-cleanup-design.md`（Chris 2026-12-16 拍板）：
 ///
-/// - 首页像目录：外观 / 声音与触感 / 连接 › / 高级 ›，没有段落说明
+/// - 首页像目录：外观 / 声音与触感 / 连接（服务器与密钥 ›）/ 高级，没有段落说明
 /// - 装一次就不碰的（服务器、密钥、信令、房间名单）进「连接」二级页
-/// - 排障开关进「高级 › 开发者选项」，一直显示在最底下（不做连点版本号）
+/// - 高级一直在最底下（不做连点版本号）：回声消除、打开诊断盘。手写体、网络读数、
+///   「不说话时让出麦克风」三个开关 Chris 2026-12-16 18:17 说从来没用过，删了
 /// - Mac 不用二级页，改成系统惯用的顶部 pane：外观 / 连接 / 高级
 ///
 /// 各页的实现在 `CCSettingsPages.swift`。
@@ -27,7 +28,7 @@ struct CloseCrabSettingsView: View {
                     .tabItem { Label { Text(verbatim: "外观") } icon: { Image(systemName: "paintbrush") } }
                 CCMacPane(height: 560) { CCConnectionForm() }
                     .tabItem { Label { Text(verbatim: "连接") } icon: { Image(systemName: "network") } }
-                CCMacPane(height: 400) { CCDeveloperForm() }
+                CCMacPane(height: 360) { CCAdvancedForm() }
                     .tabItem { Label { Text(verbatim: "高级") } icon: { Image(systemName: "gearshape.2") } }
             }
         #else

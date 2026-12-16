@@ -4,7 +4,8 @@
 > HTML 版（带前后对比线框图）：https://cc.higcp.com/pages/app-settings-cleanup-design-20261216-180402.html
 > 任务原话（Chris 12-16 17:59 HKT，附 iPhone 截图）：「这里面的开关和配置是不是该清理和美化一下了？」
 > 基于代码版本：App `da117af`
-> **12-16 已拍板并实施**：P1–P5 全按推荐。删除在 `1da8953`（纯删除，可单独回滚），界面重排在其后一次提交。实施时跟稿子的出入见文末 §8。
+> **12-16 已拍板并实施**：P1–P5 全按推荐。删除在 `1da8953`（纯删除，可单独回滚），界面重排在 `ff6c42b`。实施时跟稿子的出入见文末 §8。
+> **Chris 12-16 18:17 追加删除**：「房间名手写体、网络读数，还有不说话时让出麦克风，这些从来没用过，没用吧。」三个开关连同代码一起删；R7（改名「自管音频会话」）作废；开发者选项页只剩回声消除，取消这一页，直接并进「高级」组。见 §9。下文 §0–§7 是拍板前的原稿，保留不改。
 
 ## 一句话
 
@@ -298,3 +299,32 @@
 | 页脚版本 | `CloseCrab <版本> (<build>)`，取自 Info.plist | 没有 git 短哈希（P1 选了 A，不需要靠版本号连点） |
 | bot 提示音（P4） | 「声音与触感」里加开关，读写现成的 `CCStore.faceChime`；三端都有，所以 iPad / Mac 上这一组也不空 | — |
 | 留着没删 | `CCIconPickerSheet.onPickImage`：原来给成员牌子传数字人形象图用，现在没人传值，走不到那一支 | 是选择器的通用回调，不影响设置页，留到以后整理图标选择器时一起处理 |
+
+---
+
+## 9. Chris 12-16 18:17 追加删除
+
+原话：「房间名手写体、网络读数，还有不说话时让出麦克风，这些从来没用过，没用吧。」
+
+| 项 | 怎么删 | 连带删的代码 |
+|---|---|---|
+| 房间名用手写体（原 #3） | 开关和代码全删，房间名、首字母统一用系统字 | `CCHandFont`（运行时注册字体）、`Resources/Fonts/` 下的 Patrick Hand 字体和 OFL 授权、Info.plist 的 `UIAppFonts`、`CCType` 的 `hand:` 分支、`CCStore.handwritten`、`CloseCrabConfig.handwritten`、启动时的 `CCHandFont.bootstrap()` |
+| 显示网络读数（原 #5） | 开关删；显示代码只服务这个开关，一起删 | `CCNetReadout.swift`（控制栏上方的缓冲深度 / 丢包率读数）、`CCVoiceBars` 的 `showsDebug` 和柱子底下那行「音频帧 N · 实时」、`CCStore.netReadout`。诊断盘不用它（诊断盘自己采统计），只有两行注释提到，已改 |
+| 不说话时让出麦克风（原 #6） | 开关删，行为固定成原来的默认（开），一直自管音频会话 | `CCStore.releaseMicWhenIdle`、`CCAudioSessionPolicy.isEnabled` 及三处 guard（`install`、`reassertMuteMode`、`dropAlwaysPrepared`）、`CCRooms.connectsWithoutMic`（连房间一律走 `connectWithoutMic`，不再有走 `session.start()` 的分支） |
+
+**行为变化**：以前在设置里关掉「让出麦克风」的设备，升级后会变成开着（一直自管）。默认就是开的，所以没关过的设备行为不变。
+
+**新的设置页结构**：
+
+```
+设置
+├─ 外观：背景 ›（缩略图单选）、深浅色
+├─ 声音与触感：手势震动（仅 iPhone）、bot 提示音
+├─ 连接：服务器与密钥 ›（地址、密钥 ⓘ、房间名单、信令地址）
+└─ 高级：回声消除 ›、打开诊断盘
+    （页脚灰字）CloseCrab 1.0 (build)
+```
+
+Mac 的三个 pane 不变（外观 / 连接 / 高级），「高级」里是回声消除（单选）、打开诊断盘、版本号。
+
+**推荐清单的变化**：R6 只剩回声消除；R7 作废；R13 改为「高级」组一直显示在最底下（不再有开发者选项二级页）。

@@ -320,8 +320,6 @@ struct CCVoiceBars: View {
     let tracks: [any AudioTrack]
     let isSpeaking: Bool
     let tint: Color
-    /// 排障开关打开时，在柱子底下显示收了多少帧、是不是在跑兜底。
-    var showsDebug: Bool = false
     /// 这排柱子属于哪个房间。给了的话，本地在放这个房间的回复时改由本地电平驱动
     /// （`CCLocalReplyPlayer.barLevel`），远程音轨不听。不给 ＝ 原来的行为。
     var localRoom: String? = nil
@@ -349,8 +347,6 @@ struct CCVoiceBars: View {
                 // 不是一个方块的外发光。先一道暗向接触阴影（浅色模式靠它），再叠辉光 ——
                 // 为什么要那道暗边，理由写在 `CCMetalGlow` 的文档里。
                 .ccMetalGlow(tint: tint, glow: glow)
-
-            if showsDebug { debugLine }
         }
         // 音轨是连上之后才出现的，**必须换了就重新挂** ——
         // 这正是 SDK 那个组件栽的地方：它在 init 里把音轨捕进 @StateObject，
@@ -454,18 +450,5 @@ struct CCVoiceBars: View {
         } else {
             meter.detach()
         }
-    }
-
-    /// 排障那一行。**这行是这次改动里最该留的东西。**
-    ///
-    /// 「柱子不动」有两种完全不同的原因，肉眼一模一样：
-    /// 音轨没接上（帧数恒为 0），还是接上了但对面没出声（帧数在涨、电平很低）。
-    /// 有了这行，下次十秒就能分清，不用再扒一遍 SDK 源码。
-    private var debugLine: some View {
-        Text(verbatim: meter.isFallback
-            ? "音频帧 \(meter.frames) · 兜底动画（音轨没通）"
-            : "音频帧 \(meter.frames) · 实时")
-            .font(CC.Font.numeric)
-            .foregroundStyle(meter.isFallback ? .fgSerious : .fg3)
     }
 }

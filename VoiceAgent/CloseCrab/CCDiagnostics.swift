@@ -78,7 +78,7 @@ final class CCDiagnostics {
         // 而它**不随定时器停止** —— 诊断页开过一次，那份计算就一直挂着，
         // 关掉窗口也不会停。
         //
-        // 跟 `CCNetReadout.stop()` 同一个坑、同一天（2026-09-22）发现的：
+        // 跟当年网络读数（`CCNetReadout`，2026-12-16 已删）的 stop() 同一个坑、同一天（2026-09-22）发现的：
         // **「开了一个开关」和「起了一个定时器」是两件事，
         //   收尾时容易只收自己起的那个。**
         for t in [remote, local].compactMap({ $0 }) {
@@ -369,7 +369,7 @@ struct CCDiagnosticsView: View {
                     }
                 }
         }
-        // 同 CCNetReadout：`start` 是同步的 MainActor 方法，走 `onChange` 而不是
+        // 同当年的 CCNetReadout（已删）：`start` 是同步的 MainActor 方法，走 `onChange` 而不是
         // `task(id:)` —— 后者的闭包是 `@Sendable`，不保证继承主 actor。
         .onChange(of: rooms.activeName, initial: true) { _, _ in
             diag.start(remote: rooms.active?.agentAudioTrack,

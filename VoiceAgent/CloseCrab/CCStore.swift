@@ -32,15 +32,12 @@ nonisolated enum CCStore {
         static let room = "cc.room"
         static let onlineRooms = "cc.onlineRooms"
         static let mutedRooms = "cc.mutedRooms"
-        static let netReadout = "cc.netReadout"
-        static let releaseMicWhenIdle = "cc.audio.releaseMicWhenIdle"
         static let headsetControl = "cc.audio.headsetControl"
         static let voiceProcessing = "cc.voiceProcessing"
         static let backdrop = "cc.backdrop"
         static let appearance = "cc.appearance"
         /// **存的是「关掉了吗」，不是「开着吗」** —— 见 `CCStore.haptics` 的注释。
         static let hapticsOff = "cc.haptics.off"
-        static let handwritten = "cc.handwritten"
         /// 活脸皮肤，每个房间一条：`cc.face.skin.<房间名>`。没有这条＝这个房间不用活脸。
         static let faceSkinPrefix = "cc.face.skin."
         static func faceSkin(room: String) -> String { faceSkinPrefix + room }
@@ -183,36 +180,12 @@ nonisolated enum CCStore {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: Key.voiceProcessing) }
     }
 
-    /// 不说话的时候把麦克风让给别的 App。**默认开。**
-    ///
-    /// 关掉就退回 LiveKit 自己那套 —— 它一旦录过一次音，就把音频类别钉在
-    /// 「又放又录」上直到断开，静音也不松手（原因见 `CCAudioSessionPolicy`）。
-    ///
-    /// ⚠️ **`bool(forKey:)` 在没存过的时候返回 `false`，所以这里不能用它** ——
-    /// 用了的话默认值就悄悄变成「关」，而这个功能的默认应该是「开」。
-    ///
-    /// ⚠️ 改完**要重启 App 才生效**：接管发生在启动时，中途换回去没法干净地
-    /// 把 session 还给 SDK。设置页那段说明里写了这一条。
-    static var releaseMicWhenIdle: Bool {
-        get { UserDefaults.standard.object(forKey: Key.releaseMicWhenIdle) as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: Key.releaseMicWhenIdle) }
-    }
-
     /// 耳机控制模式：开 ＝ 当锁屏播放卡片的主人（AirPods 按键可用，音频独占）；
     /// 关 ＝ 退回接耳机控制之前的样子（混音、不独占，语音输入法不用先打断我们）。
     /// 控制栏那颗耳机按钮切它。**默认开**，保持 2026-09-24 以来的行为。
     static var headsetControl: Bool {
         get { UserDefaults.standard.object(forKey: Key.headsetControl) as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: Key.headsetControl) }
-    }
-
-    /// 显不显示网络读数（缓冲深度 / 丢包率）。
-    ///
-    /// **默认关。** 平时它是噪音 —— 正常人不需要随时盯着丢包率。
-    /// 只有「地铁上又吞字了」那一刻它才值钱，所以做成开关。
-    static var netReadout: Bool {
-        get { UserDefaults.standard.bool(forKey: Key.netReadout) }
-        set { UserDefaults.standard.set(newValue, forKey: Key.netReadout) }
     }
 
     // MARK: - 外观
@@ -250,13 +223,6 @@ nonisolated enum CCStore {
     static var haptics: Bool {
         get { !UserDefaults.standard.bool(forKey: Key.hapticsOff) }
         set { UserDefaults.standard.set(!newValue, forKey: Key.hapticsOff) }
-    }
-
-    /// 房间名和首字母用不用手写体。**默认关** ——
-    /// 这是个审美选择，不是功能，不该替人做主。
-    static var handwritten: Bool {
-        get { UserDefaults.standard.bool(forKey: Key.handwritten) }
-        set { UserDefaults.standard.set(newValue, forKey: Key.handwritten) }
     }
 
     // MARK: - 活脸

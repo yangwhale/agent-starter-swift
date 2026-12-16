@@ -13,8 +13,6 @@ import SwiftUI
 
 #if !os(macOS)
     struct CCSettingsHome: View {
-        @Bindable private var config = CloseCrabConfig.shared
-
         var body: some View {
             Form {
                 CCAppearanceSection()
@@ -36,21 +34,7 @@ import SwiftUI
                     Text(verbatim: "连接")
                 }
 
-                Section {
-                    NavigationLink {
-                        CCDeveloperForm()
-                            .navigationTitle(Text(verbatim: "开发者选项"))
-                            .navigationBarTitleDisplayMode(.inline)
-                    } label: {
-                        Text(verbatim: "开发者选项")
-                    }
-                } header: {
-                    Text(verbatim: "高级")
-                } footer: {
-                    Text(verbatim: CCAppVersion.text)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 12)
-                }
+                CCAdvancedSection()
             }
         }
     }
@@ -95,21 +79,6 @@ struct CCAppearanceSection: View {
                 Text(verbatim: "深浅色")
             }
             .pickerStyle(.segmented)
-
-            // 手写体只作用在房间名和「没设过图标时显示的首字母」上；字库里没有中文，
-            // 中文自动回退系统字。字体没加载上时**必须说出来**：Font.custom 找不到字体
-            // 不报错、安静退回系统字，不说的话用户只看到一个拨了没反应的开关。
-            Toggle(isOn: $config.handwritten) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: "房间名手写体")
-                    if !CCHandFont.isAvailable {
-                        Text(verbatim: "字体没加载：\(CCHandFont.lastNote)")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-                }
-            }
-            .disabled(!CCHandFont.isAvailable)
         } header: {
             Text(verbatim: "外观")
         } footer: {
@@ -371,10 +340,12 @@ private extension View {
     }
 }
 
-// MARK: - 开发者选项
+// MARK: - 高级
 
-/// 排障用的开关。iPhone / iPad 是二级页，Mac 是「高级」pane。
-struct CCDeveloperForm: View {
+/// 首页最底下的「高级」组。原设计是「高级 › 开发者选项」二级页，Chris 2026-12-16 18:17
+/// 删掉网络读数和「不说话时让出麦克风」两个开关之后，那页只剩回声消除一项，就直接并进这一组了。
+/// Mac 上它是「高级」pane 的内容（`CCAdvancedForm`）。
+struct CCAdvancedSection: View {
     @Bindable private var config = CloseCrabConfig.shared
     #if os(macOS)
         @Environment(\.openWindow) private var openWindow
@@ -383,63 +354,42 @@ struct CCDeveloperForm: View {
     #endif
 
     var body: some View {
-        Form {
-            Section {
-                // 诊断盘的主入口仍在房间页工具栏（iPhone / iPad）和 ⌘⌥D（Mac）：
-                // 「它不是设置，是仪表」，真出问题时要一点就到。这里只是多一个入口。
-                Button {
-                    #if os(macOS)
-                        openWindow(id: CCWindowID.diagnostics)
-                    #else
-                        diagPresented = true
-                    #endif
+        Section {
+            #if os(macOS)
+                CCVoiceProcessingPicker()
+            #else
+                NavigationLink {
+                    Form { CCVoiceProcessingPicker() }
+                        .navigationTitle(Text(verbatim: "回声消除"))
+                        .navigationBarTitleDisplayMode(.inline)
                 } label: {
-                    Text(verbatim: "打开诊断盘")
-                }
-
-                // 控制栏上方显示抖动缓冲深度和丢包率（`CCNetReadout`）。信号差时用来分辨
-                // 「缓冲没涨上去」还是「整段断流」—— 听起来一样，处理方式相反。平时关着。
-                Toggle(isOn: $config.netReadout) {
-                    Text(verbatim: "显示网络读数")
-                }
-            } header: {
-                Text(verbatim: "诊断")
-            }
-
-            Section {
-                #if os(macOS)
-                    CCVoiceProcessingPicker()
-                #else
-                    NavigationLink {
-                        Form { CCVoiceProcessingPicker() }
-                            .navigationTitle(Text(verbatim: "回声消除"))
-                            .navigationBarTitleDisplayMode(.inline)
+                    LabeledContent {
+                        Text(verbatim: config.voiceProcessing.ccShortLabel)
                     } label: {
-                        LabeledContent {
-                            Text(verbatim: config.voiceProcessing.ccShortLabel)
-                        } label: {
-                            Text(verbatim: "回声消除")
-                        }
+                        Text(verbatim: "回声消除")
                     }
-                #endif
+                }
+            #endif
 
-                #if os(iOS) || os(visionOS)
-                    // 原名「不说话时让出麦克风」（2026-12-16 改名）。它实际是整套自管音频会话的总闸：
-                    // 关掉的话 `CCAudioSessionPolicy.install()` 整个不装，独占音频、连房不开麦
-                    // （`CCRooms.connectsWithoutMic`）一起退回 SDK 默认 —— 只要这次连接里录过一次音，
-                    // 麦克风就一直被占着直到断开。开着时闭麦期间别的 App（比如语音输入法）
-                    // 能立刻拿到麦克风，代价是重新开口要等一下引擎重启。
-                    Toggle(isOn: $config.releaseMicWhenIdle) {
-                        Text(verbatim: "自管音频会话")
-                    }
+            // 诊断盘的主入口仍在房间页工具栏（iPhone / iPad）和 ⌘⌥D（Mac）：
+            // 「它不是设置，是仪表」，真出问题时要一点就到。这里只是多一个入口。
+            Button {
+                #if os(macOS)
+                    openWindow(id: CCWindowID.diagnostics)
+                #else
+                    diagPresented = true
                 #endif
-            } header: {
-                Text(verbatim: "音频")
-            } footer: {
-                #if os(iOS) || os(visionOS)
-                    Text(verbatim: "关掉会退回 SDK 默认行为，独占音频也一起失效。重启后生效。")
-                #endif
+            } label: {
+                Text(verbatim: "打开诊断盘")
             }
+        } header: {
+            Text(verbatim: "高级")
+        } footer: {
+            #if !os(macOS)
+                Text(verbatim: CCAppVersion.text)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 12)
+            #endif
         }
         #if !os(macOS)
         .sheet(isPresented: $diagPresented) {
@@ -503,9 +453,24 @@ enum CCAppVersion {
     }
 }
 
-// MARK: - Mac「外观」pane
+// MARK: - Mac 的「外观」「高级」pane
 
 #if os(macOS)
+    struct CCAdvancedForm: View {
+        var body: some View {
+            Form {
+                CCAdvancedSection()
+                Section {
+                    LabeledContent {
+                        Text(verbatim: CCAppVersion.text)
+                    } label: {
+                        Text(verbatim: "版本")
+                    }
+                }
+            }
+        }
+    }
+
     struct CCAppearanceForm: View {
         var body: some View {
             Form {

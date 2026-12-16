@@ -106,9 +106,6 @@ struct CCRoomTileRow: View {
 private struct CCRoomTile: View {
     let slot: CCRoomSlot
     private var icons: CCRoomIcons { .shared }
-    /// 只为「手写体」那个开关订阅。**不订阅的话开关拨了字不会变** ——
-    /// `CCType` 是纯函数，它不知道谁该重绘。
-    private var config: CloseCrabConfig { .shared }
 
     /// 方块边长，跟随动态字号。
     ///
@@ -235,7 +232,7 @@ private struct CCRoomTile: View {
             .frame(width: side + 4, height: side + 4)
 
             Text(verbatim: slot.name)
-                .font(CCType.roomName(nameSize, hand: config.handwritten))
+                .font(CCType.roomName(nameSize))
                 .foregroundStyle(isActive ? .fg0 : .fg3)
                 .lineLimit(1)
                 // 名字长短不可控（`xiaoaitongxue` 十三个字母），而这一格
@@ -322,14 +319,10 @@ private struct CCRoomTile: View {
                     .transition(.opacity)
             } else {
                 Text(verbatim: icons.icon(for: slot.name))
-                    // emoji 不走手写体 —— 手写字库里没有 emoji，套上去只会被系统
-                    // 逐字回退，白绕一圈。只有「没设过图标、显示首字母」那种情况
-                    // 才是手写体真正的用武之地：一个手写的 J 自带笔锋和不对称，
-                    // 六个并排时一眼能分开，SF 的 J 不行。
                     .font(
                         icons.hasCustomIcon(slot.name)
                             ? .system(size: emojiSize, weight: .semibold)
-                            : CCType.roomInitial(initialSize, hand: config.handwritten)
+                            : CCType.roomInitial(initialSize)
                     )
                     .foregroundStyle(.fg1)
                     .transition(.opacity)

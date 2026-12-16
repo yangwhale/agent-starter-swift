@@ -7,8 +7,6 @@ struct AgentView: View {
     /// 这一页的槽位。**显示一律读它的镜像**（见 `CCRoomSlot` 里那段 ⛔）。
     @Environment(CCRoomSlot.self) private var slot
     @Environment(CCRooms.self) private var rooms
-    /// 只为「显示网络读数」那个排障开关订阅 —— 它同时控制柱子底下那行帧数。
-    private var config: CloseCrabConfig { .shared }
 
     @Environment(\.namespace) private var namespace
     /// 几何 id 按页分区。**多房间分页时不分区会跨页撞 id**，见 `geoScope` 的注释。
@@ -68,7 +66,6 @@ struct AgentView: View {
                     tracks: slot.botAudioTracks,
                     isSpeaking: slot.isSpeaking,
                     tint: CCIdentityColor.color(for: slot.name),
-                    showsDebug: config.netReadout,
                     localRoom: slot.name,
                     barWidth: 8,
                     spacing: 6,
@@ -97,7 +94,6 @@ struct AgentView: View {
             tracks: slot.botAudioTracks,
             isSpeaking: slot.isSpeaking,
             tint: CCIdentityColor.color(for: rooms.activeName),
-            showsDebug: config.netReadout,
             localRoom: slot.name
         )
     }

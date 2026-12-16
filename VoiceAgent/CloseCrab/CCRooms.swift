@@ -816,32 +816,17 @@ final class CCRooms {
         }
     }
 
-    /// 连房间时绕开 `session.start()` 那次无条件开麦（见 `CCRoomSlot.connectWithoutMic`）。
-    ///
-    /// 跟「不说话时让出麦克风」同一个开关：真机上出问题时在设置里关掉它，
-    /// 就整个退回 SDK 原来的连法，不用重新编译。macOS 没有那个开关，一律绕开。
-    static var connectsWithoutMic: Bool {
-        #if os(iOS) || os(visionOS)
-            CCAudioSessionPolicy.isEnabled
-        #else
-            true
-        #endif
-    }
-
     private func connect(_ slot: CCRoomSlot) {
         Task { await connectAwait(slot) }
     }
 
     private func connectAwait(_ slot: CCRoomSlot) async {
         connecting.insert(slot.name)
-        if Self.connectsWithoutMic {
-            await slot.connectWithoutMic()
-        } else {
-            await slot.session.start()
-        }
-        // 走 start() 时它连上之后会无条件开一次麦，必须在它返回之后按回去
+        // 一律绕开 `session.start()` 那次无条件开麦（见 `CCRoomSlot.connectWithoutMic`）。
+        // 原来 iOS 上受「不说话时让出麦克风」开关管，关掉走 start()；开关 2026-12-16 删了，固定绕开。
+        await slot.connectWithoutMic()
+        // 保险：万一 SDK 在连上那一刻还是开了麦，按回去
         // （靠监听连接状态拦不住，见 CCMicPolicy.enforceMutedAfterConnect）。
-        // 走 connectWithoutMic 时这一句是空操作的保险。
         await slot.micPolicy.enforceMutedAfterConnect()
         #if os(iOS) || os(visionOS)
             await CCAudioSessionPolicy.shared.dropAlwaysPrepared(reason: "连上 \(slot.name)")

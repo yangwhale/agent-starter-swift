@@ -33,13 +33,6 @@ final class CloseCrabConfig {
     /// 写进去的值会被 store 规范化（丢掉已下架的、补上当前房间），所以赋值之后
     /// 立刻回读对齐一次 —— 不然界面上的勾会跟真正生效的名单对不上，
     /// 而这种不一致**看不出来**：勾是亮的，房间却没连。
-    /// 显不显示网络读数。见 `CCStore.netReadout`。
-    var netReadout: Bool { didSet { CCStore.netReadout = netReadout } }
-
-    /// 不说话时把麦克风让出去。见 `CCStore.releaseMicWhenIdle`。
-    /// **改完要重启 App 才生效。**
-    var releaseMicWhenIdle: Bool { didSet { CCStore.releaseMicWhenIdle = releaseMicWhenIdle } }
-
     var onlineRooms: [String] { didSet { CCStore.onlineRooms = onlineRooms; syncOnline(); onSelectionChanged?() } }
 
     /// 变了要通知谁 —— 由 `CCRooms` 认领，它再扇给全部槽位。
@@ -68,8 +61,6 @@ final class CloseCrabConfig {
     var appearance: CCAppearance { didSet { CCStore.appearance = appearance } }
     /// 手势震动。见 `CCHaptics`。
     var haptics: Bool { didSet { CCStore.haptics = haptics } }
-    /// 房间名用手写体。见 `CCHandFont`。
-    var handwritten: Bool { didSet { CCStore.handwritten = handwritten } }
     /// bot「等你回话」「刚干完」时叮一声。见 `CCFaceChime`。存储位早就有，2026-12-16 才上设置页。
     var faceChime: Bool { didSet { CCStore.faceChime = faceChime } }
 
@@ -79,13 +70,10 @@ final class CloseCrabConfig {
         sharedSecret = CCStore.sharedSecret
         room = CCStore.room
         onlineRooms = CCStore.onlineRooms
-        netReadout = CCStore.netReadout
-        releaseMicWhenIdle = CCStore.releaseMicWhenIdle
         voiceProcessing = CCStore.voiceProcessing
         backdrop = CCStore.backdrop
         appearance = CCStore.appearance
         haptics = CCStore.haptics
-        handwritten = CCStore.handwritten
         faceChime = CCStore.faceChime
     }
 

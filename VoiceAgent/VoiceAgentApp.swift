@@ -43,11 +43,6 @@ struct VoiceAgentApp: App {
         CCAudioSessionPolicy.shared.install()
         CCAudioSessionPolicy.shared.installRecovery()
         #endif
-
-        // 手写体自己注册一次兜底。**Font.custom 找不到字体时不报错、直接退回
-        // 系统字体**，所以漏打包只会表现成「开关拨了没反应」，没有任何日志。
-        // 这一步顺便把结果记下来给设置页显示。
-        CCHandFont.bootstrap()
     }
 
     var body: some Scene {

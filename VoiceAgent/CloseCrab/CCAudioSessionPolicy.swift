@@ -67,11 +67,11 @@ import UIKit
 /// 代价：重新开麦要等引擎重启，比原来慢一点。**这正是我们想换的那笔交易** ——
 /// 拿「开口时慢一点」换「不说话时别人能用麦」。
 ///
-/// ## 关不掉怎么办
+/// ## 没有开关了
 ///
-/// 整套受设置页「不说话时让出麦克风」控制（`CCStore.releaseMicWhenIdle`），默认开。
-/// 真机上要是出现「没声音 / 回声 / 开麦要等很久」，在设置里关掉它就退回
-/// SDK 原来的行为，**不用重新编译**。
+/// 原来整套受设置页「不说话时让出麦克风」控制（默认开），关掉就退回 SDK 原来的行为。
+/// Chris 2026-12-16 18:17：「从来没用过」—— 开关删了，行为固定成原来的默认（一直自管）。
+/// 真要退回 SDK 行为，得改代码重编。
 @MainActor
 @Observable
 final class CCAudioSessionPolicy {
@@ -368,10 +368,6 @@ final class CCAudioSessionPolicy {
 
     private init() {}
 
-    /// 单一来源是 `CCStore.releaseMicWhenIdle`。**不要在这里再读一遍
-    /// `UserDefaults`** —— 两处各判一次，默认值迟早会写歪一个。
-    static var isEnabled: Bool { CCStore.releaseMicWhenIdle }
-
     /// 把静音模式**重新按回 `.restart`**。
     ///
     /// ## ⭐ 这是「加第二个房间就抢麦」的真因
@@ -413,7 +409,6 @@ final class CCAudioSessionPolicy {
     /// 完整来龙去脉（含三档模式对照、两步接力、已知未解）见
     /// `docs/ios-mic-indicator.md`。
     func reassertMuteMode() {
-        guard Self.isEnabled else { return }
         do {
             try AudioManager.shared.set(microphoneMuteMode: .restart)
             muteMode = "restart（闭麦真的停录音）"
@@ -442,9 +437,8 @@ final class CCAudioSessionPolicy {
     /// 那一小节就是放着声的引擎被这么来回拆了一次。
     ///
     /// 跟 `reassertMuteMode` 同一个道理：每建一个房间都会被 SDK 改回去，所以每次都要关。
-    /// 受同一个开关管（`isEnabled`）—— 关掉「让出麦克风」就整个退回 SDK 的行为。
     func dropAlwaysPrepared(reason: String) async {
-        guard Self.isEnabled, AudioManager.shared.isRecordingAlwaysPreparedMode else { return }
+        guard AudioManager.shared.isRecordingAlwaysPreparedMode else { return }
         do {
             try await AudioManager.shared.setRecordingAlwaysPreparedMode(false)
             log("关掉录音预热（\(reason)）")
@@ -457,7 +451,7 @@ final class CCAudioSessionPolicy {
     ///
     /// SDK 的文档明确说 `isAutomaticConfigurationEnabled` 要在连接前设。
     func install() {
-        guard !installed, Self.isEnabled else { return }
+        guard !installed else { return }
         installed = true
 
         let manager = AudioManager.shared
