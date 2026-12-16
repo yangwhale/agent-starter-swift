@@ -166,6 +166,7 @@ final class CCChatUITests: XCTestCase {
             print("CCUI_REAL TOBOTTOM_EXISTS=\(btn.exists) VALUE=\(btn.exists ? String(describing: btn.value ?? "") : "-")")
             if btn.exists { btn.tap(); RunLoop.current.run(until: Date().addingTimeInterval(1)); shot("06-to-bottom") }
         }
+        defer { app.terminate() }   // 带测试启动参数的进程不能留给人接着用（见 testRealSmokeG 末尾）
         // 切到后台再回来（18:29 黑屏）
         XCUIDevice.shared.press(.home)
         RunLoop.current.run(until: Date().addingTimeInterval(2))
@@ -423,5 +424,8 @@ final class CCChatUITests: XCTestCase {
         app.activate()
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
         shot("s5-back-300ms")
+        // ⚠️ 收尾必须把 App 关掉：XCUITest 带的启动参数（只留这一个房间、禁用第三方键盘）在这个进程活着期间一直生效，
+        // 12-17 00:15 Chris 接着用的就是测试拉起来的那个进程——除了 jarvis 别的房间都点不了、输入法也被换成苹果键盘。
+        app.terminate()
     }
 }

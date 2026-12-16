@@ -226,6 +226,7 @@ r8 对照坐实：App 自己往输入框插字再发（H）、只许苹果键盘
 规矩：
 - **U11（发送后键盘不收）只用 `testKeyboardVerify` 的 G / H 两种方式测**；凡是用了 `typeText` 的用例，键盘相关的读数一律不算。
 - 键盘在不在看 App 内的 `keyboardWillChangeFrame` 终点高度（测试页已经记），**不看 `app.keyboards`**：第三方输入法（微信输入法）下它永远查不到。
+- **跑完一定要把 App 关掉**（`app.terminate()`）。XCUITest 给的启动参数（`-cc.rooms` 只留一个房间、`-ccUITestSystemKeyboard` 禁用第三方键盘等）在那个进程活着期间一直有效；12-17 00:15 Chris 接着用的正是冒烟测试拉起来的进程，结果「只有 Jarvis 能点、别的房间都不让点」。在 Chris 的日常手机上跑完冒烟，回报里要写「App 已关掉」。
 - 列表行的位置探针要跳过「已提交未渲染」帧（集合视图模型层偏移已变、表现层还是旧的、没有动画在跑），否则插入那一帧会读出「被输入栏盖住、差一整行」的假象；测试页的结论里会写跳过了几帧。
 
 Mac：`xcodebuild … -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build`，然后
