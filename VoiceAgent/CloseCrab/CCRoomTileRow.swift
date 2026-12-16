@@ -231,7 +231,7 @@ private struct CCRoomTile: View {
             }
             .frame(width: side + 4, height: side + 4)
 
-            Text(verbatim: slot.name)
+            Text(verbatim: CCBotName.display(slot.name))
                 .font(CCType.roomName(nameSize))
                 .foregroundStyle(isActive ? .fg0 : .fg3)
                 .lineLimit(1)

@@ -330,7 +330,7 @@ struct CCConnectionForm: View {
                                 Text(verbatim: "当前")
                             }
                         } label: {
-                            Text(verbatim: room.name)
+                            Text(verbatim: CCBotName.display(room.name))
                         }
                     }
                 }

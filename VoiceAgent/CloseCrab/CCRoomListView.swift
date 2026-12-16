@@ -140,7 +140,7 @@ struct CCRoomListView: View {
             statusDot(room)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: room.name)
+                Text(verbatim: CCBotName.display(room.name))
                     .font(.system(size: 17, weight: isActive ? .semibold : .regular))
                 Text(verbatim: status(room))
                     .font(.system(size: 12))

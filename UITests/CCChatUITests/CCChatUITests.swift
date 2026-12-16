@@ -225,6 +225,7 @@ final class CCChatUITests: XCTestCase {
         // 真数据冒烟（换启动参数，得重启一次 App）
         testRealJarvisLabSmoke()
         print("CCUI_ALL STEP=END")
+        XCUIApplication(bundleIdentifier: ccAppBundleID).terminate()
     }
 
     // MARK: - 键盘对照（r6：发送时键盘掉到 0 再弹回，是发送方式、清空方式还是输入法）
@@ -281,6 +282,7 @@ final class CCChatUITests: XCTestCase {
         }
         keyboardRun(app, probe, arm: "uitest.send", button: false, tag: "A-sys")
         print("CCUI_KB STEP=END")
+        app.terminate()   // 带测试启动参数的进程不能留给人接着用
     }
 
     /// r7 二分：A（现状）→ E（回车只清空输入框，不写仓库、不动列表）→ F（只往列表插一行，不碰输入框）。
@@ -297,6 +299,7 @@ final class CCChatUITests: XCTestCase {
         keyboardRun(app, probe, arm: "uitest.arm.E", button: false, tag: "E")
         keyboardRun(app, probe, arm: "uitest.arm.F", button: false, tag: "F", insertOnly: true)
         print("CCUI_KB STEP=END")
+        app.terminate()   // 带测试启动参数的进程不能留给人接着用
     }
 
     // MARK: - r8：键盘掉是不是 typeText（模拟硬件键盘）造成的假象
@@ -369,6 +372,7 @@ final class CCChatUITests: XCTestCase {
             finish(app, probe, "G")
         }
         print("CCUI_KB STEP=END")
+        app.terminate()   // 带测试启动参数的进程不能留给人接着用
     }
 
     // MARK: - 上线冒烟（真 App、真房间；不用 typeText：只许苹果键盘、逐个点键，键盘读数可信）
@@ -427,5 +431,54 @@ final class CCChatUITests: XCTestCase {
         // ⚠️ 收尾必须把 App 关掉：XCUITest 带的启动参数（只留这一个房间、禁用第三方键盘）在这个进程活着期间一直生效，
         // 12-17 00:15 Chris 接着用的就是测试拉起来的那个进程——除了 jarvis 别的房间都点不了、输入法也被换成苹果键盘。
         app.terminate()
+    }
+
+    // MARK: - 表情浮条（真房间，只看不点：长按 bot 回复 → 「表情回应」→ 截图 → 点空白关掉）
+
+    @MainActor
+    func testReactionBarSmoke() {
+        let room = ProcessInfo.processInfo.environment["CC_ROOM"] ?? "jarvis"
+        let app = XCUIApplication(bundleIdentifier: ccAppBundleID)
+        app.terminate()
+        app.launchArguments = ["-cc.rooms", room, "-cc.room", room, "-cc.onlineRooms", room, "-ccUITestKeepAwake", "YES"]
+        app.launch()
+        defer { app.terminate() }   // 带测试启动参数的进程不能留给人接着用
+        RunLoop.current.run(until: Date().addingTimeInterval(8))
+        guard app.state == .runningForeground else {
+            print("CCUI_REACT ROOM=\(room) LABEL=NOT_FOREGROUND VALUE=App 不在前台或锁屏，没做任何操作")
+            return
+        }
+        let words = room.split(separator: "-").map(String.init)
+        let fmt = words.map { _ in "label CONTAINS[c] %@" }.joined(separator: " AND ")
+        let cell = app.staticTexts.containing(NSPredicate(format: fmt, argumentArray: words)).firstMatch
+        if !app.collectionViews["cc.chatList"].exists, cell.waitForExistence(timeout: 5) { cell.tap() }
+        RunLoop.current.run(until: Date().addingTimeInterval(5))
+        let list = app.collectionViews["cc.chatList"]
+        guard list.waitForExistence(timeout: 10) else {
+            print("CCUI_REACT ROOM=\(room) LABEL=NO_LIST VALUE=没进到聊天页")
+            return
+        }
+        // 从最后一行往上找一条能「表情回应」的（bot 回复）
+        let bubbles = list.textViews.allElementsBoundByIndex.filter { $0.isHittable }
+        for b in bubbles.reversed().prefix(6) {
+            b.press(forDuration: 0.6)
+            let item = app.menuItems["表情回应"].exists ? app.menuItems["表情回应"] : app.buttons["表情回应"]
+            if item.waitForExistence(timeout: 2) {
+                item.tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+                shot("r1-reaction-bar")
+                let barButtons = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '回应'")).count
+                print("CCUI_REACT ROOM=\(room) LABEL=SHOWN VALUE=浮条上的表情按钮 \(barButtons) 个（看 r1-reaction-bar.png）")
+                // 点左上角空白关掉，不点表情
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.12)).tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+                shot("r2-dismissed")
+                return
+            }
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.12)).tap()   // 关掉不含表情的菜单
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        }
+        shot("r0-no-reaction-item")
+        print("CCUI_REACT ROOM=\(room) LABEL=NO_ITEM VALUE=最后 6 条里没找到「表情回应」（看 r0-no-reaction-item.png）")
     }
 }

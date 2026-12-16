@@ -144,7 +144,7 @@ private struct CCRoomListRow: View {
         HStack(spacing: CC.Space.snug) {
             avatar
             VStack(alignment: .leading, spacing: 1) {
-                Text(verbatim: slot.name)
+                Text(verbatim: CCBotName.display(slot.name))
                     .font(.system(size: 13, weight: isActive ? .semibold : .regular))
                     .lineLimit(1)
                 Text(verbatim: statusLine)
@@ -234,7 +234,7 @@ private struct CCRoomListRow: View {
         //    就摸不到它了，静音对读屏用户直接消失。
         //    `.contain` 保留子元素可达，同时行本身仍有一个概括标签。
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(verbatim: "\(slot.name)，\(rooms.presence(for: slot).spoken)，\(statusLine)"))
+        .accessibilityLabel(Text(verbatim: "\(CCBotName.display(slot.name))，\(rooms.presence(for: slot).spoken)，\(statusLine)"))
     }
 
     /// 左边那个小头像。**尺寸固定 22pt** —— 侧栏一行的高度由它定，
