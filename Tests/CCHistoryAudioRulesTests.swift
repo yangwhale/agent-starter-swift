@@ -3,7 +3,8 @@
 // 要钉住的：
 //   ① 跟服务端逐字对齐：RPC 名 / 字节流 topic `cc.audio`、入参键 `kind` / `ref`、回执字段、`expired`
 //      （CloseCrab `voice/app_audio.py`）；ref 规则跟服务端 `REF_RE` 一样（防路径穿越）；
-//   ② 回执 → 状态：ok 等字节流、expired 就是过期（不当失败）、其余失败；气泡上的字；
+//   ② 回执 → 状态：ok 等字节流、expired 就是过期（不当失败）、not_synthesized 是没合成（「语音没生成」＋
+//      「重新生成」，2026-12-16）、其余失败；气泡上的字；`cc.audio.regen` 的回执；
 //   ③ 段 id → clip id：`ccv-<clip id>` 认，老版服务端编的号（`x-…`、纯数字）不认；本机有的 clip 不画远端气泡；
 //   ④ **本地只留最近 20 段，按最后取回 / 播放时间**（Chris 12-10 补充），删最旧的、结果稳定；
 //   ⑤ 补拉规则把 voice_ref 带进聊天记录、存盘往返不丢、老数据（没这个键）照样读。
@@ -67,6 +68,25 @@ check("没回执（超时 / 没连上）→ 失败", H.status(after: nil) == .fa
 check("⭐ 过期写「音频已过期」", H.label(.expired) == "音频已过期")
 check("空闲不写字", H.label(.idle) == nil)
 check("取中 / 失败有字且互不相同", H.label(.fetching) != nil && H.label(.failed) != nil && H.label(.fetching) != H.label(.failed))
+// 12-16：没合成出来 ≠ 过期；「重新生成」
+let notSyn = H.parse(#"{"ok":false,"kind":"reply","ref":"f9","error":"not_synthesized","can_regen":true}"#)
+check("⭐ 解出「没合成」回执（带 can_regen）", notSyn?.error == "not_synthesized" && notSyn?.canRegen == true)
+check("⭐ not_synthesized → 没合成（不是过期）", H.status(after: notSyn) == .notSynthesized)
+check("⭐ 没合成写「语音没生成」，不再写「音频已过期」", H.label(.notSynthesized) == "语音没生成")
+check("⭐ 没合成才给「重新生成」", H.offersRegen(.notSynthesized) && !H.offersRegen(.expired)
+    && !H.offersRegen(.failed) && !H.offersRegen(.idle) && !H.offersRegen(.regenerating) && !H.offersRegen(.fetching))
+check("重新生成中有字、跟别的不同", H.label(.regenerating) != nil && H.label(.regenerating) != H.label(.fetching))
+check("以后再加的错误码 → 失败（降级，不崩）", H.status(after: H.parse(#"{"ok":false,"error":"brand_new"}"#)) == .failed)
+check("⭐ regen RPC 名跟服务端 REGEN_RPC 一致", H.regenRpcMethod == "cc.audio.regen")
+let pend = H.parse(#"{"ok":true,"kind":"reply","ref":"f9","pending":true}"#)
+check("⭐ regen 回 pending → 重新生成中", pend?.pending == true && H.regenStatus(after: pend) == .regenerating)
+check("regen 回 ok 不带 pending（服务端本来就有）→ 等字节流", H.regenStatus(after: okReply) == .fetching)
+check("regen 回 expired（服务端不知道原文）→ 过期",
+      H.regenStatus(after: H.parse(#"{"ok":false,"kind":"reply","ref":"f9","error":"expired"}"#)) == .expired)
+check("regen 没回执 → 失败", H.regenStatus(after: nil) == .failed)
+check("老回执没 pending / can_regen 键 → false", okReply?.pending == false && okReply?.canRegen == false)
+check("重新生成最多等 150 秒", H.regenWait == 150)
+
 check("等字节流下限 15 秒", H.streamWait(bytes: 0) == 15)
 check("等字节流上限 90 秒", H.streamWait(bytes: 500_000_000) == 90)
 check("1 MB 等 20 秒", abs(H.streamWait(bytes: 1_000_000) - 20) < 0.001)

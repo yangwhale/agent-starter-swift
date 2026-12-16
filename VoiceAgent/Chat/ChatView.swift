@@ -985,10 +985,29 @@ private struct CCReplyControls: View {
                     controlButton("arrow.counterclockwise", "重播", last: true) { Task { await local.perform(.replay, slot: s, fid: fid) } }
                 }
                 // 服务端重播不了、`cc.audio` 也取不到（历史回复，服务端重播缓存 7 天）：如实写出来（12-10）。
-                if let fid, !isLocal,
-                   let note = CCHistoryAudioRules.label(CCHistoryAudio.shared.status(room: s.name, kind: .reply, ref: fid)) {
-                    Text(verbatim: note)
-                        .font(.system(size: 12))
+                // 服务端说这段**根本没合成出来**（12-16）：写「语音没生成」，旁边给「重新生成」 —— 点了让服务端
+                // 现合成一遍、发过来，到了就本地放。
+                if let fid, !isLocal {
+                    let hs = CCHistoryAudio.shared.status(room: s.name, kind: .reply, ref: fid)
+                    if let note = CCHistoryAudioRules.label(hs) {
+                        Text(verbatim: note)
+                            .font(.system(size: 12))
+                    }
+                    if CCHistoryAudioRules.offersRegen(hs) {
+                        Button {
+                            Task {
+                                if await CCHistoryAudio.shared.regenerate(s, ref: fid) != nil {
+                                    local.play(slot: s, fid: fid)
+                                }
+                            }
+                        } label: {
+                            Text(verbatim: CCHistoryAudioRules.regenTitle)
+                                .font(.system(size: 12, weight: .semibold))
+                                .underline()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(CCHistoryAudioRules.regenTitle)
+                    }
                 }
                 // 同一条进度：本地播时吃本地播放器的 played / duration（出声时 0.2 秒刷一次），远程吃 progress 轮询。
                 if isLocal, local.duration > 0 {

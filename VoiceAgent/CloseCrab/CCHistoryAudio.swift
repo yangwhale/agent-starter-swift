@@ -120,7 +120,7 @@ final class CCHistoryAudio {
         if let u = localURL(room: room, kind: kind, ref: ref) { return u }
         guard CCHistoryAudioRules.validRef(ref) else { return nil }
         let k = Self.key(room, kind, ref)
-        if statuses[k] == .fetching { return nil }       // 已经在取了，别连点发好几遍
+        if statuses[k] == .fetching || statuses[k] == .regenerating { return nil }   // 已经在取了，别连点发好几遍
         statuses[k] = .fetching
         let target = Participant.Identity(from: "\(room)-speaker")
         guard slot.session.room.remoteParticipants[target] != nil else {
@@ -152,6 +152,55 @@ final class CCHistoryAudio {
         guard let u = localURL(room: room, kind: kind, ref: ref) else {
             print("[CCHistoryAudio] \(room) \(kind.rawValue)/\(ref) 回执 ok 但字节流没到")
             statuses[k] = .failed
+            return nil
+        }
+        statuses[k] = .idle
+        return u
+    }
+
+    /// 「语音没生成」旁边的「重新生成」（2026-12-16）：让服务端现合成一遍（`cc.audio.regen`），等字节流落盘。
+    /// 合成好了返回本地文件（之后就是本地播放那条路）；没合成全 / 超时回到「语音没生成」，返回 nil。
+    func regenerate(_ slot: CCRoomSlot, ref: String) async -> URL? {
+        let room = slot.name
+        if let u = localURL(room: room, kind: .reply, ref: ref) { return u }
+        guard CCHistoryAudioRules.validRef(ref) else { return nil }
+        let k = Self.key(room, .reply, ref)
+        if statuses[k] == .fetching || statuses[k] == .regenerating { return nil }
+        statuses[k] = .regenerating
+        let target = Participant.Identity(from: "\(room)-speaker")
+        guard slot.session.room.remoteParticipants[target] != nil else {
+            print("[CCHistoryAudio] \(room) bot 不在房间里，重新生成不了 \(ref)")
+            statuses[k] = .notSynthesized
+            return nil
+        }
+        let reply: CCHistoryAudioRules.Reply?
+        do {
+            let raw = try await slot.session.room.localParticipant.performRpc(
+                destinationIdentity: target,
+                method: CCHistoryAudioRules.regenRpcMethod,
+                payload: CCHistoryAudioRules.request(kind: .reply, ref: ref),
+                responseTimeout: CCHistoryAudioRules.rpcTimeout
+            )
+            reply = CCHistoryAudioRules.parse(raw)
+        } catch {
+            // 老服务端没有这个 RPC（unsupported method）也走这里：还是「语音没生成」，不崩。
+            print("[CCHistoryAudio] \(room) cc.audio.regen 失败：\(error.localizedDescription)")
+            statuses[k] = .notSynthesized
+            return nil
+        }
+        let next = CCHistoryAudioRules.regenStatus(after: reply)
+        guard next == .regenerating || next == .fetching, let reply else {
+            statuses[k] = next == .failed ? .notSynthesized : next
+            return nil
+        }
+        statuses[k] = next
+        if localURL(room: room, kind: .reply, ref: ref) == nil {
+            await wait(k, seconds: next == .regenerating ? CCHistoryAudioRules.regenWait
+                                                          : CCHistoryAudioRules.streamWait(bytes: reply.bytes))
+        }
+        guard let u = localURL(room: room, kind: .reply, ref: ref) else {
+            print("[CCHistoryAudio] \(room) 重新生成 \(ref) 没等到音频（服务端没合成全或超时）")
+            statuses[k] = .notSynthesized
             return nil
         }
         statuses[k] = .idle

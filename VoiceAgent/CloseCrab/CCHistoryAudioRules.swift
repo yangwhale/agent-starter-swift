@@ -13,6 +13,12 @@ import Foundation
 /// attributes `kind` / `ref` / `mime`）把整段发过来 → 存本地 → 播。回 `ok: false, error: "expired"` ＝ 服务端也没了，
 /// 气泡上写「音频已过期」。之后离线也能播（存在 Application Support）。
 ///
+/// **没合成出来 ≠ 过期**（2026-12-16）：回复合成失败（Gemini 对太短的批回 0 字节、兜底也没救回来）时服务端不推半截、
+/// 重播缓存删掉 —— 以前 `cc.audio` 也回 `expired`，气泡写「音频已过期」，误导。现在服务端回 `error: "not_synthesized"`，
+/// 气泡写「语音没生成」，旁边给「重新生成」：调 `cc.audio.regen {kind: "reply", ref}` → 服务端回 `pending` →
+/// 现合成一遍 → 用同一个字节流（topic `cc.audio`）发过来 → 跟取回一样落盘、播放。合成不全服务端什么都不发，
+/// 等 `regenWait` 秒超时，回到「语音没生成」。（老 App 不认这个错误码，按 `failed` 处理。）
+///
 /// **本地只留最近 `keep` 段**（Chris 12-10 补充：「App 端本地缓存的音频不要多，只保留最近 20 条」），
 /// 按**最后取回 / 播放时间**排，超出删最旧的（`evict`）。
 ///
@@ -26,13 +32,17 @@ nonisolated enum CCHistoryAudioRules {
     static let keep = 20
     /// RPC 回执超时（服务端要读文件或现编 m4a，几百毫秒到一两秒）。
     static let rpcTimeout: TimeInterval = 10
+    /// 「重新生成」的 RPC 名（服务端 `app_audio.REGEN_RPC`）。
+    static let regenRpcMethod = "cc.audio.regen"
+    /// 「重新生成」回 `pending` 之后最多等多久字节流：正常约 0.05 秒/字 ＋ 每批 0.6 秒，700 字约 40 秒；给 3 倍余量。
+    static let regenWait: TimeInterval = 150
 
     enum Kind: String, Sendable {
         case voice
         case reply
     }
 
-    /// 一段的取回状态。界面只对 `expired` / `failed` / `fetching` 有反应。
+    /// 一段的取回状态。界面只对 `idle` 以外的有反应。
     enum Status: Equatable, Sendable {
         case idle
         case fetching
@@ -40,6 +50,10 @@ nonisolated enum CCHistoryAudioRules {
         case expired
         /// 没取到（没连上、超时、发送失败）—— 点一下会再试。
         case failed
+        /// 服务端说这段回复**从来没合成成功**（`error: "not_synthesized"`，2026-12-16）—— 可以点「重新生成」。
+        case notSynthesized
+        /// 点了「重新生成」，等服务端现合成、发过来。
+        case regenerating
     }
 
     struct Reply: Equatable {
@@ -49,6 +63,10 @@ nonisolated enum CCHistoryAudioRules {
         let mime: String
         let bytes: Int
         let error: String
+        /// `cc.audio.regen` 回执：服务端收下了、正在合成（音频随后走字节流）。
+        var pending: Bool = false
+        /// `not_synthesized` 回执：服务端记着原文、能重新生成。
+        var canRegen: Bool = false
     }
 
     /// RPC 入参。
@@ -69,15 +87,35 @@ nonisolated enum CCHistoryAudioRules {
                      ref: o["ref"] as? String ?? "",
                      mime: o["mime"] as? String ?? "",
                      bytes: (o["bytes"] as? NSNumber)?.intValue ?? 0,
-                     error: o["error"] as? String ?? "")
+                     error: o["error"] as? String ?? "",
+                     pending: o["pending"] as? Bool ?? false,
+                     canRegen: o["can_regen"] as? Bool ?? false)
     }
 
-    /// 回执 → 下一步状态：ok 就等字节流（`fetching`），服务端说过期就 `expired`，其余（看不懂、bad_request）`failed`。
+    /// 回执 → 下一步状态：ok 就等字节流（`fetching`），服务端说过期就 `expired`、没合成过就 `notSynthesized`，
+    /// 其余（看不懂、bad_request、以后新加的错误码）`failed`。
     static func status(after reply: Reply?) -> Status {
         guard let reply else { return .failed }
         if reply.ok { return .fetching }
-        return reply.error == "expired" ? .expired : .failed
+        switch reply.error {
+        case "expired": return .expired
+        case "not_synthesized": return .notSynthesized
+        default: return .failed
+        }
     }
+
+    /// `cc.audio.regen` 回执 → 下一步状态：ok ＋ pending ＝ 服务端在现合成（`regenerating`，等字节流最多 `regenWait`）；
+    /// ok 不带 pending ＝ 服务端本来就有（`fetching`，跟取回一样等）；其余同 `status(after:)`。
+    static func regenStatus(after reply: Reply?) -> Status {
+        guard let reply, reply.ok else { return status(after: reply) }
+        return reply.pending ? .regenerating : .fetching
+    }
+
+    /// 气泡上给不给「重新生成」。
+    static func offersRegen(_ s: Status) -> Bool { s == .notSynthesized }
+
+    /// 「重新生成」按钮上的字。
+    static let regenTitle = "重新生成"
 
     /// 气泡上那一行小字。nil ＝ 不显示。
     static func label(_ s: Status) -> String? {
@@ -86,6 +124,8 @@ nonisolated enum CCHistoryAudioRules {
         case .fetching: "正在取音频…"
         case .expired: "音频已过期"
         case .failed: "没取到音频，点播放再试"
+        case .notSynthesized: "语音没生成"
+        case .regenerating: "正在重新生成…"
         }
     }
 
