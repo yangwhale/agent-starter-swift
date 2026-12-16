@@ -156,6 +156,7 @@
             controller.onNewCount = { [weak self] n in self?.newCount = n }
             controller.onPositioned = { [weak self] in self?.enterDone = CACurrentMediaTime() }
             controller.probe = probe
+            controller.composerView = AnyView(CCSpikeComposer(model: self))
             probe.list = controller
         }
 
@@ -398,11 +399,11 @@
         @State private var model = CCSpikeScreenModel()
 
         var body: some View {
-            ZStack(alignment: .bottom) {
-                CCSpikeListView(controller: model.controller)
-                    .id(model.generation)
-                    .ignoresSafeArea()
-                VStack(spacing: 6) {
+            // 列表铺满；输入栏由列表控制器托管、钉在键盘顶上（第四轮起，见 `CCSpikeListController.composerView`）
+            CCSpikeListView(controller: model.controller)
+                .id(model.generation)
+                .ignoresSafeArea()
+                .overlay(alignment: .top) {
                     if model.newCount > 0 {
                         Button { model.controller.scrollToBottom(animated: true) } label: {
                             Text(verbatim: "↓ \(model.newCount) 条新消息")
@@ -410,14 +411,10 @@
                                 .padding(.horizontal, 12).padding(.vertical, 6)
                                 .background(Capsule().fill(.regularMaterial))
                         }
+                        .padding(.top, 48)
                         .accessibilityIdentifier("spike.newBadge")
                     }
-                    CCSpikeComposer(model: model)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
-                            model.controller.setComposerHeight(h)
-                        }
                 }
-            }
             .overlay(alignment: .topTrailing) { panel }
             .overlay(alignment: .topLeading) {
                 // 探针结论给 XCUITest 读：独立的小元素，不放进列表

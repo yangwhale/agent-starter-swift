@@ -233,7 +233,13 @@
         private var loaded = false
         private var rowWidth: CGFloat = 0
         private var composerHeight: CGFloat = 56
-        private var keyboardOverlap: CGFloat = 0
+        /// 输入栏（SwiftUI）由这个控制器托管、钉在 `keyboardLayoutGuide` 顶上（Signal 的做法）。
+        /// 第三轮真机：输入栏放在 SwiftUI 里靠它自己的键盘避让走，列表 inset 走 UIKit 动画块，两个时钟对不上——
+        /// 一帧里输入栏挪了 67pt、列表只挪了 9pt，最后几行滑到输入栏底下最多约 280pt。放进同一个 UIKit 布局、
+        /// 同一个动画块之后两者一起动。
+        var composerView: AnyView?
+        private var composerHost: UIHostingController<AnyView>?
+        private var lastComposerTop: CGFloat = -1
         /// 程序发起的滚动动画进行中（探针据此判「静止期」）。
         private(set) var programmaticScroll = false
         private(set) var keyboardAnimating = false
@@ -274,6 +280,22 @@
             dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: cv) { cv, ip, id in
                 cv.dequeueConfiguredReusableCell(using: reg, for: ip, item: id)
             }
+            if let composerView {
+                let h = UIHostingController(rootView: composerView)
+                h.sizingOptions = [.intrinsicContentSize]
+                h.safeAreaRegions = []
+                h.view.backgroundColor = .clear
+                addChild(h)
+                view.addSubview(h.view)
+                h.view.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([
+                    h.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                    h.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                    h.view.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+                ])
+                h.didMove(toParent: self)
+                composerHost = h
+            }
             store.onChange = { [weak self] changes in self?.enqueue(changes) }
             NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillChange(_:)),
                                                    name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
@@ -283,6 +305,12 @@
             super.viewDidLayoutSubviews()
             let w = view.bounds.width
             guard w > 0 else { return }
+            // 输入栏顶边变了（打字长到两三行、引用条出现）而且不在键盘动画里：当场同步改 inset，不带动画
+            // 不包任何动画：如果这次布局发生在键盘的动画块里（输入栏跟着 keyboardLayoutGuide 走），
+            // 这里改的 inset 和偏移就落在同一个动画里、同一条曲线（第四轮）
+            if loaded, let h = composerHost, abs(h.view.frame.minY - lastComposerTop) > 0.5 {
+                applyInsetForComposer()
+            }
             if !loaded {
                 loaded = true
                 rowWidth = w
@@ -579,44 +607,58 @@
         }
 
         @objc private func keyboardWillChange(_ n: Notification) {
-            guard loaded, let info = n.userInfo,
-                  let end = (info[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue,
-                  let window = view.window else { return }
-            let endInView = view.convert(end, from: window.screen.coordinateSpace)
-            keyboardOverlap = max(0, view.bounds.maxY - endInView.minY)
-            CCSpikeLog.keyboardEvents += 1
-            CCSpikeLog.lastKeyboard = "end=\(end) inView=\(endInView) viewMaxY=\(view.bounds.maxY) overlap=\(keyboardOverlap) insetB=\(collectionView.contentInset.bottom)"
+            guard loaded, let info = n.userInfo else { return }
             let duration = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
             let curve = (info[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 7
+            CCSpikeLog.keyboardEvents += 1
             updateBottomInset(animation: (duration, curve))
         }
 
+        /// 有键盘动画：在键盘那条曲线的动画块里让布局走到终点——输入栏跟着 layout guide 动，
+        /// `viewDidLayoutSubviews` 里改的 inset 和偏移落在同一个动画里。没有动画：直接同步改。
         private func updateBottomInset(animation: (Double, UInt)?) {
             guard collectionView != nil else { return }
-            let base = keyboardOverlap > 0 ? keyboardOverlap : view.safeAreaInsets.bottom
-            let newBottom = base + composerHeight
+            if let (d, c) = animation, d > 0 {
+                keyboardAnimating = true
+                UIView.animate(withDuration: d, delay: 0,
+                               options: [UIView.AnimationOptions(rawValue: c << 16), .beginFromCurrentState],
+                               animations: {
+                                   self.view.setNeedsLayout()
+                                   self.view.layoutIfNeeded()
+                                   self.applyInsetForComposer()
+                               }, completion: { _ in
+                                   self.keyboardAnimating = false
+                                   if !self.pending.isEmpty { self.flush() }
+                               })
+            } else {
+                UIView.performWithoutAnimation {
+                    self.view.layoutIfNeeded()
+                    self.applyInsetForComposer()
+                }
+            }
+        }
+
+        /// 底部 inset ＝ 视图底边 − 输入栏顶边；贴底就留在底部，往上翻着就按变化量平移。不自己起动画。
+        private func applyInsetForComposer() {
+            guard collectionView != nil else { return }
+            let top: CGFloat
+            if let h = composerHost {
+                top = h.view.frame.minY
+            } else {
+                top = view.bounds.maxY - view.safeAreaInsets.bottom - composerHeight
+            }
+            lastComposerTop = top
+            let newBottom = max(0, view.bounds.maxY - top)
             let old = collectionView.contentInset.bottom
             guard abs(newBottom - old) > 0.5 else { return }
             let newOffset = CGFloat(CCChatListRules.offsetAfterInsetChange(
                 offsetY: Double(collectionView.contentOffset.y), oldInsetBottom: Double(old),
                 newInsetBottom: Double(newBottom), following: following, contentHeight: Double(layout.height),
                 viewportHeight: Double(collectionView.bounds.height), insetTop: Double(collectionView.contentInset.top)))
-            let apply = {
-                self.collectionView.contentInset.bottom = newBottom
-                self.collectionView.verticalScrollIndicatorInsets.bottom = newBottom
-                if !self.collectionView.isTracking { self.collectionView.contentOffset.y = newOffset }
-            }
-            if let (d, c) = animation, d > 0 {
-                keyboardAnimating = true
-                UIView.animate(withDuration: d, delay: 0,
-                               options: [UIView.AnimationOptions(rawValue: c << 16), .beginFromCurrentState],
-                               animations: apply, completion: { _ in
-                                   self.keyboardAnimating = false
-                                   if !self.pending.isEmpty { self.flush() }
-                               })
-            } else {
-                UIView.performWithoutAnimation(apply)
-            }
+            collectionView.contentInset.bottom = newBottom
+            collectionView.verticalScrollIndicatorInsets.bottom = newBottom
+            if !collectionView.isTracking { collectionView.contentOffset.y = newOffset }
+            CCSpikeLog.lastKeyboard = "composerTop=\(top) insetB=\(newBottom) offset=\(newOffset)"
         }
     }
 
