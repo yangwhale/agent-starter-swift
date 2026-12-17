@@ -159,6 +159,11 @@ struct CCWorkingStrip: View {
                         Label("停止这一轮", systemImage: "stop.circle")
                     }
                     Text(verbatim: "只停当前正在跑的这一轮，后台任务不受影响")
+                } else {
+                    // 这个 bot 的服务端还没有 cc.turn.stop（caps 里没有 stop）：原来菜单是空的，Mac 右键像没反应
+                    // （Chris 12-17 16:10 在 hulk 房间，hulk 还是 6c5782a）。给一行灰字说清楚。
+                    Button {} label: { Label("停止这一轮（这个 bot 的服务端版本太旧，还不支持）", systemImage: "stop.circle") }
+                        .disabled(true)
                 }
             }
             .accessibilityIdentifier("cc.working")

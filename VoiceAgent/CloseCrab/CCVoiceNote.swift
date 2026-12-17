@@ -415,11 +415,16 @@ final class CCVoiceNote {
         let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
         CCPTTTrace.mark("文件写完 \(bytes) 字节 \(String(format: "%.1f", duration)) 秒")
 
-        // 多短都发（Chris 17:03），交给服务端 chirp_3。文件立刻发（两种模式都常驻，松手不切会话）。
-        switch CCVoiceNoteRules.verdict(bytes: bytes) {
+        // 不到 0.5 秒的丢掉、不留气泡（Chris 12-17 16:10，改掉 12-07「多短都发」）。文件立刻发（两种模式都常驻，松手不切会话）。
+        switch CCVoiceNoteRules.verdict(bytes: bytes, duration: duration) {
         case let .bad(why):
             discardFile()
             fail(why)
+        case .tooShort:
+            CCPTTTrace.mark("太短（\(String(format: "%.2f", duration)) 秒），丢掉不发")
+            discardFile()
+            CCHaptics.pttTooShort()
+            flash(.tooShort, for: CCVoiceNoteRules.flashFail)
         case .send:
             phase = .sending
             Task { await send(url, duration: duration) }

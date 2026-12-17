@@ -99,7 +99,11 @@ check("发送中、结果提示、待机不算按着",
 
 // MARK: - ⑥ 客户端不判静音、不判太短（Chris 16:29 / 17:03：录到多短都发，交给服务端 chirp_3）
 
-check("⭐ 多短都发：1 字节也发", R.verdict(bytes: 1) == .send)
+check("不给时长（手表那段）：1 字节也发", R.verdict(bytes: 1) == .send)
+check("⭐ 不到 0.5 秒丢掉（Chris 12-17 16:10）", R.verdict(bytes: 5000, duration: 0.1) == .tooShort
+      && R.verdict(bytes: 5000, duration: 0.49) == .tooShort)
+check("恰好 0.5 秒发", R.verdict(bytes: 5000, duration: 0.5) == .send && R.verdict(bytes: 5000, duration: 3) == .send)
+check("空文件优先报坏（不报太短）", { if case .bad = R.verdict(bytes: 0, duration: 0.1) { true } else { false } }())
 check("⭐ 正常文件发", R.verdict(bytes: 10000) == .send)
 check("空文件 ⇒ bad", { if case .bad = R.verdict(bytes: 0) { true } else { false } }())
 check("恰好上限 ⇒ 发", R.verdict(bytes: R.maxBytes) == .send)

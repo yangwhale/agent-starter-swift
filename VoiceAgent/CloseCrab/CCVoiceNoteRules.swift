@@ -171,13 +171,20 @@ public nonisolated enum CCVoiceNoteRules {
         case send
         /// 录下来是空的 / 太大 —— 录音本身出了问题
         case bad(String)
+        /// 不到 `minDuration`：丢掉，不留气泡、不发（Chris 12-17 16:10）
+        case tooShort
     }
 
-    /// **客户端不判静音、也不判太短**（Chris 12-07 16:29 / 17:03）：录到多短都发，
-    /// 交给服务端 chirp_3（空的不回话，静默记一行）。只拦录音本身坏了的情况。
-    public static func verdict(bytes: Int) -> Verdict {
+    /// 短于这个的录音直接丢（Chris 12-17 16:10：0.1″ / 0.2″ 两段近乎静音，hulk 的服务端转写编出了
+    /// 「零点零分」和一大段 Coze 教程的话，还留了气泡）。改掉 12-07「多短都发」的旧规矩。
+    public static let minDuration: TimeInterval = 0.5
+
+    /// 客户端不判静音；**太短的丢**（< `minDuration`），录音坏了（空 / 超大）的拦。
+    /// `duration` 为 nil（手表那段，时长要从文件读）时不判时长。
+    public static func verdict(bytes: Int, duration: TimeInterval? = nil) -> Verdict {
         if bytes <= 0 { return .bad("没录到声音") }
         if bytes > maxBytes { return .bad("太长了，分段说") }
+        if let d = duration, d < minDuration { return .tooShort }
         return .send
     }
 
