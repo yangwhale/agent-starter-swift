@@ -125,7 +125,7 @@ struct CCChatListView: View {
                         if CCSwipeToggle.swipedRecently { return }
                         // 灰底先亮一下再进（快点时按下态可能只有一帧，看不出来）。
                         tappedRow = slot.name
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { onOpen(slot.name) }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { onOpen(slot.name) }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                             if tappedRow == slot.name { tappedRow = nil }
                         }
