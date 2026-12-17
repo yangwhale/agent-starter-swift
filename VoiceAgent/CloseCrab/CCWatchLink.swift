@@ -52,6 +52,7 @@ final class CCWatchLink {
     private var lastPushed: CCWatchProtocol.Phase?
     private var lastNote = ""
     private var lastAsk: [String] = []
+    private var lastMuted = false
     private var askPoller: Task<Void, Never>?
 
     /// 手表 App 此刻在不在前台（手机这边看 WCSession 可达 ＝ 手表 App 开着）。
@@ -104,6 +105,9 @@ final class CCWatchLink {
             playback { await CCLocalReplyPlayer.shared.perform(.replay, slot: $0, fid: nil, refreshFirst: true) }
         case .command(CCWatchProtocol.seekBack): seek(-1)
         case .command(CCWatchProtocol.seekFwd): seek(1)
+        case .command(CCWatchProtocol.muteToggle):
+            if let slot = target { rooms?.toggleMute(slot.name) }
+            push(force: true)
         case .command: break
         case let .quick(t): quick(t)
         case let .pick(name):
@@ -270,8 +274,11 @@ final class CCWatchLink {
     private func push(force: Bool) {
         let (phase, room) = currentPhase()
         let note = CCWatchProtocol.encodeNote((heldSlot ?? target)?.voiceNote.phase ?? .idle)
-        guard force || phase != lastPushed || note != lastNote || currentAsk().map(\.text) != lastAsk else { return }
+        let muted = target?.isMuted ?? false
+        guard force || phase != lastPushed || note != lastNote || currentAsk().map(\.text) != lastAsk
+                || muted != lastMuted else { return }
         lastNote = note
+        lastMuted = muted
         if phase == .live, lastPushed != .live {
             print("[CCWatchLink] 通了 → 推 live")
         }
@@ -288,6 +295,7 @@ final class CCWatchLink {
             CCWatchProtocol.askTexts: ask.map(\.text),
             CCWatchProtocol.askShorts: ask.map(\.short),
             CCWatchProtocol.rooms: rooms?.slots.map(\.name) ?? [],
+            CCWatchProtocol.mutedKey: muted,
         ]
         let session = WCSession.default
         guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }

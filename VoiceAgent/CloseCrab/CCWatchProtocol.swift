@@ -174,6 +174,10 @@ nonisolated enum CCWatchProtocol {
     static let replay = "replay"
     static let seekBack = "seekBack"
     static let seekFwd = "seekFwd"
+    /// 手表底边正中那颗：切换手表选中那个房间的静音（Chris 2026-12-17 20:39）。
+    /// 手机在 `state` 里带上那个房间现在是不是静音（`mutedKey`），手表照它画图标。
+    static let muteToggle = "muteToggle"
+    static let mutedKey = "m"
     /// 前进 / 倒退一次跳多少秒（跟语音口令「向前 / 向后 10 秒」一致）。
     static let seekSeconds: Double = 10
     /// 手表松手后等手机回话最多多久。超过就当没发出去，别一直转圈（12-08 14:31 卡在「发送中」）。

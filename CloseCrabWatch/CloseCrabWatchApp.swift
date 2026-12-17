@@ -60,6 +60,8 @@ final class CCWatchModel {
     private(set) var sentRoom = ""
     /// 手机上的全部房间（左右滑在这里面挑），手机推过来。
     private(set) var rooms: [String] = []
+    /// 手表选中的那个房间现在是不是静音（手机在 state 里推；旧版手机不带 ＝ false）。
+    private(set) var muted = false
     /// 表上选的房间，记在表上（重开 App 还是它）。空 ＝ 还没选过，跟手机当前房间。
     @ObservationIgnored private var picked = UserDefaults.standard.string(forKey: CCWatchModel.pickedKey) ?? ""
     private static let pickedKey = "cc.watch.room"
@@ -166,6 +168,8 @@ final class CCWatchModel {
             return
         }
         WKInterfaceDevice.current().play(.click)
+        // 静音先在表上翻过来，不等手机回 state（手机回来的值会再校正一次）。
+        if kind == CCWatchProtocol.muteToggle { muted.toggle() }
         send(kind)
     }
 
@@ -501,11 +505,12 @@ final class CCWatchModel {
             if ok || reachable { lastReachable = .now }   // 从可达变不可达那一刻也记，宽限从这时算
             reachable = ok
             if ok { hello(); retryNowIfPending() }
-        case .state(let raw, let room, let texts, let shorts, let rooms):
+        case .state(let raw, let room, let texts, let shorts, let rooms, let muted):
             guard let p = CCWatchProtocol.Phase(rawValue: raw) else { return }
             phase = p
             self.room = room
             self.rooms = rooms
+            self.muted = muted
             askTexts = texts
             askShorts = shorts
         case let .voiceResult(r):
@@ -533,7 +538,7 @@ final class CCWatchModel {
 nonisolated final class CCWatchSideForwarder: NSObject, WCSessionDelegate, @unchecked Sendable {
     enum Event: Sendable {
         case reachable(Bool)
-        case state(phase: String, room: String, askTexts: [String], askShorts: [String], rooms: [String])
+        case state(phase: String, room: String, askTexts: [String], askShorts: [String], rooms: [String], muted: Bool)
         case voiceResult(CCWatchProtocol.VoiceResult)
         /// 录音没传到手机（`transferFile` 自己报的错）
         case transferFailed(id: String, why: String)
@@ -563,7 +568,8 @@ nonisolated final class CCWatchSideForwarder: NSObject, WCSessionDelegate, @unch
         forward(.state(phase: p, room: msg[CCWatchProtocol.room] as? String ?? "",
                        askTexts: msg[CCWatchProtocol.askTexts] as? [String] ?? [],
                        askShorts: msg[CCWatchProtocol.askShorts] as? [String] ?? [],
-                       rooms: msg[CCWatchProtocol.rooms] as? [String] ?? []))
+                       rooms: msg[CCWatchProtocol.rooms] as? [String] ?? [],
+                       muted: msg[CCWatchProtocol.mutedKey] as? Bool ?? false))
     }
 
     func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: (any Error)?) {

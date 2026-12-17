@@ -54,6 +54,8 @@ struct CCWatchTalkView: View {
                     ToolbarItemGroup(placement: .bottomBar) {
                         corner("playpause.fill", "暂停 / 继续", CCWatchProtocol.playToggle)
                         Spacer()
+                        muteButton
+                        Spacer()
                         corner("arrow.counterclockwise", "重播", CCWatchProtocol.replay)
                     }
                 }
@@ -86,6 +88,20 @@ struct CCWatchTalkView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: model.askTexts[i]))
+    }
+
+    /// 底边正中：静音开关（Chris 2026-12-17 20:39，四角之外只剩这一格空）。
+    /// 图标画**现在的状态**：静音中是橙色斜杠喇叭，没静音是白色喇叭；点一下翻过来。
+    private var muteButton: some View {
+        Button {
+            model.remote(CCWatchProtocol.muteToggle)
+        } label: {
+            Image(systemName: model.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(model.muted ? Color.orange : Color.white)
+                .frame(width: 44, height: 44)
+        }
+        .accessibilityLabel(Text(verbatim: model.muted ? "已静音，点一下取消静音" : "点一下静音"))
     }
 
     private func corner(_ symbol: String, _ label: String, _ kind: String) -> some View {
