@@ -123,9 +123,10 @@ struct CCChatListView: View {
                         // （Chris 2026-12-17 21:44：「想要静音却点到播放的里边去了」）。
                         #if os(iOS)
                         if CCSwipeToggle.swipedRecently { return }
-                        // 不等：灰底在进房间的推入动画里还看得见（Chris 21:58「可以不加延迟吗」）。
+                        // 灰底先画出来一帧再进：完全不等时灰底来不及上屏，看着不对（Chris 22:01）。
+                        // 0.01 秒 ≈ 120 Hz 屏上一帧多一点；再短（如 0.005）不到一帧，跟不等一样。
                         tappedRow = slot.name
-                        onOpen(slot.name)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { onOpen(slot.name) }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                             if tappedRow == slot.name { tappedRow = nil }
                         }
