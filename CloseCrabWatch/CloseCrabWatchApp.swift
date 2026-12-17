@@ -346,7 +346,10 @@ final class CCWatchModel {
         deactivate()
         let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
 
-        switch CCVoiceNoteRules.verdict(bytes: bytes) {      // 多短都发，交给服务端
+        switch CCVoiceNoteRules.verdict(bytes: bytes, duration: duration) {   // 不到 0.5 秒丢掉（跟手机同一条规矩）
+        case .tooShort:
+            try? FileManager.default.removeItem(at: url)
+            flash(.tooShort, for: CCVoiceNoteRules.flashFail)
         case let .bad(why):
             try? FileManager.default.removeItem(at: url)
             fail(why)
