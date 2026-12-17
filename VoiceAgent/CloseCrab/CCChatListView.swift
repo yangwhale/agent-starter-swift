@@ -118,31 +118,25 @@ struct CCChatListView: View {
                         CCChatListRow(slot: slot, presence: rooms.presence(for: slot))
                     }
                     .buttonStyle(.plain)
-                    // 左滑静音、右滑取消静音，滑到底直接生效，不用再点按钮（Chris 2026-12-17 20:36：
-                    // 「滑完再点有点费劲……直接滑就工作就行了」）。只在会改变状态的那一侧给动作：
-                    // 已静音的行左滑不出东西，没静音的行右滑不出东西。换头像只留在长按菜单里。
+                    // 只有左滑，左滑一下就切换静音（Chris 2026-12-17 21:03：左右分两个方向记不住；
+                    // 系统的「滑到底才执行」要拖大半行，太远）。拖过一小段就生效、震一下、喇叭爆一下，
+                    // 松手弹回。换头像只留在长按菜单里。
+                    #if os(iOS)
+                    .modifier(CCSwipeToggle(muted: slot.isMuted) {
+                        CCHaptics.toggleMute()
+                        rooms.toggleMute(slot.name)
+                    })
+                    #else
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        if !slot.isMuted {
-                            Button {
-                                CCHaptics.toggleMute()
-                                rooms.toggleMute(slot.name)
-                            } label: {
-                                Label("静音", systemImage: "speaker.slash.fill")
-                            }
-                            .tint(.orange)
+                        Button {
+                            rooms.toggleMute(slot.name)
+                        } label: {
+                            Label(slot.isMuted ? "取消静音" : "静音",
+                                  systemImage: slot.isMuted ? "speaker.wave.2.fill" : "speaker.slash.fill")
                         }
+                        .tint(slot.isMuted ? CCChatLook.brand : .orange)
                     }
-                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                        if slot.isMuted {
-                            Button {
-                                CCHaptics.toggleMute()
-                                rooms.toggleMute(slot.name)
-                            } label: {
-                                Label("取消静音", systemImage: "speaker.wave.2.fill")
-                            }
-                            .tint(CCChatLook.brand)
-                        }
-                    }
+                    #endif
                     .contextMenu {
                         Button {
                             rooms.toggleMute(slot.name)
@@ -264,6 +258,73 @@ struct CCChatListView: View {
             }
         }
     }
+#endif
+
+#if os(iOS)
+/// 会话行左滑一下切换静音：横着往左拖过 `trigger` 就执行一次（每次拖动只执行一次），
+/// 行跟手最多挪 `maxShift`，右边露出的喇叭在触发那一下放大再回弹（「按钮爆开」）；松手弹回原位。
+/// 只认明显横向的拖动（横向位移 > 竖向 1.5 倍），竖着滚列表不受影响；起拖门槛 20 pt，单击照常打开。
+/// 露出的图标画**切换之后**的样子：没静音时露橙色斜杠喇叭（拖过去就静音），静音中露绿色喇叭。
+struct CCSwipeToggle: ViewModifier {
+    let muted: Bool
+    let action: () -> Void
+
+    static let trigger: CGFloat = 56
+    static let maxShift: CGFloat = 76
+
+    /// 用 @GestureState：列表抢走手势（转去竖向滚动）时 onEnded 不会被调，GestureState 会自己归零弹回。
+    @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.3, dampingFraction: 0.8)))
+    private var drag = Drag()
+    @State private var fired = false
+    @State private var pop = false
+
+    struct Drag: Equatable {
+        var dx: CGFloat = 0
+        var horizontal: Bool?
+        var active = false
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: drag.dx)
+            .background(alignment: .trailing) {
+                // 触发那一刻 muted 已经翻了：fired 期间画的就是新状态本身（弹回途中不闪成下一次的动作）。
+                let showMuteIcon = fired ? muted : !muted
+                Image(systemName: showMuteIcon ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(showMuteIcon ? Color.orange : CCChatLook.brand))
+                    .scaleEffect(pop ? 1.35 : min(1, max(0.4, -drag.dx / Self.trigger)))
+                    .opacity(drag.dx < -4 ? 1 : 0)
+                    .padding(.trailing, 18)
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 20)
+                    .updating($drag) { v, st, _ in
+                        let w = v.translation.width, h = v.translation.height
+                        st.active = true
+                        if st.horizontal == nil { st.horizontal = abs(w) > abs(h) * 1.5 && w < 0 }
+                        guard st.horizontal == true else { return }
+                        st.dx = max(-Self.maxShift, min(0, w))
+                    }
+            )
+            .onChange(of: drag.dx) { _, dx in
+                guard drag.active, !fired, dx <= -Self.trigger else { return }
+                fired = true
+                action()
+                withAnimation(.spring(response: 0.18, dampingFraction: 0.45)) { pop = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) { pop = false }
+                }
+            }
+            .onChange(of: drag.active) { _, active in
+                // 手势结束（松手或被列表抢走）：等弹回动画走完再清，下一次拖又能触发。
+                guard !active, fired else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { fired = false }
+            }
+    }
+}
 #endif
 
 struct CCChatListRow: View {
