@@ -177,28 +177,65 @@ do {
     check("老快照（没有删除表）照样能读", (try? JSONDecoder().decode(CCChatStore.Snapshot.self, from: Data(old.utf8))) != nil)
 }
 
-// ⑯ 按住说话送达判定（Chris 12-17 13:54：语音显示发出、服务端根本没收到）
+// ⑯ 按住说话送达判定（Chris 12-17 13:54 / 14:55 / 14:56）
 do {
     typealias D = CCVoiceDelivery
-    // 字节流写出去了、服务端没收到：新服务端一直回 gone ⇒ 15 秒内等、过了标「没有送达」
-    check("没收到：14 秒还在等", D.decide(.gone, age: 14, serverAcks: true, echoed: false, rejected: false) == .waitAgain)
-    check("没收到：15 秒没有送达", D.decide(.gone, age: 15, serverAcks: true, echoed: false, rejected: false) == .undelivered)
-    check("问不到（网断）过 15 秒也算没有送达（重发有服务端去重兜底）",
-          D.decide(.noAnswer, age: 20, serverAcks: true, echoed: false, rejected: false) == .undelivered)
-    check("影子没加载完过 15 秒也算", D.decide(.unknown, age: 16, serverAcks: true, echoed: false, rejected: false) == .undelivered)
-    // 服务端说在收 / 在转写 ⇒ 不判没有送达（长语音、转写慢都不误报），超过上限才放弃
-    check("pending 60 秒还在等", D.decide(.pending, age: 60, serverAcks: true, echoed: false, rejected: false) == .waitAgain)
-    check("pending 超上限没有送达", D.decide(.pending, age: 181, serverAcks: true, echoed: false, rejected: false) == .undelivered)
+    check("阈值 5 秒、每秒问一次", D.deadline == 5 && D.pollEvery == 1)
+    // 只有服务端明确 gone、且发完超过 5 秒才算没有送达
+    check("gone 4.9 秒还在等", D.decide(.gone, age: 4.9, serverAcks: true, echoed: false, rejected: false) == .waitAgain)
+    check("gone 5 秒没有送达", D.decide(.gone, age: 5, serverAcks: true, echoed: false, rejected: false) == .undelivered)
+    // pending（在收 / 在转写）、问不到、影子没加载完：永远不判没有送达，只转圈；太久先不问
+    for st in [D.Status.pending, .noAnswer, .unknown] {
+        check("\(st) 60 秒只转圈", D.decide(st, age: 60, serverAcks: true, echoed: false, rejected: false) == .waitAgain)
+        check("\(st) 超上限先不问（不判没有送达）", D.decide(st, age: 181, serverAcks: true, echoed: false, rejected: false) == .pauseAsking)
+    }
     // 转写回传过 ＝ 服务端收到过：永远不判没有送达
     check("回传过：gone 也不判没有送达", D.decide(.gone, age: 100, serverAcks: true, echoed: true, rejected: false) == .settle)
     check("回传过：pending 等着", D.decide(.pending, age: 100, serverAcks: true, echoed: true, rejected: false) == .waitAgain)
     check("老「没听到声音」行 10 分钟以上清掉", D.decide(.gone, age: 601, serverAcks: true, echoed: true, rejected: true) == .remove)
     check("新的「没听到声音」行不清", D.decide(.gone, age: 30, serverAcks: true, echoed: true, rejected: true) == .settle)
-    // 老服务端（没有 voiceack）：转写期间也回 gone，分不清 ⇒ 不报没有送达，照老规矩落定
+    // 老服务端（没有 voiceack）：转写期间也回 gone，分不清 ⇒ 不报没有送达
     check("老服务端不报没有送达", D.decide(.gone, age: 100, serverAcks: false, echoed: false, rejected: false) == .settle)
-    check("老服务端 15 秒内等", D.decide(.gone, age: 3, serverAcks: false, echoed: false, rejected: false) == .waitAgain)
+    check("老服务端 5 秒内等", D.decide(.gone, age: 3, serverAcks: false, echoed: false, rejected: false) == .waitAgain)
     check("状态字认读", D.status("pending") == .pending && D.status("gone") == .gone
           && D.status("unknown") == .unknown && D.status(nil) == .noAnswer && D.status("line") == .noAnswer)
+
+    // 14:55 的根因：转写完服务端推「已交给 bot」，本机那行还没序号 ⇒ 不能从转圈变成已发出（否则冒出删除入口）
+    let p = CCChatStore()
+    p.sendLocal(id: "ccv-P", text: "", voiceRef: "P", now: 1.0)
+    p.apply(CCServerLine(id: "ccv-P", state: "submitted", trev: 10))
+    check("没序号时状态推送不打断转圈", p.item("ccv-P")?.send == .pending)
+    check("转圈时没有删除入口", CCChatItem.localDeleteLabel(p.item("ccv-P")!) == nil)
+    p.apply(CCServerLine(id: "ccv-P", state: "queued", trev: 11))
+    check("排队中照样推得进来", p.item("ccv-P")?.send == .queued)
+    check("排队中没有删除入口", CCChatItem.localDeleteLabel(p.item("ccv-P")!) == nil)
+    p.apply(CCServerLine(id: "ccv-P", side: .mine, text: "帮我看看", state: "submitted", oseq: 50, trev: 12, ts: 0.05))
+    check("拿到那一行 ⇒ 已发出", p.item("ccv-P")?.send == .sent && p.item("ccv-P")?.key != nil)
+    // 没序号、不在转圈、超过 1 分钟：老规则会出删除入口，新规则不出
+    p.sendLocal(id: "ccv-Q", text: "", voiceRef: "Q", now: 0)
+    p.setSend("ccv-Q", .none)
+    check("没序号也不出删除入口（只认明确失败）", CCChatItem.localDeleteLabel(p.item("ccv-Q")!) == nil)
+
+    // 删除入口文字
+    var it = CCChatItem(id: "ccv-X", side: .mine, text: "（没听到声音）", ts: 0)
+    it.send = .failed
+    check("没听到声音 · 删除", CCChatItem.localDeleteLabel(it) == "没听到声音 · 删除")
+    it.text = "（没识别出来）"
+    check("没识别出来 · 删除", CCChatItem.localDeleteLabel(it) == "没识别出来 · 删除")
+    it.error = D.undeliveredError
+    check("语音没有送达", CCChatItem.localDeleteLabel(it) == "没有送达 · 删除")
+    it.error = "没发出去"
+    check("语音没发出去 ⇒ 没有送达", CCChatItem.localDeleteLabel(it) == "没有送达 · 删除")
+    var t = CCChatItem(id: "cca-X", side: .mine, text: "打字", ts: 0)
+    t.send = .failed
+    check("打字失败 ⇒ 没有送达", CCChatItem.localDeleteLabel(t) == "没有送达 · 删除")
+    t.send = .cancelled
+    check("已取消不走这行（另有已取消 · 重发 · 删除）", CCChatItem.localDeleteLabel(t) == nil)
+    t.send = .sent
+    check("已发出不出", CCChatItem.localDeleteLabel(t) == nil)
+    var b = CCChatItem(id: "ccr-X", side: .bot, text: "x", ts: 0)
+    b.send = .failed
+    check("bot 行不出", CCChatItem.localDeleteLabel(b) == nil)
 
     // 仓库：判了没有送达之后服务端其实有这一行（第一次只是慢 / 补发到了）⇒ 以服务端为准，变回已发出、错误清掉
     let s = CCChatStore()
@@ -221,6 +258,8 @@ do {
     s.setSend("ccv-C", .failed, error: "没发出去")
     s.apply(CCServerLine(id: "ccv-C", side: .mine, text: "（没听到声音）", state: "rejected", oseq: 400, trev: 400, ts: 0.4))
     check("rejected 仍是失败", s.item("ccv-C")?.send == .failed)
+    check("rejected 清掉本机的「没发出去」、入口写没听到声音", s.item("ccv-C")?.error == nil
+          && CCChatItem.localDeleteLabel(s.item("ccv-C")!) == "没听到声音 · 删除")
     // 老服务端的行不带 state：判过没有送达的语音行拿到服务端那一行照样变已发出
     s.sendLocal(id: "ccv-E", text: "", voiceRef: "E", now: 1.3)
     s.setSend("ccv-E", .failed, error: D.undeliveredError)

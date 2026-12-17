@@ -1508,11 +1508,8 @@ struct CCChatRowView: View {
     @ViewBuilder
     private var failReason: some View {
         if item.send == .cancelled {
-            Text(verbatim: "已取消，没有发给 bot")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("cc.row.cancelled")
-        } else if item.send == .failed, let why = item.error {
+            CCCancelledLine(slot: slot, id: item.id)
+        } else if item.send == .failed, let why = item.error, why != CCVoiceDelivery.undeliveredError {
             Text(verbatim: why)
                 .font(.system(size: 12))
                 .foregroundStyle(.red)
@@ -1704,17 +1701,18 @@ struct CCChatRowView: View {
                 }
                 quoteBlock(own)
                 botReactions
+                if item.send == .cancelled { CCCancelledLine(slot: slot, id: item.id) }
                 localDelete
             }
             myAvatar
         }
     }
 
-    /// 自己发的、服务端没确认的行下面一行小字「没有送达 · 删除」：点一下（或长按）只删本机，不影响服务端。
+    /// 自己发的、明确失败的行下面一行小字「没有送达 · 删除」/「没听到声音 · 删除」：点一下（或长按）只删本机，不影响服务端。
     @ViewBuilder
     private var localDelete: some View {
-        if slot.feed.canDeleteLocally(item) {
-            CCLocalDeleteLink(slot: slot, id: item.id)
+        if let label = slot.feed.localDeleteLabel(item) {
+            CCLocalDeleteLink(slot: slot, id: item.id, label: label)
         }
     }
 
@@ -1815,11 +1813,13 @@ struct CCQueuedBadge: View {
 struct CCLocalDeleteLink: View {
     let slot: CCRoomSlot
     let id: String
+    var label = "没有送达 · 删除"
+    var message = "这条没有送达服务端，只从这台设备上删掉，bot 那边不受影响。"
     @State private var asking = false
 
     var body: some View {
         Button { asking = true } label: {
-            Text(verbatim: "没有送达 · 删除")
+            Text(verbatim: label)
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .underline()
@@ -1835,7 +1835,48 @@ struct CCLocalDeleteLink: View {
             Button("删除（只删本机）", role: .destructive) { slot.feed.store.removeLocal(id) }
             Button("不删", role: .cancel) {}
         } message: {
-            Text(verbatim: "这条没有送达服务端，只从这台设备上删掉，bot 那边不受影响。")
+            Text(verbatim: message)
+        }
+    }
+}
+
+
+/// 取消了的那条下面一行：「已取消 · 重发 · 删除」（Chris 12-17 14:55）。
+/// 重发 ＝ `cc.line.resubmit`，同一个编号重新交给 bot（位置不变）；服务端不支持就不出。删除只删本机。
+struct CCCancelledLine: View {
+    let slot: CCRoomSlot
+    let id: String
+    @State private var busy = false
+    @State private var note: String?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(verbatim: "已取消").foregroundStyle(.secondary)
+                .accessibilityIdentifier("cc.row.cancelled")
+            if slot.feed.serverSupportsResubmit {
+                Text(verbatim: "·").foregroundStyle(.secondary)
+                Button {
+                    busy = true
+                    Task { @MainActor in
+                        let r = await slot.feed.resubmitLine(id)
+                        busy = false
+                        note = r
+                    }
+                } label: {
+                    Text(verbatim: busy ? "重发中…" : "重发").underline()
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .disabled(busy)
+                .accessibilityIdentifier("cc.row.resubmit")
+            }
+            Text(verbatim: "·").foregroundStyle(.secondary)
+            CCLocalDeleteLink(slot: slot, id: id, label: "删除",
+                              message: "这条已取消、没有交给 bot，只从这台设备上删掉。")
+        }
+        .font(.system(size: 12))
+        .alert(Text(verbatim: note ?? ""), isPresented: Binding(get: { note != nil }, set: { if !$0 { note = nil } })) {
+            Button("好", role: .cancel) {}
         }
     }
 }

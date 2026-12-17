@@ -613,10 +613,24 @@ extension CCChatUITests {
         let ok = cancelled.waitForExistence(timeout: 5)
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         shot("q2-cancelled")
-        if ok {
-            print("CCUI_QUEUE ROOM=\(room) LABEL=PASS VALUE=三条都显示排队中；取消中间那条后出现「已取消」（bot 是否只处理另外两条看服务端日志）")
+        guard ok else { return fail("点「取消发送」后 5 秒内没出现「已取消」") }
+        // 14:55：已取消那条不许写「没有送达」，要有「重发」和「删除」；点重发 ⇒「已取消」消失（按原编号重新交给 bot）
+        let undelivered = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "没有送达")).count
+        let resubmit = app.descendants(matching: .any)["cc.row.resubmit"].firstMatch
+        let hasResubmit = resubmit.exists
+        let hasDelete = app.descendants(matching: .any).matching(identifier: "cc.row.localDelete").count > 0
+        guard undelivered == 0, hasResubmit, hasDelete else {
+            return fail("已取消那条：「没有送达」字样 \(undelivered) 处；重发：\(hasResubmit ? "有" : "没有")；删除：\(hasDelete ? "有" : "没有")")
+        }
+        resubmit.tap()
+        let gone = NSPredicate(format: "exists == false")
+        let back = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: cancelled)], timeout: 8) == .completed
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        shot("q3-resubmitted")
+        if back {
+            print("CCUI_QUEUE ROOM=\(room) LABEL=PASS VALUE=三条都显示排队中；取消中间那条后出现「已取消 · 重发 · 删除」、没有「没有送达」；点重发后「已取消」消失（bot 处理顺序看服务端日志）")
         } else {
-            fail("点「取消发送」后 5 秒内没出现「已取消」")
+            fail("点「重发」后 8 秒内「已取消」没消失")
         }
     }
 }
@@ -667,9 +681,11 @@ extension CCChatUITests {
             ptt.press(forDuration: 2.5)
             break
         }
+        let released = Date()
         shot("v1-sent")
         let retry = app.descendants(matching: .any)["cc.row.voiceRetry"].firstMatch
         guard retry.waitForExistence(timeout: 30) else { return fail("30 秒内没出现重发键（没判出没有送达）") }
+        let undeliveredAfter = Date().timeIntervalSince(released)
         let del = app.descendants(matching: .any)["cc.row.localDelete"].firstMatch
         let hasDelete = del.exists
         shot("v2-undelivered")
@@ -678,23 +694,87 @@ extension CCChatUITests {
         let cleared = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: retry)], timeout: 25) == .completed
         RunLoop.current.run(until: Date().addingTimeInterval(2))
         shot("v3-after-resend")
+        let undeliveredText = NSPredicate(format: "label CONTAINS %@", "没有送达")
         // r13b 截图：重发键消失 2 秒后「没有送达 · 删除」还挂着。服务端确认那一行以后它必须消失
         // （录到静音时服务端记「没听到声音」，那种行保留删除入口是对的，单独报出来）
         var spinnerSeen = app.activityIndicators.count > 0
         var delGone = false
         let until = Date().addingTimeInterval(20)
+        var undeliveredAgain = false
         while Date() < until {
             if !del.exists { delGone = true; break }
             if app.activityIndicators.count > 0 { spinnerSeen = true }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            // 重发真的送到了：之后只许出现转圈 /「没听到声音 · 删除」，不许再出现「没有送达」
+            if app.buttons.matching(undeliveredText).count > 0 || app.staticTexts.matching(undeliveredText).count > 0 { undeliveredAgain = true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
         }
         let noVoice = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "没听到声音")).count > 0
         shot("v4-settled")
-        let detail = "删除入口在重发后 \(delGone ? "20 秒内消失" : "20 秒后还在")；途中见过转圈：\(spinnerSeen ? "是" : "否")；屏上有「没听到声音」：\(noVoice ? "是" : "否")"
-        if cleared && hasDelete && (delGone || noVoice) {
+        let detail = "删除入口在重发后 \(delGone ? "20 秒内消失" : "20 秒后还在")；途中见过转圈：\(spinnerSeen ? "是" : "否")；屏上有「没听到声音」：\(noVoice ? "是" : "否")；重发后又出现「没有送达」：\(undeliveredAgain ? "是" : "否")；松手到判没有送达 \(String(format: "%.1f", undeliveredAfter)) 秒"
+        if cleared && hasDelete && (delGone || noVoice) && !undeliveredAgain {
             print("CCUI_VOICE ROOM=\(room) LABEL=PASS VALUE=没有送达时出现重发键和删除；重发后重发键消失；\(detail)")
         } else {
             fail("删除入口（没有送达时）：\(hasDelete ? "有" : "没有")；重发后重发键\(cleared ? "消失" : "25 秒内没消失")；\(detail)")
+        }
+    }
+}
+
+
+// MARK: - 转写期间不许冒「没有送达」（Chris 12-17 14:55）
+
+extension CCChatUITests {
+    /// 正常按住说话（不丢包）：松手后 15 秒内每 0.3 秒看一眼，**任何时候都不许出现「没有送达」**。
+    /// 录到的是静音，服务端会记「没听到声音」，最后出现「没听到声音 · 删除」是对的。收尾关掉 App。
+    @MainActor
+    func testVoiceNoEarlyUndelivered() {
+        clearShots()
+        let room = ProcessInfo.processInfo.environment["CC_ROOM"] ?? "jarvis-lab"
+        let app = XCUIApplication(bundleIdentifier: ccAppBundleID)
+        app.terminate()
+        app.launchArguments = ["-cc.rooms", room, "-cc.room", room, "-cc.onlineRooms", room, "-ccUITestKeepAwake", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        func fail(_ why: String) {
+            shot("e0-fail")
+            print("CCUI_VOICE2 ROOM=\(room) LABEL=FAIL VALUE=\(why)（看 e0-fail.png）")
+            XCTFail(why)
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(8))
+        guard app.state == .runningForeground else {
+            print("CCUI_VOICE2 ROOM=\(room) LABEL=NOT_FOREGROUND VALUE=App 不在前台或锁屏，没做任何操作")
+            return
+        }
+        let words = room.split(separator: "-").map(String.init)
+        let fmt = words.map { _ in "label CONTAINS[c] %@" }.joined(separator: " AND ")
+        let cell = app.staticTexts.containing(NSPredicate(format: fmt, argumentArray: words)).firstMatch
+        if !app.collectionViews["cc.chatList"].exists, cell.waitForExistence(timeout: 5) { cell.tap() }
+        let ptt = app.descendants(matching: .any)["cc.ptt"].firstMatch
+        guard ptt.waitForExistence(timeout: 10) else { return fail("没找到按住说话（cc.ptt）") }
+        let before = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "没有送达")).count
+            + app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "没有送达")).count
+        ptt.press(forDuration: 2.5)
+        let released = Date()
+        let bad = NSPredicate(format: "label CONTAINS %@", "没有送达")
+        var firstBad: Double?
+        var spinner = false
+        var noVoiceAt: Double?
+        while Date().timeIntervalSince(released) < 15 {
+            let t = Date().timeIntervalSince(released)
+            let n = app.staticTexts.matching(bad).count + app.buttons.matching(bad).count
+            if n > before, firstBad == nil { firstBad = t; shot("e1-undelivered-appeared") }
+            if app.activityIndicators.count > 0 { spinner = true }
+            if noVoiceAt == nil, app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "没听到声音 · 删除")).count > 0
+                || app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "没听到声音 · 删除")).count > 0 {
+                noVoiceAt = t
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        }
+        shot("e2-end")
+        let detail = "途中见过转圈：\(spinner ? "是" : "否")；「没听到声音 · 删除」出现于 \(noVoiceAt.map { String(format: "%.1f 秒", $0) } ?? "没出现")"
+        if let t = firstBad {
+            fail("松手后 \(String(format: "%.1f", t)) 秒冒出「没有送达」；\(detail)")
+        } else {
+            print("CCUI_VOICE2 ROOM=\(room) LABEL=PASS VALUE=松手后 15 秒内没有出现「没有送达」；\(detail)")
         }
     }
 }

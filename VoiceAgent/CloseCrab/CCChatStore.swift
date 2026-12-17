@@ -281,11 +281,15 @@ final class CCChatStore {
                     it.text = t
                     it.cut = l.cut
                     if let tr = l.trev { it.trev = tr }
-                    if it.side == .mine, let s = sendState(l.state), s != it.send { it.send = s; any = true }
+                    if it.side == .mine, let s = sendState(l.state), s != it.send { it.send = s; it.error = nil; any = true }
                     any = true
                 }
-            } else if let tr = l.trev, tr >= it.trev, it.side == .mine, let s = sendState(l.state), s != it.send {
+            } else if let tr = l.trev, tr >= it.trev, it.side == .mine, let s = sendState(l.state), s != it.send,
+                      // 本机行还没拿到服务端那一行（没序号）时，光一个「已收到 / 已交给 bot」状态不算确认：
+                      // 照旧转圈，等核对拿到那一行再说（Chris 12-17 14:55：转写期间就冒出「没有送达 · 删除」）
+                      !(it.key == nil && it.send == .pending && s == .sent) {
                 it.send = s
+                it.error = nil
                 it.trev = tr
                 any = true
             }
@@ -320,7 +324,7 @@ final class CCChatStore {
                 let voiceFailed = it.send == .failed && it.id.hasPrefix("ccv-")
                 if it.side == .mine, it.send == .pending || it.send == .unconfirmed || voiceFailed {
                     it.send = sendState(l.state) ?? .sent
-                    if it.send != .failed { it.error = nil }
+                    if it.send != .failed || l.state != nil { it.error = nil }   // 服务端给了状态 ⇒ 本机的失败原因作废
                 }
                 any = true
             }
@@ -483,20 +487,25 @@ final class CCChatStore {
 ///
 /// **本机字节流发完 ≠ 服务端收到。** 只认服务端的确认：`cc.line.get` 拿到那一行、或者转写回传（服务端收到才会转写）。
 /// 服务端带 `voiceack`（流在收 / 在转写时回 pending）才启用「没有送达」；老服务端转写期间也回 gone，分不清，照老规矩落定。
+/// **只有服务端明确回 gone、且从发出算起过了 15 秒，才算没有送达**（Chris 12-17 14:55）：pending、问不到、
+/// 影子没加载完都只转圈，等太久就先不问了（仍转圈），断线重连 / 回前台时再核对。
 /// 误判成「没有送达」代价小：重发用同一个 clip id，服务端按 id 去重（影子里已有就不再交给 bot）。
 nonisolated enum CCVoiceDelivery {
-    /// 发完这么久还是 gone / 问不到 ⇒ 没有送达
-    static let deadline: TimeInterval = 15
-    /// 服务端一直说 pending（在收 / 在转写）最多等这么久 —— 超了当它丢了，让用户能重发
+    /// 本机发完（字节流写完返回）这么久，服务端还明确说 gone ⇒ 没有送达。
+    /// 只看「服务端收到」这一步，跟转写无关：服务端字节流**一开头**到就回 pending（比本机写完还早），
+    /// 本机写完 5 秒还是 gone ＝ 流头根本没到。历史日志里没有「App 发完 → 服务端读到」的时刻，统计不出来，
+    /// 先按 5 秒（Chris 12-17 14:56）；服务端已开始记录流头延迟，攒够了再按 P99 调（设计稿附录 B r14）。
+    static let deadline: TimeInterval = 5
+    /// 服务端一直说 pending / 一直问不到：问这么久就先停（不下结论、照旧转圈），等下次重连 / 补拉再问
     static let pendingCap: TimeInterval = 180
     /// 老版本留下的「没听到声音」行：这么老、服务端也没有 ⇒ 直接从本机清掉（12-17 07:45 那批）
     static let legacyCleanup: TimeInterval = 600
     static let undeliveredError = "没有送达"
-    /// 两次核对之间隔多久
-    static let pollEvery: TimeInterval = 3
+    /// 两次核对之间隔多久（每秒问一次，Chris 12-17 14:56）
+    static let pollEvery: TimeInterval = 1
 
     enum Status: Equatable { case pending, unknown, gone, noAnswer }
-    enum Action: Equatable { case waitAgain, undelivered, settle, remove }
+    enum Action: Equatable { case waitAgain, undelivered, settle, remove, pauseAsking }
 
     static func status(_ s: String?) -> Status {
         switch s {
@@ -524,8 +533,21 @@ nonisolated enum CCVoiceDelivery {
             return age < deadline ? .waitAgain : .settle
         }
         switch status {
-        case .pending: return age < pendingCap ? .waitAgain : .undelivered
-        case .unknown, .gone, .noAnswer: return age < deadline ? .waitAgain : .undelivered
+        case .gone: return age < deadline ? .waitAgain : .undelivered
+        case .pending, .unknown, .noAnswer: return age < pendingCap ? .waitAgain : .pauseAsking
         }
+    }
+}
+
+
+extension CCChatItem {
+    /// 删除入口那行小字（纯函数，便于测试）。见 `CCChatFeed.localDeleteLabel`。
+    nonisolated static func localDeleteLabel(_ it: CCChatItem) -> String? {
+        guard it.side == .mine, it.send == .failed else { return nil }
+        if it.id.hasPrefix("ccv-"), it.error == nil {
+            // 服务端记的 rejected（没人声 / 转写失败）：发到了，只是没听清
+            return it.text.contains("没识别") ? "没识别出来 · 删除" : "没听到声音 · 删除"
+        }
+        return "没有送达 · 删除"
     }
 }

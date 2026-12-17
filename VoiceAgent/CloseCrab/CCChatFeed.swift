@@ -152,7 +152,12 @@ final class CCChatFeed {
                       let id = o["id"] as? String, let st = o["state"] as? String {
                 // 一行的状态变了（排队中 / 已交给 bot / 已取消，服务端 `core/app_queue`）
                 let trev = (o["trev"] as? NSNumber)?.intValue
-                Task { @MainActor in CCChatFeed.registry[name]?.store.apply(CCServerLine(id: id, state: st, trev: trev)) }
+                Task { @MainActor in
+                    guard let f = CCChatFeed.registry[name] else { return }
+                    f.store.apply(CCServerLine(id: id, state: st, trev: trev))
+                    // 自己那段语音还没拿到服务端那一行：状态到了说明那一行已经有了，马上去拿（不等下一次轮询）
+                    if id.hasPrefix("ccv-"), f.store.item(id)?.key == nil { f.nudgeVoice(id) }
+                }
             }
         }
     }
@@ -345,6 +350,11 @@ final class CCChatFeed {
         }
     }
 
+    /// 收到这一行的状态推送、它又还没拿到服务端那一行：马上问一次。
+    func nudgeVoice(_ id: String) {
+        Task { @MainActor in _ = await checkVoice(id) }
+    }
+
     /// 问一次。返回 true ＝ 有结论了（不用再问）。
     private func checkVoice(_ id: String) async -> Bool {
         guard let it = store.item(id), it.key == nil else { return true }
@@ -374,6 +384,10 @@ final class CCChatFeed {
             store.settleLocal(id)
         case .remove:
             store.removeLocal(id)
+        case .pauseAsking:
+            // 不下结论、照旧转圈；断线重连 / 回前台补拉时（checkUnconfirmed）再问
+            print("[CCChatFeed] \(roomName) \(id) 服务端一直 \(d?["status"] as? String ?? "没回")，先不问了")
+            return true
         }
         voiceSentAt[id] = nil
         return true
@@ -428,12 +442,12 @@ final class CCChatFeed {
         }
     }
 
-    /// 这一行能不能「只删本机」：自己发的、而且服务端没确认（从没拿到序号）或发送失败 / 没听清。
-    func canDeleteLocally(_ it: CCChatItem) -> Bool {
-        guard it.side == .mine else { return false }
-        if it.send == .failed || it.send == .unconfirmed || it.send == .cancelled { return true }
-        return it.key == nil && it.send != .pending
-            || (it.key == nil && Date().timeIntervalSince1970 - it.ts > 60)
+    /// 这一行下面那行小字「… · 删除」写什么；nil ＝ 不出删除入口。
+    /// **只认明确的失败**（Chris 12-17 14:55）：没送达（核对判定 / 没发出去）、服务端说没听到声音 / 没识别出来。
+    /// 原来「没序号又不在发送中」「超过 1 分钟没序号」也出，转写期间状态推送一到就冒出来 —— 删掉。
+    /// 已取消的另有一行（已取消 · 重发 · 删除，`CCCancelledLine`）。
+    func localDeleteLabel(_ it: CCChatItem) -> String? {
+        CCChatItem.localDeleteLabel(it)
     }
 
     // MARK: - 取消排队中的消息（Chris 12-17 01:00）
@@ -461,6 +475,33 @@ final class CCChatFeed {
             }
         } catch {
             return .failed(error.localizedDescription)
+        }
+    }
+
+    // MARK: - 已取消的重发（Chris 12-17 14:55）
+
+    var serverSupportsResubmit: Bool {
+        guard let raw = room.remoteParticipants[target]?.attributes[CCQuoteRules.capsAttr],
+              let arr = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [Any] else { return false }
+        return arr.contains { ($0 as? String) == "resubmit" }
+    }
+
+    /// RPC `cc.line.resubmit {id}`：已取消的那条按**同一个编号**重新交给 bot（服务端存着原样的消息）。
+    /// 成功返回 nil（行状态改回发送中，之后跟服务端推送走：排队中 / 已交给 bot）；不行返回给人看的一句话。
+    func resubmitLine(_ id: String) async -> String? {
+        do {
+            let d = try await rpc("cc.line.resubmit", ["id": id])
+            guard d["ok"] as? Bool == true else { return "重发失败：\(d["error"] as? String ?? "看不懂的回包")" }
+            switch d["status"] as? String {
+            case "resubmitted":
+                store.setSend(id, .sent)
+                return nil
+            case "running", "queued": return "这条已经在处理了"
+            case "done": return "这条已经处理完了"
+            default: return "服务端重启过，这条找不到了，请重新发一遍"
+            }
+        } catch {
+            return "重发失败：\(error.localizedDescription)"
         }
     }
 
