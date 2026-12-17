@@ -678,10 +678,23 @@ extension CCChatUITests {
         let cleared = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: retry)], timeout: 25) == .completed
         RunLoop.current.run(until: Date().addingTimeInterval(2))
         shot("v3-after-resend")
-        if cleared && hasDelete {
-            print("CCUI_VOICE ROOM=\(room) LABEL=PASS VALUE=没有送达时出现重发键和删除；重发后 25 秒内重发键消失")
+        // r13b 截图：重发键消失 2 秒后「没有送达 · 删除」还挂着。服务端确认那一行以后它必须消失
+        // （录到静音时服务端记「没听到声音」，那种行保留删除入口是对的，单独报出来）
+        var spinnerSeen = app.activityIndicators.count > 0
+        var delGone = false
+        let until = Date().addingTimeInterval(20)
+        while Date() < until {
+            if !del.exists { delGone = true; break }
+            if app.activityIndicators.count > 0 { spinnerSeen = true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        let noVoice = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "没听到声音")).count > 0
+        shot("v4-settled")
+        let detail = "删除入口在重发后 \(delGone ? "20 秒内消失" : "20 秒后还在")；途中见过转圈：\(spinnerSeen ? "是" : "否")；屏上有「没听到声音」：\(noVoice ? "是" : "否")"
+        if cleared && hasDelete && (delGone || noVoice) {
+            print("CCUI_VOICE ROOM=\(room) LABEL=PASS VALUE=没有送达时出现重发键和删除；重发后重发键消失；\(detail)")
         } else {
-            fail("删除入口：\(hasDelete ? "有" : "没有")；重发后重发键\(cleared ? "消失" : "25 秒内没消失")")
+            fail("删除入口（没有送达时）：\(hasDelete ? "有" : "没有")；重发后重发键\(cleared ? "消失" : "25 秒内没消失")；\(detail)")
         }
     }
 }
