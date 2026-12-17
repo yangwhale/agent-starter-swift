@@ -123,9 +123,9 @@ struct CCChatListView: View {
                         // （Chris 2026-12-17 21:44：「想要静音却点到播放的里边去了」）。
                         #if os(iOS)
                         if CCSwipeToggle.swipedRecently { return }
-                        // 灰底先亮一下再进（快点时按下态可能只有一帧，看不出来）。
+                        // 不等：灰底在进房间的推入动画里还看得见（Chris 21:58「可以不加延迟吗」）。
                         tappedRow = slot.name
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { onOpen(slot.name) }
+                        onOpen(slot.name)
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                             if tappedRow == slot.name { tappedRow = nil }
                         }
