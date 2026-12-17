@@ -114,7 +114,14 @@ struct CCChatListView: View {
 
                 let lastName = shown.last?.name
                 ForEach(shown) { slot in
-                    Button { onOpen(slot.name) } label: {
+                    Button {
+                        // 刚横着滑过（切静音）的那一下松手，Button 也会认成单击 —— 吞掉，不进房间
+                        // （Chris 2026-12-17 21:44：「想要静音却点到播放的里边去了」）。
+                        #if os(iOS)
+                        if CCSwipeToggle.swipedRecently { return }
+                        #endif
+                        onOpen(slot.name)
+                    } label: {
                         CCChatListRow(slot: slot, presence: rooms.presence(for: slot))
                     }
                     .buttonStyle(.plain)
@@ -270,6 +277,13 @@ struct CCSwipeToggle: ViewModifier {
     let action: () -> Void
 
     static let trigger: CGFloat = 56
+
+    /// 最近一次横向拖动的时刻。行上的 Button 松手时会照样认单击，靠它判断「这一下是滑，不是点」。
+    @MainActor static var lastSwipeAt = Date.distantPast
+    /// 正在横着拖的行数（> 0 ＝ 手指还在滑）。
+    @MainActor static var swiping = 0
+    /// 松手那一下 Button 的单击和手势归零谁先到不一定，两头都挡：还在滑，或刚滑完 0.6 秒内。
+    @MainActor static var swipedRecently: Bool { swiping > 0 || Date.now.timeIntervalSince(lastSwipeAt) < 0.6 }
     static let maxShift: CGFloat = 76
 
     /// 用 @GestureState：列表抢走手势（转去竖向滚动）时 onEnded 不会被调，GestureState 会自己归零弹回。
@@ -316,6 +330,13 @@ struct CCSwipeToggle: ViewModifier {
                 withAnimation(.spring(response: 0.18, dampingFraction: 0.45)) { pop = true }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
                     withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) { pop = false }
+                }
+            }
+            .onChange(of: drag.horizontal) { old, new in
+                if new == true { Self.swiping += 1 }
+                if old == true, new != true {
+                    Self.swiping = max(0, Self.swiping - 1)
+                    Self.lastSwipeAt = .now
                 }
             }
             .onChange(of: drag.active) { _, active in
