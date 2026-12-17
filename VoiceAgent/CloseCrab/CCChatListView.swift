@@ -28,7 +28,7 @@ struct CCChatListView: View {
     var selected: String? = nil
 
     @Environment(\.ccRendering) private var rendering
-    /// 正在换头像的那个房间（左滑 / 长按 →「换头像」）。
+    /// 正在换头像的那个房间（长按 →「换头像」）。
     @State private var iconEditing: CCRoomRef?
     @State private var query = ""
     @FocusState private var searching: Bool
@@ -118,23 +118,30 @@ struct CCChatListView: View {
                         CCChatListRow(slot: slot, presence: rooms.presence(for: slot))
                     }
                     .buttonStyle(.plain)
-                    // 原来方块上的「双击静音、长按换图标」搬到这里，照微信：左滑出按钮，长按出菜单。
-                    // Chris 2026-12-07：「三个 bot 单独开关语音都没有开关 …… 不知道咋打开」。
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button {
-                            CCHaptics.toggleMute()
-                            rooms.toggleMute(slot.name)
-                        } label: {
-                            Label(slot.isMuted ? "取消静音" : "静音",
-                                  systemImage: slot.isMuted ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                    // 左滑静音、右滑取消静音，滑到底直接生效，不用再点按钮（Chris 2026-12-17 20:36：
+                    // 「滑完再点有点费劲……直接滑就工作就行了」）。只在会改变状态的那一侧给动作：
+                    // 已静音的行左滑不出东西，没静音的行右滑不出东西。换头像只留在长按菜单里。
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        if !slot.isMuted {
+                            Button {
+                                CCHaptics.toggleMute()
+                                rooms.toggleMute(slot.name)
+                            } label: {
+                                Label("静音", systemImage: "speaker.slash.fill")
+                            }
+                            .tint(.orange)
                         }
-                        .tint(slot.isMuted ? CCChatLook.brand : .orange)
-                        Button {
-                            iconEditing = CCRoomRef(id: slot.name)
-                        } label: {
-                            Label("换头像", systemImage: "photo")
+                    }
+                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                        if slot.isMuted {
+                            Button {
+                                CCHaptics.toggleMute()
+                                rooms.toggleMute(slot.name)
+                            } label: {
+                                Label("取消静音", systemImage: "speaker.wave.2.fill")
+                            }
+                            .tint(CCChatLook.brand)
                         }
-                        .tint(.gray)
                     }
                     .contextMenu {
                         Button {
