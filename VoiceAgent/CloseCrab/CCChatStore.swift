@@ -316,12 +316,16 @@ final class CCChatStore {
                     clockSkew = t - Date().timeIntervalSince1970
                     it.ts = t
                 }
-                if it.side == .mine, it.send == .pending || it.send == .unconfirmed {
+                // 按住说话那一行本机判过「没有送达 / 没发出去」、服务端却有这一行 ⇒ 其实到了，以服务端为准（12-17）
+                let voiceFailed = it.send == .failed && it.id.hasPrefix("ccv-")
+                if it.side == .mine, it.send == .pending || it.send == .unconfirmed || voiceFailed {
                     it.send = sendState(l.state) ?? .sent
+                    if it.send != .failed { it.error = nil }
                 }
                 any = true
             }
             guard any else { return [] }
+            if it.send != .failed { it.error = nil }   // 错误原因只跟着失败走（服务端版本把失败改掉了就清）
             items[l.id] = it
             if moved {
                 // 待发行变成已确认：放到已确认段末尾（排序键 ≥ 最大键 ＋ 1）。最老的那条待发行回执时位置不变。
@@ -471,5 +475,57 @@ final class CCChatStore {
     private func emit(_ c: [Change]) {
         guard !c.isEmpty else { return }
         onChange?(c)
+    }
+}
+
+
+/// 按住说话那一行（`ccv-<clip>`）算不算送达（Chris 12-17 13:54：语音显示发出、服务端根本没收到）。
+///
+/// **本机字节流发完 ≠ 服务端收到。** 只认服务端的确认：`cc.line.get` 拿到那一行、或者转写回传（服务端收到才会转写）。
+/// 服务端带 `voiceack`（流在收 / 在转写时回 pending）才启用「没有送达」；老服务端转写期间也回 gone，分不清，照老规矩落定。
+/// 误判成「没有送达」代价小：重发用同一个 clip id，服务端按 id 去重（影子里已有就不再交给 bot）。
+nonisolated enum CCVoiceDelivery {
+    /// 发完这么久还是 gone / 问不到 ⇒ 没有送达
+    static let deadline: TimeInterval = 15
+    /// 服务端一直说 pending（在收 / 在转写）最多等这么久 —— 超了当它丢了，让用户能重发
+    static let pendingCap: TimeInterval = 180
+    /// 老版本留下的「没听到声音」行：这么老、服务端也没有 ⇒ 直接从本机清掉（12-17 07:45 那批）
+    static let legacyCleanup: TimeInterval = 600
+    static let undeliveredError = "没有送达"
+    /// 两次核对之间隔多久
+    static let pollEvery: TimeInterval = 3
+
+    enum Status: Equatable { case pending, unknown, gone, noAnswer }
+    enum Action: Equatable { case waitAgain, undelivered, settle, remove }
+
+    static func status(_ s: String?) -> Status {
+        switch s {
+        case "pending": .pending
+        case "unknown": .unknown
+        case "gone": .gone
+        default: .noAnswer
+        }
+    }
+
+    /// 服务端没给出这一行时怎么办（拿到 line 直接合并，不进这里）。
+    /// - `age`：发完（或补发完）到现在多少秒
+    /// - `serverAcks`：服务端 caps 有 `voiceack`
+    /// - `echoed`：转写已经回传过（＝服务端收到过）
+    /// - `rejected`：回传的是「没听到声音 / 没识别出来」
+    static func decide(_ status: Status, age: TimeInterval, serverAcks: Bool, echoed: Bool, rejected: Bool) -> Action {
+        if echoed {
+            // 服务端收到过：等它记进影子；等不到就按本机时间落定。老的「没听到声音」行太老了直接清
+            if rejected, status == .gone, age > legacyCleanup { return .remove }
+            if status == .pending || status == .unknown { return age < pendingCap ? .waitAgain : .settle }
+            return age < deadline ? .waitAgain : .settle
+        }
+        guard serverAcks else {
+            // 老服务端：转写期间也是 gone，没法判 —— 老规矩，等一会儿再落定
+            return age < deadline ? .waitAgain : .settle
+        }
+        switch status {
+        case .pending: return age < pendingCap ? .waitAgain : .undelivered
+        case .unknown, .gone, .noAnswer: return age < deadline ? .waitAgain : .undelivered
+        }
     }
 }

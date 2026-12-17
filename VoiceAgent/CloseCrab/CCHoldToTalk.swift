@@ -108,6 +108,7 @@ struct CCTalkBar: View {
         #endif
         .accessibilityLabel(Text(verbatim: look.label))
         .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("cc.ptt")   // 界面回归按它找按住说话（UITests/）
         // 下一台录音机先建好，按下只剩 record()。会话常驻与否跟控制栏上的「耳机控制」开关绑定
         // （CCAudioSessionPolicy.setHeadsetControl），这里不管。
         .onAppear {

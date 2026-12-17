@@ -1676,7 +1676,11 @@ struct CCChatRowView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text(verbatim: "没发出去，点一下重发"))
+                    .accessibilityIdentifier("cc.row.voiceRetry")
                 }
+            } else {
+                // 发完了也要等服务端确认才算送达（12-17）：核对中转圈；在 bot 那边排队 ⇒ 小时钟（可取消），跟打字那条一样
+                sendStatus
             }
             VStack(alignment: .trailing, spacing: .grid) {
                 CCVoiceBubbleBody(

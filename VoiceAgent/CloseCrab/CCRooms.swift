@@ -143,17 +143,31 @@ final class CCRoomSlot: Identifiable {
                 if ok { f?.confirm(id) } else { f?.store.setSend(id, .failed, error: why) }
             }
             // 按住说话：录音落盘那一刻上屏一行 `ccv-<clip>`，转写回来改正文，然后跟服务端核对拿 oseq
+            // 本机字节流发完 ≠ 服务端收到（Chris 12-17 13:54）：发完以后跟服务端核对，
+            // 拿到那一行才算送达；15 秒还是没有 ⇒「没有送达」，亮重发键（同一个 clip id）＋「删除」。
             voiceNote.clips.onAdded = { [weak f = feed] clip in
                 let id = "ccv-\(clip.id)"
                 f?.store.sendLocal(id: id, text: clip.transcript?.text ?? "", voiceRef: clip.id,
                                    now: clip.date.timeIntervalSince1970)
-                if !clip.sent { f?.store.setSend(id, .failed, error: "没发出去") }
+                if clip.sent { f?.confirmVoice(id) } else { f?.store.setSend(id, .failed, error: "没发出去") }
+            }
+            voiceNote.clips.onResent = { [weak f = feed] clipID in
+                let id = "ccv-\(clipID)"
+                f?.store.setSend(id, .pending)
+                f?.confirmVoice(id)
             }
             voiceNote.clips.onTranscript = { [weak f = feed] t in
                 let id = "ccv-\(t.id)"
                 f?.store.setLocalText(id, t.text)
-                f?.confirm(id)
+                f?.confirmVoice(id, fresh: false)
             }
+            feed.voiceEcho = { [weak c = voiceNote.clips] clipID in
+                guard let clip = c?.clips.first(where: { $0.id == clipID }) else { return nil }
+                guard let t = clip.transcript else { return (false, false) }
+                return (true, t.status != .ok)
+            }
+            feed.onVoiceUndelivered = { [weak c = voiceNote.clips] clipID in c?.markUnsent(clipID) }
+            feed.onVoiceDelivered = { [weak c = voiceNote.clips] clipID in c?.markSent(clipID) }
         }
         // 补拉来的回复行「属于哪一轮」记进同一本账（步骤图标按它挂，不按先后猜，2026-12-14）。
         chatSync.onReplyLogs = { [weak bs = botStatus] logs in bs?.noteReplyLogs(logs) }

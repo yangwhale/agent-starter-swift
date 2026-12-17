@@ -42,6 +42,14 @@ final class CCChatFeed {
     @ObservationIgnored private var speakerWasPresent = false
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var inflight: Set<String> = []
+    /// 按住说话那一行正在跟服务端核对（一行只开一个核对循环）／发完（补发完）的时刻
+    @ObservationIgnored private var voiceWatching: Set<String> = []
+    @ObservationIgnored private var voiceSentAt: [String: TimeInterval] = [:]
+    /// 本机那段录音的转写情况（`CCRoomSlot` 接到 `CCVoiceClips`）：nil ＝ 本机没有这段
+    @ObservationIgnored var voiceEcho: ((String) -> (echoed: Bool, rejected: Bool)?)?
+    /// 核对结论：clip id → 没有送达（亮重发键）／ 送达了（灭重发键）
+    @ObservationIgnored var onVoiceUndelivered: ((String) -> Void)?
+    @ObservationIgnored var onVoiceDelivered: ((String) -> Void)?
     @ObservationIgnored private var foregroundObserver: (any NSObjectProtocol)?
     /// 回复属于哪一轮（给 `CCBotStatus`，它据此去拉那一轮的步骤，回复气泡上的步骤入口才挂得上）。
     @ObservationIgnored var onReplyLogs: (([(fid: String, log: String)]) -> Void)?
@@ -290,17 +298,10 @@ final class CCChatFeed {
     /// 服务端有 ⇒ 按服务端的；超过 10 分钟服务端还说不认识 ⇒ 这是「没听到声音」那类老行，直接从本机清掉
     /// （Chris 12-17 07:45：底部那几条一直卡着）；不到 10 分钟 ⇒ 按本机时间落定。
     private func checkUnconfirmed() async {
-        let now = Date().timeIntervalSince1970
+        // 按住说话的行：没拿到服务端那一行的都重新核对一遍（断线重连 / 回前台 / 重启后，12-17）
         for id in store.ids where id.hasPrefix("ccv-") {
-            guard let it = store.item(id), it.key == nil else { continue }
-            let d = try? await rpc("cc.line.get", ["id": id])
-            if d?["status"] as? String == "line", let row = d?["line"] as? [String: Any], let l = CCServerLine.parse(row) {
-                store.apply(l)
-            } else if now - it.ts > 600 {
-                store.removeLocal(id)
-            } else {
-                store.settleLocal(id)
-            }
+            guard store.item(id)?.key == nil, !voiceWatching.contains(id) else { continue }
+            if !(await checkVoice(id)) { confirmVoice(id, fresh: false) }
         }
         let ids = store.ids.filter { id in
             guard id.hasPrefix("cca-"), !inflight.contains(id), let it = store.item(id) else { return false }
@@ -320,6 +321,62 @@ final class CCChatFeed {
                 break
             }
         }
+    }
+
+    // MARK: - 按住说话送达判定（Chris 12-17 13:54）
+
+    var serverSupportsVoiceAck: Bool {
+        guard let raw = room.remoteParticipants[target]?.attributes[CCQuoteRules.capsAttr],
+              let arr = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [Any] else { return false }
+        return arr.contains { ($0 as? String) == "voiceack" }
+    }
+
+    /// 按住说话那段发完 / 补发完 / 转写回来了：每 3 秒问一次服务端，直到有结论
+    /// （拿到那一行 ⇒ 送达；`CCVoiceDelivery.decide` 说没有送达 / 落定 / 清掉）。`fresh` ＝ 从现在起重新计时。
+    func confirmVoice(_ id: String, fresh: Bool = true) {
+        if fresh { voiceSentAt[id] = Date().timeIntervalSince1970 }
+        guard !voiceWatching.contains(id) else { return }
+        voiceWatching.insert(id)
+        Task { @MainActor in
+            defer { voiceWatching.remove(id) }
+            while !(await checkVoice(id)) {
+                try? await Task.sleep(for: .seconds(CCVoiceDelivery.pollEvery))
+            }
+        }
+    }
+
+    /// 问一次。返回 true ＝ 有结论了（不用再问）。
+    private func checkVoice(_ id: String) async -> Bool {
+        guard let it = store.item(id), it.key == nil else { return true }
+        let clipID = String(id.dropFirst(4))
+        let d = try? await rpc("cc.line.get", ["id": id])
+        if d?["status"] as? String == "line", let row = d?["line"] as? [String: Any], let l = CCServerLine.parse(row) {
+            store.apply(l)
+            if store.item(id)?.send == .pending { store.setSend(id, .sent) }
+            voiceSentAt[id] = nil
+            if store.item(id)?.send != .failed { onVoiceDelivered?(clipID) }
+            return true
+        }
+        guard store.item(id)?.key == nil else { return true }
+        let echo = voiceEcho?(clipID)
+        let age = Date().timeIntervalSince1970 - (voiceSentAt[id] ?? it.ts)
+        let action = CCVoiceDelivery.decide(CCVoiceDelivery.status(d?["status"] as? String), age: age,
+                                            serverAcks: serverSupportsVoiceAck,
+                                            echoed: echo?.echoed ?? false, rejected: echo?.rejected ?? false)
+        switch action {
+        case .waitAgain:
+            return false
+        case .undelivered:
+            print("[CCChatFeed] \(roomName) \(id) 没有送达（服务端 \(d?["status"] as? String ?? "没回")，已过 \(Int(age)) 秒）")
+            store.setSend(id, .failed, error: CCVoiceDelivery.undeliveredError)
+            onVoiceUndelivered?(clipID)
+        case .settle:
+            store.settleLocal(id)
+        case .remove:
+            store.removeLocal(id)
+        }
+        voiceSentAt[id] = nil
+        return true
     }
 
     /// 本机附件消息 / 按住说话那段发完了：拿回服务端那一行（oseq、状态）。

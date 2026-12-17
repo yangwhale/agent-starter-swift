@@ -95,6 +95,9 @@ final class CCVoiceNote {
     /// 发出去的原声，聊天框里回放（Chris 12-07 17:30）。
     let clips: CCVoiceClips
     @ObservationIgnored private var recorder: AVAudioRecorder?
+    /// 界面回归专用（`-ccUITestVoiceDropOnce YES`）：第一段假装发出、其实不发 ——
+    /// 复现「本机字节流发完了、服务端没收到」（Chris 12-17 13:54）。只认启动参数，正式使用永远是 false。
+    @ObservationIgnored private var uitestDropOnce = UserDefaults.standard.bool(forKey: "ccUITestVoiceDropOnce")
     @ObservationIgnored private var fileURL: URL?
     /// 还在 `.starting` 时手指就抬起来了 —— 起完录音机马上收尾。
     @ObservationIgnored private var releasedEarly = false
@@ -498,6 +501,7 @@ final class CCVoiceNote {
                 CCSendFeedback.fire(.resend, .failed)
             } else {
                 clips.markSent(clip.id)
+                clips.onResent?(clip.id)
                 CCSendFeedback.fire(.resend, .sent)      // 原来补发成功只震不响（2026-12-14 补上「咻」）
             }
         }
@@ -507,6 +511,11 @@ final class CCVoiceNote {
     ///
     /// 手机说话条（`send`）和手表录的那段（`CCWatchLink` 收到 `transferFile` 后）共用这一个出口。
     func upload(_ url: URL, id: String? = nil, quote: CCQuoteRef? = nil) async -> String? {
+        if uitestDropOnce {
+            uitestDropOnce = false
+            print("[CCVoiceNote] 界面回归：这一段假装发出、其实不发")
+            return nil
+        }
         let target = Participant.Identity(from: CCVoiceNoteRules.speakerIdentity(room: roomName))
         // 房间可能还在重连（刚回前台）、bot 可能还没进来：先等一会儿，等不到再明说失败 ——
         // 不在的话字节流发给一个不存在的人，SDK 不一定报错，界面会显示「已发出」而其实没人收。

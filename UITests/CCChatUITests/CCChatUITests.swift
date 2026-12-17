@@ -625,3 +625,63 @@ extension CCChatUITests {
 enum CCReactionCheck {
     static let common = ["👍", "✅", "❤️", "😂", "🎉", "❓", "❌"]
 }
+
+// MARK: - 语音没有送达（Chris 12-17 13:54）
+
+extension CCChatUITests {
+    /// 进 jarvis-lab（服务端要带 `voiceack`），启动参数 `-ccUITestVoiceDropOnce YES` 让第一段语音「假装发出、其实不发」，
+    /// 复现「本机字节流发完了、服务端没收到」。按住说话 2.5 秒 → 30 秒内该出现重发键（cc.row.voiceRetry）和「没有送达 · 删除」
+    /// （cc.row.localDelete）→ 点重发（这次真发）→ 25 秒内重发键消失（服务端收到了；录的是静音，服务端会记「没听到声音」）。收尾关掉 App。
+    @MainActor
+    func testVoiceUndeliveredSmoke() {
+        clearShots()
+        let room = ProcessInfo.processInfo.environment["CC_ROOM"] ?? "jarvis-lab"
+        let app = XCUIApplication(bundleIdentifier: ccAppBundleID)
+        app.terminate()
+        app.launchArguments = ["-cc.rooms", room, "-cc.room", room, "-cc.onlineRooms", room, "-ccUITestKeepAwake", "YES",
+                               "-ccUITestVoiceDropOnce", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        func fail(_ why: String) {
+            shot("v0-fail")
+            print("CCUI_VOICE ROOM=\(room) LABEL=FAIL VALUE=\(why)（看 v0-fail.png）")
+            XCTFail(why)
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(8))
+        guard app.state == .runningForeground else {
+            print("CCUI_VOICE ROOM=\(room) LABEL=NOT_FOREGROUND VALUE=App 不在前台或锁屏，没做任何操作")
+            return
+        }
+        let words = room.split(separator: "-").map(String.init)
+        let fmt = words.map { _ in "label CONTAINS[c] %@" }.joined(separator: " AND ")
+        let cell = app.staticTexts.containing(NSPredicate(format: fmt, argumentArray: words)).firstMatch
+        if !app.collectionViews["cc.chatList"].exists, cell.waitForExistence(timeout: 5) { cell.tap() }
+        let ptt = app.descendants(matching: .any)["cc.ptt"].firstMatch
+        guard ptt.waitForExistence(timeout: 10) else { return fail("没找到按住说话（cc.ptt）") }
+        // 麦克风权限弹窗（第一次）：点允许再按一次
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        ptt.press(forDuration: 2.5)
+        for label in ["允许", "Allow", "好", "OK"] where springboard.buttons[label].waitForExistence(timeout: 1) {
+            springboard.buttons[label].tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            ptt.press(forDuration: 2.5)
+            break
+        }
+        shot("v1-sent")
+        let retry = app.descendants(matching: .any)["cc.row.voiceRetry"].firstMatch
+        guard retry.waitForExistence(timeout: 30) else { return fail("30 秒内没出现重发键（没判出没有送达）") }
+        let del = app.descendants(matching: .any)["cc.row.localDelete"].firstMatch
+        let hasDelete = del.exists
+        shot("v2-undelivered")
+        retry.tap()
+        let gone = NSPredicate(format: "exists == false")
+        let cleared = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: retry)], timeout: 25) == .completed
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        shot("v3-after-resend")
+        if cleared && hasDelete {
+            print("CCUI_VOICE ROOM=\(room) LABEL=PASS VALUE=没有送达时出现重发键和删除；重发后 25 秒内重发键消失")
+        } else {
+            fail("删除入口：\(hasDelete ? "有" : "没有")；重发后重发键\(cleared ? "消失" : "25 秒内没消失")")
+        }
+    }
+}

@@ -33,6 +33,8 @@ final class CCVoiceClips {
     /// 新聊天页（`CCChatFeed`）：收下一段 / 转写到了，同步告诉仓库。
     @ObservationIgnored var onAdded: ((Clip) -> Void)?
     @ObservationIgnored var onTranscript: ((CCVoiceNoteRules.Transcript) -> Void)?
+    /// 点重发、字节流又发完了（clip id）：聊天仓库那一行回到「发送中」、重新跟服务端核对
+    @ObservationIgnored var onResent: ((String) -> Void)?
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var stopTask: Task<Void, Never>?
 
@@ -87,6 +89,17 @@ final class CCVoiceClips {
         let new = old.deletingLastPathComponent().appendingPathComponent(name)
         if (try? FileManager.default.moveItem(at: old, to: new)) != nil { clips[i].url = new }
         clips[i].sent = true
+    }
+
+    /// 服务端核对下来没有送达（Chris 12-17 13:54：本机发完了、服务端没收到）：改回未发出，气泡亮重发键。
+    /// 文件名标记一起改回 0，重启后读回来也是未发出。
+    func markUnsent(_ id: String) {
+        guard let i = clips.firstIndex(where: { $0.id == id }), clips[i].sent else { return }
+        let old = clips[i].url
+        let name = old.lastPathComponent.replacingOccurrences(of: "_1_\(id).m4a", with: "_0_\(id).m4a")
+        let new = old.deletingLastPathComponent().appendingPathComponent(name)
+        if (try? FileManager.default.moveItem(at: old, to: new)) != nil { clips[i].url = new }
+        clips[i].sent = false
     }
 
     func toggle(_ clip: Clip) {
