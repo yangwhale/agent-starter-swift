@@ -30,6 +30,10 @@ struct CCChatListView: View {
     @Environment(\.ccRendering) private var rendering
     /// 正在换头像的那个房间（长按 →「换头像」）。
     @State private var iconEditing: CCRoomRef?
+    /// 手指按着的那一行 / 刚点中的那一行：画成灰底，让人看到「点中了」再进去（照微信、飞书）。
+    /// Chris 2026-12-17 21:49：加了左滑手势后按下没有灰底，「像是硬的、点不动」。
+    @State private var pressedRow: String?
+    @State private var tappedRow: String?
     @State private var query = ""
     @FocusState private var searching: Bool
 
@@ -119,12 +123,19 @@ struct CCChatListView: View {
                         // （Chris 2026-12-17 21:44：「想要静音却点到播放的里边去了」）。
                         #if os(iOS)
                         if CCSwipeToggle.swipedRecently { return }
-                        #endif
+                        // 灰底先亮一下再进（快点时按下态可能只有一帧，看不出来）。
+                        tappedRow = slot.name
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { onOpen(slot.name) }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                            if tappedRow == slot.name { tappedRow = nil }
+                        }
+                        #else
                         onOpen(slot.name)
+                        #endif
                     } label: {
                         CCChatListRow(slot: slot, presence: rooms.presence(for: slot))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(CCRowPressStyle(name: slot.name, pressed: $pressedRow))
                     // 只有左滑，左滑一下就切换静音（Chris 2026-12-17 21:03：左右分两个方向记不住；
                     // 系统的「滑到底才执行」要拖大半行，太远）。拖过一小段就生效、震一下、喇叭爆一下，
                     // 松手弹回。换头像只留在长按菜单里。
@@ -159,7 +170,8 @@ struct CCChatListView: View {
                     }
                     // 最后一行底下也要线（Chris 12-09 09:29：白行和灰底之间要有那条线）。
                     // plain 列表最后一行的系统分隔线不一定画，所以最后一行自己在行背景底边画一条通栏细线。
-                    .listRowBackground((slot.name == selected ? CCChatLook.selectedRow : CCChatLook.row)
+                    .listRowBackground((slot.name == selected || slot.name == pressedRow || slot.name == tappedRow
+                                        ? CCChatLook.selectedRow : CCChatLook.row)
                         .overlay(alignment: .bottom) {
                         if slot.name == lastName {
                             Rectangle().fill(CCChatLook.separator).frame(height: 0.5)
@@ -266,6 +278,21 @@ struct CCChatListView: View {
         }
     }
 #endif
+
+/// 会话行的按钮样式：外观同 `.plain`，只把「按下了没有」报给列表，列表据此把整行底色刷灰。
+/// 不在 label 里自己垫背景：label 盖不住行的左右留白，刷 `listRowBackground` 才是整行。
+struct CCRowPressStyle: ButtonStyle {
+    let name: String
+    @Binding var pressed: String?
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(Rectangle())
+            .onChange(of: configuration.isPressed) { _, down in
+                if down { pressed = name } else if pressed == name { pressed = nil }
+            }
+    }
+}
 
 #if os(iOS)
 /// 会话行左滑一下切换静音：横着往左拖过 `trigger` 就执行一次（每次拖动只执行一次），
