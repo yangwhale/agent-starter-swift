@@ -267,5 +267,26 @@ do {
     check("不带 state 也变已发出", s.item("ccv-E")?.send == .sent && s.item("ccv-E")?.error == nil)
 }
 
+// ⑰ Mac 列表的行数据带上行的值（Chris 12-17 15:46：Mac 上取消 / 重发后半天不变）
+do {
+    let s = CCChatStore()
+    s.apply(CCServerLine(id: "ccr-1", side: .bot, text: "一", oseq: 100_000, trev: 1, ts: 100))
+    s.apply(CCServerLine(id: "cca-2", side: .mine, text: "二", state: "queued", oseq: 200_000, trev: 2, ts: 200))
+    s.apply(CCServerLine(id: "ccr-3", side: .bot, text: "三", oseq: 600_000, trev: 3, ts: 600))
+    let a = s.displayRows()
+    check("顺序与仓库一致", a.map(\.id) == s.ids)
+    check("时间行：第一行有、隔 100 秒没有、隔 400 秒有", a.map(\.showTime) == [true, false, true])
+    // 只改状态：行数据必须跟着变（ForEach 才会重画这一行）
+    s.setSend("cca-2", .cancelled)
+    let b = s.displayRows()
+    check("取消后行数据变了", a != b && b[1].item.send == .cancelled && a[0] == b[0] && a[2] == b[2])
+    s.apply(CCServerLine(id: "cca-2", state: "received", trev: 5))
+    let c = s.displayRows()
+    check("重发后（服务端改回 received）行数据又变了", c != b && c[1].item.send == .sent)
+    s.apply(CCServerLine(id: "cca-2", state: "queued", trev: 6))
+    check("再推排队中也变", s.displayRows() != c && s.displayRows()[1].item.send == .queued)
+    check("没变化时两次一样（不白重画）", s.displayRows() == s.displayRows())
+}
+
 print("CCChatStoreTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

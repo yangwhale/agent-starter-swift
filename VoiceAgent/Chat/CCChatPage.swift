@@ -55,19 +55,16 @@ struct CCChatPage<Composer: View>: View {
         var body: some View {
             let feed = slot.feed
             _ = feed.revision
-            let store = feed.store
-            let ids = store.ids
+            // 行的值本身进 ForEach 数据（`CCChatDisplayRow`）：只改状态的那一行也会重画（Chris 12-17 15:46）
+            let rows = feed.store.displayRows()
+            let ids = rows.map(\.id)
             return ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 3 * .grid) {
-                        ForEach(Array(ids.enumerated()), id: \.element) { i, id in
-                            if let it = store.item(id) {
-                                let prev = i > 0 ? store.item(ids[i - 1]) : nil
-                                CCChatRowView(item: it, slot: slot, chatWidth: width,
-                                              showTime: prev == nil || it.ts - (prev?.ts ?? 0) > 300,
-                                              flash: flash == id)
-                                    .id(id)
-                            }
+                        ForEach(rows) { r in
+                            CCChatRowView(item: r.item, slot: slot, chatWidth: width,
+                                          showTime: r.showTime, flash: flash == r.id)
+                                .id(r.id)
                         }
                     }
                     .padding(.vertical, 2 * .grid)

@@ -551,3 +551,30 @@ extension CCChatItem {
         return "没有送达 · 删除"
     }
 }
+
+
+/// Mac 列表（SwiftUI）的一行：**把这一行的值本身放进 ForEach 的数据里**（Chris 12-17 15:46）。
+/// 原来 ForEach 的数据只有（下标, id），行内容在闭包里现取仓库 —— 只改了状态（已取消 / 排队中 / 已发出）时
+/// 数据没变，SwiftUI 可能沿用旧的那一行不重画：取消、重发服务端都成功了，Mac 上半天不变、点了像没反应。
+nonisolated struct CCChatDisplayRow: Equatable, Identifiable, Sendable {
+    var item: CCChatItem
+    var showTime: Bool
+    var id: String { item.id }
+}
+
+extension CCChatStore {
+    /// 时间行规则：第一行、或者跟上一行隔了 5 分钟以上。
+    static let timeGap: Double = 300
+
+    func displayRows() -> [CCChatDisplayRow] {
+        var out: [CCChatDisplayRow] = []
+        out.reserveCapacity(ids.count)
+        var prev: CCChatItem?
+        for id in ids {
+            guard let it = item(id) else { continue }
+            out.append(CCChatDisplayRow(item: it, showTime: prev == nil || it.ts - (prev?.ts ?? 0) > Self.timeGap))
+            prev = it
+        }
+        return out
+    }
+}
