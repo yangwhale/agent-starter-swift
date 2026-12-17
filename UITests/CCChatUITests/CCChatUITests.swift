@@ -778,3 +778,77 @@ extension CCChatUITests {
         }
     }
 }
+
+// MARK: - 处理中卡片在时最后一行的入口点得到（Chris 12-17 15:57）
+
+extension CCChatUITests {
+    /// 进 jarvis-lab，等「处理中」卡片（服务端脚本在 App 进房后派长任务），苹果键盘逐个点键连发 aa / bb，
+    /// 取消最后那条（bb）⇒ 它成了列表最后一行、底下是「已取消 · 重发 · 删除」。检查：「重发」「删除」都 hittable、
+    /// 高 ≥ 44、整块在卡片上方（不重叠）。收尾关掉 App。
+    @MainActor
+    func testWorkingStripLastRowHittable() {
+        clearShots()
+        let room = ProcessInfo.processInfo.environment["CC_ROOM"] ?? "jarvis-lab"
+        let app = XCUIApplication(bundleIdentifier: ccAppBundleID)
+        app.terminate()
+        app.launchArguments = ["-cc.rooms", room, "-cc.room", room, "-cc.onlineRooms", room, "-cc.chatInputVoice", "NO",
+                               "-ccUITestKeepAwake", "YES", "-ccUITestSystemKeyboard", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        func fail(_ why: String) {
+            shot("h0-fail")
+            print("CCUI_HIT ROOM=\(room) LABEL=FAIL VALUE=\(why)（看 h0-fail.png）")
+            XCTFail(why)
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(8))
+        guard app.state == .runningForeground else {
+            print("CCUI_HIT ROOM=\(room) LABEL=NOT_FOREGROUND VALUE=App 不在前台或锁屏，没做任何操作")
+            return
+        }
+        let words = room.split(separator: "-").map(String.init)
+        let fmt = words.map { _ in "label CONTAINS[c] %@" }.joined(separator: " AND ")
+        let cell = app.staticTexts.containing(NSPredicate(format: fmt, argumentArray: words)).firstMatch
+        if !app.collectionViews["cc.chatList"].exists, cell.waitForExistence(timeout: 5) { cell.tap() }
+        let card = app.descendants(matching: .any)["cc.working"].firstMatch
+        guard card.waitForExistence(timeout: 120) else { return fail("120 秒内没等到「处理中」卡片（bot 没在跑？）") }
+        let input = app.textViews["cc.input"]
+        guard input.waitForExistence(timeout: 5) else { return fail("找不到输入框") }
+        input.tap()
+        let kb = app.keyboards.firstMatch
+        func key(_ c: String) -> XCUIElement { app.keys.matching(NSPredicate(format: "label ==[c] %@", c)).firstMatch }
+        let sendKey = kb.buttons.matching(NSPredicate(format: "label IN %@", ["send", "Send", "发送", "return", "Return", "换行"])).firstMatch
+        guard kb.waitForExistence(timeout: 5), key("a").exists, sendKey.exists else { return fail("苹果键盘上找不到按键 / 发送键") }
+        for c in ["a", "b"] {
+            key(c).tap(); key(c).tap(); sendKey.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        }
+        let badges = app.descendants(matching: .any).matching(identifier: "cc.row.queued")
+        let deadline = Date().addingTimeInterval(6)
+        while badges.count < 2, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.3)) }
+        guard badges.count >= 2 else { return fail("连发两条后「排队中」标记只有 \(badges.count) 个") }
+        let sorted = (0 ..< badges.count).map { badges.element(boundBy: $0) }.sorted { $0.frame.minY < $1.frame.minY }
+        sorted[sorted.count - 1].tap()                       // 最后一条
+        let confirm = app.buttons["取消发送"].firstMatch
+        guard confirm.waitForExistence(timeout: 3) else { return fail("点「排队中」后没有「取消发送」") }
+        confirm.tap()
+        let resubmit = app.descendants(matching: .any)["cc.row.resubmit"].firstMatch
+        guard resubmit.waitForExistence(timeout: 6) else { return fail("取消后 6 秒内没出现「重发」") }
+        RunLoop.current.run(until: Date().addingTimeInterval(1.0))  // 等列表重新贴底
+        shot("h1-cancelled-last")
+        guard card.exists else { return fail("卡片已经消失（长任务太短），这一轮没测到") }
+        let dels = app.descendants(matching: .any).matching(identifier: "cc.row.localDelete")
+        let del = (0 ..< dels.count).map { dels.element(boundBy: $0) }.max { $0.frame.maxY < $1.frame.maxY }
+        let cardTop = card.frame.minY
+        let r = resubmit.frame, d = del?.frame ?? .zero
+        let detail = String(format: "重发 高 %.0f 底 %.0f hittable %@；删除 高 %.0f 底 %.0f hittable %@；卡片顶 %.0f",
+                            r.height, r.maxY, resubmit.isHittable ? "是" : "否",
+                            d.height, d.maxY, (del?.isHittable ?? false) ? "是" : "否", cardTop)
+        let ok = resubmit.isHittable && (del?.isHittable ?? false) && r.height >= 44 && d.height >= 44
+            && r.maxY <= cardTop && d.maxY <= cardTop
+        if ok {
+            print("CCUI_HIT ROOM=\(room) LABEL=PASS VALUE=卡片在时最后一行的重发 / 删除都点得到、高 ≥ 44、在卡片上方；\(detail)")
+        } else {
+            fail("最后一行入口不合格：\(detail)")
+        }
+    }
+}

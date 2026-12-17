@@ -28,6 +28,10 @@ nonisolated enum CCHitRules {
 
     static func minimum(_ p: Pointer) -> CGFloat { p == .mouse ? mouseMin : touchMin }
 
+    /// 列表最后一行跟下面「处理中」卡片 / 输入栏之间至少留这么多（Chris 12-17 15:57：最后一条底下的
+    /// 「重发 / 删除」贴着卡片点不到）。行里的小字入口本身已撑到 `minimum` 高，这里只是两块热区之间的缝。
+    static let listBottomGap: CGFloat = 8
+
     /// 本平台用哪个下限：只有 Mac 是鼠标；iPad 接了触控板也照触屏算（手指照样会来点）。
     static var current: Pointer {
         #if os(macOS)

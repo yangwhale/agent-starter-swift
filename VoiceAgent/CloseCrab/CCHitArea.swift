@@ -29,6 +29,15 @@ extension View {
                                    hover: hover))
     }
 
+    /// 行底下的小字入口（「重发」「没有送达 · 删除」…，Chris 12-17 15:57）：**撑布局**到至少 `CCHitRules.minimum`
+    /// 高（触屏 44、鼠标 28）、左右各垫 6，整块可点。撑布局而不是只外扩热区：外扩会伸进下面的「处理中」卡片 / 下一行，
+    /// 跟它们抢点；撑布局则这一行自己就高出来，热区完整落在行里。
+    func ccLinkHitArea(_ min: CGFloat = CCHitRules.minimum(CCHitRules.current)) -> some View {
+        frame(minHeight: min)
+            .padding(.horizontal, 6)
+            .contentShape(Rectangle())
+    }
+
     /// 不改布局、只外扩点击区。相邻按钮挨着时用，扩多少由 `CCHitRules` 算好（保证不重叠、不留缝）。
     func ccHitOutset(_ insets: CCHitRules.Insets) -> some View {
         contentShape(CCHitShape(insets: insets))

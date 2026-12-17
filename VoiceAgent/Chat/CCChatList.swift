@@ -350,7 +350,7 @@
             let ch = h.sizeThatFits(in: CGSize(width: view.bounds.width, height: .greatestFiniteMagnitude)).height
             let guideTop = view.keyboardLayoutGuide.layoutFrame.minY
             lastComposerTop = guideTop - ch
-            return max(0, view.bounds.maxY - lastComposerTop)
+            return max(0, view.bounds.maxY - lastComposerTop) + CCHitRules.listBottomGap
         }
 
         private func remeasureAll() {
@@ -671,12 +671,13 @@
             }
         }
 
-        /// 底部 inset ＝ 视图底边 − 输入栏顶边；贴底就留在底部，往上翻着就按变化量平移。不自己起动画。
+        /// 底部 inset ＝ 视图底边 − 输入栏顶边（输入栏这块含「处理中」卡片，卡片出现 / 消失它跟着变高变矮）
+        /// ＋ 一道缝（`CCHitRules.listBottomGap`）；贴底就留在底部，往上翻着就按变化量平移。不自己起动画。
         private func applyInsetForComposer() {
             guard collectionView != nil, let h = composerHost else { return }
             let top = h.view.frame.minY
             lastComposerTop = top
-            let newBottom = max(0, view.bounds.maxY - top)
+            let newBottom = max(0, view.bounds.maxY - top) + CCHitRules.listBottomGap
             let old = collectionView.contentInset.bottom
             guard abs(newBottom - old) > 0.5 else { return }
             let newOffset = CGFloat(CCChatListRules.offsetAfterInsetChange(

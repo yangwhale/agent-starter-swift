@@ -288,5 +288,32 @@ do {
     check("没变化时两次一样（不白重画）", s.displayRows() == s.displayRows())
 }
 
+// ⑱ 气泡底下多出 / 少了一行 ⇒ 重量行高（Chris 12-17 15:57：iOS 上新出来的「重发 / 删除」被格子裁掉点不到）
+do {
+    let s = CCChatStore()
+    s.apply(CCServerLine(id: "cca-h", side: .mine, text: "x", state: "queued", oseq: 1, trev: 1, ts: 0.001))
+    var got: [CCChatStore.Change] = []
+    s.onChange = { got += $0 }
+    s.setSend("cca-h", .cancelled)
+    check("取消 ⇒ 重量行高", got == [.update(id: "cca-h", height: true)], "\(got)")
+    got = []
+    s.apply(CCServerLine(id: "cca-h", state: "received", trev: 5))
+    check("重发后服务端改回 received ⇒ 已取消那行没了，重量行高", got == [.update(id: "cca-h", height: true)], "\(got)")
+    got = []
+    s.apply(CCServerLine(id: "cca-h", state: "queued", trev: 6))
+    check("已发出 → 排队中只换小时钟，不重量", got == [.update(id: "cca-h", height: false)], "\(got)")
+    got = []
+    s.apply(CCServerLine(id: "cca-h", state: "cancelled", trev: 7))
+    check("状态推送 cancelled ⇒ 重量行高", got == [.update(id: "cca-h", height: true)], "\(got)")
+    // 语音：没有送达 ⇒ 多出「没有送达 · 删除」
+    s.sendLocal(id: "ccv-h", text: "", voiceRef: "h", now: 1)
+    got = []
+    s.setSend("ccv-h", .failed, error: CCVoiceDelivery.undeliveredError)
+    check("没有送达 ⇒ 重量行高", got == [.update(id: "ccv-h", height: true)], "\(got)")
+    got = []
+    s.setSend("ccv-h", .pending)
+    check("点重发回转圈 ⇒ 删除入口没了，重量行高", got == [.update(id: "ccv-h", height: true)], "\(got)")
+}
+
 print("CCChatStoreTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

@@ -49,6 +49,8 @@ struct CCChatPage<Composer: View>: View {
         let slot: CCRoomSlot
         @State private var width: CGFloat = 0
         @State private var flash: String?
+        /// 贴着底（离底 ≤ 40）：可视高度变了（输入栏上面的「处理中」卡片出现 / 消失）就重新贴底，最后一行不被挡（Chris 12-17 15:57）
+        @State private var atBottom = true
         /// 右键浮层（含表情浮条）：跟老界面一样挂在整个聊天区上（SwiftUI 列表，坐标系连得上）。
         @State private var menuHost = CCMessageMenuHost()
 
@@ -67,9 +69,18 @@ struct CCChatPage<Composer: View>: View {
                                 .id(r.id)
                         }
                     }
-                    .padding(.vertical, 2 * .grid)
+                    .padding(.top, 2 * .grid)
+                    .padding(.bottom, 2 * .grid + CCHitRules.listBottomGap)
                 }
                 .defaultScrollAnchor(.bottom)
+                // 内容 / 可视区变大变小（最后一行多出「已取消 · 重发 · 删除」、卡片出现消失）时也按底部对齐
+                .defaultScrollAnchor(.bottom, for: .sizeChanges)
+                .onScrollGeometryChange(for: Bool.self) { g in
+                    g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 40
+                } action: { _, v in atBottom = v }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                    if atBottom, let last = ids.last { proxy.scrollTo(last, anchor: .bottom) }
+                }
                 .onScrollPhaseChange { _, phase in
                     if phase != .idle {
                         menuHost.dismiss()

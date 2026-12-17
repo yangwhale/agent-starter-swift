@@ -220,10 +220,13 @@ final class CCChatStore {
 
     func setSend(_ id: String, _ s: CCChatItem.Send, error: String? = nil) {
         guard var it = items[id], it.send != s || it.error != error else { return }
+        let before = it.belowBubbleLines
         it.send = s
         it.error = error
         items[id] = it
-        emit([.update(id: id, height: false)])
+        // 气泡底下那几行（已取消 · 重发 · 删除 / 没有送达 · 删除 / 失败原因）多出来或没了 ⇒ 要重量行高
+        // （原来一律报 height:false，iOS 列表不重量，新出来的那行被格子裁掉、点不到 —— Chris 12-17 15:57）
+        emit([.update(id: id, height: it.belowBubbleLines != before)])
     }
 
     // MARK: - 服务端数据
@@ -268,6 +271,7 @@ final class CCChatStore {
         if var it = items[l.id] {
             var height = false
             var any = false
+            let oldBelow = it.belowBubbleLines
             // 正文组：跟 trev，大的赢；相同时完整的赢；老服务端没有 trev ⇒ 文字不同就换（但截短版不覆盖完整版）
             if let t = l.text, !t.isEmpty {
                 let newer: Bool
@@ -330,6 +334,7 @@ final class CCChatStore {
             }
             guard any else { return [] }
             if it.send != .failed { it.error = nil }   // 错误原因只跟着失败走（服务端版本把失败改掉了就清）
+            if it.belowBubbleLines != oldBelow { height = true }   // 气泡底下那几行变了，要重量行高（同 setSend）
             items[l.id] = it
             if moved {
                 // 待发行变成已确认：放到已确认段末尾（排序键 ≥ 最大键 ＋ 1）。最老的那条待发行回执时位置不变。
@@ -541,6 +546,16 @@ nonisolated enum CCVoiceDelivery {
 
 
 extension CCChatItem {
+    /// 气泡底下会多出来的那几行（行高跟着变）：已取消那行、删除入口、红字失败原因。
+    /// 只换气泡旁边的转圈 / 小时钟不算（不改行高）。跟 `ChatView` 的 `failReason` / `localDelete` 同一套判据。
+    nonisolated var belowBubbleLines: [String] {
+        var out: [String] = []
+        if side == .mine, send == .cancelled { out.append("cancelled") }
+        if side == .mine, send == .failed, let e = error, e != CCVoiceDelivery.undeliveredError, !id.hasPrefix("ccv-") { out.append("why:" + e) }
+        if let l = Self.localDeleteLabel(self) { out.append(l) }
+        return out
+    }
+
     /// 删除入口那行小字（纯函数，便于测试）。见 `CCChatFeed.localDeleteLabel`。
     nonisolated static func localDeleteLabel(_ it: CCChatItem) -> String? {
         guard it.side == .mine, it.send == .failed else { return nil }

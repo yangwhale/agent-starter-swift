@@ -1823,6 +1823,7 @@ struct CCLocalDeleteLink: View {
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .underline()
+                .ccLinkHitArea()
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("cc.row.localDelete")
@@ -1864,6 +1865,7 @@ struct CCCancelledLine: View {
                     }
                 } label: {
                     Text(verbatim: busy ? "重发中…" : "重发").underline()
+                        .ccLinkHitArea()
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
