@@ -339,14 +339,16 @@ nonisolated extension CCSidebarRules {
         }
     }
 
-    /// 点聊天里的链接（Q5）：http / https 在 App 里开（Mac / iPad sidebar 浏览器 tab，iPhone 推入浏览器页）；
-    /// Mac 上按着 ⌘ 点 ⇒ 系统浏览器；不是 http(s) 的（tel: mailto: App 跳转）照旧交给系统；
-    /// `file:` `data:` `javascript:` 一律拦下（§6）。
+    /// 点聊天里的链接：
+    /// - Mac：http / https 直接交给系统默认浏览器（Chris 2026-12-18 15:28：「点了直接跳到默认浏览器，在 App 自己的
+    ///   浏览器里看不方便」——内部站点要用他 Chrome 里的登录态）；按着 ⌘ 点 ⇒ 反过来在 App 的 sidebar 浏览器 tab 里开。
+    /// - iPad：sidebar 浏览器 tab；iPhone：推入浏览器页（只改了 Mac，15:29「说的是 MacBook 的 App，不是 iOS 的」）。
+    /// 不是 http(s) 的（tel: mailto: App 跳转）照旧交给系统；`file:` `data:` `javascript:` 一律拦下（§6）。
     static func routeLink(_ url: URL?, device: Device, commandKey: Bool) -> Dest {
         guard let url, let scheme = url.scheme?.lowercased() else { return .ignore }
         if blockedSchemes.contains(scheme) { return .ignore }
         guard scheme == "http" || scheme == "https", url.host?.isEmpty == false else { return .system }
-        if device == .mac, commandKey { return .system }
+        if device == .mac { return commandKey ? .sidebarTab : .system }
         return device == .phone ? .phonePage : .sidebarTab
     }
 

@@ -257,11 +257,11 @@ do {
     check("文件分类：xlsx 其他", R.fileClass(name: "a.xlsx", mime: "", isImage: false, viewerKind: false) == .other)
 
     let u = URL(string: "https://cc.higcp.com/pages/x.html")
-    check("链接 Mac：sidebar", R.routeLink(u, device: .mac, commandKey: false) == .sidebarTab)
-    check("链接 Mac ⌘ 点：系统浏览器", R.routeLink(u, device: .mac, commandKey: true) == .system)
+    check("链接 Mac：默认浏览器", R.routeLink(u, device: .mac, commandKey: false) == .system)
+    check("链接 Mac ⌘ 点：App 内 sidebar", R.routeLink(u, device: .mac, commandKey: true) == .sidebarTab)
     check("链接 iPad：sidebar（⌘ 不看）", R.routeLink(u, device: .pad, commandKey: true) == .sidebarTab)
     check("链接 iPhone：推入单页", R.routeLink(u, device: .phone, commandKey: false) == .phonePage)
-    check("http 也在 App 里开", R.routeLink(URL(string: "http://a.com"), device: .mac, commandKey: false) == .sidebarTab)
+    check("http 也交给默认浏览器", R.routeLink(URL(string: "http://a.com"), device: .mac, commandKey: false) == .system)
     for d in devs {
         check("mailto 交给系统 \(d)", R.routeLink(URL(string: "mailto:a@b.c"), device: d, commandKey: false) == .system)
         check("tel 交给系统 \(d)", R.routeLink(URL(string: "tel:123"), device: d, commandKey: false) == .system)
