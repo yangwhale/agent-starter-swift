@@ -261,5 +261,141 @@ nonisolated func readFromNonisolated() -> Bool {
 }
 check("能从 nonisolated 上下文读（编译过就算过）", readFromNonisolated())
 
+// ⑦ 本机有文件就放本机（2026-12-18，Chris：「小方块出现以后，播放 / 暂停 / 重播都应该优先播本地文件……
+//    多端同步的控制也应该映射成对本地文件的播放 / 暂停」）
+do {
+    let now = 1_000_000.0
+    let live = state("L", pos: 5, at: now, dur: 30, mode: "live")
+    check("live 段、本机有文件、没接管：不放本地（文件到了不自动切）",
+          S.reconcile(live, local: S.Local(), hasFile: true, muted: false, serverNow: now).isEmpty)
+    check("live 段、本机有文件、接管了：从服务端位置放本地",
+          S.reconcile(live, local: S.Local(), hasFile: true, muted: false, serverNow: now, takeover: true)
+            == [.load("L", at: 5, paused: false)])
+    check("live 段、接管了但本机没文件：听流，不去取（那是 local 段才取）",
+          S.reconcile(live, local: S.Local(), hasFile: false, muted: false, serverNow: now, takeover: true).isEmpty)
+    check("live 段、接管了、静音：不出声",
+          S.reconcile(live, local: S.Local(), hasFile: true, muted: true, serverNow: now, takeover: true).isEmpty)
+    check("容忍放宽：差 1 秒、容忍 1.3 秒不拨",
+          S.reconcile(live, local: S.Local(fid: "L", playing: true, pos: 6), hasFile: true, muted: false, serverNow: now,
+                      takeover: true, tolerance: 1.3).isEmpty)
+    check("容忍默认 0.3：差 1 秒拨回去",
+          S.reconcile(live, local: S.Local(fid: "L", playing: true, pos: 6), hasFile: true, muted: false, serverNow: now,
+                      takeover: true) == [.seekLocal(5)])
+
+    // 接管的账
+    var t = S.Takeover()
+    var a = state("L", pos: 0, at: now, dur: nil, mode: "live", ver: 1)
+    a.seq = 4
+    t.observe(prev: nil, new: a, hasFile: false, serverNow: now)
+    check("开始放时没文件：不接管", !t.active(a))
+    var b = a
+    b.ver = 2
+    b.dur = 30
+    t.observe(prev: a, new: b, hasFile: true, serverNow: now + 3000)
+    check("补总长（set_dur）那一版：文件到了也不接管", !t.active(b))
+    var c = b
+    c.ver = 3
+    c.queue = ["N"]
+    c.queued = 1
+    t.observe(prev: b, new: c, hasFile: true, serverNow: now + 4000)
+    check("队列变了那一版：不接管", !t.active(c))
+    var d = c
+    d.ver = 4
+    d.st = .paused
+    d.pos = 5
+    d.at = now + 5000
+    t.observe(prev: c, new: d, hasFile: true, serverNow: now + 5000)
+    check("有人按了暂停（任何设备 / 飞书）＋ 本机有文件：接管", t.active(d))
+    var e = d
+    e.ver = 5
+    e.fid = "N"
+    e.seq = 5
+    e.st = .playing
+    e.pos = 0
+    t.observe(prev: d, new: e, hasFile: false, serverNow: now + 6000)
+    check("换段：作废", !t.active(e) && t.fid == nil)
+    var f = e
+    f.ver = 6
+    f.pos = 12
+    f.at = now + 7000
+    t.observe(prev: e, new: f, hasFile: true, serverNow: now + 7000)
+    check("±N 秒（位置跳了）＋ 本机有文件：接管", t.active(f))
+    var t2 = S.Takeover()
+    var g = state("G", pos: 0, at: now, dur: 20, mode: "live", ver: 9)
+    g.seq = 8
+    t2.observe(prev: f, new: g, hasFile: true, serverNow: now + 400)
+    check("开始放时本机已有文件（锚在 0 秒，推送晚到 0.4 秒也算）：接管", t2.active(g))
+    var t3 = S.Takeover()
+    var h = g
+    h.pos = 7
+    t3.observe(prev: nil, new: h, hasFile: true, serverNow: now)
+    check("连上时这段已经放到一半、没人按键：不接管（不自动切）", !t3.active(h))
+    t3.claim("G")
+    check("本机按键：接管", t3.active(h))
+    t3.release()
+    check("本地放不了：交还直播流", !t3.active(h))
+    check("isJump：同段正常往前走不算", !S.isJump(from: state("X", pos: 1, at: now), to: state("X", pos: 2, at: now + 1000),
+                                             serverNow: now + 1000))
+
+    // 拧流
+    let lp = state("L", pos: 5, at: now, dur: 30, mode: "live")
+    check("拧流：live、接管、有文件", S.suppressLive(lp, takeover: true, hasFile: true, muted: false, serverNow: now))
+    check("拧流：没接管不拧", !S.suppressLive(lp, takeover: false, hasFile: true, muted: false, serverNow: now))
+    check("拧流：local 段服务端本来就不推，不拧",
+          !S.suppressLive(state("L", mode: "local"), takeover: true, hasFile: true, muted: false, serverNow: now))
+    check("拧流：空闲不拧", !S.suppressLive(state("L", st: .idle, mode: "live"), takeover: true, hasFile: true, muted: false,
+                                     serverNow: now))
+    check("拧流：按服务端的钟已经放完（＋0.3 秒）就还回来（「放完了」那包晚到也不压下一段）",
+          !S.suppressLive(lp, takeover: true, hasFile: true, muted: false, serverNow: now + 25_400)
+          && S.suppressLive(lp, takeover: true, hasFile: true, muted: false, serverNow: now + 25_200))
+
+    // 本机先动 ＋ 落定
+    let pl = state("L", pos: 5, at: now, dur: 30, mode: "live", ver: 10)
+    let pp = S.predict(.pause("L"), pl, serverNow: now + 2000)
+    check("predict 暂停：停在此刻位置", pp?.st == .paused && pp?.pos == 7 && pp?.at == now + 2000)
+    check("predict 两段之间的暂停（不点名、空闲）：本机不先动", S.predict(.pause(nil), state("L", st: .idle), serverNow: now) == nil)
+    check("predict 继续：从停的位置接着放", S.predict(.resume("L"), pp!, serverNow: now + 3000)?.st == .playing
+          && S.predict(.resume("L"), pp!, serverNow: now + 3000)?.pos == 7)
+    check("predict 重播当前段：0 秒、同一段", S.predict(.replay("L"), pl, serverNow: now)?.pos == 0
+          && S.predict(.replay("L"), pl, serverNow: now)?.seq == pl.seq)
+    let other = S.predict(.replay("O"), pl, serverNow: now)
+    check("predict 重播别的段：换成它、总长未知、seq 待定", other?.fid == "O" && other?.dur == nil && other?.seq == -1
+          && other?.st == .playing)
+    check("predict ±10 秒：挪位置", S.predict(.seek(10), pl, serverNow: now)?.pos == 15)
+    check("predict 拖过结尾：放完", S.predict(.seek(40), pl, serverNow: now)?.st == .idle)
+    check("predict 跳过 / 停止：空闲", S.predict(.skip("L"), pl, serverNow: now)?.st == .idle
+          && S.predict(.stop, pl, serverNow: now)?.st == .idle)
+    check("target：点名的段 / 当前段", S.target(.replay("O"), pl) == "O" && S.target(.seek(1), pl) == "L"
+          && S.target(.pause(nil), pl) == "L" && S.target(.stop, state("")) == nil)
+
+    let pend = S.Pending(predicted: pp!, baseVer: 10, pressedAt: 5000)
+    var srvPaused = pl
+    srvPaused.ver = 11
+    srvPaused.st = .paused
+    srvPaused.pos = 7.4
+    srvPaused.at = now + 2400
+    check("落定：服务端停在晚 0.4 秒的位置（按键到收到 0.6 秒内）⇒ 是这一下，记早动 0.6 秒",
+          S.settle(pend, by: srvPaused, localNow: 5600, serverNow: now + 2600) == .ours(skew: 0.6))
+    var sameVer = srvPaused
+    sameVer.ver = 10
+    check("落定：版本号不比按键时新 ⇒ 不算", S.settle(pend, by: sameVer, localNow: 5600, serverNow: now + 2600) == .keep)
+    var otherChange = pl
+    otherChange.ver = 11
+    otherChange.queued = 2
+    check("落定：RPC 还在路上、服务端先来一包别的变化（队列）⇒ 接着按本机的走",
+          S.settle(pend, by: otherChange, localNow: 5600, serverNow: now + 2600) == .keep)
+    var done = pend
+    done.rpcDone = true
+    check("落定：RPC 回来了、服务端却是别的样子（别人同时按了继续）⇒ 以服务端为准",
+          S.settle(done, by: otherChange, localNow: 5600, serverNow: now + 2600) == .superseded)
+    var farOff = srvPaused
+    farOff.pos = 20
+    check("落定：同段同状态但位置差太远（不是这一下）⇒ 不算这一下",
+          S.settle(pend, by: farOff, localNow: 5600, serverNow: now + 2600) == .keep)
+    check("落定：早动的那一截最多算 3 秒",
+          S.settle(S.Pending(predicted: pp!, baseVer: 10, pressedAt: 0), by: srvPaused, localNow: 9000,
+                   serverNow: now + 2600) == .ours(skew: 3))
+}
+
 print("CCPlaySync: \(passed) 通过, \(failed) 失败")
 if failed > 0 { exit(1) }

@@ -40,6 +40,12 @@ final class CCPlaySyncDriver {
         var link = CCPlaySync.Link()
         /// 正在取文件的段（别每秒发一次 `cc.audio`）。
         var fetching: Set<String> = []
+        /// 本机接管了哪段 live（本机有文件就放本地，2026-12-18）。
+        var takeover = CCPlaySync.Takeover()
+        /// 本机先动了、服务端那一版还没回来（2026-12-18）。
+        var pending: CCPlaySync.Pending?
+        /// 本机比服务端早动的那一截（秒）：这段里位置差这么多以内不往回拨。换段 / 有人再按键就作废。
+        var skew: (fid: String, sec: Double)?
     }
 
     private var rooms: [String: Entry] = [:]
@@ -71,6 +77,12 @@ final class CCPlaySyncDriver {
 
     func state(_ room: String) -> CCPlaySync.State? { rooms[room]?.link.state }
 
+    /// 本机此刻按哪份状态对齐、界面按哪份画：本机先动了还没落定 ⇒ 本机推出来的那份；否则服务端最新那份。
+    func effective(_ room: String) -> CCPlaySync.State? {
+        guard let r = rooms[room] else { return nil }
+        return r.pending?.predicted ?? r.link.state
+    }
+
     /// 服务端此刻按老服务端对待吗（明确说过没有 `cc.playback.state`、还没到重试时间）。只有这时按键才走老路。
     func isLegacy(_ room: String) -> Bool {
         rooms[room]?.link.route(now: Self.nowMs()) == .legacy
@@ -79,9 +91,10 @@ final class CCPlaySyncDriver {
     // MARK: - 收
 
     private func ingestPush(room name: String, _ data: Data, receivedAt t1: Double) {
+        let prev = rooms[name]?.link.state
         let took = rooms[name, default: Entry()].link.pushed(data, receivedAt: t1)
         if took == .garbage { CCPTTTrace.mark("播放状态推送 \(name)：看不懂，丢掉（\(data.count) 字节）") }
-        adopt(name, took, via: "推送")
+        adopt(name, took, prev: prev, via: "推送")
         if let slot = rooms[name]?.slot { Task { await self.ensureAnnounced(slot) } }
     }
 
@@ -111,11 +124,12 @@ final class CCPlaySyncDriver {
             return false
         }
         let t1 = Self.nowMs()
+        let prev = rooms[name]?.link.state
         guard let tk = rooms[name]?.link.pulled(json, sent: t0, received: t1), tk != .garbage else {
             CCPTTTrace.mark("播放状态 \(name)：拉回来的看不懂，下次再试")
             return false
         }
-        adopt(name, tk, via: "拉取")
+        adopt(name, tk, prev: prev, via: "拉取")
         if rooms[name]?.link.claimAnnounce(me: Self.myIdentity(slot)) == true { reportInventory(slot) }
         return true
     }
@@ -127,10 +141,22 @@ final class CCPlaySyncDriver {
     }
 
     /// 收下一版（推送或拉取）之后：界面、「待播」、本地播放器跟着走。
-    private func adopt(_ name: String, _ tk: CCPlaySync.Link.Took, via: String) {
+    private func adopt(_ name: String, _ tk: CCPlaySync.Link.Took, prev: CCPlaySync.State?, via: String) {
         guard case let .accepted(s) = tk else {
             if tk == .stale { reconcile(name) }       // 同一版（拉回来的）：只校一下位置
             return
+        }
+        // 本机接管哪段 live、早动的那一截还算不算、本机先动的那一下落没落定（2026-12-18，规则在 `CCPlaySync`）。
+        let sn = rooms[name]?.link.clock.serverNow(local: Self.nowMs()) ?? s.now
+        let has = CCReplyAudioStore.shared.has(room: name, fid: s.fid)
+        rooms[name]?.takeover.observe(prev: prev, new: s, hasFile: has, serverNow: sn)
+        if let k = rooms[name]?.skew, k.fid != s.fid || (prev.map { CCPlaySync.isJump(from: $0, to: s, serverNow: sn) } ?? true) {
+            rooms[name]?.skew = nil
+        }
+        settlePending(name, by: s)
+        // 本机先动的那一下还没落定（比如重播别的段、服务端先发来一包旧段的队列变化）：本机接着按它放，接管别被这一包冲掉。
+        if let q = rooms[name]?.pending?.predicted, q.st != .idle, CCReplyAudioStore.shared.has(room: name, fid: q.fid) {
+            rooms[name]?.takeover.claim(q.fid)
         }
         // 「推送 / 拉取」一起记：推送收不收得到，看这一栏就知道（13:27 那次查了半天才发现推送从没进来过）。
         CCPTTTrace.mark("播放状态 \(name) v\(s.ver)（\(via)）：\(s.fid.isEmpty ? "-" : s.fid) \(s.st.rawValue) \(s.mode)"
@@ -144,9 +170,26 @@ final class CCPlaySyncDriver {
         startTicker()
     }
 
-    /// 界面用的远程进度（按本机校过的钟往前推）。
+    /// 本机先动的那一下，拿服务端这一版 `s` 对一下：对上了收下（记早动的那一截），RPC 回来了却对不上以服务端为准。
+    private func settlePending(_ name: String, by s: CCPlaySync.State) {
+        guard let pd = rooms[name]?.pending, let r = rooms[name] else { return }
+        let now = Self.nowMs()
+        switch CCPlaySync.settle(pd, by: s, localNow: now, serverNow: r.link.clock.serverNow(local: now)) {
+        case .keep:
+            return
+        case let .ours(skew):
+            rooms[name]?.pending = nil
+            rooms[name]?.skew = (s.fid, skew)
+            CCPTTTrace.mark(String(format: "本机先动的那一下服务端跟上了（v%d，晚 %.2fs）", s.ver, skew))
+        case .superseded:
+            rooms[name]?.pending = nil
+            CCPTTTrace.mark("本机先动的那一下服务端没照做（v\(s.ver) \(s.st.rawValue) \(s.fid)），以服务端为准")
+        }
+    }
+
+    /// 界面用的远程进度（按本机校过的钟往前推）。本机先动了还没落定时画本机推出来的那份。
     func view(_ room: String) -> CCPlaySync.RemoteView? {
-        guard let r = rooms[room], let s = r.link.state else { return nil }
+        guard let r = rooms[room], let s = effective(room) else { return nil }
         return CCPlaySync.remoteView(s, serverNow: r.link.clock.serverNow(local: Self.nowMs()))
     }
 
@@ -154,23 +197,30 @@ final class CCPlaySyncDriver {
 
     /// 文件到了（`CCReplyQueue.didStore`）/ 静音切换 / 每秒一次。
     func reconcile(_ name: String) {
-        guard let r = rooms[name], let s = r.link.state, let slot = r.slot else { return }
+        guard let r = rooms[name], let s = effective(name), let slot = r.slot else { return }
+        defer { applySuppression(name) }
         let local = CCLocalReplyPlayer.shared
         let mine = local.room == name
         let l = CCPlaySync.Local(fid: mine ? local.fid : nil, playing: mine && local.isPlaying,
                                  pos: mine ? local.currentPosition : 0)
+        let tol = CCPlaySync.driftTolerance + (r.skew.map { $0.fid == s.fid ? $0.sec : 0 } ?? 0)
         let acts = CCPlaySync.reconcile(s, local: l, hasFile: CCReplyAudioStore.shared.has(room: name, fid: s.fid),
                                         muted: slot.isMuted, serverNow: r.link.clock.serverNow(local: Self.nowMs()),
-                                        lead: Self.outputLatency())
+                                        lead: Self.outputLatency(), takeover: r.takeover.active(s), tolerance: tol)
         guard !acts.isEmpty else { return }
-        CCPTTTrace.mark("对齐 \(name)：\(acts)")
+        CCPTTTrace.mark("对齐 \(name)：\(acts)\(s.isLocal ? "" : (r.takeover.active(s) ? "（live 段，本机有文件、放本地）" : ""))")
         for a in acts {
             switch a {
             case .stopLocal:
                 if local.isLoaded(room: name) { local.stop() }
             case let .load(fid, at, paused):
                 if !local.play(slot: slot, fid: fid, at: at, paused: paused, duck: false) {
-                    CCPTTTrace.mark("对齐 \(name)：本地放不了 \(fid)")
+                    CCPTTTrace.mark("对齐 \(name)：本地放不了 \(fid)\(s.isLocal ? "" : "，交还直播流")")
+                    if !s.isLocal { rooms[name]?.takeover.release() }
+                } else if rooms[name]?.pending?.predicted.fid == fid, rooms[name]?.pending?.predicted.dur == nil,
+                          local.duration > 0 {
+                    // 本机先动重播了一段别的（服务端的总长还没回来）：用本机文件的总长，放完不会再从结尾装一遍。
+                    rooms[name]?.pending?.predicted.dur = local.duration
                 }
             case let .pauseLocal(at):
                 local.pauseLocal()
@@ -192,6 +242,23 @@ final class CCPlaySyncDriver {
         }
     }
 
+    /// live 段本机接管着（放本地文件）时，服务端推给别的设备的同一段流在本端拧到 0；不接管了还回来。
+    private func applySuppression(_ name: String) {
+        guard let r = rooms[name], let slot = r.slot else { return }
+        let on: Bool
+        if let s = effective(name) {
+            on = CCPlaySync.suppressLive(s, takeover: r.takeover.active(s),
+                                         hasFile: CCReplyAudioStore.shared.has(room: name, fid: s.fid), muted: slot.isMuted,
+                                         serverNow: r.link.clock.serverNow(local: Self.nowMs()))
+        } else {
+            on = false
+        }
+        if on != slot.liveSuppressed {
+            CCPTTTrace.mark("播放状态 \(name)：直播流在本端\(on ? "拧到 0（本机放本地文件）" : "还回来")")
+            slot.setLiveSuppressed(on)
+        }
+    }
+
     /// 在放（或本地还装着）时每秒对一次：起播 / 文件到了 / 来电打断后回到同一条时间线上。
     private func startTicker() {
         guard ticker == nil else { return }
@@ -199,8 +266,11 @@ final class CCPlaySyncDriver {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self else { return }
-                let busy = self.rooms.filter { $0.value.link.state?.st == .playing || CCLocalReplyPlayer.shared.room == $0.key }
+                let busy = self.rooms.filter {
+                    self.effective($0.key)?.st == .playing || CCLocalReplyPlayer.shared.room == $0.key
+                }
                 if busy.isEmpty {
+                    for name in self.rooms.keys { self.applySuppression(name) }
                     self.ticker = nil
                     return
                 }
@@ -214,36 +284,88 @@ final class CCPlaySyncDriver {
 
     // MARK: - 操作
 
-    /// 用户按了一颗播放控制（`CCLocalReplyPlayer.perform` 转过来；只有服务端明确是老的才不来这里）：
-    /// 发改状态的 RPC，本地等状态回来再动。还没拉到过状态时按最近的远程进度换算 —— 照样发 RPC，**不退回只动本机的老路**。
+    /// 用户按了一颗播放控制（`CCLocalReplyPlayer.perform` 转过来；只有服务端明确是老的才不来这里）：发改状态的 RPC。
+    /// 还没拉到过状态时按最近的远程进度换算 —— 照样发 RPC，**不退回只动本机的老路**。
+    ///
+    /// 2026-12-18（Chris：「本地已经下载好了，播放 / 暂停 / 重播应该是本地操作」）：这一下作用的那段**本机有完整文件**时，
+    /// 先按这一下的意思动本地播放器（`CCPlaySync.predict`，live 段顺带接管、直播流在本端拧到 0），再发 RPC 让别的设备跟上；
+    /// 服务端那一版回来对上了就收下（`settlePending`）。本机没文件才跟原来一样等服务端广播。
+    /// 一颗键（耳机 / 锁屏 / 手表）原来一律先拉一次状态再判断（锁屏时状态可能是旧的，`refreshFirst`）；本地播放器正装着
+    /// 当前这段时不用问 —— 本机就是出声的那一方，信号差时也不在按键前白等一次往返。
     func perform(_ intent: CCPlaybackRules.Intent, slot: CCRoomSlot, fid: String?, refreshFirst: Bool) async {
         let name = slot.name
-        if refreshFirst || rooms[name]?.link.state == nil { await pull(slot) }
+        let local = CCLocalReplyPlayer.shared
+        let ownsCurrent = effective(name).map { !$0.fid.isEmpty && local.isLoaded(room: name, fid: $0.fid) } ?? false
+        if (refreshFirst && !ownsCurrent) || rooms[name]?.link.state == nil { await pull(slot) }
         let p = slot.playback
-        let s = (rooms[name]?.link ?? CCPlaySync.Link()).commandState(fallback: CCPlaySync.RemoteView(
+        let s = effective(name) ?? CCPlaySync.fallbackState(CCPlaySync.RemoteView(
             active: p.isActive, paused: p.isPaused, fid: p.fid, played: p.played, total: p.total, queued: p.queued))
         guard let cmd = CCPlaySync.command(intent, fid: fid, s) else {
             CCPTTTrace.mark("播放控制 \(intent) \(fid ?? "当前段")：状态 \(s.fid) \(s.st.rawValue)，没事可做")
             return
         }
         let (method, payload) = CCPlaySync.rpc(cmd)
-        CCPTTTrace.mark("播放控制 \(intent) \(fid ?? "当前段") → \(method) \(payload)")
-        let json = await slot.playback.command(method, payload: payload, refresh: false)
-        if json == nil {
-            CCPTTTrace.mark("播放控制 \(method)：没发成（\(slot.playback.lastError ?? "?")）—— 本机不自己动，等状态")
+        let baseVer = rooms[name]?.link.state?.ver ?? 0
+        let pressedAt = Self.nowMs()
+        var early = false
+        if rooms[name] != nil, let target = CCPlaySync.target(cmd, s), !slot.isMuted,
+           CCReplyAudioStore.shared.has(room: name, fid: target),
+           let predicted = CCPlaySync.predict(cmd, s, serverNow: rooms[name]!.link.clock.serverNow(local: pressedAt)) {
+            if predicted.st != .idle { rooms[name]?.takeover.claim(target) }
+            rooms[name]?.pending = CCPlaySync.Pending(predicted: predicted, baseVer: baseVer, pressedAt: pressedAt)
+            rooms[name]?.skew = nil
+            early = true
+            CCPTTTrace.mark("播放控制 \(intent) \(fid ?? "当前段") → \(method) \(payload)：\(target) 在本机，本地先动")
+            if let v = view(name) { p.applySynced(v) }
+            reconcile(name)
+            startTicker()
+        } else {
+            CCPTTTrace.mark("播放控制 \(intent) \(fid ?? "当前段") → \(method) \(payload)")
         }
-        if case let .replay(f) = cmd, let json, json["ok"] as? Bool == false {
+        let json = await p.command(method, payload: payload, refresh: false)
+        if json == nil {
+            CCPTTTrace.mark("播放控制 \(method)：没发成（\(p.lastError ?? "?")）—— "
+                + (early ? "本机已按这一下动了，等服务端下一版" : "本机不自己动，等状态"))
+        }
+        let refused = json?["ok"] as? Bool == false
+        if early, rooms[name]?.pending?.pressedAt == pressedAt {
+            if refused, !isReplay(cmd) {
+                // 服务端明确不认（比如已经放完了还按 ±10 秒）：服务端状态没变，本机回到服务端那份。
+                rooms[name]?.pending = nil
+                CCPTTTrace.mark("播放控制 \(method)：服务端不认（\(json?["error"] as? String ?? "")），本机回到服务端状态")
+                reconcile(name)
+            } else {
+                rooms[name]?.pending?.rpcDone = true
+                if let st = rooms[name]?.link.state, st.ver > baseVer { settlePending(name, by: st); reconcile(name) }
+            }
+        }
+        if case let .replay(f) = cmd, refused {
             // 服务端**明确**说重播不了（重播缓存过了 7 天）：只有这时退回本机自己放 —— 服务端手里没这段音频，别的设备本来也放不了。
-            // 没回音（超时、断线）不算：那时本机自己放就又成了「只有这台响」。
-            CCPTTTrace.mark("重播 \(f)：服务端放不了（\(json["error"] as? String ?? "")），退回本机自己放")
-            if CCLocalReplyPlayer.shared.play(slot: slot, fid: f) { return }
-            if await CCHistoryAudio.shared.fetch(slot, kind: .reply, ref: f) != nil {
-                CCLocalReplyPlayer.shared.play(slot: slot, fid: f)
+            // 没回音（超时、断线）不算：那时本机自己放就又成了「只有这台响」。本机已经先动着放了就不用再装一遍。
+            CCPTTTrace.mark("重播 \(f)：服务端放不了（\(json?["error"] as? String ?? "")），退回本机自己放")
+            if local.isLoaded(room: name, fid: f), local.isPlaying { return }
+            var ok = local.play(slot: slot, fid: f)
+            if !ok, await CCHistoryAudio.shared.fetch(slot, kind: .reply, ref: f) != nil {
+                ok = local.play(slot: slot, fid: f)
+            }
+            // 本机自己放的这段服务端不知道：记成本机先动的一下（RPC 已回），服务端下一版来之前对齐不去停它 ——
+            // 原来下一秒的对齐看到服务端「空闲」就把它停了。
+            if ok, rooms[name] != nil,
+               var q = CCPlaySync.predict(cmd, s, serverNow: rooms[name]!.link.clock.serverNow(local: Self.nowMs())) {
+                if local.duration > 0 { q.dur = local.duration }
+                rooms[name]?.takeover.claim(f)
+                rooms[name]?.pending = CCPlaySync.Pending(predicted: q, baseVer: baseVer, pressedAt: pressedAt, rpcDone: true)
+                startTicker()
             }
             return
         }
         // 推送一般比这一步先到；没到的话拉一次，界面别等。
-        if rooms[name]?.link.state?.ver ?? 0 == s.ver { await pull(slot) }
+        if rooms[name]?.link.state?.ver ?? 0 == baseVer { await pull(slot) }
+    }
+
+    private func isReplay(_ c: CCPlaySync.Command) -> Bool {
+        if case .replay = c { return true }
+        return false
     }
 
     // MARK: - 报到

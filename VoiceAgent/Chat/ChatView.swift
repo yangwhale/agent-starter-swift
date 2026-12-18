@@ -954,6 +954,7 @@ private struct CCReplyControls: View {
         let local = CCLocalReplyPlayer.shared
         // 跟服务端状态走（2026-12-15 13:27 起）：这一行**只从服务端状态算**（`p` 的字段这时全由状态推出来，
         // `CCPlaySync.bubble`）—— 不看本地播放器、不看远程那路压没压。谁按的都一样：本机、另一台设备、飞书。
+        // 2026-12-18：本机有文件时按下去本地先动，`p` 这时画的是本机推出来的那一版（`CCPlaySyncDriver.effective`），图标不等网络。
         // 老服务端才用下面那套本地 / 远程分开看的老判断。
         let synced = CCPlaySyncDriver.shared.synced(s.name)
         let b = CCPlaySync.bubble(CCPlaySync.RemoteView(active: p.isActive, paused: p.isPaused, fid: p.fid,

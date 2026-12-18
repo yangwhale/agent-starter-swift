@@ -15,7 +15,8 @@
 // `rpc`、`reconcile`（本地播放器）、`bubble`（气泡那一行）。按键的流程照 `CCLocalReplyPlayer.perform` → `CCPlaySyncDriver.perform`。
 //
 // 两种平台配置都跑：Mac（出声延迟 0、聊天页开着每秒拉一次）、iOS（蓝牙出声延迟 0.12 秒、不轮询 —— 只能靠推送），
-// 两种出声方式都跑：local（每台都有文件、各自本地放）、live（有一台没文件，服务端推流，本地不放）。
+// 两种出声方式都跑：local（每台都有文件、各自本地放）、live（有一台没文件，服务端推流；2026-12-18 起有文件的设备接管后放本地、
+// 直播流在本端拧到 0，没文件的听流）。⑦ 是 Chris 12-18「小方块出来以后所有控制都作用在本地文件上」的场景。
 //
 // 跑法见 Tests/README.md：
 //
@@ -83,6 +84,8 @@ final class Server {
     var rpcs: [(String, String, [String: Any])] = []
     /// 广播先压着不发（模拟推送在路上）：`flush()` 才发出去。
     var deferPush = false
+    /// RPC 在路上丢了（信号差）：服务端没收到，App 那边等到超时、没有回执。
+    var dropRPC = false
     var pending: [Data] = []
 
     func flush() {
@@ -122,13 +125,20 @@ final class Server {
         return apps.count == 1 || apps.allSatisfy({ sync.contains($0) }) ? "local" : "live"
     }
 
-    /// RPC `cc.playback.<method>`：**不看是谁发的**（`who` 只进记录）。
+    /// RPC `cc.playback.<method>`：**不看是谁发的**（`who` 只进记录）。返回 nil ＝ 在路上丢了（`dropRPC`），没有回执。
     @discardableResult
-    func rpc(_ method: String, _ p: [String: Any], who: String) -> Bool {
+    func rpc(_ method: String, _ p: [String: Any], who: String) -> Bool? {
+        if dropRPC { return nil }
         rpcs.append((who, method, p))
         switch method {
         case "replay":
             guard let f = p["fid"] as? String, let d = durations[f] else { return false }
+            if f == fid, st != "idle" {
+                // 重播当前段（`request_replay` 的 fid == cur）：倒回 0 秒接着放，seq / mode 不变 —— 12-18 之前 live 段就一直是流
+                pos = 0; at = wall; st = "playing"; hold = false
+                commit()
+                return true
+            }
             fid = f; seq += 1; st = "playing"; pos = 0; at = wall; dur = d; mode = chooseMode(f); hold = false
             commit()
             return true
@@ -170,6 +180,21 @@ final class Server {
         sync.insert(who)
     }
 
+    /// 轮到一段新回复（`_play_job`）：还在合成 ⇒ live、总长未知；合成完了才按 `chooseMode` 定。
+    func startSegment(_ f: String, synthesizing: Bool) {
+        fid = f; seq += 1; st = "playing"; pos = 0; at = wall; hold = false
+        dur = synthesizing ? nil : durations[f]
+        mode = synthesizing ? "live" : chooseMode(f)
+        commit()
+    }
+
+    /// 直播段合成完：补总长（`set_dur`）。
+    func setDur(_ f: String) {
+        guard fid == f, dur == nil else { return }
+        dur = durations[f]
+        commit()
+    }
+
     /// 按服务端的钟放完一段。
     func tick() {
         if st == "playing", let d = dur, position() >= d { pos = d; at = wall; st = "idle"; commit() }
@@ -203,6 +228,14 @@ final class Device {
     var lpos = 0.0
     /// 走过老路（只动本机、不发 RPC）的按键。
     var legacyPresses: [String] = []
+    /// 2026-12-18：本机接管哪段 live、本机先动还没落定的那一下、早动的那一截、直播流在本端拧没拧到 0（`CCPlaySyncDriver` 同名几样）。
+    var takeover = S.Takeover()
+    var pendingPress: S.Pending?
+    var skewFid: String?
+    var skewSec = 0.0
+    var suppressed = false
+    /// 本机先动过的按键次数（文件在本机时按的）。
+    var earlyPresses = 0
 
     init(_ name: String, _ plat: Platform, _ server: Server) {
         self.name = name
@@ -213,12 +246,37 @@ final class Device {
     var localNow: Double { wall + plat.skew }
     var serverNow: Double { link.clock.serverNow(local: localNow) }
 
+    /// 本机此刻按哪份对齐（`CCPlaySyncDriver.effective`）。
+    var effective: S.State? { pendingPress?.predicted ?? link.state }
+
     // 收（`CCPlaySyncDriver.Delegate` → `ingestPush`）
     func packet(topic: String, sender: String?, _ data: Data) {
         guard pushes, S.isStatePacket(topic: topic, sender: sender, room: "jarvis") else { return }
-        _ = link.pushed(data, receivedAt: localNow)
+        let prev = link.state
+        let tk = link.pushed(data, receivedAt: localNow)
+        adopt(tk, prev: prev)
         if link.announcedFor != name { pull() }
         reconcile()
+    }
+
+    /// `CCPlaySyncDriver.adopt` 里 2026-12-18 加的那几步。
+    func adopt(_ tk: S.Link.Took, prev: S.State?) {
+        guard case let .accepted(s) = tk else { return }
+        takeover.observe(prev: prev, new: s, hasFile: files.contains(s.fid), serverNow: serverNow)
+        if skewFid != nil, skewFid != s.fid || (prev.map { S.isJump(from: $0, to: s, serverNow: serverNow) } ?? true) {
+            skewFid = nil; skewSec = 0
+        }
+        settle(s)
+        if let q = pendingPress?.predicted, q.st != .idle, files.contains(q.fid) { takeover.claim(q.fid) }
+    }
+
+    func settle(_ s: S.State) {
+        guard let pd = pendingPress else { return }
+        switch S.settle(pd, by: s, localNow: localNow, serverNow: serverNow) {
+        case .keep: return
+        case let .ours(k): pendingPress = nil; skewFid = s.fid; skewSec = k
+        case .superseded: pendingPress = nil
+        }
     }
 
     func speakerJoined() {
@@ -236,7 +294,10 @@ final class Device {
             link.pullFailed(error: err, reachable: true, now: localNow)
             return false
         }
-        guard link.pulled(json, sent: t0, received: localNow) != .garbage else { return false }
+        let prev = link.state
+        let tk = link.pulled(json, sent: t0, received: localNow)
+        guard tk != .garbage else { return false }
+        adopt(tk, prev: prev)
         if link.claimAnnounce(me: name) { server.announce(who: name, fids: files) }
         reconcile()
         return true
@@ -250,11 +311,31 @@ final class Device {
             legacyPresses.append("\(intent)")
             return
         }
-        let s = link.commandState(fallback: remoteViewFromProgress())
+        let s = effective ?? S.fallbackState(remoteViewFromProgress())
         guard let cmd = S.command(intent, fid: fid, s) else { return }
         let (m, p) = S.rpc(cmd)
         let before = link.state?.ver
-        server.rpc(m, p, who: name)
+        let base = before ?? 0
+        let pressedAt = localNow
+        var early = false
+        if let t = S.target(cmd, s), !muted, files.contains(t), let q = S.predict(cmd, s, serverNow: serverNow) {
+            if q.st != .idle { takeover.claim(t) }
+            pendingPress = S.Pending(predicted: q, baseVer: base, pressedAt: pressedAt)
+            skewFid = nil; skewSec = 0
+            early = true
+            earlyPresses += 1
+            reconcile()
+        }
+        let r = server.rpc(m, p, who: name)
+        if early, pendingPress?.pressedAt == pressedAt {
+            if r == false, !{ if case .replay = cmd { true } else { false } }() {
+                pendingPress = nil
+                reconcile()
+            } else {
+                pendingPress?.rpcDone = true
+                if let st = link.state, st.ver > base { settle(st); reconcile() }
+            }
+        }
         if link.state?.ver == before { pull() }      // 推送没到：拉一次
     }
 
@@ -266,14 +347,25 @@ final class Device {
 
     // 对齐（`CCPlaySyncDriver.reconcile`）
     func reconcile() {
-        guard let s = link.state else { return }
+        defer {
+            if let s = effective {
+                suppressed = S.suppressLive(s, takeover: takeover.active(s), hasFile: files.contains(s.fid), muted: muted,
+                                            serverNow: serverNow)
+            } else {
+                suppressed = false
+            }
+        }
+        guard let s = effective else { return }
         let l = S.Local(fid: lfid, playing: lplaying, pos: lpos)
+        let tol = S.driftTolerance + (skewFid == s.fid ? skewSec : 0)
         let acts = S.reconcile(s, local: l, hasFile: files.contains(s.fid), muted: muted,
-                               serverNow: serverNow, lead: plat.lead)
+                               serverNow: serverNow, lead: plat.lead, takeover: takeover.active(s), tolerance: tol)
         for a in acts {
             switch a {
             case .stopLocal: lfid = nil; lplaying = false; lpos = 0
-            case let .load(f, at, paused): lfid = f; lpos = at; lplaying = !paused
+            case let .load(f, at, paused):
+                lfid = f; lpos = min(at, max((server.durations[f] ?? at) - 0.1, 0)); lplaying = !paused
+                if pendingPress?.predicted.fid == f, pendingPress?.predicted.dur == nil { pendingPress?.predicted.dur = server.durations[f] }
             case let .pauseLocal(at): lplaying = false; lpos = at
             case let .resumeLocal(at): lpos = at; lplaying = true
             case let .seekLocal(t): lpos = t
@@ -336,14 +428,22 @@ func expectAligned(_ label: String, _ srv: Server, _ fid: String) {
     check("\(label)：气泡图标＝服务端在不在放", b0.audible == (srv.st == "playing" && srv.fid == fid),
           "audible=\(b0.audible) st=\(srv.st)")
     for d in ds {
-        if srv.mode == "local", srv.st != "idle", !d.muted {
+        // 2026-12-18：live 段本机有文件（而且这一串里每一步都是开始放 / 有人按键 ⇒ 已接管）也放本地，跟 local 一样对齐；
+        // 没文件的设备听流、本地不放。
+        let localHere = srv.mode == "local" || (srv.mode == "live" && d.files.contains(srv.fid))
+        if srv.mode == "live", srv.st != "idle" {
+            check("\(label)：\(d.name) 直播流在本端拧到 0 ＝ 本机放本地文件", d.suppressed == (localHere && !d.muted),
+                  "suppressed=\(d.suppressed) 有文件 \(d.files.contains(srv.fid))")
+        }
+        if localHere, srv.st != "idle", !d.muted {
             check("\(label)：\(d.name) 本地装着 \(srv.fid)", d.lfid == srv.fid, "装着 \(d.lfid ?? "-")")
             check("\(label)：\(d.name) 本地在不在放＝服务端", d.lplaying == (srv.st == "playing"),
                   "本地 \(d.lplaying) 服务端 \(srv.st)")
             check("\(label)：\(d.name) 本地位置对得上（含出声延迟）", abs(d.lpos - (want + d.plat.lead)) < 0.35,
                   "本地 \(d.lpos) 目标 \(want + d.plat.lead)")
         } else if srv.mode == "live" {
-            check("\(label)：\(d.name) live 不放本地", d.lfid == nil || !d.lplaying, "装着 \(d.lfid ?? "-") 在放 \(d.lplaying)")
+            check("\(label)：\(d.name) live 且本机没文件 ⇒ 不放本地（听流）", d.lfid == nil || !d.lplaying,
+                  "装着 \(d.lfid ?? "-") 在放 \(d.lplaying)")
         }
     }
 }
@@ -564,12 +664,15 @@ do {
     check("老服务端：不进「跟状态走」", !d.link.synced)
 }
 
-// MARK: - ⑥ Chris 14:21：「手机上那几个控制键一点，就把播放抢到手机本地去了……缓存条一直在那儿跳」
+// MARK: - ⑥ 四端，iPhone 按键（Chris 12-15 14:21 ＋ 12-18）
 //
-// 四端（Mac ＋ iPhone ＋ iPad，加飞书走服务端）：iPhone 按暂停 / 重播 / ±10 秒，**本机不先动、不接管**（不装本地段、不切本地），
-// 只发 RPC；推送在路上、拉也拉不到的那段时间里，iPhone 本地播放器原样不动。广播一到，三台一起按服务端状态变。
-// 老路里那种「按下就 handoff 到本地文件、服务端直播流照推」（缓存条＝直播时移在攒还在推的流）在这里不可能出现：
-// 统一状态模式下按键只有 `command` → RPC 这一条路。
+// 12-15 14:21「手机上那几个控制键一点，就把播放抢到手机本地去了，远端的控制、同步全都失联……缓存条一直在那儿跳」：
+// 那是老路 —— 只动手机、**不发 RPC**，duck 压住远程让直播时移攒积压。这条不变量照旧钉着：每一下都发 RPC、不走老路，
+// 广播一到四台一起按服务端状态变。
+//
+// 12-18 Chris：「本地文件 ready 之后，点播放 / 暂停 / 重播都应该优先播本地文件……是一个本地操作」。所以改成：
+// iPhone **有这段文件**时按下去本机立刻动（不等广播；推送在路上、拉也拉不到的那段时间里也一样），别的设备等广播再动；
+// live 段有文件的设备都放本地，没文件的 iPad 听流。
 
 for live in [false, true] {
     wall = 1_765_830_000_000 + (live ? 1_000_000 : 0)
@@ -586,32 +689,138 @@ for live in [false, true] {
     pass(2, srv)
     expectAligned("\(tag) Mac 重播", srv, "R1")
 
-    func phonePress(_ what: String, _ intent: CCPlaybackRules.Intent, _ fid: String?, method: String) {
-        let before = (ph.lfid, ph.lplaying, ph.lpos)
+    func phonePress(_ what: String, _ intent: CCPlaybackRules.Intent, _ fid: String?, method: String,
+                    expect: (S.State) -> Bool) {
+        let others = [m, pad].map { ($0.lfid, $0.lplaying, $0.lpos) }
         let n = srv.rpcs.count
         srv.deferPush = true
         srv.failure = "RPC timeout"           // 这段时间里拉也拉不到：只剩推送
         ph.press(intent, fid)
         check("\(tag) iPhone \(what)：发了 cc.playback.\(method)", srv.rpcs[n...].contains { $0.0 == "iPhone" && $0.1 == method },
               "\(srv.rpcs[n...].map(\.1))")
-        check("\(tag) iPhone \(what)：按下以后本机不先动（广播没到之前本地播放器原样）",
-              ph.lfid == before.0 && ph.lplaying == before.1 && abs(ph.lpos - before.2) < 1e-9,
-              "前 \(before) 后 \((ph.lfid, ph.lplaying, ph.lpos))")
-        check("\(tag) iPhone \(what)：没走老路（没有 handoff / 本地接管）", ph.legacyPresses.isEmpty, "\(ph.legacyPresses)")
+        check("\(tag) iPhone \(what)：没走老路", ph.legacyPresses.isEmpty, "\(ph.legacyPresses)")
+        // 广播还没到：iPhone 本地已经照这一下动了（有文件），另外两台原样不动
+        if let e = ph.effective {
+            check("\(tag) iPhone \(what)：广播没到之前本机已经动了（\(e.st.rawValue) \(e.fid)）", expect(e)
+                && (e.st == .idle ? ph.lfid == nil || !ph.lplaying : (ph.lfid == e.fid && ph.lplaying == (e.st == .playing))),
+                  "本地 \(ph.lfid ?? "-") \(ph.lplaying) 推出来的 \(e.st) \(e.fid)")
+        }
+        check("\(tag) iPhone \(what)：另外两台等广播", [m, pad].map { ($0.lfid, $0.lplaying, $0.lpos) }.elementsEqual(others) {
+            $0.0 == $1.0 && $0.1 == $1.1 && abs($0.2 - $1.2) < 1e-9 })
         srv.failure = nil
         srv.deferPush = false
         srv.flush()
+        check("\(tag) iPhone \(what)：广播到了，本机先动的那一下落定", ph.pendingPress == nil)
         pass(0.5, srv)
         expectAligned("\(tag) iPhone \(what) → 广播到了，三台一起变", srv, fid ?? srv.fid)
     }
-    phonePress("暂停", .pause, "R1", method: "pause")
-    phonePress("前进 10 秒", .seek(10), "R1", method: "seek")
-    phonePress("继续", .resume, "R1", method: "resume")
-    phonePress("后退 10 秒", .seek(-10), "R1", method: "seek")
-    phonePress("重播旧段", .replay, "R0", method: "replay")
-    phonePress("锁屏 / 耳机一颗键", .toggle, nil, method: "pause")
-    check("\(tag) live 时 iPhone 一直不放本地文件（听服务端直播流）", !live || srv.mode == "local" || !ph.lplaying)
+    phonePress("暂停", .pause, "R1", method: "pause") { $0.st == .paused && $0.fid == "R1" }
+    phonePress("前进 10 秒", .seek(10), "R1", method: "seek") { $0.st == .paused && $0.pos > 10 }
+    phonePress("继续", .resume, "R1", method: "resume") { $0.st == .playing && $0.fid == "R1" }
+    phonePress("后退 10 秒", .seek(-10), "R1", method: "seek") { $0.st == .playing }
+    phonePress("重播旧段", .replay, "R0", method: "replay") { $0.st == .playing && $0.fid == "R0" && $0.pos == 0 }
+    phonePress("锁屏 / 耳机一颗键", .toggle, nil, method: "pause") { $0.st == .paused && $0.fid == "R0" }
+    check("\(tag) iPhone 每一下都是本机先动（文件都在本机）", ph.earlyPresses == 6, "\(ph.earlyPresses)")
     check("\(tag) 三台都没走老路", srv.devices.allSatisfy { $0.legacyPresses.isEmpty })
+}
+
+// MARK: - ⑦ Chris 12-18：小方块出来以后，所有控制都作用在本地文件上
+//
+// 「自从做了多端同步，手机上再也没播过本地音频文件……信号一差就卡顿」。jarvis bot.log 12-18 一天几十段回复全是
+// `TTS 轮到 … → live（合成中）`：开始放时都在合成 ⇒ live；12-15 起 App 只看 mode，于是整段都在听流，
+// 文件到了（小方块）以后点暂停 / 继续 / 重播改的也只是服务端那条流（`request_replay` 当前段只倒回 0、mode 不变）。
+
+do {
+    wall = 1_765_900_000_000
+    let srv = Server()
+    srv.durations = ["R2": 30, "R3": 25]
+    let ph = Device("iPhone", ios, srv), m = Device("Mac", mac, srv)
+    srv.devices = [ph, m]
+    ph.pull(); m.pull()
+    srv.startSegment("R2", synthesizing: true)
+    check("⑦ 开始放时在合成 ⇒ live", srv.mode == "live")
+    check("⑦ 没文件：两台都听流、不拧", ph.lfid == nil && m.lfid == nil && !ph.suppressed && !m.suppressed)
+    pass(3, srv)
+    // 合成完：服务端补总长、整段推给两台（气泡上出小方块）
+    ph.files.insert("R2"); m.files.insert("R2")
+    srv.setDur("R2")
+    ph.reconcile(); m.reconcile()
+    check("⑦ 文件到了、没人按键：不自动切（12-09 08:16「绝对不要自动切」）", ph.lfid == nil && m.lfid == nil)
+    check("⑦ 文件到了、没人按键：直播流照常出声", !ph.suppressed && !m.suppressed)
+    pass(2, srv)
+
+    // ① iPhone 按暂停，推送在路上：本机立刻停在本地文件上（不等网络），直播流在本端拧到 0；Mac 等广播
+    srv.deferPush = true
+    let posAtPress = srv.position()
+    ph.press(.pause, "R2")
+    check("⑦① iPhone 暂停：本机马上装上本地文件、停住", ph.lfid == "R2" && !ph.lplaying)
+    check("⑦① iPhone 暂停：停在服务端此刻的位置（含出声延迟）", abs(ph.lpos - (posAtPress + ios.lead)) < 0.35,
+          "\(ph.lpos) vs \(posAtPress)")
+    check("⑦① iPhone 暂停：直播流在本端拧到 0", ph.suppressed)
+    check("⑦① Mac 广播没到前不动", m.lfid == nil && !m.suppressed)
+    srv.deferPush = false
+    srv.flush()
+    check("⑦① 广播到了：Mac 也接管（有人按了键 ＋ 有文件）—— 装上本地文件停在同一位置", m.lfid == "R2" && !m.lplaying
+          && abs(m.lpos - ph.lpos + ios.lead) < 0.35, "Mac \(m.lfid ?? "-") \(m.lpos) iPhone \(ph.lpos)")
+    check("⑦① 服务端停了", srv.st == "paused")
+    pass(2, srv)
+
+    // ② 信号差：iPhone 按继续，RPC 在路上丢了 —— 本机照样立刻从本地文件接着放，每秒的对齐不把它拉回去
+    srv.dropRPC = true
+    let p0 = ph.lpos
+    ph.press(.resume, "R2")
+    check("⑦② RPC 丢了：iPhone 本地照样接着放", ph.lplaying && ph.lfid == "R2")
+    srv.dropRPC = false
+    pass(1.25, srv)
+    check("⑦② RPC 丢了 1.25 秒：本地一直在放、没被服务端「停着」拉回去", ph.lplaying && abs(ph.lpos - (p0 + 1.25)) < 0.05,
+          "\(ph.lpos) vs \(p0 + 1.25)")
+    check("⑦② Mac 还停着（服务端没收到）", !m.lplaying && srv.st == "paused")
+    // 晚到：服务端这时候才收到那一下（回执丢了）
+    let n = srv.rpcs.count
+    let before = ph.lpos
+    srv.rpc("resume", ["fid": "R2"], who: "iPhone")
+    check("⑦② 服务端收到晚到的继续", srv.rpcs.count == n + 1 && srv.st == "playing")
+    check("⑦② iPhone 本机先动的那一下落定", ph.pendingPress == nil)
+    check("⑦② 落定那一下 iPhone 不往回拨（比服务端早动的 1.25 秒算进容忍）", abs(ph.lpos - before) < 1e-9,
+          "\(ph.lpos) vs \(before)")
+    pass(1, srv)
+    check("⑦② 落定以后每秒对齐也不往回拨", abs(ph.lpos - (before + 1)) < 0.05, "\(ph.lpos) vs \(before + 1)")
+    check("⑦② Mac 跟着服务端从本地文件接着放", m.lplaying && abs(m.lpos - srv.position()) < 0.35)
+
+    // ③ Mac 点重播（当前段：服务端只倒回 0、mode 还是 live）：两台都从本地文件 0 秒放，iPhone 不再带着早动的那截
+    m.press(.replay, "R2")
+    check("⑦③ 重播当前段：服务端 mode 仍是 live", srv.mode == "live")
+    pass(0.5, srv)
+    check("⑦③ 重播：iPhone 从本地文件 0 秒起放", ph.lfid == "R2" && ph.lplaying && abs(ph.lpos - (0.5 + ios.lead)) < 0.35,
+          "\(ph.lpos)")
+    check("⑦③ 重播：Mac 从本地文件 0 秒起放", m.lfid == "R2" && m.lplaying && abs(m.lpos - 0.5) < 0.35, "\(m.lpos)")
+    check("⑦③ 重播：两台的直播流都拧到 0", ph.suppressed && m.suppressed)
+
+    // ④ 飞书 / 口令按 ±10 秒（服务端直接改状态）：两台照样作用在本地文件上
+    srv.rpc("seek", ["sec": 10.0], who: "")
+    check("⑦④ 飞书前进 10 秒：两台本地都挪到 10 秒附近", abs(ph.lpos - srv.position() - ios.lead) < 0.35
+          && abs(m.lpos - srv.position()) < 0.35, "\(ph.lpos) \(m.lpos) \(srv.position())")
+
+    // ⑤ 放完：服务端按钟收尾，两台停、直播流还回来；下一段还在合成 ⇒ 没文件就听流
+    pass(30, srv)
+    check("⑦⑤ 放完：服务端空闲、两台本地都拆了、直播流还回来", srv.st == "idle" && ph.lfid == nil && m.lfid == nil
+          && !ph.suppressed && !m.suppressed)
+    srv.startSegment("R3", synthesizing: true)
+    check("⑦⑤ 下一段在合成：两台都没文件 ⇒ 听流、不拧", ph.lfid == nil && !ph.suppressed && !m.suppressed)
+    let k = ph.earlyPresses
+    ph.press(.toggle)
+    check("⑦⑤ 没文件时按一颗键：本机不先动、照旧只发 RPC", ph.earlyPresses == k && srv.st == "paused" && ph.lfid == nil)
+
+    // ⑥ 只有一台有文件（重播一段旧回复，Mac 那份被 20 段上限淘汰了）⇒ 服务端 live；iPhone 从头放本地，Mac 听流
+    srv.durations["R4"] = 12
+    ph.files.insert("R4")
+    srv.got["iPhone", default: []].insert("R4")
+    m.press(.replay, "R4")
+    check("⑦⑥ 只有 iPhone 有文件 ⇒ live", srv.mode == "live")
+    pass(1, srv)
+    check("⑦⑥ iPhone：这段开始放时就有文件 ⇒ 从 0 秒放本地、拧掉流", ph.lfid == "R4" && ph.lplaying && ph.suppressed)
+    check("⑦⑥ Mac：没文件 ⇒ 听流", m.lfid == nil && !m.suppressed)
+    check("⑦ 全程没走老路", ph.legacyPresses.isEmpty && m.legacyPresses.isEmpty)
 }
 
 // MARK: - ⑤ 纯函数小件

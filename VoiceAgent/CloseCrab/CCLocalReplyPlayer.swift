@@ -412,8 +412,10 @@ extension CCLocalReplyPlayer {
         // 全是 `localPlay` / `localPause`：只动手机自己、一个 RPC 都没发，Mac 当然跟不上（Chris 13:27）。
         // Chris 14:21：「手机上那几个控制键一点，就把播放抢到手机本地去了……缓存条一直在那儿跳」—— 就是这条老路：
         // `localPlay` / `.handoff` 用 duck 压住远程那路去放本地文件，服务端状态没变、直播流照推，直播时移把推来的流攒进
-        // 积压（`CCTimeshiftBar`「积压 N 秒」那条就是缓存条）。统一状态模式下这条路走不到：按键只有 RPC 一条，
-        // 本机放不放、从哪一秒放只听服务端广播（`CCPlaySyncDriver.reconcile`，duck: false）。
+        // 积压（`CCTimeshiftBar`「积压 N 秒」那条就是缓存条）。统一状态模式下这条路走不到：每一下都发 RPC。
+        // 2026-12-18 起本机有这段文件时**先动本地播放器再发 RPC**（Chris：「本地已经下载好了，应该是本地操作」），
+        // live 段也放本地、直播流在本端拧到 0（`CCRoomSlot.liveSuppressed`，不经 duck / 直播时移，不攒积压）——
+        // 规则在 `CCPlaySync`（`Takeover` / `predict` / `Pending`），执行在 `CCPlaySyncDriver.perform` / `reconcile`。
         let driver = CCPlaySyncDriver.shared
         var synced = driver.synced(slot.name)
         if !synced { synced = await driver.pull(slot) }      // 还没收到过状态：先拉一次

@@ -24,10 +24,22 @@ import Foundation
 ///    否则（`live` 听服务端直播流、`idle`、静音）⇒ 本地不放。偏差超过 0.3 秒才拨一下（别一抖就跳）。
 /// 4. **操作**（`command`）：任何一颗键都只发「改状态」的 RPC，不在本地先动 —— 本地跟着状态动，所有设备一个样。
 ///
-/// ## 「文件到了不自动切」（12-09 的约定）
+/// ## 本机有文件就放本机（2026-12-18，Chris：「小方块出现以后，播放 / 暂停 / 重播都应该优先播本地文件」）
 ///
-/// 一段用什么方式出声（local / live）由服务端在这段**开始放**时定，放的途中不换：直播途中文件到了也接着听流。
-/// 所以这里只看 `mode`，不看「本地有没有文件」去自己切。理由见 CloseCrab `docs/voice-playback-state.md`「为什么途中不切」。
+/// 服务端的 `mode` 是**房间级**的：只要有一台没文件（或者这段开始放时还在合成），就是 `live`。12-15 起 App 只看 `mode`，
+/// 结果几乎每段回复（开始放时都在合成 ⇒ live）从头到尾都在听直播流 —— 文件到了、气泡上出了小方块，点暂停 / 继续 / ±10 / 重播
+/// 改的也只是服务端那条流，信号一差就卡。12-09 那条「文件到了不自动切，**人点了才切**」后一半在 12-15 被丢了。
+///
+/// 现在按**每台设备**判（`reconcile` 的 `takeover`，账在 `Takeover`）：
+/// - `mode == local`：照旧，每台放本地。
+/// - `mode == live` 但**本机有这段的完整文件**，并且「接管」了这段：本机放本地文件、位置跟服务端状态走，
+///   服务端推来的同一段直播流在本端拧到 0（`CCRoomSlot.liveSuppressed`）。没文件的设备照旧听流。
+/// - 什么时候接管：**这段开始放时**本机已有文件；或者这段在放 / 停着时**有人按了键**（任何设备、飞书、口令 ——
+///   状态出现跳变：暂停 ⇄ 继续、±N 秒、重播）而本机有文件；或者**本机按键**时有文件。
+/// - 文件到了、没人按键：**不切**，接着听流（Chris 12-09 08:16「绝对不要自动切」—— 切点对不准会卡、回闪、跳一截）。
+///
+/// 本机按键（文件在本机时）**先动本地播放器**，再发 RPC（`predict` ＋ `Pending`）：多端同步只同步意图和位置，
+/// 本机的暂停 / 继续不等网络。服务端那一版回来以后对上了就收下（`settle`），本机比服务端早动的那一截（最多 3 秒）不往回拨。
 nonisolated enum CCPlaySync {
     static let topic = "cc.playback.state"
     /// RPC 方法名（`cc.playback.` 前缀由 `CCPlaybackRemote` 加）。
@@ -153,10 +165,15 @@ nonisolated enum CCPlaySync {
     ///   - hasFile: 本机有没有这段的完整音频。
     ///   - muted: 这个房间在本机静音（`cc.mutedRooms`）：只同步状态、不出声。
     ///   - lead: 本机出声比播放器位置晚多少秒（蓝牙耳机的输出延迟）；本地按「目标＋lead」放，耳朵里才对得上。
+    ///   - takeover: 这段本机已经接管（`Takeover.active`）：`live` 段本机有文件也放本地（2026-12-18，见类型注释）。
+    ///   - tolerance: 跟服务端位置差多少以内不拨。平时 `driftTolerance`；本机先动、服务端晚一拍跟上的那一段加上这一拍（`Pending`）。
     static func reconcile(_ s: State, local l: Local, hasFile: Bool, muted: Bool,
-                          serverNow: Double, lead: Double = 0) -> [Action] {
+                          serverNow: Double, lead: Double = 0, takeover: Bool = false,
+                          tolerance: Double = driftTolerance) -> [Action] {
         let target = position(s, serverNow: serverNow) + max(0, lead)
-        let wantLocal = s.isLocal && s.st != .idle && !s.fid.isEmpty && !muted
+        // local 段：每台放本地（没文件去取）。live 段：本机有文件、接管了这段 ⇒ 也放本地（没文件就听流，不取）。
+        let localHere = s.isLocal || (takeover && hasFile)
+        let wantLocal = localHere && s.st != .idle && !s.fid.isEmpty && !muted
         guard wantLocal else {
             guard l.fid != nil else { return [] }
             // 服务端按钟判完了、本机这段只剩一点（起播稍晚）：让它放完。
@@ -175,13 +192,155 @@ nonisolated enum CCPlaySync {
                 if let d = s.dur, target >= d - 0.05 { return [] }
                 return [.resumeLocal(at: target)]
             }
-            return abs(l.pos - target) > driftTolerance ? [.seekLocal(target)] : []
+            return abs(l.pos - target) > tolerance ? [.seekLocal(target)] : []
         case .paused:
             if l.playing { return [.pauseLocal(at: target)] }
-            return abs(l.pos - target) > driftTolerance ? [.seekLocal(target)] : []
+            return abs(l.pos - target) > tolerance ? [.seekLocal(target)] : []
         case .idle:
             return []
         }
+    }
+
+    // MARK: - 本机接管 live 段（2026-12-18）
+
+    /// 两版状态之间是不是「有人按了键」：同一段（fid、seq 一样）里暂停 ⇄ 继续，或者位置跳了（±N 秒、重播当前段）。
+    /// 正常往前走、补总长（`set_dur`）、队列变了（`set_queue`）、「下一段先停住」都不算。
+    static let jumpThreshold: Double = 0.5
+
+    static func isJump(from a: State, to b: State, serverNow: Double) -> Bool {
+        guard a.fid == b.fid, a.seq == b.seq else { return false }
+        if a.st != b.st { return true }
+        return abs(position(a, serverNow: serverNow) - position(b, serverNow: serverNow)) > jumpThreshold
+    }
+
+    /// 这段开始放的那一版（`PlayState.start`：位置锚在 0）。
+    static func isSegmentStart(from a: State?, to b: State) -> Bool {
+        guard b.st != .idle, !b.fid.isEmpty, b.pos <= 0.05 else { return false }
+        guard let a else { return true }
+        return a.fid != b.fid || a.seq != b.seq
+    }
+
+    /// 一个房间「本机接管了哪段 live」的账（`CCPlaySyncDriver` 每个房间一份）。按 fid 记：换段就作废。
+    struct Takeover: Equatable {
+        private(set) var fid: String?
+
+        /// 收下新的一版（`prev` ＝ 之前手里那版，nil ＝ 这次连接第一版）。`hasFile` ＝ 本机有 `new.fid` 的完整文件。
+        mutating func observe(prev: State?, new: State, hasFile: Bool, serverNow: Double) {
+            if let f = fid, f != new.fid { fid = nil }
+            guard hasFile, !new.fid.isEmpty, new.st != .idle, fid != new.fid else { return }
+            // 开始放时本机就有文件：从 0 秒起就放本地，没有切换点。
+            if isSegmentStart(from: prev, to: new) { fid = new.fid; return }
+            // 在放 / 停着的这段有人按了键（任何设备、飞书、口令）：按键那一刻就是切换点 —— 12-09「人点了才切」。
+            if let prev, isJump(from: prev, to: new, serverNow: serverNow) { fid = new.fid }
+        }
+
+        /// 本机按了这段的键、本机有文件。
+        mutating func claim(_ f: String) { fid = f }
+
+        /// 本机放不了（文件坏了 / 被删了）：交还直播流。
+        mutating func release() { fid = nil }
+
+        func active(_ s: State) -> Bool { fid != nil && fid == s.fid }
+    }
+
+    /// live 段本机接管着、服务端还在推同一段的流（给没文件的设备）：本端把 bot 那张嘴拧到 0，别两路一起响。
+    /// 按服务端的钟这段已经放完（再多 `suppressTail` 秒，流比钟晚到的那一截也盖住）就还回来 ——
+    /// 「放完了」那包推送在信号差时可能晚到，别把下一段直播的开头也压掉。
+    static let suppressTail: Double = 0.3
+
+    static func suppressLive(_ s: State, takeover: Bool, hasFile: Bool, muted: Bool, serverNow: Double) -> Bool {
+        guard takeover, hasFile, !muted, !s.isLocal, s.st != .idle, !s.fid.isEmpty else { return false }
+        if s.st == .playing, let d = s.dur, s.pos + max(0, serverNow - s.at) / 1000 >= d + suppressTail { return false }
+        return true
+    }
+
+    // MARK: - 本机先动（2026-12-18）
+
+    /// 按键时本机有文件：先按这一下的意思把状态往前推一步，本地播放器照它动，不等服务端回来（信号差也立刻响应）。
+    /// 本机这一下动不了 / 不该先动（两段之间的暂停、取消「下一段先停住」）返回 nil —— 那就跟原来一样等服务端。
+    static func predict(_ c: Command, _ s: State, serverNow: Double) -> State? {
+        var p = s
+        p.now = serverNow
+        let cur = position(s, serverNow: serverNow)
+        p.pos = cur
+        p.at = serverNow
+        switch c {
+        case let .pause(f):
+            guard s.st == .playing, f == nil || f == s.fid else { return nil }
+            p.st = .paused
+        case let .resume(f):
+            guard s.st == .paused, f == nil || f == s.fid else { return nil }
+            p.st = .playing
+            p.hold = false
+        case let .seek(d):
+            guard s.st != .idle else { return nil }
+            var np = max(0, cur + d)
+            if let du = s.dur, np >= du { np = du; p.st = .idle }
+            p.pos = np
+        case let .replay(f):
+            if f != s.fid || s.st == .idle {
+                // 别的段（或放完了的这段）从头放：服务端会给新的 seq、重新定 mode；总长本机播放器装上后补（驱动里）。
+                if f != s.fid { p.dur = nil; p.mode = "" }
+                p.fid = f
+                p.seq = -1
+            }
+            p.st = .playing
+            p.pos = 0
+            p.hold = false
+        case let .skip(f):
+            guard s.st != .idle, f == nil || f == s.fid else { return nil }
+            p.st = .idle
+        case .stop:
+            guard s.st != .idle else { return nil }
+            p.st = .idle
+        }
+        return p
+    }
+
+    /// 这条命令作用在哪段上（看本机有没有它的文件）。
+    static func target(_ c: Command, _ s: State) -> String? {
+        let f: String? = switch c {
+        case let .pause(x), let .resume(x), let .skip(x): x ?? s.fid
+        case let .replay(x): x
+        case .seek, .stop: s.fid
+        }
+        return (f?.isEmpty ?? true) ? nil : f
+    }
+
+    /// 本机先动了、服务端那一版还没回来。
+    struct Pending: Equatable {
+        /// 本机按这一下推出来的状态（`predict`）。在它被服务端收下之前，本机按它对齐、界面按它画。
+        var predicted: State
+        /// 按键时手里服务端那版的版本号：只有比它新的才可能是这一下的结果。
+        var baseVer: Int
+        /// 按键的本机时刻（毫秒）。
+        var pressedAt: Double
+        /// RPC 回来了（成没成都算）。
+        var rpcDone = false
+    }
+
+    /// 本机先动的那一截最多算几秒（信号再差也不让本机跟服务端差得更远）。
+    static let maxSkew: Double = 3
+
+    enum Settle: Equatable {
+        /// 还没等到：接着按本机推的走。
+        case keep
+        /// 服务端那一版就是这一下（同段、同状态、位置差在按键到收到之间）：收下；本机早动的那 `skew` 秒以后不往回拨。
+        case ours(skew: Double)
+        /// RPC 已经回来、服务端却是别的样子（别人同时按了、服务端不认）：以服务端为准。
+        case superseded
+    }
+
+    /// 收到服务端新的一版 `s`（本机时刻 `localNow`）时，本机先动的那一下算不算落定了。
+    static func settle(_ p: Pending, by s: State, localNow: Double, serverNow: Double) -> Settle {
+        guard s.ver > p.baseVer else { return .keep }
+        let elapsed = max(0, localNow - p.pressedAt) / 1000
+        let q = p.predicted
+        if s.fid == q.fid, s.st == q.st,
+           abs(position(s, serverNow: serverNow) - position(q, serverNow: serverNow)) <= jumpThreshold + elapsed {
+            return .ours(skew: min(elapsed, maxSkew))
+        }
+        return p.rpcDone ? .superseded : .keep
     }
 
     // MARK: - 操作 → 改服务端状态

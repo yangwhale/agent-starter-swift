@@ -461,7 +461,7 @@ final class CCRoomSlot: Identifiable {
         if !sp { sp = ts.room == name && ts.isSpeaking }
         if !sp, case .speaking = session.agent.agentState { sp = true }
         if !sp {
-            let ducked = speakerDucked
+            let ducked = speakerSilenced
             sp = session.ccBotParticipants.contains { p in
                 p.isSpeaking && !(ducked && p.identity?.stringValue == speakerID)
             }
@@ -544,6 +544,25 @@ final class CCRoomSlot: Identifiable {
     /// 真正拧音量的是 `applySpeakerDuck`（只有 `CCLiveTimeshift` 调）。
     private(set) var speakerDucked = false
 
+    /// 跟服务端状态走、服务端还在推 live 流（给没文件的设备），而这台**本机有文件、接管了这段在放本地**
+    /// （`CCPlaySyncDriver.applySuppression`，2026-12-18）：bot 那张嘴在本端拧到 0，别跟本地文件两路一起响。
+    ///
+    /// 跟 `speakerDucked` 分开记：那一位归直播时移管（本地播放器一停就经 `setSpeakerDucked(false)` 还回来、
+    /// 时移还会把压住期间的流攒成积压再放），这一位只归播放状态驱动管 —— 同一段的流不攒、不补放，换段 / 空闲才还。
+    /// 也只拧音量、不 `set(enabled:)`（不干预服务器推不推，Chris 12-09）。
+    private(set) var liveSuppressed = false
+
+    /// bot 那张嘴此刻在本端是不是被拧到 0（时移压着，或者本机放本地文件接管了 live 段）。「在说话」、卡片都按它判听不听得见。
+    var speakerSilenced: Bool { speakerDucked || liveSuppressed }
+
+    func setLiveSuppressed(_ on: Bool) {
+        guard on != liveSuppressed else { return }
+        liveSuppressed = on
+        handledTracks.removeAll()         // 目标变了，所有轨道都要重新处理一遍
+        enforceMute()
+        updateSpeaking()
+    }
+
     /// 本地回放出声 / 不出声了（`CCLocalReplyPlayer` 调）。转给时移决定压不压远程。
     func setSpeakerDucked(_ on: Bool) {
         CCLiveTimeshift.shared.localAudible(self, on)
@@ -625,7 +644,7 @@ final class CCRoomSlot: Identifiable {
         }
 
         let muted = isMuted
-        let ducked = speakerDucked
+        let ducked = speakerSilenced
         Task.detached {
             for (pub, track, isSpeaker) in pending {
                 // 本地先静音 —— 瞬时，不受网络影响，而且**这一步才是真正静音的**。

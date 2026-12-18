@@ -243,7 +243,7 @@
             let local = CCLocalReplyPlayer.shared
             let localHere = local.room == slot.name
             let localPlaying = local.isPlaying
-            let ducked = slot.speakerDucked
+            let ducked = slot.speakerSilenced
             let playing = localHere
                 ? localPlaying
                 : (slot.playback.isActive && !slot.playback.isPaused && !ducked)
