@@ -98,7 +98,8 @@ record() {
   rm -rf "$out"
   unlocked > /dev/null 2>&1 || true   # 唤醒有线 CoreDevice tunnel，避免 SETTLE_S 后 xctrace 判 Offline
   if [ "$TEMPLATE" = "Power Profiler" ]; then
-    xcrun xctrace record --instrument "Power Profiler" --device "$DEV" --all-processes --time-limit "${secs}s" \
+    xcrun xctrace record --instrument "Power Profiler" --instrument "Activity Monitor" \
+      --device "$DEV" --all-processes --time-limit "${secs}s" \
       --output "$out" $NOPROMPT > "$OUT/logs/xctrace-$sc.log" 2>&1 < /dev/null
     rc=$?
   else
