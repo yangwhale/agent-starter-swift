@@ -204,7 +204,7 @@
             MPMediaItemArtwork(boundsSize: img.size) { _ in img }
         }
 
-        /// 卡片状态变了才记一行（publish 每秒一次，原样打会刷屏）。
+        /// 卡片状态变了才记一行（publish 前台 / 在放时每秒一次，原样打会刷屏）。
         private var lastCardTrace = ""
         private func traceCard(_ s: String) {
             guard s != lastCardTrace else { return }
@@ -416,7 +416,7 @@
         ///
         /// ⇒ 多一次 RPC 往返（几十毫秒，只在按键那一刻发生），
         /// 换掉一整类「按了反而更糟」。**比让轮询一直开着便宜得多** ——
-        /// 后者是每秒一次，前者是一天几次。
+        /// 后者前台每秒一次（后台没在放时 10 秒一次，`CCPlaybackPollPolicy`），前者是一天几次。
         private func toggle(via name: String) -> MPRemoteCommandHandlerStatus {
             if slot != nil { return route(name, .toggle) }
             guard let remote = target else {

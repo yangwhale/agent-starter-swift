@@ -68,7 +68,8 @@ final class CCIdleSleep {
 
     // MARK: - 入口
 
-    /// scenePhase 变了（`CCRootView` 调，**要在别的前后台处理之前**：回前台先把会话恢复，再谈重连）。
+    /// scenePhase 变了（`CCRootView` 调，**要在别的前后台处理之前**：回前台先把会话恢复，再谈重连。
+    /// 唯一排在它前面的是 `CCPlaybackRemote.setForeground`，休眠中它什么都不动，理由见 `CCRootView`）。
     func scene(active: Bool) {
         let now = Date()
         if active {

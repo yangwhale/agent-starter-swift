@@ -141,7 +141,8 @@ final class CCPlaybackRemote {
     /// 两处原来要各写一份同样的三档判断，迟早写歪一个。
     ///
     /// ⚠️ **先 `refresh()` 再判断，这条是承重的**：锁屏时进度可能没在轮询（实时活动没开 /
-    /// 被划掉时，只剩渲染闸门管着的播放条，它锁屏就停），就算在轮询也可能差最多 4 秒，
+    /// 被划掉时，只剩渲染闸门管着的播放条，它锁屏就停），就算在轮询，后台没在放时也是 10 秒一次
+    /// （`CCPlaybackPollPolicy`，Chris 12-19），可能差最多 10 秒，
     /// 本地状态可能是旧的，拿旧状态判断的后果是**做反**（想停，它反而从头重播）。
     /// 完整理由见 `CCNowPlaying.toggle(via:)` 上面那段。
     func smartToggle() async -> (before: String, action: String) {
@@ -231,13 +232,14 @@ final class CCPlaybackRemote {
     /// （`onAppear` 和 `onChange` 可能对同一次出现各调一遍）—— 整数计数会多数一次、永远停不下来。
     @ObservationIgnored private var pollOwners: Set<String> = []
 
-    /// 挂号：要轮询进度。第一个挂号的人把轮询开起来。节奏：1 秒一次。
+    /// 挂号：要轮询进度。第一个挂号的人把轮询开起来。
+    /// 节奏见 `CCPlaybackPollPolicy`：前台每秒一次；后台在放每秒一次、没在放 10 秒一次（Chris 12-19 21:59）。
     func acquirePolling(_ owner: String) {
         pollOwners.insert(owner)
         startPollerIfNeeded()
     }
 
-    /// 闲置休眠中（`CCIdleSleep`，iOS）：所有房间的每秒轮询都停，挂号照记，醒来按号恢复。
+    /// 闲置休眠中（`CCIdleSleep`，iOS）：所有房间的轮询都停，挂号照记，醒来按号恢复。
     /// 静态一份：休眠是全进程的事，不分房间。
     private(set) static var idleSuspended = false
 
@@ -254,6 +256,30 @@ final class CCPlaybackRemote {
         }
     }
 
+    /// App 在不在前台（iOS：`CCRootView` 跟着 scenePhase 喂，`phase == .active` ＝ 前台，跟 `CCIdleSleep` 同一个来源；
+    /// Mac 不喂，永远算前台 —— Mac 照旧每秒一次）。静态一份：前后台是全进程的事。
+    private(set) static var foreground = true
+
+    /// 前后台变了（Chris 12-19 21:59，后台放慢）。回前台**立刻**刷一次、恢复每秒一次，不等后台那 10 秒睡完。
+    /// 闲置休眠中不动：醒来时 `setIdleSuspended(false)` 按这里记下的前后台重开。
+    static func setForeground(_ fg: Bool, slots: [CCRoomSlot]) {
+        let now = CCPlaybackPollPolicy.refreshNowOnSceneChange(wasForeground: foreground, isForeground: fg)
+        foreground = fg
+        guard now, !idleSuspended else { return }
+        for s in slots where !s.playback.pollOwners.isEmpty {
+            s.playback.poller?.cancel()
+            s.playback.poller = nil
+            s.playback.startPollerIfNeeded()     // 循环一开头就 refresh，即「立刻刷一次」
+        }
+    }
+
+    /// 这个房间算不算在放（决定后台节奏）：服务端说在放，或本机播放器正放着这个房间的段。
+    private var playingHere: Bool {
+        let local = CCLocalReplyPlayer.shared
+        return CCPlaybackPollPolicy.isPlaying(remoteActive: isActive, remotePaused: isPaused,
+                                              localPlayingThisRoom: local.isPlaying && local.room == roomName)
+    }
+
     private func startPollerIfNeeded() {
         guard poller == nil, !pollOwners.isEmpty, !Self.idleSuspended else { return }
         poller = Task { [weak self] in
@@ -265,11 +291,16 @@ final class CCPlaybackRemote {
                 guard let self else { return }
                 if Self.idleSuspended { self.poller = nil; return }
                 await refresh()
-                // **一律 1 秒一次**（2026-10-06 起）。原来播完之后放慢到 4 秒，理由是「那时唯一的
+                // **前台一律 1 秒一次**（2026-10-06 起，12-19 也没变）。原来播完之后放慢到 4 秒，理由是「那时唯一的
                 // 变化来自用户按按钮或新的一段开始，几秒内跟上够用」—— 漏了**按钮不在这台手机上**
                 // 的情况：在飞书上点暂停 / 重播 / 新的一段开始，手机要等最多 4 秒才知道。
                 // Chris：「省电不是重要的，实时的同步才是重要的。」
-                try? await Task.sleep(for: .seconds(1))
+                //
+                // **后台放慢**（Chris 12-19 21:59）：后台没在放 10 秒一次，后台在放仍 1 秒。状态变化有服务端推送兜着，
+                // 锁屏卡片后台约 20 秒后系统也不收更新了；完整理由和「在放为什么不放慢」见 `CCPlaybackPollPolicy`。
+                // 回前台由 `setForeground` 立刻重开，不等这一觉睡完。
+                let gap = CCPlaybackPollPolicy.interval(foreground: Self.foreground, playing: playingHere)
+                try? await Task.sleep(for: .seconds(gap))
             }
         }
     }

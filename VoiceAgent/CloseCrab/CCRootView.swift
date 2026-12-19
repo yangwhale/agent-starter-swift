@@ -381,7 +381,11 @@ private struct CCShell: View {
         //    合并的话以后想让后台继续画（比如画中画）就会顺手把麦也放开。
         .onChange(of: scenePhase, initial: true) { old, phase in
             #if os(iOS)
-            // ⭐ 闲置休眠**排第一**：回前台时先把音频会话要回来、房间连回去，下面那些（挂麦、踢重连）才有意义。
+            // 播放状态轮询的前后台节奏（Chris 12-19 21:59：后台没在放时 10 秒一次，前台照旧每秒一次，见 CCPlaybackPollPolicy）。
+            // 只记一个标记 ＋ 回前台时立刻刷、重开每秒轮询；休眠中什么都不动，所以放在闲置休眠前面不碍事 ——
+            // 放后面的话，醒来时 `setIdleSuspended(false)` 刚开的轮询会被它再重开一遍，多拉一次。
+            CCPlaybackRemote.setForeground(phase == .active, slots: rooms.slots)
+            // ⭐ 闲置休眠**排在下面这些前后台处理的最前面**：回前台时先把音频会话要回来、房间连回去，下面那些（挂麦、踢重连）才有意义。
             //    进后台时从这一刻开始数（默认 30 分钟，见 CCIdleSleep / CCIdleSleepPolicy）。
             CCIdleSleep.shared.scene(active: phase == .active)
             CCPowerMeter.shared.mark("scene_\(phase == .active ? "active" : phase == .background ? "background" : "inactive")")
