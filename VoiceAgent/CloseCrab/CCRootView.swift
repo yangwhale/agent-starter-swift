@@ -380,6 +380,13 @@ private struct CCShell: View {
         //    就把它们合并：渲染闸门管「画不画」，这条管「录不录」。
         //    合并的话以后想让后台继续画（比如画中画）就会顺手把麦也放开。
         .onChange(of: scenePhase, initial: true) { old, phase in
+            #if os(iOS)
+            // ⭐ 闲置休眠**排第一**：回前台时先把音频会话要回来、房间连回去，下面那些（挂麦、踢重连）才有意义。
+            //    进后台时从这一刻开始数（默认 30 分钟，见 CCIdleSleep / CCIdleSleepPolicy）。
+            CCIdleSleep.shared.scene(active: phase == .active)
+            #endif
+            // 「用户在看 App」广播给别的设备（`cc.attention`，见 CCAttention）：前台时节流发，后台停。
+            CCAttention.shared.setForeground(phase == .active)
             rooms.enforceGlobalMic(foreground: phase == .active)
             // 探活间隔跟着前后台走（前台 30 秒、后台 2 分钟，见 CCReconnectPolicy「连着但不通」）。
             rooms.setForeground(phase == .active)

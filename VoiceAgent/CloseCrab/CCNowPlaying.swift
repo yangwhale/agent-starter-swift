@@ -146,6 +146,8 @@
         /// 前台房间的卡片覆盖掉，而且是随机哪个先轮询到就听谁的。
         func publish(from remote: CCPlaybackRemote) {
             guard remote === target else { return }
+            // 闲置休眠了（`CCIdleSleep`）：卡片已经交还，别被残留的进度回调又画回来。
+            guard !CCPlaybackRemote.idleSuspended else { return }
             // 耳机控制关着（混音模式）：本来就当不了卡片主人，别往系统里写一张死卡片。
             guard CCAudioSessionPolicy.shared.headsetControl else {
                 traceCard("撤（耳机控制关）")
@@ -305,6 +307,7 @@
                     guard let self, let remote = target else {
                         return .noActionableNowPlayingItem
                     }
+                    CCIdleSleep.shared.touch(.remoteCommand)
                     let seconds = (event as? MPSkipIntervalCommandEvent)?.interval ?? 15
                     if slot != nil { return route(sign > 0 ? "skipForward" : "skipBackward", .seek(sign * seconds)) }
                     let ratio: Double = if let total = remote.total, total > 0 {
@@ -366,6 +369,7 @@
         /// ⚠️ 录音期间耳机路由会变（走 HFP / 高质量录音），系统还给不给我们发遥控命令要真机验证；
         /// 收不到的话，`CCVoiceNote` 最长 120 秒也会自己停（兜底）。
         private func headset(_ press: CCVoiceNoteRules.HeadsetPress, via name: String) -> MPRemoteCommandHandlerStatus {
+            CCIdleSleep.shared.touch(.remoteCommand)     // 锁屏卡片 / 耳机上的操作 ＝ 用户在关注
             let talking = voiceNote?.phase.isHeld ?? false
             let action = CCVoiceNoteRules.headsetAction(press, talking: talking)
             CCPTTTrace.mark("遥控命令 \(name)（\(press)）→ \(action)")
@@ -454,6 +458,7 @@
         /// 走跟气泡同一条路（`CCLocalReplyPlayer.perform`，不点名 ＝ 当前段，先拉一次进度再判断 —— 理由同 `toggle`）。
         /// 没挂槽位时退回只遥控服务端。
         private func route(_ name: String, _ intent: CCPlaybackRules.Intent) -> MPRemoteCommandHandlerStatus {
+            CCIdleSleep.shared.touch(.remoteCommand)
             guard let slot else {
                 switch intent {
                 case .stop: return run(name) { await $0.stop() }

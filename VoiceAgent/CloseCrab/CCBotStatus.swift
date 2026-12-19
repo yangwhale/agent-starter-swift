@@ -169,6 +169,8 @@ final class CCBotStatus {
     private weak var room: Room?
     /// 上一次解析过的原文。`rescan()` 靠它跳过重复解码 —— 见那个方法的注释。
     private var lastRaw: String?
+    /// 上一次转给 `CCAttention` 的 `cc.attention` 原文（同 `lastRaw`，没变就不再转）。
+    private var lastAttentionRaw: String?
 
     /// 绑定到一个房间。**由 `CCRoomSlot.init` 调，一次，此后不再调。**
     /// `roomName` 只用来把「用时 · 步数」那行总结落进对应房间的聊天记录。
@@ -187,6 +189,13 @@ final class CCBotStatus {
             },
             onReplyMeta: { [weak self] data in
                 Task { @MainActor in self?.ingestReplyMeta(data) }
+            },
+            onAttention: { [weak self] raw in
+                Task { @MainActor in
+                    guard let self, raw != self.lastAttentionRaw else { return }
+                    self.lastAttentionRaw = raw
+                    CCAttention.shared.remote(raw)
+                }
             })
         delegate = fwd
         room.add(delegate: fwd)
@@ -217,6 +226,11 @@ final class CCBotStatus {
             }
             if let raw = p.attributes[CCStatusLine.attr], raw != lastLineRaw {
                 ingestLine(raw)
+            }
+            // 全局联动（`CCAttentionRules`）：用户在别的设备上最后一次操作的时刻。同一个参与者、同一次扫描。
+            if let raw = p.attributes[CCAttentionRules.attr], raw != lastAttentionRaw {
+                lastAttentionRaw = raw
+                CCAttention.shared.remote(raw)
             }
         }
     }
@@ -705,15 +719,18 @@ final class CCBotStatus {
         private let onStep: @Sendable (Data) -> Void
         private let onLine: @Sendable (String?) -> Void
         private let onReplyMeta: @Sendable (Data) -> Void
+        private let onAttention: @Sendable (String?) -> Void
 
         init(onState: @escaping @Sendable (String?) -> Void,
              onStep: @escaping @Sendable (Data) -> Void,
              onLine: @escaping @Sendable (String?) -> Void,
-             onReplyMeta: @escaping @Sendable (Data) -> Void) {
+             onReplyMeta: @escaping @Sendable (Data) -> Void,
+             onAttention: @escaping @Sendable (String?) -> Void) {
             self.onState = onState
             self.onStep = onStep
             self.onLine = onLine
             self.onReplyMeta = onReplyMeta
+            self.onAttention = onAttention
             super.init()
         }
 
@@ -723,6 +740,7 @@ final class CCBotStatus {
                               didUpdateAttributes attributes: [String: String]) {
             if let raw = attributes[CCBotAttr.state] { onState(raw) }
             if let raw = attributes[CCStatusLine.attr] { onLine(raw) }
+            if let raw = attributes[CCAttentionRules.attr] { onAttention(raw) }
         }
 
         nonisolated func room(_ room: Room, participant: RemoteParticipant?,

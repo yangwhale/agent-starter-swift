@@ -275,6 +275,15 @@ struct CCDiagnosticsView: View {
                     } label: {
                         Text(verbatim: "最近自愈")
                     }
+                    #if os(iOS)
+                    // 后台闲置休眠（`CCIdleSleep`）：最近一次睡 / 醒。验证「到点有没有睡、回来有没有醒」看这一行。
+                    LabeledContent {
+                        Text(verbatim: CCIdleSleep.shared.summary)
+                            .font(.caption).multilineTextAlignment(.trailing)
+                    } label: {
+                        Text(verbatim: "闲置休眠")
+                    }
+                    #endif
                     // 「让出麦克风」的**前提条件**。设失败的话整个功能静默退化，
                     // 而上面两行看起来会完全正常 —— 2026-09-21 就是这么卡住一轮的。
                     LabeledContent {

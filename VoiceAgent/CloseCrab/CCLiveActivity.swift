@@ -602,6 +602,7 @@
         // MARK: - 按钮
 
         private func perform(_ action: CCLiveActivityAction, room: String) async {
+            CCIdleSleep.shared.touch(.lockScreenCard)     // 锁屏卡片上点了 ＝ 用户在关注
             guard let slot = rooms?.slots.first(where: { $0.name == room }) else {
                 print("[CCLiveActivity] 按钮 \(action.rawValue)：房间 \(room) 不在（app 可能刚被系统拉起，还没连）")
                 return
@@ -631,6 +632,7 @@
         /// ⚠️ 文本流是单向的：`send` 返回非 nil 只说明**发出去了**，不说明 bot 收下了
         /// （例如 bot 那边没重启、还不认 `lk.chat`）。「已回复」按「已发出」显示。
         private func quickReply(room: String, text: String) async {
+            CCIdleSleep.shared.touch(.lockScreenCard)
             guard let slot = rooms?.slots.first(where: { $0.name == room }) else {
                 print("[CCLiveActivity] 快捷回复：房间 \(room) 不在（app 可能刚被系统拉起，还没连）")
                 return

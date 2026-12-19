@@ -945,6 +945,31 @@ final class CCRooms {
         }
     }
 
+    /// 闲置休眠（`CCIdleSleep`，iOS）：断开所有房间，**不触发重连**。
+    ///
+    /// 跟 `endAll` 的差别：不清 SDK 的消息历史（醒来接着用，聊天页的仓库本来也不在那儿），
+    /// 断之前先闭麦（同 `sync()` 退房那条路的理由：带着 enabled 的麦克风轨直接 `end()`，全局录音可能停不下来）。
+    /// `wantConnected` 置假在最前面 —— `end()` 会让 `onConnectionLost` 触发，靠它挡掉重连；
+    /// 锁屏实时活动也跟着它结束（`CCLiveActivityPolicy.lifecycle`）。
+    func suspendForIdle() async {
+        wantConnected = false
+        for name in Array(reconnectTasks.keys) { cancelReconnect(name) }
+        liveness.removeAll()
+        connecting.removeAll()
+        for slot in slots {
+            _ = try? await slot.session.room.localParticipant.setMicrophone(enabled: false)
+            await slot.session.end()
+        }
+        print("[CCRooms] 闲置休眠：\(slots.count) 个房间已断开")
+    }
+
+    /// 从闲置休眠回来（回前台）：照「开始」那条路把勾选的房间全连上。
+    /// bot 那张嘴进房时聊天页自己补拉挂起期间的记录（`CCChatFeed.observe` / `CCChatSync.observe`）。
+    func resumeFromIdle() async {
+        print("[CCRooms] 从闲置休眠恢复：重连全部房间")
+        await startAll()
+    }
+
     private func connect(_ slot: CCRoomSlot) {
         Task { await connectAwait(slot) }
     }

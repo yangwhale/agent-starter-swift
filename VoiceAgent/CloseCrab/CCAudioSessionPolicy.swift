@@ -360,6 +360,30 @@ final class CCAudioSessionPolicy {
         CCPTTTrace.mark("会话：交还")
     }
 
+    /// 闲置休眠中（`CCIdleSleep`）。为真时引擎闲着就**交还会话**（`setActive(false)`），不再常驻 ——
+    /// 没有活跃的音频会话，iOS 才会按常规把 App 挂起。自愈（打断结束 / 回前台自检）在这期间也不抢回来。
+    private(set) var idleSuspended = false
+
+    /// 进 / 出闲置休眠。进：引擎此刻要是已经停了（房间都断了）就立刻交还；还在跑的话等它停下
+    /// （`engineDidDisable` 会再走一遍 `apply`）。出：清去重键，按引擎最近一次的状态重算 ——
+    /// 闲着就是把常驻会话重新激活（按住说话零等待、耳机按键要靠它）。
+    func setIdleSuspended(_ on: Bool) {
+        guard on != idleSuspended else { return }
+        idleSuspended = on
+        log("闲置休眠 → \(on ? "进（交还音频会话）" : "出（恢复常驻会话）")")
+        guard installed else {
+            if on { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+            return
+        }
+        observer.setIdleSuspended(on)
+    }
+
+    /// 休眠中再试一次交还（第一次可能因为房间还没断干净、I/O 还在跑被拒）。不在休眠就什么都不做。
+    func retryIdleRelease() {
+        guard idleSuspended, installed else { return }
+        observer.setIdleSuspended(true)
+    }
+
     /// App 进前台 / 后台。**只记日志**（会话 / 路由在那一刻是什么样），会话本身只跟「独占音频」开关绑定。
     func setForeground(_ on: Bool) {
         guard installed else { return }
@@ -615,6 +639,12 @@ final class CCAudioSessionPolicy {
     /// 直接无条件 `setActive(true)`：对已经激活的 session 它基本是空操作，
     /// 一次前台切换一次，代价可以忽略。
     private func recover(reason: String) {
+        // 闲置休眠中：会话是我们故意交还的，别抢回来（醒的时候 `setIdleSuspended(false)` 会恢复）。
+        guard !idleSuspended else {
+            lastRecovery = "\(reason) → 跳过（闲置休眠中）"
+            log("自愈：\(lastRecovery)")
+            return
+        }
         // **让出状态下什么都不做。** 这里没有东西需要恢复：
         // 没在放音也没在录音，而 `setActive(true)` 会把麦克风重新抓回来。
         //
@@ -712,6 +742,8 @@ final class CCAudioSessionPolicy {
         private var foreground = false
         /// 最近一次 setActive(true) 用的配置。同一套已经激活着就不再碰会话。释放时清空。
         private var activeKey: String?
+        /// 闲置休眠中：引擎闲着时交还会话，不常驻。
+        private var idleSuspended = false
 
         private let lock = NSLock()
 
@@ -755,6 +787,17 @@ final class CCAudioSessionPolicy {
             lock.unlock()
         }
 
+        /// 闲置休眠（见外层 `setIdleSuspended`）。做法同 `setHeadsetControl`：记下、清去重键、按最近状态重算。
+        func setIdleSuspended(_ on: Bool) {
+            lock.lock()
+            idleSuspended = on
+            lastKey = nil
+            if !on { activeKey = nil }    // 交还过了：醒来必须重新 setActive(true)，别被「已激活」挡住
+            let state = last ?? (playout: false, recording: false)
+            lock.unlock()
+            apply(isPlayoutEnabled: state.playout, isRecordingEnabled: state.recording)
+        }
+
         func setHeadsetControl(_ on: Bool) {
             lock.lock()
             headsetControl = on
@@ -772,11 +815,26 @@ final class CCAudioSessionPolicy {
             last = (isPlayoutEnabled, isRecordingEnabled)
             // 去重键带上模式：同一个放音状态、模式变了，也要重设。
             // 前后台**不进**去重键：会话只跟「耳机控制」开关绑定，不跟前后台绑定（Chris 12-07 18:40）。
-            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)"
+            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)-\(idleSuspended)"
             guard key != lastKey else { return }   // 同一个状态别反复 setCategory
             lastKey = key
 
             let session = AVAudioSession.sharedInstance()
+
+            // 闲置休眠（`CCIdleSleep`）：引擎闲着就交还会话，让 iOS 能挂起 App。
+            // 引擎还在放 / 录（房间还没断干净）就照常配，等 `engineDidDisable` 带着「都不要」再进来。
+            if idleSuspended, !isPlayoutEnabled, !isRecordingEnabled, !voiceNote {
+                do {
+                    try session.setActive(false, options: .notifyOthersOnDeactivation)
+                    activeKey = nil
+                    report("闲置休眠 → 交还音频会话（setActive false）", capturing: false, released: true)
+                } catch {
+                    // 多半是还有 I/O 在跑（别的播放器没停）。不致命：下一次引擎报状态时会再试。
+                    lastKey = nil
+                    report("⚠️ 闲置休眠：交还音频会话失败 \(error.localizedDescription)", capturing: false, released: true)
+                }
+                return
+            }
 
             // 2026-12-07 19:06 Chris 拍板：两种模式**都常驻**一个可录的 playAndRecord 会话，引擎闲着也不释放；
             // 进后台 / 锁屏 / 回前台都不碰会话，只在「独占音频」开关切换那一刻换一次配置。

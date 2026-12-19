@@ -63,6 +63,15 @@ final class CloseCrabConfig {
     var haptics: Bool { didSet { CCStore.haptics = haptics } }
     /// bot「等你回话」「刚干完」时叮一声。见 `CCFaceChime`。存储位早就有，2026-12-16 才上设置页。
     var faceChime: Bool { didSet { CCStore.faceChime = faceChime } }
+    /// 后台闲置多久休眠（`CCIdleSleep`，只在 iPhone / iPad 生效）。改了立刻按新时长重算。
+    var idleSleep: CCIdleSleepPolicy.Choice {
+        didSet {
+            CCStore.idleSleep = idleSleep
+            #if os(iOS)
+                CCIdleSleep.shared.settingChanged()
+            #endif
+        }
+    }
 
     private init() {
         baseURL = CCStore.baseURL
@@ -75,6 +84,7 @@ final class CloseCrabConfig {
         appearance = CCStore.appearance
         haptics = CCStore.haptics
         faceChime = CCStore.faceChime
+        idleSleep = CCStore.idleSleep
     }
 
     /// 把内存里的勾选拉回跟磁盘一致。递归只会发生一次：

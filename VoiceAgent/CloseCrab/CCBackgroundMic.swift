@@ -86,6 +86,14 @@ final class CCBackgroundMic {
         }
     }
 
+    /// 闲置休眠（`CCIdleSleep`）：停掉、也不再「想要」挂着 —— 打断结束 / 路由切换都不会再把它挂回来。
+    /// 回前台时 `scene(toActive:)` 照常清状态；下次往后台走再按独占音频开关决定挂不挂。
+    func suspendForIdle() {
+        guard wanted || engine != nil else { return }
+        if writer.isCapturing { _ = writer.end() }     // 正写着的那段收尾（闲置到点了，没人在按）
+        stop()
+    }
+
     private func start() {
         let e = AVAudioEngine()
         let input = e.inputNode

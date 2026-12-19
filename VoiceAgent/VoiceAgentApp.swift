@@ -30,6 +30,12 @@ struct VoiceAgentApp: App {
         // 要在这里接：通知点击的 delegate 必须在启动完成前装好（见 `CCAskNotifier.attach`）。
         CCAskNotifier.shared.attach(rooms: rooms)
         #endif
+        // 「用户在看 App」的全局联动（`cc.attention`）：发（Mac 键鼠 / iOS 前台）＋ 收（手机闲置计时）。
+        CCAttention.shared.attach(rooms: rooms)
+        #if os(iOS)
+        // 后台闲置休眠（默认 30 分钟，`CCIdleSleep`）。只在 iPhone / iPad。
+        CCIdleSleep.shared.attach(rooms: rooms)
+        #endif
         #if os(iOS) && canImport(WatchConnectivity)
         // 手表按住说话。启动就激活：手表发消息会在后台把 app 叫起来，那时候 delegate 得已经装好。
         CCWatchLink.shared.attach(rooms: rooms)

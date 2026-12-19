@@ -43,6 +43,8 @@ nonisolated enum CCStore {
         static func faceSkin(room: String) -> String { faceSkinPrefix + room }
         /// **存的是「关掉了吗」** —— 跟 `hapticsOff` 同一个理由（默认开）。
         static let faceChimeOff = "cc.face.chimeOff"
+        /// 后台闲置多少分钟休眠（`CCIdleSleepPolicy.Choice` 的 rawValue，0 ＝ 永不）。没存过 ＝ 默认 30。
+        static let idleSleepMinutes = "cc.idleSleep.minutes"
     }
 
     private static let keychainService = "com.higcp.closecrab.voice"
@@ -260,6 +262,12 @@ nonisolated enum CCStore {
     }
 
     /// bot「等你回话」「刚干完」时叮一声。**默认开**，没有设置页入口（Chris：开关有就行）。
+    /// 后台闲置休眠时长（Chris 12-19，iOS 生效）。没存过 / 认不出 ⇒ 30 分钟。
+    static var idleSleep: CCIdleSleepPolicy.Choice {
+        get { CCIdleSleepPolicy.Choice.parse(UserDefaults.standard.object(forKey: Key.idleSleepMinutes) as? Int) }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: Key.idleSleepMinutes) }
+    }
+
     static var faceChime: Bool {
         get { !UserDefaults.standard.bool(forKey: Key.faceChimeOff) }
         set { UserDefaults.standard.set(!newValue, forKey: Key.faceChimeOff) }

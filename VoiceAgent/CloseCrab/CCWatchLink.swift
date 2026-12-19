@@ -90,6 +90,11 @@ final class CCWatchLink {
     // MARK: - 收
 
     private func handle(_ event: CCWatchForwarder.Event) {
+        // 手表上的操作 ＝ 用户在关注（闲置计时复位，`CCIdleSleep`）。心跳、可达性变化、失败回执是机器发的，不算。
+        switch event {
+        case .command(CCWatchProtocol.ping), .reachable, .voiceFailed: break
+        default: CCIdleSleep.shared.touch(.watch)
+        }
         switch event {
         // 手表是说话条的遥控（2026-12-07 17:53 起手表不录音）：按下 / 松手直接调同一个 CCVoiceNote。
         // 旧版手表发的 begin / end 也按这个处理。

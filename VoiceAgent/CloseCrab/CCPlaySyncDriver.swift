@@ -261,11 +261,13 @@ final class CCPlaySyncDriver {
 
     /// 在放（或本地还装着）时每秒对一次：起播 / 文件到了 / 来电打断后回到同一条时间线上。
     private func startTicker() {
-        guard ticker == nil else { return }
+        guard ticker == nil, !CCPlaybackRemote.idleSuspended else { return }
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self else { return }
+                // 闲置休眠了（`CCIdleSleep`）：房间都断了，残留的「在放」状态别让它每秒空转。醒来下一份状态进来再起。
+                if CCPlaybackRemote.idleSuspended { self.ticker = nil; return }
                 let busy = self.rooms.filter {
                     self.effective($0.key)?.st == .playing || CCLocalReplyPlayer.shared.room == $0.key
                 }

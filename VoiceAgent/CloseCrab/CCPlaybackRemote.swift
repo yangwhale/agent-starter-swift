@@ -234,7 +234,28 @@ final class CCPlaybackRemote {
     /// 挂号：要轮询进度。第一个挂号的人把轮询开起来。节奏：1 秒一次。
     func acquirePolling(_ owner: String) {
         pollOwners.insert(owner)
-        guard poller == nil else { return }
+        startPollerIfNeeded()
+    }
+
+    /// 闲置休眠中（`CCIdleSleep`，iOS）：所有房间的每秒轮询都停，挂号照记，醒来按号恢复。
+    /// 静态一份：休眠是全进程的事，不分房间。
+    private(set) static var idleSuspended = false
+
+    /// 进 / 出闲置休眠。出来时把还有人挂着号的那几个轮询重新开起来。
+    static func setIdleSuspended(_ on: Bool, slots: [CCRoomSlot]) {
+        idleSuspended = on
+        for s in slots {
+            if on {
+                s.playback.poller?.cancel()
+                s.playback.poller = nil
+            } else {
+                s.playback.startPollerIfNeeded()
+            }
+        }
+    }
+
+    private func startPollerIfNeeded() {
+        guard poller == nil, !pollOwners.isEmpty, !Self.idleSuspended else { return }
         poller = Task { [weak self] in
             while !Task.isCancelled {
                 // ⚠️ **`guard let self else { return }`，不是 `await self?.refresh()`。**
@@ -242,6 +263,7 @@ final class CCPlaybackRemote {
                 //    永远转下去。弱引用防的是「泄漏对象」，
                 //    **它不防「泄漏循环」**，这两件事得分开处理。
                 guard let self else { return }
+                if Self.idleSuspended { self.poller = nil; return }
                 await refresh()
                 // **一律 1 秒一次**（2026-10-06 起）。原来播完之后放慢到 4 秒，理由是「那时唯一的
                 // 变化来自用户按按钮或新的一段开始，几秒内跟上够用」—— 漏了**按钮不在这台手机上**
