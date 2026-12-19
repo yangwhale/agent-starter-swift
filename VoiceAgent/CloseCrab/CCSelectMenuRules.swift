@@ -62,26 +62,6 @@ nonisolated enum CCSelectMenuRules {
         return t.isEmpty ? nil : t
     }
 
-    static let originalEmoji = NSAttributedString.Key("cc.originalEmoji")
-
-    static func copyText(_ sel: NSRange, rendered: NSAttributedString, whole: String?) -> String? {
-        let display = rendered.string
-        if isWhole(sel, in: display), let whole, !whole.isEmpty { return whole }
-        guard let part = selectedText(sel, in: display) else { return nil }
-        guard part.contains("\u{FFFC}") else { return part }
-        let text = display as NSString
-        var restored = ""
-        let range = NSRange(location: sel.location, length: part.utf16.count)
-        rendered.enumerateAttribute(originalEmoji, in: range) { value, run, _ in
-            if let emoji = value as? String {
-                restored += String(repeating: emoji, count: run.length)
-            } else {
-                restored += text.substring(with: run)
-            }
-        }
-        return restored
-    }
-
     /// 「拷贝」拷什么：整条 ⇒ `whole`（消息原文，跟原来长按「拷贝」同一份，见 `CCCopyRules`）；
     /// 一段 ⇒ 显示出来的那段字（就是你看见、选中的东西）。
     static func copyText(_ sel: NSRange, in s: String, whole: String?) -> String? {

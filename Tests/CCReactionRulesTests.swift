@@ -46,12 +46,12 @@ check("光标插入不吞字", inserting(NSRange(location: 3, length: 0)) == "�
 check("选区替换", inserting(NSRange(location: 1, length: 2)) == "前😏后")
 check("不切开代理对", inserting(NSRange(location: 2, length: 0)) == "前🤦后😏")
 check("失效选区回退到尾部", inserting(NSRange(location: NSNotFound, length: 1)) == draft + "😏" && inserting(nil) == draft + "😏")
-let drawn = NSMutableAttributedString(string: "前\u{FFFC}\u{FFFC}中\u{FFFC}后")
-drawn.addAttribute(CCSelectMenuRules.originalEmoji, value: "😏", range: NSRange(location: 1, length: 2))
-drawn.addAttribute(CCSelectMenuRules.originalEmoji, value: "🐶", range: NSRange(location: 4, length: 1))
-check("选中连续原创表情和混排文字", CCSelectMenuRules.copyText(NSRange(location: 1, length: 4), rendered: drawn, whole: "原文") == "😏😏中🐶")
-check("选中半段含重复表情", CCSelectMenuRules.copyText(NSRange(location: 2, length: 2), rendered: drawn, whole: nil) == "😏中")
-check("全选仍取原文", CCSelectMenuRules.copyText(NSRange(location: 0, length: 6), rendered: drawn, whole: "原文") == "原文")
+let sequence = "👩🏽‍💻"
+let compound = "前" + sequence + "后"
+let selected = NSRange(location: 1, length: sequence.utf16.count)
+check("完整复合表情能被替换", R.insertionRange(selected, in: compound) == selected)
+check("不切开肤色和 ZWJ", R.insertionRange(NSRange(location: 3, length: 0), in: compound).location == compound.utf16.count)
+check("局部复制保留复合表情", CCSelectMenuRules.copyText(selected, in: compound, whole: nil) == sequence)
 check("卡片那一排 ＝ 编辑菜单第一页", CCMessageMenuRules.reactions == R.common)
 check("❤ 不带变体符也认", R.canonical("\u{2764}") == "❤️")
 check("❤️ 原样", R.canonical("❤️") == "❤️")

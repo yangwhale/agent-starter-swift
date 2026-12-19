@@ -44,7 +44,6 @@ nonisolated enum CCReactionRules {
         ("🧧", "红包"), ("🏆", "奖杯"), ("💣", "炸弹"), ("🎆", "烟花"),
         ("🎵", "音乐"), ("🏀", "篮球"), ("⚽", "足球"),
     ]
-    static let artwork = ["😏": "CCEmojiWitty", "🍉": "CCEmojiMelon", "🐶": "CCEmojiShiba"]
 
     static let more = catalog.dropFirst(common.count).map { $0.emoji }
     private static let byKey = Dictionary(uniqueKeysWithValues: catalog.map {

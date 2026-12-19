@@ -1,6 +1,7 @@
 import LiveKitComponents
 import SwiftUI
 #if os(iOS)
+    import CoreText
     import UIKit
 #elseif os(macOS)
     import AppKit
@@ -97,44 +98,53 @@ struct CCPlusPanel: View {
 
 @MainActor
 final class CCEmojiTarget {
-    private var selection: NSRange?
-    #if os(iOS)
-        weak var editor: UITextView?
-    #else
+    #if os(macOS)
         weak var editor: NSTextView?
-    #endif
+    #else
+        weak var editor: UITextView?
+        private var selection: NSRange?
 
-    // 弹层会抢走焦点，先存原选区，不能等收键盘后再读。
-    func capture() {
-        editor?.unmarkText()
-        #if os(iOS)
+        func capture() {
+            editor?.unmarkText()
             selection = editor?.selectedRange
-        #else
-            selection = editor?.selectedRange()
-        #endif
-    }
+        }
 
-    func insert(_ emoji: String, fallback: String) -> String {
-        guard let editor else { return fallback + emoji }
-        #if os(iOS)
-            let range = CCReactionRules.insertionRange(selection, in: editor.text)
-            editor.selectedRange = range
+        func insert(_ emoji: String, fallback: String) -> String {
+            guard let editor else { return fallback + emoji }
+            editor.selectedRange = CCReactionRules.insertionRange(selection, in: editor.text)
             editor.insertText(emoji)
             editor.invalidateIntrinsicContentSize()
             return editor.text
-        #else
-            let range = CCReactionRules.insertionRange(selection, in: editor.string)
-            editor.insertText(emoji, replacementRange: range)
-            return editor.string
-        #endif
-    }
+        }
+    #endif
 }
+#endif
 
+#if os(iOS)
 struct CCEmojiPicker: View {
     let pick: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var category = 0
+    @State private var section = 0
+
+    // iOS 26 的基础字库覆盖 E16。更新的序列只在系统能排成一个非缺失字形时展示。
+    private static let groups: [CCEmojiCatalog.Category] = {
+        let frequent = CCEmojiCatalog.Section(title: "", items: CCReactionRules.catalog.map { $0.emoji })
+        let font = UIFont.systemFont(ofSize: 30)
+        let all = CCEmojiCatalog.categories { emoji in
+            let text = NSAttributedString(string: emoji, attributes: [.font: font])
+            let line = CTLineCreateWithAttributedString(text)
+            guard CTLineGetGlyphCount(line) == 1,
+                  let runs = CTLineGetGlyphRuns(line) as? [CTRun], let run = runs.first else { return false }
+            var glyph: CGGlyph = 0
+            CTRunGetGlyphs(run, CFRange(location: 0, length: 1), &glyph)
+            return glyph != 0
+        }
+        return [.init(title: "常用", sections: [frequent])] + all
+    }()
 
     var body: some View {
+        let group = Self.groups[category]
         VStack(spacing: 0) {
             HStack {
                 Text("插入表情").font(.headline)
@@ -142,36 +152,59 @@ struct CCEmojiPicker: View {
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
-            .padding()
+            .padding(.horizontal)
+            .frame(height: 44)
+            tabs(Self.groups.map(\.title), selected: category) { i in
+                section = 0
+                category = i
+            }
+            if group.sections.count > 1 {
+                tabs(group.sections.map(\.title), selected: section) { section = $0 }
+            }
             Divider()
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 50), spacing: 4)], spacing: 8) {
-                    ForEach(CCReactionRules.catalog.indices, id: \.self) { index in
-                        let item = CCReactionRules.catalog[index]
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 2)], spacing: 2) {
+                    ForEach(group.sections[section].items, id: \.self) { emoji in
                         Button {
-                            pick(item.emoji)
+                            pick(emoji)
                             dismiss()
                         } label: {
-                            VStack(spacing: 2) {
-                                CCEmojiGlyph(emoji: item.emoji, size: 28, box: 34)
-                                Text(verbatim: item.name)
-                                    .font(.caption)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 54)
-                            .contentShape(Rectangle())
+                            Text(verbatim: emoji)
+                                .font(.system(size: 30))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(Text(verbatim: item.name))
-                        .accessibilityIdentifier("cc.emoji.\(item.emoji)")
+                        .accessibilityIdentifier("cc.emoji.\(emoji)")
                     }
                 }
-                .padding(12)
+                .padding(8)
             }
+            .id(group.title + group.sections[section].title)
         }
     }
-}
 
+    private func tabs(_ titles: [String], selected: Int, choose: @escaping (Int) -> Void) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(titles.indices, id: \.self) { i in
+                    Button { choose(i) } label: {
+                        Text(verbatim: titles[i])
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Color.accentColor.opacity(selected == i ? 0.16 : 0)))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected == i ? .isSelected : [])
+                    .accessibilityIdentifier("cc.emoji.category.\(titles[i])")
+                }
+            }
+            .padding(.horizontal, 8)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
 #endif

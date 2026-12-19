@@ -545,7 +545,6 @@ struct CCMacComposer: View {
     @State private var text = ""
     /// 输入法正在拼字（有未上屏的 marked text）。
     @State private var composing = false
-    @State private var emojiPresented = false
     @State private var emojiTarget = CCEmojiTarget()
     /// 回形针选文件（附件第一期）。
     @State private var attachPick: CCAttachPick?
@@ -600,8 +599,9 @@ struct CCMacComposer: View {
                 .accessibilityLabel(Text(verbatim: "发送文件"))
 
                 Button {
-                    emojiTarget.capture()
-                    emojiPresented = true
+                    guard let editor = emojiTarget.editor, let window = editor.window,
+                          window.makeFirstResponder(editor) else { return }
+                    NSApp.orderFrontCharacterPalette(nil)
                 } label: {
                     Image(systemName: "face.smiling")
                         .font(.system(size: 18, weight: .regular))
@@ -612,15 +612,6 @@ struct CCMacComposer: View {
                 .help(Text(verbatim: "插入表情"))
                 .accessibilityLabel(Text(verbatim: "插入表情"))
                 .accessibilityIdentifier("cc.emoji")
-                .popover(isPresented: $emojiPresented, arrowEdge: .top) {
-                    CCEmojiPicker { emoji in
-                        text = emojiTarget.insert(emoji, fallback: text)
-                    }
-                    .frame(width: 380, height: 360)
-                }
-                .onChange(of: emojiPresented) { _, shown in
-                    if !shown, let editor = emojiTarget.editor { editor.window?.makeFirstResponder(editor) }
-                }
 
                 CCMacMicButton()
 

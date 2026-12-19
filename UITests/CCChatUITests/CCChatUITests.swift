@@ -50,9 +50,18 @@ final class CCChatUITests: XCTestCase {
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(input.value as? String, draft + "😏")
         picker.tap()
+        let people = app.buttons["cc.emoji.category.手势与人物"]
+        XCTAssertTrue(people.waitForExistence(timeout: 5))
+        people.tap()
+        let wave = app.buttons["cc.emoji.👋🏽"]
+        XCTAssertTrue(wave.waitForExistence(timeout: 5))
+        wave.tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, draft + "😏👋🏽")
+        picker.tap()
         app.buttons["取消"].firstMatch.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
-        XCTAssertEqual(input.value as? String, draft + "😏")
+        XCTAssertEqual(input.value as? String, draft + "😏👋🏽")
     }
 
     /// U5 / U6（18:29 切走回来黑屏）：页面自己切走 / 切回 6 次，第 1 次是冷启动后第一次（≤ 300 ms），其余 ≤ 150 ms。
