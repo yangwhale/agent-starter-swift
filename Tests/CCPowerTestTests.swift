@@ -72,6 +72,18 @@ check("tag 合法", P.parse(["-ccPowerTest", "YES", "-ccPowerTag", "S1_a-2"]).ta
 check("⭐ tag 带斜杠 ⇒ 用默认", P.parse(["-ccPowerTest", "YES", "-ccPowerTag", "../x"]).tag == "run")
 check("tag 过长 ⇒ 用默认", P.parse(["-ccPowerTest", "YES", "-ccPowerTag", String(repeating: "a", count: 41)]).tag == "run")
 
+// ⑤ 新增对照参数（mute / headset / audioOnly / rooms=none）
+let noMasterNew = P.parse(["x", "-ccPowerMute", "all", "-ccPowerHeadset", "off", "-ccPowerAudioOnly", "YES"])
+check("没总开关时新子开关不生效", noMasterNew.mute == nil && noMasterNew.headsetControl == nil && !noMasterNew.audioOnly)
+let ext = P.parse(["x", "-ccPowerTest", "YES", "-ccPowerRooms", "none", "-ccPowerMute", "all",
+                   "-ccPowerHeadset", "off", "-ccPowerAudioOnly", "YES"])
+check("新子开关全读到", ext.rooms == "none" && ext.mute == "all" && ext.headsetControl == false && ext.audioOnly)
+check("headset=on 解析为 true", P.parse(["-ccPowerTest", "YES", "-ccPowerHeadset", "on"]).headsetControl == true)
+check("rooms=none ⇒ 空在线列表", P.resolve(spec: "none", all: all, savedActive: "hulk").online.isEmpty)
+check("mute=all ⇒ 全部静音", P.resolveMute(spec: "all", all: all) == Set(all))
+check("mute=none ⇒ 空静音", P.resolveMute(spec: "none", all: all).isEmpty)
+check("mute=jarvis,tommy ⇒ 指定静音", P.resolveMute(spec: "jarvis, tommy", all: all) == Set(["jarvis", "tommy"]))
+
 // CCStore（nonisolated）的 getter / setter 要读 `current` —— 编译期断言，编过就算过
 nonisolated func readCurrentFromNonisolatedContext() -> Bool { CCPowerTest.current.freezesSettings }
 check("current 能从 nonisolated 上下文读（编译过就算过）", readCurrentFromNonisolatedContext() == false)

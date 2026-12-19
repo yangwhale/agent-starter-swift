@@ -132,6 +132,9 @@ final class CCAudioSessionPolicy {
         if timeline.count > 40 { timeline.removeFirst(timeline.count - 40) }
     }
 
+    /// 最近一次引擎通过 `AudioEngineObserver` 报上来的放音 / 录音状态（只读，供 `CCPowerMeter` 打点）。
+    var engineFlags: (playout: Bool, recording: Bool)? { observer.engineFlags() }
+
     private let observer = Observer()
     private var installed = false
     private var recoveryInstalled = false
@@ -746,6 +749,12 @@ final class CCAudioSessionPolicy {
         private var idleSuspended = false
 
         private let lock = NSLock()
+
+        func engineFlags() -> (playout: Bool, recording: Bool)? {
+            lock.lock()
+            defer { lock.unlock() }
+            return last
+        }
 
         /// 切模式：记下新值，并且**如果正在放音就立刻重设类别**（清掉去重键再算一遍）。
         /// 按住说话开始 / 结束。跟 `setHeadsetControl` 同一个做法：记下、清去重键、按引擎

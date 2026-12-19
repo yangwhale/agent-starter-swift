@@ -28,6 +28,9 @@ nonisolated enum CCPowerTest {
         var rooms: String?
         var idleMinutes: Int?
         var dualPC = false
+        var mute: String?
+        var headsetControl: Bool?
+        var audioOnly = false
         var tag = "run"
 
         /// 冻结持久化写入。只跟总开关走 —— `report` 模式是「看真实设置」，不能冻。
@@ -53,6 +56,12 @@ nonisolated enum CCPowerTest {
         c.rooms = value("ccPowerRooms")
         c.idleMinutes = value("ccPowerIdleMinutes").flatMap { Int($0) }
         c.dualPC = yes("ccPowerDualPC")
+        c.mute = value("ccPowerMute")
+        if let h = value("ccPowerHeadset")?.lowercased() {
+            if ["on", "yes", "true", "1"].contains(h) { c.headsetControl = true }
+            else if ["off", "no", "false", "0"].contains(h) { c.headsetControl = false }
+        }
+        c.audioOnly = yes("ccPowerAudioOnly")
         if let t = value("ccPowerTag") {
             let ok = t.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" }
             if ok, t.count <= 40 { c.tag = t }
@@ -61,6 +70,7 @@ nonisolated enum CCPowerTest {
     }
 
     /// 按 `-ccPowerRooms` 算「连哪些」和「话筒对着谁」。
+    /// - `none`：0 个房间（配合 `-ccPowerAudioOnly YES` 做「0 房间但音频引擎开着」对照）。
     /// - `all`：服务端名单全部；当前房间不变。
     /// - `active`：只连当前房间。
     /// - `a,b`：只保留在服务端名单里的；当前房间不在其中时挪到名单第一个。全都不在 ⇒ 退回 `active`。
@@ -68,12 +78,21 @@ nonisolated enum CCPowerTest {
     static func resolve(spec: String, all: [String], savedActive: String) -> (online: [String], active: String) {
         let s = spec.trimmingCharacters(in: .whitespaces).lowercased()
         let active = all.contains(savedActive) ? savedActive : (all.first ?? savedActive)
+        if s == "none" { return ([], active) }
         if s == "all" { return (all, active) }
         if s == "active" { return (all.isEmpty ? [] : [active], active) }
         let picked = Set(spec.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
         let online = all.filter { picked.contains($0) }
         guard let first = online.first else { return (all.isEmpty ? [] : [active], active) }
         return (online, online.contains(active) ? active : first)
+    }
+
+    /// 按 `-ccPowerMute` 算静音集合：`all` / `none` / `a,b`。
+    static func resolveMute(spec: String, all: [String]) -> Set<String> {
+        let s = spec.trimmingCharacters(in: .whitespaces).lowercased()
+        if s == "all" { return Set(all) }
+        if s == "none" { return [] }
+        return Set(spec.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
     }
 
     /// 本进程的配置。Release 构建恒为「没开」。

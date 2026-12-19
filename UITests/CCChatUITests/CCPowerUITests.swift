@@ -63,6 +63,9 @@ final class CCPowerUITests: XCTestCase {
                     "-ccUITestKeepAwake", "YES"]
         if let m = env["CC_POWER_IDLE"], !m.isEmpty { args += ["-ccPowerIdleMinutes", m] }
         if env["CC_POWER_DUAL"] == "1" { args += ["-ccPowerDualPC", "YES"] }
+        if let mute = env["CC_POWER_MUTE"], !mute.isEmpty { args += ["-ccPowerMute", mute] }
+        if let hs = env["CC_POWER_HEADSET"], !hs.isEmpty { args += ["-ccPowerHeadset", hs] }
+        if env["CC_POWER_AUDIO_ONLY"] == "1" { args += ["-ccPowerAudioOnly", "YES"] }
         app.launchArguments = args
         app.launch()
 
@@ -72,13 +75,14 @@ final class CCPowerUITests: XCTestCase {
             shot("prep-\(sc)-noprobe")
             return
         }
+        let roomsSpec = (env["CC_POWER_ROOMS"] ?? "all").trimmingCharacters(in: .whitespaces).lowercased()
         // 等「连上数 ＝ 要连的数」，最多 120 秒；之后再稳 15 秒（进房后的补拉 / 订阅收尾），期间掉了就重新等
         let deadline = Date().addingTimeInterval(120)
         var stableSince: Date?
         var label = probe.label
         while Date() < deadline {
             label = probe.label
-            if let (c, w) = connected(label), w > 0, c == w {
+            if let (c, w) = connected(label), (roomsSpec == "none" ? (w == 0 && c == 0) : (w > 0 && c == w)) {
                 if stableSince == nil { stableSince = Date() }
                 if Date().timeIntervalSince(stableSince!) >= 15 { break }
             } else {

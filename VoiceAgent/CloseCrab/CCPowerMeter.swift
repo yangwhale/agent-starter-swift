@@ -1,5 +1,6 @@
 import Foundation
 #if os(iOS)
+    import AVFAudio
     import LiveKit
     import UIKit
 #endif
@@ -61,6 +62,9 @@ nonisolated enum CCPowerCount {
         private let mainWakes = Counter()
         private var last: Sample?
         private var file: URL?
+        /// 仅在 `-ccPowerAudioOnly YES`（0 房间但音频引擎开着对照）下启用，平时恒为 nil。
+        private var audioOnlyEngine: AVAudioEngine?
+        private var audioOnlyPlayer: AVAudioPlayerNode?
 
         private init() {}
 
@@ -74,8 +78,12 @@ nonisolated enum CCPowerCount {
             let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             file = docs.appendingPathComponent("power-meter-\(c.tag).jsonl")
             installMainObserver()
+            if c.audioOnly { startAudioOnlyEngine() }
             write(["event": "start", "tag": c.tag, "rooms_spec": c.rooms ?? "-", "idle_min": c.idleMinutes ?? -1,
-                   "dual_pc": c.dualPC, "persisted": CCStore.persistedSnapshot()])
+                   "dual_pc": c.dualPC, "mute_spec": c.mute ?? "-",
+                   "headset_override": c.headsetControl.map { $0 ? "on" : "off" } ?? "-",
+                   "audio_only": c.audioOnly, "audio": audioSnapshot(),
+                   "persisted": CCStore.persistedSnapshot()])
             last = Sample.now(mainWakes: mainWakes.value)
             loop = Task { @MainActor [weak self] in
                 while !Task.isCancelled {
@@ -132,6 +140,7 @@ nonisolated enum CCPowerCount {
                 "connected": (rooms?.slots ?? []).filter { $0.session.isConnected }.count,
                 "slots": rooms?.slots.count ?? 0,
                 "muted": CCStore.mutedRooms.sorted(),
+                "audio": audioSnapshot(),
                 "rooms": roomRows,
             ]
             for (k, v) in now.ifaces {
@@ -142,6 +151,57 @@ nonisolated enum CCPowerCount {
             let orphan = rpcs.filter { k, _ in !(rooms?.slots ?? []).contains { $0.name == k } }
             if !orphan.isEmpty { row["rpc_other"] = orphan }
             write(row)
+        }
+
+        private func audioSnapshot() -> [String: Any] {
+            let am = AudioManager.shared
+            let sess = AVAudioSession.sharedInstance()
+            let flags = CCAudioSessionPolicy.shared.engineFlags
+            return [
+                "engine_running": am.isEngineRunning,
+                "playout": flags?.playout as Any? ?? NSNull(),
+                "recording": flags?.recording as Any? ?? NSNull(),
+                "vp_enabled": am.isVoiceProcessingEnabled,
+                "vp_bypassed": am.isVoiceProcessingBypassed,
+                "vp_state": "\(am.platformVoiceProcessingState)",
+                "proc_state": "\(am.audioProcessingState)",
+                "rec_prepared": am.isRecordingAlwaysPreparedMode,
+                "avail": "\(am.engineAvailability)",
+                "sess_cat": sess.category.rawValue,
+                "sess_mode": sess.mode.rawValue,
+                "sess_opts": sess.categoryOptions.rawValue,
+                "other_audio": sess.isOtherAudioPlaying,
+                "bg_mic_running": CCBackgroundMic.shared.isRunning,
+                "bg_mic_armed": CCBackgroundMic.shared.isArmed,
+                "headset_store": CCStore.headsetControl,
+                "headset_policy": CCAudioSessionPolicy.shared.headsetControl,
+                "policy_capturing": CCAudioSessionPolicy.shared.isCapturing,
+                "policy_applied": CCAudioSessionPolicy.shared.lastApplied,
+                "audio_only_running": audioOnlyEngine?.isRunning ?? false,
+            ]
+        }
+
+        private func startAudioOnlyEngine() {
+            let sess = AVAudioSession.sharedInstance()
+            try? sess.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try? sess.setActive(true)
+            let engine = AVAudioEngine()
+            let player = AVAudioPlayerNode()
+            engine.attach(player)
+            let fmt = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+            engine.connect(player, to: engine.mainMixerNode, format: fmt)
+            do {
+                try engine.start()
+                if let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 48_000) {
+                    buf.frameLength = 48_000
+                    player.scheduleBuffer(buf, at: nil, options: .loops)
+                    player.play()
+                }
+                audioOnlyEngine = engine
+                audioOnlyPlayer = player
+            } catch {
+                print("[CCPowerMeter] audioOnly 引擎启动失败：\(error.localizedDescription)")
+            }
         }
 
         private var appState: String {

@@ -128,7 +128,8 @@ nonisolated enum CCStore {
         get {
             let picked: [String]
             if let spec = CCPowerTest.current.rooms {
-                // 耗电对照测试：勾选按 `-ccPowerRooms` 算，不读也不写持久化的那份
+                // 耗电对照测试：勾选按 `-ccPowerRooms` 算，不读也不写持久化的那份；`none` 返回空（0 房间对照）
+                if spec.trimmingCharacters(in: .whitespaces).lowercased() == "none" { return [] }
                 picked = CCPowerTest.resolve(spec: spec, all: rooms, savedActive: room).online
             } else {
                 picked = onlineRoomsCSV.split(separator: ",").map { String($0) }
@@ -148,7 +149,10 @@ nonisolated enum CCStore {
     /// 再取消勾选、过几天又勾回来，那时候它该还是静音的。
     static var mutedRooms: Set<String> {
         get {
-            Set((nonEmpty(UserDefaults.standard.string(forKey: Key.mutedRooms)) ?? "")
+            if let spec = CCPowerTest.current.mute {
+                return CCPowerTest.resolveMute(spec: spec, all: rooms)
+            }
+            return Set((nonEmpty(UserDefaults.standard.string(forKey: Key.mutedRooms)) ?? "")
                 .split(separator: ",").map(String.init))
         }
         set {
@@ -202,8 +206,14 @@ nonisolated enum CCStore {
     /// 关着时后台不挂麦克风引擎（`CCBackgroundMic`），后台 / 锁屏照常能放声音。
     /// 已经手动切过的人按 UserDefaults 里存的值走，不受这个默认值影响。
     static var headsetControl: Bool {
-        get { UserDefaults.standard.object(forKey: Key.headsetControl) as? Bool ?? false }
-        set { UserDefaults.standard.set(newValue, forKey: Key.headsetControl) }
+        get {
+            if let ov = CCPowerTest.current.headsetControl { return ov }
+            return UserDefaults.standard.object(forKey: Key.headsetControl) as? Bool ?? false
+        }
+        set {
+            guard !CCPowerTest.current.freezesSettings else { return }
+            UserDefaults.standard.set(newValue, forKey: Key.headsetControl)
+        }
     }
 
     // MARK: - 外观
@@ -300,7 +310,7 @@ nonisolated enum CCStore {
     static func persistedSnapshot() -> String {
         let d = Bundle.main.bundleIdentifier.flatMap { UserDefaults.standard.persistentDomain(forName: $0) } ?? [:]
         func v(_ k: String) -> String { d[k].map { "\($0)" } ?? "-" }
-        return "online=\(v(Key.onlineRooms));room=\(v(Key.room));idle=\(v(Key.idleSleepMinutes));muted=\(v(Key.mutedRooms))"
+        return "online=\(v(Key.onlineRooms));room=\(v(Key.room));idle=\(v(Key.idleSleepMinutes));muted=\(v(Key.mutedRooms));headset=\(v(Key.headsetControl))"
     }
 
     // MARK: - 共享密钥（Keychain）
