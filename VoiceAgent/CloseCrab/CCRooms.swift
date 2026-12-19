@@ -95,7 +95,13 @@ final class CCRoomSlot: Identifiable {
             tokenSource: CloseCrabTokenSource(room: name),
             options: SessionOptions(
                 room: Room(roomOptions: RoomOptions(
-                    defaultScreenShareCaptureOptions: ScreenShareCaptureOptions(useBroadcastExtension: true)
+                    defaultScreenShareCaptureOptions: ScreenShareCaptureOptions(useBroadcastExtension: true),
+                    // 单 PeerConnection（Chris 12-19 省电）：收发共用一条媒体连接，每房间 2 条 → 1 条，
+                    // STUN / ICE 保活、DTLS 各少一份。SDK 2.17.0 走 `/rtc/v1` 信令路径；服务端要 LiveKit OSS ≥ 1.9.2
+                    // （lk-hk 是 1.13.x；12-19 实测 `wss://live.higcp.com/native/lk/rtc/v1` 经 GCLB / Caddy 返回 401 鉴权错 ＝ 路径通）。
+                    // 服务端不认（`/rtc/v1/validate` 404）时 SDK 自己退回双连接（`Room+Engine.swift` fullConnectSequence），
+                    // 快速重连沿用首连时选定的模式（`signalClient.useV0SignalPath`）。
+                    singlePeerConnection: true
                 )),
                 preConnectAudio: false
             ),
