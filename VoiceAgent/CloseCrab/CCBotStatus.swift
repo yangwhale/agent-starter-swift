@@ -162,7 +162,8 @@ final class CCBotStatus {
     private var refsKey: String { "cc.turnRefs.\(roomName)" }
     private var replyBookKey: String { "cc.replyMeta.\(roomName)" }
 
-    private static let maxSteps = 4
+    /// 卡片流水只画这么多条，本地也只攒这么多（同一个数，见 `CCWorkingCardRules`）。
+    private static let maxSteps = CCWorkingCardRules.maxStepLines
 
     /// **强持有，而且一辈子只有这一个。** 换掉它就是上面 ⛔ 那条里的 bug。
     private var delegate: Delegate?
@@ -528,7 +529,8 @@ final class CCBotStatus {
         }
         guard let first else { return }
         fetchFailed.remove(log)
-        if records[log] == nil {
+        let fresh = records[log] == nil
+        if fresh {
             var r = CCTurnSteps.Record(log: log)
             r.endedAt = first.status == "running" ? nil : Date()
             records[log] = r
@@ -538,6 +540,12 @@ final class CCBotStatus {
         // 这一轮还在跑（拉的是中途的一份）：只在实时那份丢过行时才换，否则留着实时那份接着收。
         if first.status == "running", let r = records[log], r.missing == 0, !r.rows.isEmpty { return }
         records[log]?.replace(steps: steps, subs: anySubs ? subs : nil, spawns: first.spawns, meta: first)
+        // 本机没看它跑、整轮从服务端拉回来的：上面先拿「拉到的时刻」占位 endedAt，
+        // 这里换成服务端给的开始 + 时长。否则 App 重开后「最近完成」里每一轮都显示成
+        // 同一个结束时间（Chris 12-19 21:37 截图：一排全是「完成于 21:37」）。
+        if fresh, first.status != "running", let r = records[log], let s = r.startedAt, let d = r.duration {
+            records[log]?.endedAt = s.addingTimeInterval(d)
+        }
         if let r = records[log] {
             if let ref = turnRefs.first(where: { $0.log == log }) {
                 rememberRef(r, duration: r.duration ?? ref.duration)
