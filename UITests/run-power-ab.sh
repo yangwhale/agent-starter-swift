@@ -133,7 +133,8 @@ fi
 # ------------------------------------------------------------------ 前置
 say "== 前置检查 → $OUT"
 unlocked || { say "⛔ 手机锁着（devicectl lockState passcodeRequired 不是 false），请 Chris 解锁后重跑"; exit 1; }
-xcrun xctrace list devices 2>&1 | grep -q "$DEV" || { say "⛔ xctrace list devices 里没有 $DEV（要硬件 UDID，不是 CoreDevice ID）"; exit 1; }
+xcrun xctrace list devices 2>&1 | awk '/^== Devices ==$/{on=1;next} /^== /{on=0} on' | grep -q "$DEV" \
+  || { say "⛔ xctrace list devices 的 == Devices == 段里没有 $DEV（未有线连接或离线；要硬件 UDID，不是 CoreDevice ID）"; exit 1; }
 TEMPLATES="$(xcrun xctrace list templates 2>&1)"
 if echo "$TEMPLATES" | grep -q 'Power Profiler'; then TEMPLATE="Power Profiler"
 elif echo "$TEMPLATES" | grep -q 'Activity Monitor'; then TEMPLATE="Activity Monitor"
