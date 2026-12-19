@@ -66,6 +66,7 @@ final class CCPowerUITests: XCTestCase {
         if let mute = env["CC_POWER_MUTE"], !mute.isEmpty { args += ["-ccPowerMute", mute] }
         if let hs = env["CC_POWER_HEADSET"], !hs.isEmpty { args += ["-ccPowerHeadset", hs] }
         if env["CC_POWER_AUDIO_ONLY"] == "1" { args += ["-ccPowerAudioOnly", "YES"] }
+        if env["CC_POWER_NO_VP"] == "1" { args += ["-ccPowerNoVP", "YES"] }
         app.launchArguments = args
         app.launch()
 

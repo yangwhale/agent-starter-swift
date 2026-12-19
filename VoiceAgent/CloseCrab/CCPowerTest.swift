@@ -31,6 +31,7 @@ nonisolated enum CCPowerTest {
         var mute: String?
         var headsetControl: Bool?
         var audioOnly = false
+        var noVP = false
         var tag = "run"
 
         /// 冻结持久化写入。只跟总开关走 —— `report` 模式是「看真实设置」，不能冻。
@@ -62,6 +63,7 @@ nonisolated enum CCPowerTest {
             else if ["off", "no", "false", "0"].contains(h) { c.headsetControl = false }
         }
         c.audioOnly = yes("ccPowerAudioOnly")
+        c.noVP = yes("ccPowerNoVP")
         if let t = value("ccPowerTag") {
             let ok = t.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" }
             if ok, t.count <= 40 { c.tag = t }

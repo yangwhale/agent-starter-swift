@@ -72,12 +72,12 @@ check("tag 合法", P.parse(["-ccPowerTest", "YES", "-ccPowerTag", "S1_a-2"]).ta
 check("⭐ tag 带斜杠 ⇒ 用默认", P.parse(["-ccPowerTest", "YES", "-ccPowerTag", "../x"]).tag == "run")
 check("tag 过长 ⇒ 用默认", P.parse(["-ccPowerTest", "YES", "-ccPowerTag", String(repeating: "a", count: 41)]).tag == "run")
 
-// ⑤ 新增对照参数（mute / headset / audioOnly / rooms=none）
-let noMasterNew = P.parse(["x", "-ccPowerMute", "all", "-ccPowerHeadset", "off", "-ccPowerAudioOnly", "YES"])
-check("没总开关时新子开关不生效", noMasterNew.mute == nil && noMasterNew.headsetControl == nil && !noMasterNew.audioOnly)
+// ⑤ 新增对照参数（mute / headset / audioOnly / noVP / rooms=none）
+let noMasterNew = P.parse(["x", "-ccPowerMute", "all", "-ccPowerHeadset", "off", "-ccPowerAudioOnly", "YES", "-ccPowerNoVP", "YES"])
+check("没总开关时新子开关不生效", noMasterNew.mute == nil && noMasterNew.headsetControl == nil && !noMasterNew.audioOnly && !noMasterNew.noVP)
 let ext = P.parse(["x", "-ccPowerTest", "YES", "-ccPowerRooms", "none", "-ccPowerMute", "all",
-                   "-ccPowerHeadset", "off", "-ccPowerAudioOnly", "YES"])
-check("新子开关全读到", ext.rooms == "none" && ext.mute == "all" && ext.headsetControl == false && ext.audioOnly)
+                   "-ccPowerHeadset", "off", "-ccPowerAudioOnly", "YES", "-ccPowerNoVP", "YES"])
+check("新子开关全读到", ext.rooms == "none" && ext.mute == "all" && ext.headsetControl == false && ext.audioOnly && ext.noVP)
 check("headset=on 解析为 true", P.parse(["-ccPowerTest", "YES", "-ccPowerHeadset", "on"]).headsetControl == true)
 check("rooms=none ⇒ 空在线列表", P.resolve(spec: "none", all: all, savedActive: "hulk").online.isEmpty)
 check("mute=all ⇒ 全部静音", P.resolveMute(spec: "all", all: all) == Set(all))

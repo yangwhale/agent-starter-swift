@@ -512,6 +512,15 @@ final class CCAudioSessionPolicy {
             print("[CCAudioSessionPolicy] 静音模式：\(muteMode)")
         }
 
+        if CCPowerTest.current.noVP {
+            do {
+                try manager.setPlatformVoiceProcessingAllowed(false)
+                print("[CCAudioSessionPolicy] 测试参数：已关平台语音处理（-ccPowerNoVP）")
+            } catch {
+                print("[CCAudioSessionPolicy] ⚠️ 测试参数关语音处理失败: \(error.localizedDescription)")
+            }
+        }
+
         observer.setHeadsetControl(CCStore.headsetControl)
         observer.onApply = { [weak self] text, capturing, released, config in
             Task { @MainActor in
@@ -855,6 +864,7 @@ final class CCAudioSessionPolicy {
             let config: AudioSessionConfiguration = isRecordingEnabled
                 ? (AudioManager.shared.audioSession.isSpeakerOutputPreferred
                     ? .playAndRecordSpeaker : .playAndRecordReceiver)
+                : (CCPowerTest.current.noVP && !voiceNote) ? AudioSessionConfiguration.playback
                 : headsetControl ? CCAudioSessionPolicy.voiceNoteResident
                 : CCAudioSessionPolicy.voiceNoteTransient
 
