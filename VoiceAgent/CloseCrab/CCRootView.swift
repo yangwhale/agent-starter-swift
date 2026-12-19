@@ -381,6 +381,8 @@ private struct CCShell: View {
         //    合并的话以后想让后台继续画（比如画中画）就会顺手把麦也放开。
         .onChange(of: scenePhase, initial: true) { old, phase in
             rooms.enforceGlobalMic(foreground: phase == .active)
+            // 探活间隔跟着前后台走（前台 30 秒、后台 2 分钟，见 CCReconnectPolicy「连着但不通」）。
+            rooms.setForeground(phase == .active)
             #if os(iOS)
             // 往后台走的第一步（还算前台）就把麦挂上，后台手表 / 耳机才能按住说话（见 CCBackgroundMic）。
             CCBackgroundMic.shared.scene(from: old == .active, toActive: phase == .active,

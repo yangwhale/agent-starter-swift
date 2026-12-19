@@ -6,11 +6,12 @@
 //
 // 跑法见 Tests/README.md：
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCReconnectPolicy.swift /tmp/swtest/
+//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCReconnectPolicy.swift \
+//       VoiceAgent/CloseCrab/CCPresence.swift /tmp/swtest/
 //   cp Tests/CCReconnectPolicyTests.swift /tmp/swtest/main.swift
 //   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
 //     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCReconnectPolicy.swift main.swift -o t && ./t'
+//                CCReconnectPolicy.swift CCPresence.swift main.swift -o t && ./t'
 
 import Foundation
 
@@ -81,6 +82,128 @@ check("刚进 .reconnecting 不算卡住", !P.isStuckReconnecting(seconds: 5))
 check("差一点不算", !P.isStuckReconnecting(seconds: P.stuckReconnectingSeconds - 0.1))
 check("到点就算卡住", P.isStuckReconnecting(seconds: P.stuckReconnectingSeconds))
 check("卡了很久当然算", P.isStuckReconnecting(seconds: 3600))
+
+// MARK: - 卡住看门狗也盯 .connecting（2026-12-19）
+
+check("⭐ .connecting 也掐表（isConnected 在连接中也是 true，挂住的连接没人接手）",
+      P.watchesForStuck(.connecting))
+check(".reconnecting 掐表", P.watchesForStuck(.reconnecting))
+check(".connected 不掐表（那是探活的事）", !P.watchesForStuck(.connected))
+check(".disconnected 不掐表（那是断线重连的事）", !P.watchesForStuck(.disconnected))
+
+// MARK: - 连着但不通：探活（2026-12-19，bunny 那次 71 分钟没人发现）
+
+// 错误码 → 结论
+check("⭐ ack 超时（1501）＝不通", P.probeOutcome(rpcErrorCode: 1501) == .dead)
+check("⭐ 响应超时（1502）＝不通", P.probeOutcome(rpcErrorCode: 1502) == .dead)
+check("发不出去（1505）＝不通", P.probeOutcome(rpcErrorCode: 1505) == .dead)
+check("⭐ 不是 RpcError（SDK 状态错之类）＝不通", P.probeOutcome(rpcErrorCode: nil) == .dead)
+check("⭐⭐ 方法不认识（1400）＝活着 —— 老服务端没有 cc.ping，回这个正说明一来一回通了",
+      P.probeOutcome(rpcErrorCode: 1400) == .alive)
+check("对端处理出错（1500）＝活着（是对端回的话）", P.probeOutcome(rpcErrorCode: 1500) == .alive)
+check("版本不对（1404）＝活着", P.probeOutcome(rpcErrorCode: 1404) == .alive)
+check("对端不在（1401）＝说不清（bot 可能在重启，不怪这条连接）",
+      P.probeOutcome(rpcErrorCode: 1401) == .inconclusive)
+check("对端断开（1503）＝说不清", P.probeOutcome(rpcErrorCode: 1503) == .inconclusive)
+check("服务端不支持 RPC（1403）＝说不清", P.probeOutcome(rpcErrorCode: 1403) == .inconclusive)
+check("应用自定义错误码＝活着", P.probeOutcome(rpcErrorCode: 42) == .alive)
+
+// 该不该探：2×2×2
+for want in [false, true] {
+    for conn in [false, true] {
+        for inFlight in [false, true] {
+            let got = P.shouldProbe(wantConnected: want, phaseConnected: conn, inFlight: inFlight)
+            check("probe want=\(want) connected=\(conn) inFlight=\(inFlight)", got == (want && conn && !inFlight))
+        }
+    }
+}
+
+// 时间参数钉需求不钉数字
+check("⭐ 前台探活间隔 ≤60 秒（用户盯着屏幕，一分钟内要发现）", P.probeIntervalForeground <= 60)
+check("前台探活间隔 ≥10 秒（别把 7 个房间的数据通道刷满）", P.probeIntervalForeground >= 10)
+check("后台间隔不短于前台", P.probeIntervalBackground >= P.probeIntervalForeground)
+check("probeInterval 前台取前台值", P.probeInterval(foreground: true) == P.probeIntervalForeground)
+check("probeInterval 后台取后台值", P.probeInterval(foreground: false) == P.probeIntervalBackground)
+check("⭐ SDK 的 ack 等待短于硬超时（否则硬超时先到，错误码永远拿不到）",
+      P.probeAckTimeout < P.probeHardTimeout)
+check("SDK 响应等待短于硬超时", P.probeResponseTimeout < P.probeHardTimeout)
+check("SDK 响应等待不短于 ack＋1（SDK 自己会夹到这个下限）",
+      P.probeResponseTimeout >= P.probeAckTimeout + 1)
+check("⭐ 至少 2 次不通才强制（网络切换时 SDK 自己 resume 要几秒，1 次会误杀）",
+      P.probeFailuresToForce >= 2)
+let worst = Double(P.probeFailuresToForce) * P.probeHardTimeout
+    + Double(P.probeFailuresToForce - 1) * P.probeRetryGap
+check("⭐ 从第一次探到强制重进最坏不超过 1 分钟", worst <= 60, "实际 \(worst)")
+check("两次强制之间至少隔 1 分钟（bot 卡死时别每分钟拆一次）", P.minForceGap >= 60)
+check("两次强制之间不超过 10 分钟（再坏一次要能救回来）", P.minForceGap <= 600)
+check("方法名不是任何已有 cc.* RPC（服务端不认识才会回 1400）",
+      !["cc.history", "cc.post", "cc.voice", "cc.status"].contains(P.probeMethod))
+
+// 记账状态机
+do {
+    let t0 = Date(timeIntervalSince1970: 1_000_000)
+    var b = P.Liveness()
+    check("活着 → 什么都不做", b.record(.alive, now: t0) == .none)
+    check("⭐ 第一次不通 → 很快再探一次确认，不立刻拆", b.record(.dead, now: t0) == .reprobeSoon)
+    check("⭐ 连续第二次不通 → 强制重进", b.record(.dead, now: t0.addingTimeInterval(5)) == .forceRejoin)
+    check("强制后计数清零", b.failures == 0)
+    check("记下强制时刻", b.lastForceAt == t0.addingTimeInterval(5))
+
+    // 间隔保护：刚强制过，又连续两次不通 → 不再拆
+    _ = b.record(.dead, now: t0.addingTimeInterval(20))
+    check("⭐ 刚强制过（间隔内）又连续不通 → 不再拆（bot 卡死时重进也治不好）",
+          b.record(.dead, now: t0.addingTimeInterval(30)) == .none)
+    check("间隔内被挡住时计数保留（过了间隔下一次不通就拆）", b.failures >= P.probeFailuresToForce)
+    check("⭐ 过了间隔下一次不通 → 强制",
+          b.record(.dead, now: t0.addingTimeInterval(5 + P.minForceGap)) == .forceRejoin)
+
+    var c = P.Liveness()
+    _ = c.record(.dead, now: t0)
+    check("中间夹一次活着 → 清零", c.record(.alive, now: t0) == .none && c.failures == 0)
+    check("清零后再不通又从第一次算", c.record(.dead, now: t0) == .reprobeSoon)
+    _ = c.record(.skipped, now: t0)
+    check("没探（不在 connected / bot 不在）也清零", c.failures == 0)
+
+    var d = P.Liveness()
+    _ = d.record(.dead, now: t0)
+    check("说不清 → 不动作", d.record(.inconclusive, now: t0) == .none)
+    check("说不清不清零也不加", d.failures == 1)
+    check("说不清之后再不通 → 凑满两次就拆", d.record(.dead, now: t0) == .forceRejoin)
+
+    // 时钟倒退（改系统时间）不能把保护卡死成永远不拆
+    var e = P.Liveness()
+    _ = e.record(.dead, now: t0); _ = e.record(.dead, now: t0)
+    _ = e.record(.dead, now: t0.addingTimeInterval(-3600))
+    check("⭐ 时钟倒退后不被间隔保护挡死", e.record(.dead, now: t0.addingTimeInterval(-3600)) == .forceRejoin)
+
+    // 一直不通：每次强制之间确实隔着 minForceGap
+    var f = P.Liveness()
+    var forces: [Double] = []
+    var tt = 0.0
+    while tt < 3600 {
+        if f.record(.dead, now: t0.addingTimeInterval(tt)) == .forceRejoin { forces.append(tt) }
+        tt += 5
+    }
+    let gaps = zip(forces.dropFirst(), forces).map { $0 - $1 }
+    check("⭐ 一直不通：一小时里会反复强制（不设上限）", forces.count >= 10, "实际 \(forces.count) 次")
+    check("一直不通：相邻两次强制间隔都 ≥ minForceGap", gaps.allSatisfy { $0 >= P.minForceGap },
+          "\(gaps.prefix(5))")
+}
+
+// 网络变化什么时候踢
+check("⭐ 没网 → 有网：踢", P.networkKickReason(wasSatisfied: false, satisfied: true,
+                                                 oldSignature: "wifi-en0", newSignature: "wifi-en0") == "网络恢复")
+check("⭐ 一直有网但换了出口（Wi-Fi → 蜂窝）：踢",
+      P.networkKickReason(wasSatisfied: true, satisfied: true,
+                          oldSignature: "wifi-en0", newSignature: "cellular-pdp_ip0") == "网络切换")
+check("一直有网、出口没变：不踢",
+      P.networkKickReason(wasSatisfied: true, satisfied: true,
+                          oldSignature: "wifi-en0", newSignature: "wifi-en0") == nil)
+check("刚启动第一次拿到网络信息：不踢",
+      P.networkKickReason(wasSatisfied: true, satisfied: true,
+                          oldSignature: "", newSignature: "wifi-en0") == nil)
+check("没网：不踢", P.networkKickReason(wasSatisfied: true, satisfied: false,
+                                         oldSignature: "wifi-en0", newSignature: "") == nil)
 
 print(failed == 0 ? "✓ \(passed) 条全过" : "✗ \(failed) 条失败 / \(passed) 条通过")
 exit(failed == 0 ? 0 : 1)
