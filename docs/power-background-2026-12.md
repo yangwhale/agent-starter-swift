@@ -72,35 +72,45 @@ App 自己打点，后台每分钟均值：
   按进程统计的空闲唤醒比 7 个房间一直连着少 **95%**；系统音频进程 audiomxd 同一秒从约 12.5% CPU 掉到约 0。
 - **状态**：已上（33672b6；服务端 d8153ed）。
 
-### 4. 后台音频 I/O 空转，系统音频进程 audiomxd 吃约 13% CPU（固定部分的大头）🔎
+### 4. 后台音频 I/O 空转，系统音频进程 audiomxd 吃约 12–13% CPU（固定部分的大头）✅ 2×2 实测彻底拆清
 
-- **现象**：不睡的时候，1 个房间、7 个房间，audiomxd 都吃约 13% CPU、每分钟唤醒四千多次。这部分**跟房间数无关**。
-  App 自己每秒约 75 次唤醒，跟 audiomxd 的节拍对得上（推断：音频 I/O 每一拍跟 audiomxd 交互一次）。
-- **证据**：
-  - App 没跑时 audiomxd 0.91%，1 个房间 13.19%，7 个房间 13.13%（实测，sysmon-process 按进程名过滤）。
-  - 休眠那一刻 audiomxd 和 App 同步归零（实测）。
-  - 房间静音只是让服务器别给这台设备转发（`set(enabled:false)`），本地播放引擎照常在放静音（读 SDK 源码）。
-- **取舍**：Chris 定的原则——**后台 / 锁屏能持续播放是 App 的根本，不能动**。所以不在后台停引擎，
-  交给第 3 项的半小时休眠兜底。
-- **下一步**：见第 8 项，大头很可能是「语音处理」而不是引擎本身。
+- **现象**：不睡的时候，1 个房间、7 个房间，甚至 **0 个房间只开纯本地音频引擎**，`audiomxd` 都吃约 9%–13% CPU、每分钟中断唤醒 3,100–4,200 次。这部分**跟房间数无关**。
+- **修正旧推断**：此前推断「App 自己每秒约 75 次唤醒来自音频 I/O 跟 audiomxd 交互」——**通宵实测推翻**：0 房间纯 `AVAudioEngine` 空放（`S0-audio-only`）时，`audiomxd` 照样吃 11.65% CPU，但 `VoiceAgent` 自身仅 **0.16%** CPU、中断唤醒仅 **3.8 次/分**（`AURemoteIO::IOThread` 纯以 50.0 Hz 做 `mach_msg2_trap`）；App 自身 75–265 次/秒的中断唤醒来自 WebRTC `worker_thread`（见第 14 项），不是 CoreAudio。
+- **证据（实测，各 `*-power.trace` `sysmon-process` 表，2026-12-20 通宵）**：
+  - `S0`（App 未运行）：`audiomxd` **1.13%**（中位 0.89%，1,186.5 wk/分）。
+  - `S0-audio-only-playback`（0 房间，纯 `AVAudioEngine` 放静音，`.playback`）：`audiomxd` **8.79%**（中位 8.79%，3,128.8 wk/分，`mach_sc/s` 212.8），`VoiceAgent` **0.15%**（4.0 wk/分）。
+  - `S1-no-vp-playback`（1 房间 WebRTC，关 VP + `.playback`）：`audiomxd` **8.89%**（中位 8.90%，3,128.6 wk/分，`mach_sc/s` 214.5）——与 0 房间 `.playback` 仅差 0.10%。
+  - `S0-audio-only`（0 房间，纯 `AVAudioEngine` 放静音，`PlayAndRecord`，无 WebRTC/VPIO）：`audiomxd` **11.65%**（中位 11.65%，3,130.0 wk/分，`mach_sc/s` 363.1）。
+  - `S1-jarvis-muted` / `S1-jarvis-unmuted` / `S7-lock`（1–7 房间，`PlayAndRecord` + VP 开）：`audiomxd` **11.69% / 12.26% / 12.09%**（`mach_sc/s` 364.6–365.5）。
+  - `S7-sleep`（休眠后，第 1–5 分钟）：`VoiceAgent` 归 **0.00%**，`audiomxd` 中位降至 **0.03%**。
+- **拆解结论**：`audiomxd` 12% CPU ＝ **1.1%** 系统底噪 ＋ **~7.7%** 持续音频输出硬件管道固定成本（只要后台保活音频就去不掉，靠第 3 项闲置休眠归零）＋ **~2.9–3.4%** 常驻 `PlayAndRecord`（含少量 VP）开销（见第 8 项）。
+- **取舍**：Chris 定的原则——**后台 / 锁屏能持续播放是 App 的根本，不能动**。所以不在后台停引擎，继续由第 3 项半小时休眠兜底，并用第 8 项切 `.playback` 砍掉可省的那 3 个百分点。
 
-### 5. 每个房间的长连接：保活和网络线程轮询 🔎
+### 5. 每个房间的长连接：保活、网络轮询与 WebRTC `worker_thread` 🔎 实测修正
 
-- **现象**：每多一个房间 +0.8% CPU、每分钟 +500 次中断唤醒、每秒 +320 次系统调用（实测，S7 减 S1）。
-- **证据**：网络流量很小，每个房间平时只有心跳级别（约 2 包/秒、200 B/秒）。7 个房间共用同一组 WebRTC 三线程。
-  所以开销主要不在收发包，推断是 WebRTC network 线程的轮询循环（9 月那次也看到过 `PhysicalSocketServer::WaitPoll`）。
-- **已做**：服务端开 ICE lite（第 7 项），少了一半保活包。
-- **还没做**：后台断开非当前房间（估计能再省约 4.6 个百分点 CPU）。Chris 暂定**不动**。
+- **现象（通宵干净窗口实测，剥离对话后）**：
+  - 7 房间全静音（`S7-all-muted`，`S7-all-muted-power.trace` `sysmon-process`）：`VoiceAgent` **3.05%**（中位 2.98%），对比 1 房间静音（`S1-jarvis-muted` **1.05%**），每多一个静音房间实测 **+0.33 个百分点 CPU**（此前基线估 +0.86% 混入了对话回复、旧 1Hz 轮询及未静音音轨的 `AudioRendererAdapter` 放大）。
+  - 7 房间真锁屏（`S7-lock`，3 个未静音＋4 个静音，零对话）：`VoiceAgent` **3.27%**（`CCPowerMeter` **3.26%**），中断唤醒 **9,181 次/分**（对比 1 房间 ~4,500 次/分，每多一房间约 **+780 次/分**；亮屏未锁下更高，见第 15 项）。
+- **修正旧推断（System Trace 线程级实测）**：此前推断每房间唤醒大头在 `network_thread` 的 `WaitPoll`。通宵 `System Trace`（`context-switch` + `syscall` 表）实测证明：`network_thread` 在干净 1 房间（`S1-no-vp-playback`）仅唤醒 **6.9 次/秒（0.19% CPU）**、在 7 房间真锁屏（`S7-lock`）仅 **12.7 次/秒（0.34% CPU）**；真正随房间数暴涨的是两处：① WebRTC **`worker_thread`** 的 `psynch_cvwait` 定时循环（见第 14 项，占 `wk_int` 95%–100%）；② LiveKit SDK **`AudioRendererAdapter`** 空挂渲染器每 10ms 派发 GCD（见第 13 项，占 `S7-lock` App CPU 的 67%！）。
+- **已做**：服务端开 ICE lite（第 7 项），搭配第 6 项后单房间整机 Wi-Fi 包率从 16.0 降至 7.2 包/秒（−55%）。
+- **还没做**：后台断开非当前房间暂不动；优先修第 13 项（SDK 空挂渲染器），不动多房间体验即可先砍掉多房间一大半 CPU。
 
-### 6. 每秒一次的播放状态查询 → 后台十秒一次 ✅
+### 6. 每秒一次的播放状态查询 → 后台十秒一次 ✅ 正式通宵实测确认
 
 - **现象**：锁屏卡片挂着号，让 App 每秒向服务器拉一次播放状态（RPC `cc.playback.state`），后台也照拉，一分钟 57 次。
-- **一开始判断错了**：以为它只占唤醒里很小一块。短测显示放慢以后**主线程每分钟被叫醒从约 1200 次掉到约 200 次**，
-  CPU 从 2.4% 降到 1.6% 左右（tommy 短测，正式数字待通宵结果）。**主线程那九百次来源不明的唤醒，大头就是它。**
-- **为什么能放慢**：状态一变服务器会主动推一包过来，轮询只是兜底；锁屏卡片在后台约 20 秒后系统就不再收更新。
-- **怎么改**：前台照旧每秒一次；后台正在放这个房间的语音时也保持每秒；后台没在放就十秒一次；回到前台先立刻刷一次。
-  （`CCPlaybackPollPolicy`）
-- **状态**：已上（e3aaaff）。
+- **正式通宵前后对比（100% 无对话干净窗口）**：
+  - **1 房间对比**（基线 `20261219/meter/power-meter-S1.jsonl` 14 分钟 & `S1.trace` `sysmon-process` → 新版 `overnight-20261220/meter/power-meter-S1-jarvis-unmuted.jsonl` 6 分钟干净窗口 & `S1-jarvis-unmuted-power.trace`）：
+    - 主线程唤醒：**989.5 → 22.3 次/分（−97.7%）**；
+    - `cc.playback.state` RPC：**56.9 → 5.9 次/分（−89.6%）**；
+    - 数据包（`data_n`）：**45.8 → 2.3 条/分（−95.0%）**；
+    - `VoiceAgent` CPU：打点 **2.35% → 1.33%**（`sysmon-process` **2.41% → 1.31%，−45.6%**）；
+    - 连带 `WidgetRenderer_Activities` CPU：**2.24%（中位 1.46%，347.8 wk/分）→ 0.12%（中位 0.00%，9.9 wk/分，−95%）**（见第 12 项）。
+  - **7 房间对比**（基线 `S7` 11 分钟含对话 **1,526.8 次/分**、不含 `cc.reply.got` 的 6 分钟均值 **1,255 次/分** → 新版 `S7-lock` 9 分钟零对话 **23.9 次/分（−98.1%）**，CPU 5.67% → 3.26%）。
+- **主线程唤醒调用栈归因（实测，`*-systrace.trace` `context-switch-sample` 表）**：
+  - 闲置时剩余 ~24 次/分主线程唤醒来自 `CFRunLoopServiceMachPort`（10 秒轮询 + 60 秒打点）、同步 `ActivityKit` XPC（`BSXPCServiceConnectionMessage sendSynchronouslyWithError`，9 次/分）与 `NSXPCConnection`（10 次/分），主线程 CPU 仅 **0.02%–0.03%**。
+  - 有对话/播放回放时（`S7-systrace.trace` 23:27，主线程 1,383 次/分、0.68% CPU），大头为本地播放器的同步 `AudioQueueXPC_Client`（`GetProperty`/`QueueGetCurrentTime` 949 次）、`ActivityKit` 同步 XPC（267 次）和 SwiftUI `AttributeGraph` 刷新。
+- **怎么改**：前台照旧每秒一次；后台正在放这个房间的语音时也保持每秒；后台没在放就十秒一次；回到前台先立刻刷一次。（`CCPlaybackPollPolicy`）
+- **状态**：已上（`e3aaaff`），通宵正式实测确认收益极大。
 
 ### 7. 服务器开 ICE lite ✅ 实测
 
@@ -117,19 +127,22 @@ App 自己打点，后台每分钟均值：
 - **为什么用不着**：语音处理是给「一边外放对方声音、一边录你说话」准备的，用来减掉回声。
   我们的说话方式是**按住说话**（半双工），平时只是在听。唯一的边角情况是 bot 正在外放、你按下去插话，
   这个用「按下时暂停或压低播放」就能解决，戴耳机时连这个问题都没有。（Chris 12-19 23:32：「我是 PTT 模式，没必要做回声消除」）
-- **实测结果（推翻此前「audiomxd 13% 主要来自语音处理」的推断）**：
-  在干净无对话窗口下，对照 1 房间未静音常规版与关语音处理＋纯播放版（`-ccPowerNoVP YES`，`9b58871`；来源：`S1-jarvis-unmuted-power.trace` 与 `S1-no-vp-playback-power.trace` 的 `sysmon-process` 表，各 300s）：
-  - `S1-jarvis-unmuted`（VP 开 + `PlayAndRecord`）：`audiomxd` 均值 **12.26%**（中位 12.26%）、中断唤醒 **3,205.7 次/分**（53.43/s）、Mach 系统调用 **365.5/s**；`VoiceAgent` 均值 **1.31%**（中位 1.24%）、中断唤醒 **4,459.4 次/分**（74.32/s）。
-  - `S1-no-vp-playback`（VP 关 + `.playback`）：`audiomxd` 均值 **8.89%**（中位 8.90%，**−3.37 个百分点 / −27.5%**）、中断唤醒 **3,128.6 次/分**（52.14/s，基本不变）、Mach 系统调用 **214.5/s**（**−41.3%**）；`VoiceAgent` 均值 **1.36%**（中位 1.28%）、中断唤醒 **4,511.4 次/分**（75.19/s）。
-- **结论修正**：关语音处理并切 `.playback` 确实可稳定省下约 **3.4 个百分点**的 `audiomxd` CPU（约占 12–13% 的四分之一），但 `audiomxd` 仍吃 **8.89% CPU** 和 **52 次/秒**唤醒——说明大头（~8.9%）来自持续运行的 `AURemoteIO` 20ms 空放渲染管道本身，而非语音处理（待同批 `S0-audio-only` vs `S0-audio-only-playback` 跑完进一步拆分）。
-- **打算的改法**：平时纯播放、不开语音处理；按住说话时临时切可录会话，录完切回（需一并评估切换会话是否拖慢按住说话开口延迟）。
-- **状态**：已实测，待拍板。
+- **实测结果（2×2 因子对照，推翻「audiomxd 13% 主要来自语音处理」的推断）**：
+  来源：`S1-jarvis-unmuted-power.trace`、`S1-no-vp-playback-power.trace`、`S0-audio-only-power.trace`、`S0-audio-only-playback-power.trace` 的 `sysmon-process` 表（各 300s 干净窗口，`-ccPowerNoVP YES`，`9b58871`）：
+  - **1 房间**：`S1-jarvis-unmuted`（VP 开 + `PlayAndRecord`）→ `S1-no-vp-playback`（VP 关 + `.playback`）：`audiomxd` **12.26% → 8.89%**（**−3.37 个百分点 / −27.5%**），Mach 系统调用 **365.5 → 214.5/s（−41.3%）**，中断唤醒基本不变（3,205.7 → 3,128.6 次/分）；`VoiceAgent` 1.31% → 1.36% 基本不变。整机总 CPU 负载（`sysmon-system.cpu-total-load`）从 49.43 降至 **45.18（−4.25）**。
+  - **0 房间（无 WebRTC / 无 VPIO）**：`S0-audio-only`（`PlayAndRecord`）→ `S0-audio-only-playback`（`.playback`）：`audiomxd` **11.65% → 8.79%**（**−2.86 个百分点**），Mach 系统调用 **363.1 → 212.8/s（−41.4%）**，整机总 CPU 负载 42.41 → **37.45（−4.96）**。
+- **结论修正**：可省的 **~2.9–3.4 个百分点** `audiomxd` CPU 中，**绝大部分（~2.86%）纯粹来自 `AVAudioSessionCategoryPlayAndRecord` 类别本身**（即使 0 房间未启 VPIO 也一样多吃 2.86% 与 150 次/秒 Mach 调用），WebRTC VP 在未录音时仅多 ~0.04–0.6%；而剩余 **~8.8%** 属于后台纯播放（`.playback`）硬件输出管道本身，不可进一步靠关 VP 消掉。
+- **打算的改法**：平时纯播放（`.playback`）＋关平台 VP；按住说话时临时切 `.playAndRecord` 录完切回（需评估切会话延迟，见 12-07 历史记录）。
+- **状态**：已实测并定位精确归因，待拍板。
 
-### 9. 独占音频：后台挂着麦克风 ✅
+### 9. 独占音频：后台挂着麦克风 ✅ 正式通宵实测确认
 
-- **现象**：「独占音频」开着时，`CCBackgroundMic` 会在后台再起一个带麦克风输入的音频引擎，为的是后台也能按住说话。
+- **现象**：「独占音频」开着时，`CCBackgroundMic`（`VoiceAgent/CloseCrab/CCBackgroundMic.swift:105`）会在进后台时再起第二套 `AVAudioEngine` 挂 `inputNode.installTap(bufferSize: 2048)`，为的是后台也能按住说话。
+- **通宵实测代价**（`S7-headset-on` 4 分钟干净窗口 `power-meter-S7-headset-on.jsonl` & `S7-headset-on-power.trace` `sysmon-process`，`bg_mic_running=True`，对比 `S7-lock` / `S7-all-muted` `bg_mic_running=False`）：
+  - `VoiceAgent` **空闲唤醒直接翻倍**：**4,239–4,273 → 8,432 次/分（+4,193 次/分 / +99%）**；
+  - `VoiceAgent` CPU：干净打点 **3.06%–3.26% → 3.69%**（`sysmon-process` 全窗 4.28%），`audiomxd` `mach_sc/s` 从 365 升至 **419.5/s**。
 - **怎么改**：默认改成关（Chris 12-19 21:23：「以后也默认关」）。关着时后台 / 锁屏照常能放声音。
-- **状态**：已上（963bb6a）。
+- **状态**：已上（`963bb6a`），通宵实测坐实省下约一半空闲唤醒。
 
 ### 10. 静音房间：实时流不推，回复录音照下（设计如此）ℹ️
 
@@ -164,16 +177,18 @@ App 自己打点，后台每分钟均值：
 | 1 | 定期探活 → 事件驱动 | 已上 | 没单独量 |
 | 2 | 单连接 | 已上 | 没单独量 |
 | 3 | 闲置半小时休眠 + 跨设备计时 | 已上 | 唤醒 −95%（实测） |
-| 4 | 后台音频空转 / audiomxd 13% | 保后台播放，不动 | 由第 3、8 项处理 |
-| 5 | 每房间保活与轮询 | 断开非当前房间暂不做 | 每房间 0.8% CPU |
-| 6 | 播放状态查询后台放慢 | 已上 | 主线程唤醒约 1200 → 200/分（短测） |
-| 7 | 服务器 ICE lite | 已上 | App 连接保活包 −49%（实测） |
-| 8 | 关掉语音处理 / 纯播放 | 已实测，待拍板 | audiomxd 12.26% → 8.89%（−3.4%，非 13% 全部） |
-| 9 | 独占音频默认关 | 已上 | 少一个后台麦克风引擎 |
+| 4 | 后台音频空转 / audiomxd 12% | 2×2 拆清，保后台播放 | 7.7% 硬件输出固定＋2.9–3.4% PlayAndRecord |
+| 5 | 每房间保活与轮询 | 实测修正，暂不断房间 | 静音每房间 +0.33% CPU；大头在 #13、#14 |
+| 6 | 播放状态查询后台放慢 | 已上，正式实测确认 | 主线程唤醒 990→22/分（−98%），S1 CPU −46% |
+| 7 | 服务器 ICE lite | 已上 | App 保活包 −49%，叠加 #6 后 Wi-Fi 包 −55% |
+| 8 | 关语音处理 / 切 `.playback` | 2×2 实测完，待拍板 | audiomxd 12.26%→8.89%（−3.4%，主要来自切类别） |
+| 9 | 独占音频默认关 | 已上，正式实测确认 | 空闲唤醒 8,432→4,239/分（−50%），CPU −0.5% |
 | 10 | 静音房间行为 | 设计如此 | — |
 | 11 | bot 上行舒适噪声 | 不影响手机，未做 | — |
-| 12 | 锁屏卡片渲染进程 | 随第 6 项大幅缓解（实测） | 闲置中位 0.00%，唤醒 350 → 6–10/分 |
-| 13 | SDK `RemoteAudioTrack` 空挂渲染器每 10ms 分配/销毁 PCM | 新发现，待改 SDK | 无订阅者时占 18%–40% App CPU 样本 |
+| 12 | 锁屏卡片渲染进程 | 随第 6 项解决（实测） | 闲置中位 0.00%，唤醒 350→5–10/分（−97%） |
+| 13 | SDK `RemoteAudioTrack` 空挂渲染器 | 新发现，待改 SDK | **占 S7-lock 67% App CPU**，650 次/秒 `kevent_id` |
+| 14 | WebRTC `worker_thread` 定时唤醒循环 | 新发现（实测定位） | **占 `wk_int` 95%–100%**（1 房 70/s → 7 房 154–222/s） |
+| 15 | 真锁屏对照（`S7-lock`） | 已实测 | 亮屏→锁屏 `wk_int` 自动 −33%，但 audiomxd 仍 12.1% |
 
 ## 通宵测试新发现（2026-12-19 → 20 夜）
 
@@ -181,19 +196,39 @@ App 自己打点，后台每分钟均值：
 
 ### 13. LiveKit SDK 无条件挂 `AudioRendererAdapter` + 空订阅照派发 GCD，每 10ms 白分配/销毁 `AVAudioPCMBuffer` 🔎 实测 + 源码坐实
 
-- **现象**：后台完全安静无人说话时，`VoiceAgent` 的 `AURemoteIO::IOThread` 与多条匿名 GCD 线程仍在高频消耗 CPU，反复执行 `AVAudioPCMBuffer` 分配、异步派发、以及 `madvise` 释放，并触发 `os_unfair_lock` 锁争用；在 7 房间下问题被多路远程音轨放大。
+- **现象**：无论有对话还是**零对话真锁屏**、无论未静音还是**全部静音**，`VoiceAgent` 的 `AURemoteIO::IOThread` 都在高频 `kevent_id` 唤醒多条匿名 GCD 线程，反复执行 `AVAudioPCMBuffer` 分配、空闭包异步派发、销毁（未静音时还触发高频 `madvise` 与 `os_unfair_lock` 争用）。
 - **证据（实测 + 源码）**：
-  - **Time Profiler 实测**（各 `*-timeprof.trace` 的 `time-profile` 表）：
-    - 无对话干净窗口 `S1-jarvis-unmuted-timeprof.trace`（377 样本）：匿名 GCD 线程执行 `madvise ← caulk::tiered_allocator::deallocate ← ExtendedAudioBufferList_Destroy ← AVAudioBuffer dealloc ← __swift_closure_destructor` 占 **68 样本（18.0%）**，分配侧 `EABLImpl::create` 占 **69 样本**。
-    - 无对话干净窗口 `S1-jarvis-muted-timeprof.trace`（957 样本）：`AURemoteIO::IOThread` 调用 `AudioRendererAdapter.render(pcmBuffer:) → MulticastDelegate.notify → _dispatch_event_loop_poke` 占 **214 样本（22.4%）**。
-    - `S7-timeprof.trace`（4,362 样本，注：23:18–23:31 期间有 Chris 与 `jarvis` 对话，净闲置占比待拉回 `CCPowerMeter` 核对）：`AURemoteIO::IOThread` 占 1,632 样本（37.4%），5 条匿名 GCD 线程占 1,642 样本（37.6%）；其中 `AudioRendererAdapter` 占 **878 样本（20.1%）**、`EABLImpl::create` 占 **503 样本**、`ExtendedAudioBufferList_Destroy / deallocate` 占 **408 样本（9.4%）**、`caulk` `os_unfair_lock` 争用（`__ulock_wait2`/`__ulock_wake`）占 **103 样本**。
-  - **sysmon 佐证**（`S7-power.trace` vs `S7-all-muted-power.trace` 的 `sysmon-process` 表）：7 房间全静音时 `VoiceAgent` 稳态 CPU 仅 **3.05%**（中位 2.98%，每分钟稳在 2.83%–3.25%），中断唤醒 13,865.5/分，上下文切换 610.2/s；对比 3 房间未静音的 `S7`（6.33% CPU、875.1 cs/s、2,721.4 unix_sc/s，含部分对话窗口）。
+  - **零对话真锁屏 `S7-lock-systrace.trace`**（`context-switch` / `syscall` / `time-profile` 表，60.8s，7 房间，0 条聊天消息）：
+    - `AURemoteIO::IOThread` 消耗 **0.81% CPU（占 App 2.15% 的 37.6%）**，60.8 秒内发出 **39,481 次 `kevent_id`（650 次/秒！）**，调用栈为 `kevent_id ← _dispatch_event_loop_poke ← _swift_dispatch_async ← MulticastDelegate.notify ← AudioRendererAdapter.render(pcmBuffer:)`。
+    - 6 条匿名 GCD 线程（`0x185fce/0x18626e/0x186271/0x1859a8/0x185c60/0x18626f`）合计消耗 **0.63% CPU（占 29.4%）**、被唤醒 **17,042 次/分（284 次/秒）**。两项合计吃掉 **`S7-lock` 下 `VoiceAgent` 67% 的 CPU**！
+  - **7 房间全静音 `S7-all-muted-systrace.trace`**（60.7s）：`AURemoteIO::IOThread` 依然发出 **36,174 次 `kevent_id`（596 次/秒）**，6 条 GCD 线程合计被唤醒 **18,000+ 次/分**。
+  - **1 房间干净窗口**：`S1-no-vp-playback-systrace.trace`（61.0s）中 `AURemoteIO` 发出 3,267 次 `kevent_id`、4 条 GCD 线程执行 3,270 次 `madvise`（占 28.8% CPU）；`S1-jarvis-unmuted-timeprof.trace` 中 `ExtendedAudioBufferList_Destroy / deallocate` 占 18.0% 样本；`S1-jarvis-muted-timeprof.trace` 中 `AudioRendererAdapter` 占 22.4% 样本。
+  - **对比 0 房间 `S0-audio-only-systrace.trace`**（61.0s）：没有 `RemoteAudioTrack` 时，`AURemoteIO::IOThread` **`kevent_id` 为 0**，仅 50.0 Hz `mach_msg2_trap`，整进程仅 0.16% CPU。
   - **SDK 源码坐实**（`client-sdk-swift`）：
-    1. `Sources/LiveKit/Track/Remote/RemoteAudioTrack.swift:59–64`：`init` 时**无条件**把 `_adapter` 挂到 `LKRTCAudioTrack` 上（`($0 as? LKRTCAudioTrack)?.add(adapter)`），即使没有任何业务方调用 `add(audioRenderer:)`。
-    2. `Sources/LiveKit/Support/MulticastDelegate.swift:89–97`：`notify()` 读完 `delegates` 后**没有判断为空早退**，哪怕 `delegates` 为空也照样把捕获了 `AVAudioPCMBuffer` 的闭包 `_queue.async` 丢进串行队列。
-    3. 我们自己的 `CCVoiceBars` 和 `CCLiveTimeshift` 平时均已摘掉渲染器，但 SDK 底层仍每 10ms/音轨构造 `AVAudioPCMBuffer`、派发空闭包、再在 GCD 线程 `madvise` 销毁。
-- **怎么改**：修改 `client-sdk-swift`（fork 或提上游 PR）：
-  1. `RemoteAudioTrack` 改为**按需挂载 `_adapter`**——仅在首个 `add(audioRenderer:)` 时 `LKRTCAudioTrack.add(_adapter)`，最后一个 `remove(audioRenderer:)` 后立刻 `remove(_adapter)`（从根源省掉 WebRTC 层每 10ms 的 `AVAudioPCMBuffer` 分配与拷贝）；
-  2. `MulticastDelegate.notify` 补 `guard !delegates.isEmpty else { return }` 兜底。
-- **效果（推断，待改 SDK 实测）**：预计在闲置状态下消掉 `VoiceAgent` **18%–40%** 的自身 CPU 占用（多房间未静音时收益最大，同时消除实时音频线程里的锁争用与高频 `madvise`）。
-- **状态**：已定位根因，待改 SDK 验证。
+    1. `Sources/LiveKit/Track/Remote/RemoteAudioTrack.swift:59–64`：`init` 时**无条件**把 `_adapter` 挂到 `LKRTCAudioTrack`（`add(adapter)`），哪怕没有任何订阅者；
+    2. `Sources/LiveKit/Support/MulticastDelegate.swift:89–97`：`notify()` 在 `delegates` 为空时**不早退**，照样把捕获了 `AVAudioPCMBuffer` 的闭包 `_queue.async` 派进串行队列。
+- **怎么改**：修改 `client-sdk-swift`（fork 或提上游 PR）：① `RemoteAudioTrack` 改成**按需挂载 `_adapter`**（首个 `add(audioRenderer:)` 时才 `LKRTCAudioTrack.add(_adapter)`，最后一个 `remove` 后立刻 `remove(_adapter)`）；② `MulticastDelegate.notify` 补 `guard !delegates.isEmpty else { return }` 兜底。
+- **效果（基于 `S7-lock` 实测推断，待改 SDK 验证）**：预计可直接削掉 `VoiceAgent` 后台闲置 CPU **50%–67%**（7 房间约省 1.5–2.0 个百分点，1 房间约省 0.5–0.8 个百分点），并把 600–650 次/秒 `kevent_id` 与 17,000 次/分 GCD 唤醒彻底归零。
+- **状态**：已定位根因，收益排序第一的纯代码改动（零体验妥协），待改 SDK 验证。
+
+### 14. WebRTC `worker_thread` 定时等待循环是 `VoiceAgent` 中断唤醒（`wk_int`）95%–100% 的真正来源 🔎 实测
+
+- **现象**：此前一直找不到 `VoiceAgent` 为什么单房间就有 4,500 次/分（75 次/秒）、7 房间达 9,000–16,000 次/分的中断唤醒（曾误猜音频 I/O 或 `network_thread`）。
+- **证据（实测，`*-systrace.trace` `context-switch` 与 `syscall` 表对照 `CCPowerMeter` `wk_int`）**：
+  - `S0-audio-only`（0 房间）：`worker_thread` 唤醒 **6.9 次/分（0.1/s）**，进程 `wk_int` **4 次/分**。
+  - `S1-no-vp-playback`（1 房间）：`worker_thread` 唤醒 **4,219.4 次/分（70.3/s）**（`gettimeofday: 4,287` + `psynch_cvwait: 4,286`），进程 `wk_int` **4,516 次/分**。
+  - `S7-lock`（7 房间真锁屏）：`worker_thread` 唤醒 **9,220.0 次/分（153.7/s）**（`gettimeofday: 9,343` + `psynch_cvwait: 9,342`），进程 `wk_int` **9,181 次/分**（1:1 吻合！）。
+  - `S7-all-muted`（7 房间亮屏黑壳）：`worker_thread` 唤醒 **13,298.7 次/分（221.7/s）**（`gettimeofday: 13,448` + `psynch_cvwait: 13,447`），进程 `wk_int` **13,784 次/分**。
+  - 调用栈全为 `libsystem_kernel:__psynch_cvwait / __gettimeofday ← _pthread_cond_wait ← LiveKitWebRTC:webrtc::NullSocketServer::Wait ← webrtc::Thread::Get ← webrtc::Thread::ProcessMessages`（每个 PeerConnection 在 `worker_thread` 上挂了高频定时任务，1 房约 70 Hz，每多 1 房加 15–25 Hz）。
+- **怎么改**：属 WebRTC C++ 内部 `PeerConnection` 定时器，App 层无法单独调频；减少房间连接数（或进入第 3 项闲置休眠断开房间）才能降下来。
+- **状态**：已定位根因（澄清了第 4、5 项的旧推断）。
+
+### 15. 真锁屏对照（`S7-lock`）：锁屏让 `wk_int` 自动降 33%，但 `audiomxd` 仍 12.1% ✅ 实测
+
+- **现象**：此前所有 4 组与对照均用黑屏防锁屏壳（亮度 60）测，不知道真实熄屏锁屏后 iOS 会额外省多少。
+- **证据（实测，`S7-lock-power.trace` `sysmon-process` & `DisplayBrightnessLevel`、`power-meter-S7-lock.jsonl` 9 分钟全零对话、`S7-lock-systrace.trace`）**：
+  - 屏幕亮度实测 **0.0**（确认真锁屏）。
+  - `VoiceAgent`：CPU **3.27%**（打点 **3.26%**），`wk_idle` **4,239 次/分**，`wk_int` **9,181 次/分**（较亮屏黑壳 7 房间 `13,784–15,583/分` 降 **33%–41%**，源于 iOS 锁屏下定时器合并把 `worker_thread` 从 222 Hz 压到 154 Hz），`main_wake` **23.9 次/分**，`WidgetRenderer_Activities` 中位 **0.00%**（4.9 wk/分）。
+  - `audiomxd`：仍为 **12.09%**（中位 12.06%，3,129.3 wk/分），几乎与亮屏一致。
+- **结论**：真锁屏会顺带帮 App 合并约三分之一的定时唤醒，但**不会让 `audiomxd` 降下来**，也不影响 `AudioRendererAdapter` 650 次/秒空转；半小时闲置休眠（第 3 项）、修 SDK 空挂渲染器（第 13 项）与切 `.playback`（第 8 项）在锁屏态下收益完全成立。
+- **状态**：已实测记录。
