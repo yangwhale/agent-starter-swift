@@ -27,4 +27,19 @@ nonisolated enum CCBubbleWidth {
     static func content(chatWidth: Double, wide: Bool, ratio: Double, cap: Double, padH: Double) -> Double {
         max(0, bubble(chatWidth: chatWidth, wide: wide, ratio: ratio, cap: cap) - 2 * padH)   // ∞ − 24 仍是 ∞
     }
+
+    /// 一条 bot 气泡**在行里**实际最宽能占多少（含内边距）：上面的封顶值，和「聊天区宽 − 行里别的东西」取小。
+    /// `rowReserve` ＝ 左右边距 ＋ 头像 ＋ 头像到气泡的间距 ＋ 行尾 Spacer 的最小宽（`CCChatRowView.bubbleRowReserve`）。
+    ///
+    /// 宽屏一般是封顶值说了算（Mac 聊天区 > 383pt 时 0.64 × 宽更小）；手机封顶是 `.infinity`，就是行里剩的说了算
+    /// （iPhone 393 宽 ⇒ 393 − 116 ＝ 277，跟 `CCBubbleWidth` 头上那句「约 277pt」是同一个数）。
+    ///
+    /// 「处理中」卡片固定取这个宽（Chris 12-19 21:47「它不应该跟大家说话的那个气泡框一个规则吗？别超过，宽度大家都一样」）：
+    /// 气泡是「内容短就收窄」，卡片的流水一直在变，跟着收窄会来回抖，所以直接取满。
+    /// 宽度还没量到（≤ 0 / NaN / ∞）时退回封顶值（宽屏 `cap`、手机 `.infinity`），不出现 0 宽。
+    static func rowBubble(chatWidth: Double, wide: Bool, ratio: Double, cap: Double, rowReserve: Double) -> Double {
+        let capped = bubble(chatWidth: chatWidth, wide: wide, ratio: ratio, cap: cap)
+        guard chatWidth > 0, chatWidth.isFinite else { return capped }
+        return min(capped, max(0, chatWidth - rowReserve))
+    }
 }

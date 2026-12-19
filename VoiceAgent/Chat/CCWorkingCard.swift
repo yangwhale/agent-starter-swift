@@ -1,14 +1,18 @@
 import SwiftUI
 
-/// 聊天窗口最底下那张「bot 正在干活」卡片的**内容**。头像和气泡底由 `ChatView` 套 ——
-/// 跟普通 bot 回复同一套 `ccBubble`，看上去就是 bot 那边弹出来的一条。
+/// 聊天窗口最底下那张「bot 正在干活」卡片：顶上一条飞书同款的浅青绿标题条，下面是流水区（浅灰底）。
+/// 底色和圆角卡片自己画（标题条要跟着卡片上边两个圆角走）；宽度和左对齐由外面定 ——
+/// 新聊天页是 `CCWorkingStrip`（固定取 bot 气泡最大宽 `CCChatRowView.bubbleOuterMax`，左边跟 bot 气泡对齐），
+/// 老界面是 `ChatView.workingCard`（头像右边，同一个气泡上限）。
 ///
 /// Chris 12-09 08:2x：「现在 CloseCrab 聊天窗口里缺少一种一发消息就能看到服务器正在干活的感受，
 /// 像飞书那样一传话就弹出一个卡片，卡片里的内容其实没啥用我也不怎么看，但它一直在那刷刷刷刷着，
 /// 看着就很舒服。」
 ///
 /// ```
-///  💦🦀💨 正在用十亿参数帮你想...      12 秒   ← 飞书同款标题（12-19 21:40），螃蟹 5 秒一帧、2 帧换一句
+/// ╭──────────────────────────────────────────╮
+/// │ 💦🦀💨 正在用十亿参数帮你想...      12 秒 › │ ← 浅青绿标题条（12-19 21:47），螃蟹 5 秒一帧、2 帧换一句
+/// ├──────────────────────────────────────────┤
 ///    在读 CCBotStatus.swift
 ///    在跑 git status
 ///    在搜 ccBubble          ← 新的一条从底下推上来，最旧的往上淡出
@@ -24,6 +28,9 @@ import SwiftUI
 ///   没满的行留空；螃蟹 / 举手那一行固定 `indicatorSide` 高，换帧换图不改行高。一轮里卡片只在出现和消失时改一次高度，
 ///   聊天列表的可视区也就只让一次、收一次（Mac 见 `CCChatListMac`，iOS 是输入栏托管那套 inset）。
 ///   规则在 `CCWorkingCardRules`（离线测过）。
+/// - **标题条**（Chris 12-19 21:47「上边螃蟹跑的那个条条，应该跟飞书一样的背景色」）：顶行撑满卡片宽，
+///   底色是飞书进度卡片 `turquoise` 模板那种浅青绿（在等人时浅橘），标题字深青绿 / 深橘，秒数和「›」灰。
+///   上下内边距 `CCWorkingCardRules.headerPadV` 是常数、顶行本身固定 `indicatorSide` 高 —— 卡片总高仍是固定值。
 struct CCWorkingCard: View {
     var status: CCBotStatus
     /// 整张能点开步骤详情页（2026-12-14）。真的话顶上那行最右画一个「›」，告诉人这里能点。
@@ -38,17 +45,41 @@ struct CCWorkingCard: View {
 
     /// 顶上那行的固定高度：螃蟹帧和举手都放进这么高的框，换帧 / 换图不改这一行的高度。
     private static let indicatorSide: CGFloat = 18
+    /// 卡片圆角。`CCWorkingStrip` 的「正在停止…」遮罩用同一个数。
+    static let cornerRadius: CGFloat = 10
+    private static let padH: CGFloat = 3 * .grid
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2 * .grid) {
+        VStack(alignment: .leading, spacing: 0) {
             header
+                .padding(.horizontal, Self.padH)
+                .padding(.vertical, CGFloat(CCWorkingCardRules.headerPadV))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(headerFill)
             lines
+                .padding(.horizontal, Self.padH)
+                .padding(.vertical, 2 * .grid)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.05))
+        // 标题条的上边两个角跟着卡片圆角走：整张一起裁
+        .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 
     private var waiting: String { status.snap?.wait ?? "" }
+
+    /// 当前状态的标题条配色（明暗两份由系统按外观挑）。在等人用浅橘，在忙用飞书 turquoise 那种浅青绿。
+    private func tint(_ pick: (CCWorkingCardRules.HeaderTint) -> UInt32) -> Color {
+        let w = !waiting.isEmpty
+        return Color(light: Color(hex: pick(CCWorkingCardRules.headerTint(waiting: w, dark: false))),
+                     dark: Color(hex: pick(CCWorkingCardRules.headerTint(waiting: w, dark: true))))
+    }
+
+    /// 标题条底：从左到右轻微渐变（飞书 header 的观感）。
+    private var headerFill: some View {
+        LinearGradient(colors: [tint(\.start), tint(\.end)], startPoint: .leading, endPoint: .trailing)
+    }
 
     // MARK: - 顶上那行：冒汗螃蟹 ＋ 俏皮话 ……… 12 秒（在等人时：举手 ＋「等什么 · 12 秒」）
 
@@ -68,7 +99,7 @@ struct CCWorkingCard: View {
                 Spacer(minLength: 2 * .grid)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(CCChatLook.timestamp)
+                    .foregroundStyle(tint(\.secondary))
             }
         }
     }
@@ -87,38 +118,48 @@ struct CCWorkingCard: View {
                 .frame(height: Self.indicatorSide)
             Text(verbatim: CCWittyTipsRules.tip(seed: tipSeed, elapsed: elapsed))
                 .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(Color.fg1)
+                .foregroundStyle(tint(\.title))
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if let since = status.busySince {
-                Text(verbatim: CCBotStatus.durationText(now.timeIntervalSince(since)))
-                    .font(.system(size: 12))
-                    .foregroundStyle(CCChatLook.timestamp)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .fixedSize()
-            }
+            elapsedText(at: now)
         }
         .frame(height: Self.indicatorSide)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: headline(label: "处理中", at: now)))
     }
 
-    /// 在等人：保持原样 —— 橘色举手 ＋「等什么 · 12 秒」。
+    /// 在等人：橘色举手 ＋ 等什么（深橘标题字，一行截断）……… 秒数挪到最右、灰字（跟在忙那行同一个排法）。
     private func waitingHeader(at now: Date) -> some View {
-        HStack(spacing: 2 * .grid) {
+        HStack(spacing: 1.5 * .grid) {
             Image(systemName: "hand.raised.fill")
                 .font(.system(size: 13))
-                .foregroundStyle(.orange)
+                .foregroundStyle(tint(\.title))
                 .frame(width: Self.indicatorSide, height: Self.indicatorSide)
-            Text(verbatim: headline(label: waiting, at: now))
+            Text(verbatim: waiting)
                 .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(Color.orange)
-                .monospacedDigit()
+                .foregroundStyle(tint(\.title))
                 .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            elapsedText(at: now)
         }
         .frame(height: Self.indicatorSide)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: headline(label: waiting, at: now)))
+    }
+
+    /// 标题条最右的用时：小一号灰字，不截断（长句子先截标题）。
+    @ViewBuilder
+    private func elapsedText(at now: Date) -> some View {
+        if let since = status.busySince {
+            Text(verbatim: CCBotStatus.durationText(now.timeIntervalSince(since)))
+                .font(.system(size: 12))
+                .foregroundStyle(tint(\.secondary))
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize()
+        }
     }
 
     /// `max(ctx.date, .now)`：快照一来 `busySince` 会按新的 `sec` 重新对一次，那一下重算时

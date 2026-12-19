@@ -429,7 +429,7 @@ struct ChatView: View {
 
     // MARK: - 气泡
 
-    /// bot 在干活时最底下那张卡片：左边头像 ＋ 跟回复同一套灰气泡，里面是 `CCWorkingCard`。
+    /// bot 在干活时最底下那张卡片（老界面）：左边头像 ＋ `CCWorkingCard`，宽度上限跟回复气泡同一个数。
     ///
     /// 整张可点（Chris 2026-12-14 批的步骤详情页，入口 A）：手机推进步骤详情、Mac 拉出右侧抽屉。
     /// 只有服务端给了这一轮的日志 id、而且这套布局有详情页时才可点（老服务端照旧不可点）。
@@ -453,13 +453,11 @@ struct ChatView: View {
         }
     }
 
+    /// 卡片自己画底色、圆角和顶上的标题条（12-19 21:47），不再套 `ccBubble`；上限跟回复气泡同一个数（内容上限 ＋ 两边内边距）。
     private func workingBubble(openable: Bool) -> some View {
-        CCMaxWidth(max: bubbleLimit) {
+        CCMaxWidth(max: bubbleLimit + 2 * CCChatType.bubblePadH) {
             CCWorkingCard(status: slot.botStatus, openable: openable)
         }
-        .padding(.horizontal, 3 * .grid)
-        .padding(.vertical, 2 * .grid)
-        .ccBubble(theirs, tailLeft: true)
         .contentShape(Rectangle())
     }
 
@@ -1329,23 +1327,30 @@ struct CCChatRowView: View {
     private var bodyLineSpacing: CGFloat { CCChatType.lineSpacing(for: bodySize) }
 
     #if os(macOS)
-        private static let avatarGap: CGFloat = 14
+        static let avatarGap: CGFloat = 14
         static let sideInset: CGFloat = 20
     #else
-        private static let avatarGap: CGFloat = 2 * .grid
+        static let avatarGap: CGFloat = 2 * .grid
         static let sideInset: CGFloat = 3 * .grid
     #endif
-    private static let avatarSide: CGFloat = 36
+    static let avatarSide: CGFloat = 36
+    /// bot 气泡行尾 `Spacer` 的最小宽：气泡最多顶到离右边这么远。
+    static let trailingGap: CGFloat = 12 * .grid
 
-    private var capsBubbles: Bool {
-        #if os(macOS)
-            true
-        #elseif os(iOS)
-            wide
-        #else
-            false
-        #endif
+    /// bot 气泡左边缘离聊天区左边多远：边距 ＋ 头像 ＋ 间距。「处理中」卡片按它左对齐（Mac 20+36+14＝70、iOS 12+36+8＝56）。
+    static var bubbleLeading: CGFloat { sideInset + avatarSide + avatarGap }
+    /// 一行里气泡以外的东西一共占多宽（`CCBubbleWidth.rowBubble` 的 `rowReserve`）：Mac 138、iOS 116。
+    static var bubbleRowReserve: CGFloat { 2 * sideInset + avatarSide + avatarGap + trailingGap }
+
+    /// 一条 bot 气泡（含内边距）最宽能多宽 —— 封顶值和行里剩的取小，规则见 `CCBubbleWidth.rowBubble`。
+    /// 「处理中」卡片固定取这个宽（12-19 21:47）。
+    static func bubbleOuterMax(chatWidth: CGFloat, wide: Bool) -> CGFloat {
+        CGFloat(CCBubbleWidth.rowBubble(chatWidth: Double(chatWidth), wide: CCChatType.capsBubbles(wide: wide),
+                                        ratio: Double(CCChatType.bubbleMaxRatio), cap: Double(CCChatType.bubbleMaxCap),
+                                        rowReserve: Double(bubbleRowReserve)))
     }
+
+    private var capsBubbles: Bool { CCChatType.capsBubbles(wide: wide) }
 
     private var bubbleLimit: CGFloat { CCChatType.bubbleContentMax(chatWidth: chatWidth, wide: capsBubbles) }
     private var mine: Color {
@@ -1575,7 +1580,7 @@ struct CCChatRowView: View {
                 .padding(.vertical, CCChatType.bubblePadV)
                 .ccBubble(theirs, tailLeft: true)
                 .ccSelectableBubble(copy: CCCopyRules.text(item.text), quote: q)
-                Spacer(minLength: 12 * .grid)
+                Spacer(minLength: Self.trailingGap)
             }
         }
     }

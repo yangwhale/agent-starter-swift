@@ -186,11 +186,27 @@ struct CCWorkingStrip: View {
     @State private var stopping = false
     /// 停止失败 / 当时没有在跑的一轮：卡片上方一行提示，几秒后消失。
     @State private var stopNote: String?
+    /// 输入栏那一列的宽（＝聊天列表的宽：Mac 同一个 VStack、iOS 托管控制器左右贴边）。卡片宽按它算。
+    /// 卡片不在时也量（外层一直在），卡片一出现就是对的宽，不先按上限画一帧。
+    @State private var columnWidth: CGFloat = 0
+    @Environment(\.ccWide) private var wide
 
     /// 卡片在不在（Mac 列表靠它在同一个事务里让位，见 `CCMacChatScrollState.workingCardChanged`）。
     static func shows(_ st: CCBotStatus) -> Bool { st.snap?.on == true }
 
     var body: some View {
+        VStack(spacing: 0) { content }
+            .frame(maxWidth: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { columnWidth = $0 }
+    }
+
+    /// 卡片宽：**跟 bot 回复气泡同一个函数**（Chris 12-19 21:47「它不应该跟大家说话的那个气泡框一个规则吗？
+    /// 别超过，宽度大家都一样」）。气泡是内容短就收窄，卡片流水一直在变、跟着收会来回抖，所以固定取最大宽；
+    /// 窗口变窄时跟气泡一起变窄。Mac / iPad 两栏 ＝ min(列宽 × 0.64, 730, 列宽 − 138/116)，iPhone ＝ 列宽 − 116。
+    private var cardWidth: CGFloat { CCChatRowView.bubbleOuterMax(chatWidth: columnWidth, wide: wide) }
+
+    @ViewBuilder
+    private var content: some View {
         let st = slot.botStatus
         if let note = stopNote {
             Text(verbatim: note)
@@ -214,9 +230,11 @@ struct CCWorkingStrip: View {
                     card(openable: false)
                 }
             }
+            // 固定取气泡最大宽、左边跟 bot 气泡对齐（让出头像位）；宽度还没量到（iPhone 上是 ∞）就先撑满
+            .frame(width: cardWidth.isFinite ? cardWidth : nil)
             .overlay {
                 if stopping {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: CCWorkingCard.cornerRadius, style: .continuous)
                         .fill(.regularMaterial)
                         .overlay(Label("正在停止这一轮…", systemImage: "stop.circle").font(.system(size: 14, weight: .medium)))
                         .accessibilityIdentifier("cc.working.stopping")
@@ -237,7 +255,9 @@ struct CCWorkingStrip: View {
                 }
             }
             .accessibilityIdentifier("cc.working")
-            .padding(.horizontal, 3 * .grid)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, CCChatRowView.bubbleLeading)
+            .padding(.trailing, CCChatRowView.sideInset)
             .padding(.vertical, .grid)
             .onChange(of: st.snap?.on) { _, on in if on != true { stopping = false } }
         }
@@ -275,10 +295,6 @@ struct CCWorkingStrip: View {
 
     private func card(openable: Bool) -> some View {
         CCWorkingCard(status: slot.botStatus, openable: openable)
-            .padding(.horizontal, 3 * .grid)
-            .padding(.vertical, 2 * .grid)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
             .contentShape(Rectangle())
     }
 }

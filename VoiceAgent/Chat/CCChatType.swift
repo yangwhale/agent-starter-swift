@@ -89,6 +89,18 @@ nonisolated enum CCChatType {
                                       cap: Double(bubbleMaxCap), padH: Double(bubblePadH)))
     }
 
+    /// 气泡封不封顶算不算「宽屏」：Mac 永远算；iOS 看 `ccWide`（iPad 两栏）；visionOS 不封。
+    /// 聊天行（`CCChatRowView`）和「处理中」卡片（`CCWorkingStrip`）都问它，保证同一条规则。
+    static func capsBubbles(wide: Bool) -> Bool {
+        #if os(macOS)
+            true
+        #elseif os(iOS)
+            wide
+        #else
+            false
+        #endif
+    }
+
     // MARK: - 会话列表
 
     #if os(macOS)
