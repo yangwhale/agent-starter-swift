@@ -1301,12 +1301,20 @@ struct CCEmojiGlyph: View {
     let box: Double
 
     var body: some View {
-        Text(verbatim: emoji)
-            .font(.system(size: CGFloat(size)))
-            .lineLimit(1)
-            .fixedSize()
-            .offset(y: CGFloat(CCReactionRules.emojiNudgeY(size: size)))
-            .frame(width: CGFloat(box), height: CGFloat(box))
+        Group {
+            if let asset = CCReactionRules.artwork[emoji] {
+                Image(asset)
+                    .resizable()
+                    .frame(width: CGFloat(size), height: CGFloat(size))
+            } else {
+                Text(verbatim: emoji)
+                    .font(.system(size: CGFloat(size)))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .offset(y: CGFloat(CCReactionRules.emojiNudgeY(size: size)))
+            }
+        }
+        .frame(width: CGFloat(box), height: CGFloat(box))
     }
 }
 

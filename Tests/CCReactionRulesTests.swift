@@ -34,8 +34,24 @@ typealias R = CCReactionRules
 
 // ① 白名单（照 CloseCrab voice/app_react.py 抄）
 check("常用 7 个（第二期加 ✅）", R.common == ["👍", "✅", "❤️", "😂", "🎉", "❓", "❌"])
-check("更多 12 个（✅ 挪走补 💪）", R.more == ["🤔", "👌", "👏", "🙏", "🔥", "💯", "👀", "😅", "😮", "😢", "👎", "💪"])
-check("不重复", Set(R.common + R.more).count == 19)
+check("旧表情仍可用", R.more[6..<18].elementsEqual(["🤔", "👌", "👏", "🙏", "🔥", "💯", "👀", "😅", "😮", "😢", "👎", "💪"]))
+check("首行热门", R.more.prefix(6).elementsEqual(["😏", "😎", "🤦", "🤭", "🍉", "🐶"]))
+check("表情不重复且顺序一致", Set(R.common + R.more).count == 103 && R.common + R.more == R.catalog.map { $0.emoji })
+check("选择器每格一个字符", R.catalog.allSatisfy { $0.emoji.count == 1 && !$0.name.isEmpty && R.canonical($0.emoji) == $0.emoji })
+let draft = "前🤦后"
+func inserting(_ selection: NSRange?) -> String {
+    (draft as NSString).replacingCharacters(in: R.insertionRange(selection, in: draft), with: "😏")
+}
+check("光标插入不吞字", inserting(NSRange(location: 3, length: 0)) == "前🤦😏后")
+check("选区替换", inserting(NSRange(location: 1, length: 2)) == "前😏后")
+check("不切开代理对", inserting(NSRange(location: 2, length: 0)) == "前🤦后😏")
+check("失效选区回退到尾部", inserting(NSRange(location: NSNotFound, length: 1)) == draft + "😏" && inserting(nil) == draft + "😏")
+let drawn = NSMutableAttributedString(string: "前\u{FFFC}\u{FFFC}中\u{FFFC}后")
+drawn.addAttribute(CCSelectMenuRules.originalEmoji, value: "😏", range: NSRange(location: 1, length: 2))
+drawn.addAttribute(CCSelectMenuRules.originalEmoji, value: "🐶", range: NSRange(location: 4, length: 1))
+check("选中连续原创表情和混排文字", CCSelectMenuRules.copyText(NSRange(location: 1, length: 4), rendered: drawn, whole: "原文") == "😏😏中🐶")
+check("选中半段含重复表情", CCSelectMenuRules.copyText(NSRange(location: 2, length: 2), rendered: drawn, whole: nil) == "😏中")
+check("全选仍取原文", CCSelectMenuRules.copyText(NSRange(location: 0, length: 6), rendered: drawn, whole: "原文") == "原文")
 check("卡片那一排 ＝ 编辑菜单第一页", CCMessageMenuRules.reactions == R.common)
 check("❤ 不带变体符也认", R.canonical("\u{2764}") == "❤️")
 check("❤️ 原样", R.canonical("❤️") == "❤️")
@@ -110,6 +126,12 @@ if let data = try? enc.encode([CCChatHistory.Line(id: "ccr-x", date: d0, agent: 
    let back = try? dec.decode([CCChatHistory.Line].self, from: data) {
     check("存盘往返", back.first?.reactions == ["🎉"])
 }
+let allEmoji = R.common + R.more
+let mixed = "好呀" + allEmoji.joined() + "！"
+let line = CCChatHistory.Line(id: "cca-emoji", date: d0, agent: false, text: mixed, reactions: allEmoji)
+let saved = try enc.encode(line)
+let restored = try dec.decode(CCChatHistory.Line.self, from: saved)
+check("全库混排及回应存盘往返", restored.text == mixed && restored.reactions == allEmoji)
 let old = #"[{"id":"ccr-o","date":100,"agent":true,"text":"老"}]"#
 let dec2 = JSONDecoder()
 dec2.dateDecodingStrategy = .secondsSince1970
@@ -119,7 +141,7 @@ check("老数据能读", (try? dec2.decode([CCChatHistory.Line].self, from: Data
 check("浮条宽：一排 7 ＋「+」正好放下", R.barWidth(container: 1200) == 346.0)   // 8×40 ＋ 7×2 ＋ 2×6
 check("浮条宽：窄容器收到容器减边距", R.barWidth(container: 300) == 284)
 check("浮条宽：不为负", R.barWidth(container: 10) == 0)
-check("网格两整行", R.more.count % R.gridColumns == 0 && R.more.count / R.gridColumns == 2)
+check("网格 16 行", R.more.count % R.gridColumns == 0 && R.more.count / R.gridColumns == 16)
 check("已点画选中", R.isOn("👍", reacted: ["🎉", "👍"]))
 check("没点不选中", !R.isOn("👍", reacted: ["🎉"]))
 check("❤ 不带 FE0F 也认成已点", R.isOn("❤️", reacted: ["❤"]) && R.isOn("❤", reacted: ["❤️"]))

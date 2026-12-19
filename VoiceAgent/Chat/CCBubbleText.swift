@@ -56,7 +56,7 @@ struct CCBubbleTextStyle: Equatable {
                 .foregroundColor: CCPlatformColor(style.color),
                 .paragraphStyle: para,
             ]
-            guard style.markdown else { return NSAttributedString(string: text, attributes: base) }
+            guard style.markdown else { return inlineEmoji(text, attributes: base, size: style.size) }
             let a = CCChatType.markdownParsed(text)
             let out = NSMutableAttributedString()
             for run in a.runs {
@@ -66,9 +66,43 @@ struct CCBubbleTextStyle: Equatable {
                                     italic: intent.contains(.emphasized), code: intent.contains(.code))
                 if intent.contains(.strikethrough) { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
                 if let link = run.link { attrs[.link] = link }
-                out.append(NSAttributedString(string: String(a[run.range].characters), attributes: attrs))
+                let part = String(a[run.range].characters)
+                if intent.contains(.code) || run.link != nil {
+                    out.append(NSAttributedString(string: part, attributes: attrs))
+                } else {
+                    out.append(inlineEmoji(part, attributes: attrs, size: style.size))
+                }
             }
             return out
+        }
+
+        // 附件只在绘制时产生。保留原字符供局部复制；聊天记录、引用、转发依然是普通 Unicode。
+        private static func inlineEmoji(_ text: String, attributes: [NSAttributedString.Key: Any], size: CGFloat) -> NSAttributedString {
+            guard CCReactionRules.artwork.keys.contains(where: { text.contains($0) }) else {
+                return NSAttributedString(string: text, attributes: attributes)
+            }
+            let result = NSMutableAttributedString(string: "")
+            var start = text.startIndex
+            for i in text.indices {
+                let emoji = String(text[i])
+                guard let asset = CCReactionRules.artwork[emoji] else { continue }
+                #if os(iOS)
+                    guard let image = UIImage(named: asset) else { continue }
+                #else
+                    guard let image = NSImage(named: NSImage.Name(asset)) else { continue }
+                #endif
+                result.append(NSAttributedString(string: String(text[start..<i]), attributes: attributes))
+                let attachment = NSTextAttachment()
+                attachment.image = image
+                attachment.bounds = CGRect(x: 0, y: -size * 0.16, width: size, height: size)
+                var attrs = attributes
+                attrs[.attachment] = attachment
+                attrs[CCSelectMenuRules.originalEmoji] = emoji
+                result.append(NSAttributedString(string: "\u{FFFC}", attributes: attrs))
+                start = text.index(after: i)
+            }
+            result.append(NSAttributedString(string: String(text[start...]), attributes: attributes))
+            return result
         }
 
         static func font(size: CGFloat, strong: Bool, italic: Bool, code: Bool) -> CCPlatformFont {
@@ -433,7 +467,7 @@ private struct CCSelectableBubbleModifier: ViewModifier {
                             }
                         }
                     case .copy:
-                        guard let t = CCSelectMenuRules.copyText(sel, in: display, whole: p?.copyAll) else { return nil }
+                        guard let t = CCSelectMenuRules.copyText(sel, rendered: attributed, whole: p?.copyAll) else { return nil }
                         return UIAction(title: CCCopyRules.menuTitle, image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
                             CCStepsLook.copy(t)
                             self?.clearSelection()
@@ -717,7 +751,7 @@ private struct CCSelectableBubbleModifier: ViewModifier {
                             }
                         }
                     case .copy:
-                        guard let t = CCSelectMenuRules.copyText(sel, in: display, whole: p?.copyAll) else { continue }
+                        guard let t = CCSelectMenuRules.copyText(sel, rendered: attributed, whole: p?.copyAll) else { continue }
                         add(menu, CCCopyRules.menuTitle, "doc.on.doc") { CCStepsLook.copy(t) }
                     }
                 }
@@ -776,6 +810,13 @@ private struct CCSelectableBubbleModifier: ViewModifier {
 
     final class CCBubbleNSTextView: NSTextView {
         weak var bubbleCoordinator: CCBubbleText.Coordinator?
+
+        override func copy(_ sender: Any?) {
+            guard let rendered = bubbleCoordinator?.attributed, rendered.string.contains("\u{FFFC}"),
+                  let text = CCSelectMenuRules.copyText(selectedRange(), rendered: rendered, whole: nil)
+            else { return super.copy(sender) }
+            CCStepsLook.copy(text)
+        }
 
         override func menu(for event: NSEvent) -> NSMenu? {
             bubbleCoordinator?.contextMenu(for: event) ?? super.menu(for: event)

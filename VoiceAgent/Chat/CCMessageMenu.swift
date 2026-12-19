@@ -332,10 +332,13 @@ private struct CCReactionBar: View {
             }
             if expanded {
                 Divider()
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: CCReactionRules.gridColumns),
-                          spacing: gap) {
-                    ForEach(CCReactionRules.more, id: \.self) { e in emoji(e) }
+                ScrollView {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: CCReactionRules.gridColumns),
+                              spacing: gap) {
+                        ForEach(CCReactionRules.more, id: \.self) { e in emoji(e) }
+                    }
                 }
+                .frame(height: 3 * (cell + gap))
                 .transition(.opacity)
             }
         }

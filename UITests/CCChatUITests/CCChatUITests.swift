@@ -28,6 +28,33 @@ final class CCChatUITests: XCTestCase {
         return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: pred, object: probe)], timeout: timeout) == .completed
     }
 
+    @MainActor
+    func testEmojiPickerEditsDraft() throws {
+        let app = XCUIApplication(bundleIdentifier: ccAppBundleID)
+        app.launchArguments = ["-ccUITest", "YES", "-ccUITestSystemKeyboard", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        let input = app.textViews["cc.input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 20))
+        input.tap()
+        let key = app.keys.matching(NSPredicate(format: "label ==[c] %@", "h")).firstMatch
+        try XCTSkipUnless(key.waitForExistence(timeout: 5), "需要苹果英文软键盘")
+        key.tap()
+        let draft = try XCTUnwrap(input.value as? String)
+        let picker = app.buttons["cc.emoji"]
+        picker.tap()
+        let witty = app.buttons["cc.emoji.😏"]
+        XCTAssertTrue(witty.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["常用短句"].exists)
+        witty.tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, draft + "😏")
+        picker.tap()
+        app.buttons["取消"].firstMatch.tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, draft + "😏")
+    }
+
     /// U5 / U6（18:29 切走回来黑屏）：页面自己切走 / 切回 6 次，第 1 次是冷启动后第一次（≤ 300 ms），其余 ≤ 150 ms。
     @MainActor
     func testU5BlankIphone5Rounds() {

@@ -534,7 +534,7 @@ private struct CCHeaderStatusLine: View {
 
 #if os(macOS)
 
-/// 底部一整块大的多行输入框（约占窗口高度 1/4），下面一排小图标：在跑的任务、回形针、常用短句、按住说话的麦克风；
+/// 底部一整块大的多行输入框（约占窗口高度 1/4），下面一排小图标：在跑的任务、回形针、表情、按住说话的麦克风；
 /// 右下角「发送」（空着灰底，有字变绿）。回车发送、Shift+回车换行。
 ///
 /// 文本框用 AppKit 的 `NSTextView`（`CCMacTextView`）不用 SwiftUI `TextEditor`：
@@ -545,7 +545,8 @@ struct CCMacComposer: View {
     @State private var text = ""
     /// 输入法正在拼字（有未上屏的 marked text）。
     @State private var composing = false
-    @State private var phrasesPresented = false
+    @State private var emojiPresented = false
+    @State private var emojiTarget = CCEmojiTarget()
     /// 回形针选文件（附件第一期）。
     @State private var attachPick: CCAttachPick?
 
@@ -563,7 +564,7 @@ struct CCMacComposer: View {
                 .padding(.horizontal, 12)
                 .padding(.top, slot.quote == nil ? 0 : 10)
             ZStack(alignment: .topLeading) {
-                CCMacTextView(text: $text, composing: $composing, fontSize: 14,
+                CCMacTextView(text: $text, composing: $composing, emojiTarget: emojiTarget, fontSize: 14,
                               onPaste: { CCMacPasteboardIntake.take($0, into: slot.attach, prefix: "Pasted") },
                               onDrop: { CCMacPasteboardIntake.take($0, into: slot.attach, prefix: "Dropped") },
                               onDropTargeted: { slot.attach.dropHover = $0 }) { send() }
@@ -583,8 +584,6 @@ struct CCMacComposer: View {
 
             // 间距 16 → 14、图标布局框 26 → 28（`CCHitRules.Composer`）：点击区大了，图标中心一点没挪。
             HStack(spacing: CCHitRules.Composer.spacing) {
-                // 第一颗原来是「常用短句」，2026-12-14 22:28 换成「在跑的任务」（Chris：「从来都没用过，还占着一个好位置」）；
-                // Mac 没有「＋」面板，常用短句挪到回形针右边。
                 CCActiveTurnsButton(style: .mac)
 
                 // 回形针：选文件 / 图片（Mac 没有「＋」面板）。图片会压成 JPEG，其余原样发；也可以 ⌘V 粘贴、直接拖进聊天区。
@@ -601,7 +600,8 @@ struct CCMacComposer: View {
                 .accessibilityLabel(Text(verbatim: "发送文件"))
 
                 Button {
-                    phrasesPresented = true
+                    emojiTarget.capture()
+                    emojiPresented = true
                 } label: {
                     Image(systemName: "face.smiling")
                         .font(.system(size: 18, weight: .regular))
@@ -609,8 +609,18 @@ struct CCMacComposer: View {
                         .ccHitArea(CCHitRules.Composer.layout, hover: true)
                 }
                 .buttonStyle(.plain)
-                .help(Text(verbatim: "常用短句"))
-                .accessibilityLabel(Text(verbatim: "常用短句"))
+                .help(Text(verbatim: "插入表情"))
+                .accessibilityLabel(Text(verbatim: "插入表情"))
+                .accessibilityIdentifier("cc.emoji")
+                .popover(isPresented: $emojiPresented, arrowEdge: .top) {
+                    CCEmojiPicker { emoji in
+                        text = emojiTarget.insert(emoji, fallback: text)
+                    }
+                    .frame(width: 380, height: 360)
+                }
+                .onChange(of: emojiPresented) { _, shown in
+                    if !shown, let editor = emojiTarget.editor { editor.window?.makeFirstResponder(editor) }
+                }
 
                 CCMacMicButton()
 
@@ -648,10 +658,6 @@ struct CCMacComposer: View {
             if text.isEmpty, slot.quote != nil { slot.quote = nil }
         }
         .ccAnimation(.easeOut(duration: 0.15), value: slot.quote)
-        .sheet(isPresented: $phrasesPresented) {
-            CCPhrasesSheet()
-                .frame(minWidth: 380, idealWidth: 420, minHeight: 440, idealHeight: 520)
-        }
         .modifier(CCAttachPickers(sender: slot.attach, pick: $attachPick))
     }
 
@@ -896,6 +902,7 @@ final class CCComposingTextView: NSTextView {
 struct CCMacTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var composing: Bool
+    let emojiTarget: CCEmojiTarget
     var fontSize: CGFloat
     /// ⌘V 先给它（附件托盘），返回 false 才照常粘文字。
     var onPaste: ((NSPasteboard) -> Bool)? = nil
@@ -910,6 +917,7 @@ struct CCMacTextView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         // 自己搭 scrollView + 子类文本框（`scrollableTextView()` 只给原生 NSTextView，拿不到拼字回调）。
         let tv = CCComposingTextView(frame: .zero)
+        emojiTarget.editor = tv
         tv.minSize = .zero
         tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         tv.isVerticallyResizable = true
