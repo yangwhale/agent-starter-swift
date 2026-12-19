@@ -30,6 +30,7 @@ XCRUN="${1:?用法: $0 <xctestrun> <UDID>}"
 DEV="${2:?用法: $0 <xctestrun> <UDID>}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BID="com.higcp.closecrab.voice"
+HOST_BID="com.higcp.closecrab.uitesthost"
 RUNNER_BID="com.higcp.closecrab.chatuitests.xctrunner"
 SCENARIOS="${SCENARIOS:-S0 S7 S1 S7-sleep}"
 BG_MIN="${BG_MIN:-10}"; COOL_MIN="${COOL_MIN:-2}"; SETTLE_S="${SETTLE_S:-30}"
@@ -45,6 +46,12 @@ START_EPOCH=$(date +%s)
 say() { echo "[$(TZ=Asia/Hong_Kong date +%H:%M:%S)] $*" | tee -a "$LOG"; }
 utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 unlocked() { xcrun devicectl device info lockState --device "$DEV" 2>&1 < /dev/null | grep -q 'passcodeRequired: false'; }
+# 用 devicectl 脱离 XCTest 生命周期拉起黑屏防锁屏 host 到前台（覆盖但不杀 VoiceAgent）
+hold_host() {
+  xcrun devicectl device process launch --terminate-existing --activate --device "$DEV" \
+    "$HOST_BID" -- -ccPowerHold YES < /dev/null > /dev/null 2>&1 \
+    || say "  ⚠️ hold_host 拉起黑屏 host 失败"
+}
 
 # 跑一个 XCUITest；额外环境变量用 KEY=VAL 形式跟在后面（自动加 TEST_RUNNER_ 前缀）。输出进 logs/，返回 CCPOWER_ 行
 ui() {
@@ -87,6 +94,7 @@ pull_meter() {
 record() {
   local sc="$1" secs="$2" out="$OUT/traces/$1.trace" target rc
   rm -rf "$out"
+  unlocked > /dev/null 2>&1 || true   # 唤醒有线 CoreDevice tunnel，避免 SETTLE_S 后 xctrace 判 Offline
   xcrun xctrace record --template "$TEMPLATE" --device "$DEV" --all-processes --time-limit "${secs}s" \
     --output "$out" $NOPROMPT > "$OUT/logs/xctrace-$sc.log" 2>&1 < /dev/null
   rc=$?
@@ -156,11 +164,12 @@ say "测前快照：$pre"
 echo "$pre" | sed -n 's/.* VALUE=//p' > "$OUT/snapshot-pre.txt"
 case "$pre" in *NO_PROBE*|"") say "⛔ App 没有 cc.power 探针 —— 装的不是带耗电测试钩子的 Debug 构建，停"; exit 1;; esac
 
-# 防锁屏自检：黑屏 host 在前台、App 关掉，等 45 秒（比 30 秒自动锁定长），手机必须还没锁
+# 防锁屏自检：黑屏 host 由 devicectl 拉起到前台（脱离 XCTest teardown），等 60 秒，手机必须还没锁
 say "$(ui testPowerPrepare CC_POWER_SCENARIO=S0)"
-sleep 45
-unlocked || { say "⛔ 黑屏 host 在前台 45 秒后手机锁了 —— 防锁屏没生效，后面没法全自动，停（请 Chris 解锁，回报 jarvis）"; exit 1; }
-say "防锁屏自检通过"
+hold_host
+sleep 60
+unlocked || { say "⛔ 黑屏 host 在前台 60 秒后手机锁了 —— 防锁屏没生效，后面没法全自动，停（请 Chris 解锁，回报 jarvis）"; exit 1; }
+say "防锁屏自检通过（60 秒未锁）"
 
 : > "$OUT/scenarios.jsonl"
 run_one() {
@@ -178,13 +187,22 @@ run_one() {
   say "== $sc：摆场景"
   prep=$(ui testPowerPrepare "${envs[@]}")
   say "  $prep"
-  if [ "$sc" = "S7-lock" ]; then say "  $(ui testPowerLock)"; fi
+  if [ "$sc" = "S7-lock" ]; then
+    say "  $(ui testPowerLock)"
+  else
+    hold_host
+  fi
   sleep "$SETTLE_S"
   bs=$(utc)
   say "  开录 $TEMPLATE ${BG_MIN} 分钟"
   if record "$sc" $((BG_MIN * 60)); then ok=true; else ok=false; say "  ⚠️ $sc 录制失败，见 logs/xctrace-$sc.log"; fi
   be=$(utc)
-  if [ "$sc" = "S7-lock" ]; then check="(锁屏，不查)"; else check=$(ui testPowerCheck CC_POWER_SCENARIO="$sc" | sed 's/^CCPOWER_CHECK //'); fi
+  if [ "$sc" = "S7-lock" ]; then
+    check="(锁屏，不查)"
+  else
+    check=$(ui testPowerCheck CC_POWER_SCENARIO="$sc" | sed 's/^CCPOWER_CHECK //')
+    hold_host
+  fi
   say "  结束时：$check"
   python3 - "$OUT/scenarios.jsonl" "$sc" "$bs" "$be" "$prep" "$check" "$TEMPLATE" "$ok" <<'PY'
 import json, sys
@@ -208,12 +226,13 @@ for sc in $SCENARIOS; do
   if [ "$sc" != "$last" ] && [ "$COOL_MIN" -gt 0 ]; then
     say "  冷却 ${COOL_MIN} 分钟（App 关掉、黑屏 host 在前台）"
     ui testPowerPrepare CC_POWER_SCENARIO=S0 > /dev/null
+    hold_host
     sleep $((COOL_MIN * 60))
   fi
 done
 
 if [ "${WITH_LOCK:-0}" = "1" ]; then
-  [ "$COOL_MIN" -gt 0 ] && { ui testPowerPrepare CC_POWER_SCENARIO=S0 > /dev/null; sleep $((COOL_MIN * 60)); }
+  [ "$COOL_MIN" -gt 0 ] && { ui testPowerPrepare CC_POWER_SCENARIO=S0 > /dev/null; hold_host; sleep $((COOL_MIN * 60)); }
   run_one S7-lock
   pull_meter
   say "⚠️ S7-lock 跑完手机是锁着的，App 还带着测试参数在跑（不会写坏设置，但房间勾选是测试值）。"
