@@ -90,14 +90,22 @@ pull_meter() {
   say "打点文件：$(ls "$OUT/meter" | tr '\n' ' ')"
 }
 
-# 录一段；--all-processes 不行就 attach（S0 attach 黑屏 host，其余 attach VoiceAgent）
+# 录一段；Power Profiler 模板里的 Location Energy Model 不支持 --all-processes，
+# 改为直接挂 --instrument 'Power Profiler' --all-processes（仍含 SystemPowerLevel / ProcessSubsystemPowerImpact 等全部功耗表）。
+# 仍不行再回退 --template + --attach。
 record() {
   local sc="$1" secs="$2" out="$OUT/traces/$1.trace" target rc
   rm -rf "$out"
   unlocked > /dev/null 2>&1 || true   # 唤醒有线 CoreDevice tunnel，避免 SETTLE_S 后 xctrace 判 Offline
-  xcrun xctrace record --template "$TEMPLATE" --device "$DEV" --all-processes --time-limit "${secs}s" \
-    --output "$out" $NOPROMPT > "$OUT/logs/xctrace-$sc.log" 2>&1 < /dev/null
-  rc=$?
+  if [ "$TEMPLATE" = "Power Profiler" ]; then
+    xcrun xctrace record --instrument "Power Profiler" --device "$DEV" --all-processes --time-limit "${secs}s" \
+      --output "$out" $NOPROMPT > "$OUT/logs/xctrace-$sc.log" 2>&1 < /dev/null
+    rc=$?
+  else
+    xcrun xctrace record --template "$TEMPLATE" --device "$DEV" --all-processes --time-limit "${secs}s" \
+      --output "$out" $NOPROMPT > "$OUT/logs/xctrace-$sc.log" 2>&1 < /dev/null
+    rc=$?
+  fi
   if [ "$rc" != "0" ] || [ ! -e "$out" ]; then
     if [ "$sc" = "S0" ]; then target="CCChatUITestHost"; else target="VoiceAgent"; fi
     say "  xctrace --all-processes 失败（rc=${rc}），改 --attach ${target} 重录"

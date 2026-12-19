@@ -87,11 +87,12 @@ final class CCPowerUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(1))
         }
         let ok = stableSince.map { Date().timeIntervalSince($0) >= 15 } ?? false
+        let value = ccOneLine(probe)
         shot("prep-\(sc)-fg")
         holdForeground()
         RunLoop.current.run(until: Date().addingTimeInterval(3))
         print("CCPOWER_PREP SCENARIO=\(sc) LABEL=\(ok ? "OK" : "NOT_ALL_CONNECTED") APP=\(stateName(app.state)) "
-            + "PROBE=\(label) VALUE=\(ccOneLine(probe))")
+            + "PROBE=\(label) VALUE=\(value)")
         shot("prep-\(sc)-bg")
     }
 
