@@ -20,6 +20,10 @@ import SwiftUI
 ///   退出聊天页再进来不归零。秒数本地每秒走（协议第七节第 1 条：属性限频、没变不发，不本地补时就停住）。
 /// - 流水是 `cc.bot.step`（`CCBotStatus.steps`，只留最近 4 条）。还没来过就显示这一轮的任务 / 此刻动作，
 ///   规则同 `CCBotStatusStrip.mainSummary`。
+/// - **高度从出现那一刻起固定**（Chris 12-19 21:35）：流水区永远占 `CCWorkingCardRules.reservedLines`（4）行，
+///   没满的行留空；转圈 / 举手放在同一个固定大小的框里，换图不改行高。一轮里卡片只在出现和消失时改一次高度，
+///   聊天列表的可视区也就只让一次、收一次（Mac 见 `CCChatListMac`，iOS 是输入栏托管那套 inset）。
+///   规则在 `CCWorkingCardRules`（离线测过）。
 struct CCWorkingCard: View {
     var status: CCBotStatus
     /// 整张能点开步骤详情页（2026-12-14）。真的话顶上那行最右画一个「›」，告诉人这里能点。
@@ -30,13 +34,8 @@ struct CCWorkingCard: View {
     /// 看不见就别每秒重算 —— 见 `CCRenderGate`。
     @Environment(\.ccRendering) private var rendering
 
-    private static let shown = 4
-
-    /// 一条流水。id 用全局序号（`stepSeq` 倒推），**不能用文字** —— 同一句「在跑 git status」会重复出现。
-    private struct StepRow: Identifiable {
-        let id: Int
-        let text: String
-    }
+    /// 转圈 / 举手的框：两种图标同一个大小，换图不改顶上那行的高度。
+    private static let indicatorSide: CGFloat = 18
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2 * .grid) {
@@ -53,14 +52,17 @@ struct CCWorkingCard: View {
 
     private var header: some View {
         HStack(spacing: 2 * .grid) {
-            if waiting.isEmpty {
-                ProgressView()
-                    .controlSize(.small)
-            } else {
-                Image(systemName: "hand.raised.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.orange)
+            Group {
+                if waiting.isEmpty {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.orange)
+                }
             }
+            .frame(width: Self.indicatorSide, height: Self.indicatorSide)
             // 看不见时周期拉到一小时（等于停跳）—— 跟 `CCBotStatusStrip.sampler` 同一个写法和理由。
             TimelineView(.periodic(from: epoch, by: rendering ? 1 : 3600)) { ctx in
                 Text(verbatim: headline(at: max(ctx.date, Date.now)))
@@ -88,29 +90,40 @@ struct CCWorkingCard: View {
 
     // MARK: - 下面那几行流水
 
-    private var recent: [StepRow] {
-        let tail = status.steps.suffix(Self.shown)
-        let base = status.stepSeq - tail.count
-        return tail.enumerated().map { StepRow(id: base + $0.offset, text: $0.element) }
+    private var recent: [CCWorkingCardRules.StepRow] {
+        CCWorkingCardRules.recentRows(steps: status.steps, stepSeq: status.stepSeq)
     }
 
-    /// 还没有流水时的兜底：跑着看任务（用户原话），没有就看此刻在调什么工具。
     private var fallback: [String] {
-        guard let s = status.snap else { return ["…"] }
-        let out = [s.task, s.act].filter { !$0.isEmpty }
-        return out.isEmpty ? ["…"] : out
+        let s = status.snap
+        return CCWorkingCardRules.fallbackLines(hasSnapshot: s != nil, task: s?.task ?? "", act: s?.act ?? "")
     }
+
+    /// 流水区：**先用 `reservedLines` 行看不见的占位撑出固定高度**，真正的流水叠在上面、从上往下排。
+    /// 占位跟真流水同一个字号和行距，所以「固定高度」跟着动态字号一起变，不写死点数。
+    /// 真流水那层 `.clipped()`：换行动画那一下进出的两行同时在场，也只在固定框里滑，不把卡片撑高。
+    private var lines: some View {
+        VStack(alignment: .leading, spacing: Self.lineSpacing) {
+            ForEach(0 ..< CCWorkingCardRules.reservedLines, id: \.self) { _ in stepText("…") }
+        }
+        .hidden()
+        .accessibilityHidden(true)
+        .overlay(alignment: .topLeading) { liveLines }
+        .clipped()
+    }
+
+    private static let lineSpacing: CGFloat = 3
 
     @ViewBuilder
-    private var lines: some View {
+    private var liveLines: some View {
         let rows = recent
         if rows.isEmpty {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: Self.lineSpacing) {
                 // 按位置当 id：任务和动作可能是同一句，拿文字当 id 会撞。
                 ForEach(Array(fallback.enumerated()), id: \.offset) { stepText($0.element) }
             }
         } else {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: Self.lineSpacing) {
                 ForEach(rows) { r in
                     stepText(r.text)
                         .transition(.asymmetric(
@@ -118,7 +131,6 @@ struct CCWorkingCard: View {
                             removal: .move(edge: .top).combined(with: .opacity)))
                 }
             }
-            .clipped()
             .ccAnimation(.easeOut(duration: 0.3), value: status.stepSeq)
         }
     }

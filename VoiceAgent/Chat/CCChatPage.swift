@@ -112,6 +112,12 @@ struct CCChatPage<Composer: View>: View {
                         proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                     }
                 }
+                // 卡片出现 / 消失跟这里同一个事务：贴底就当场滚到底，不让卡片先盖住最后一条再被顶出来
+                .onChange(of: CCWorkingStrip.shows(slot.botStatus)) { _, _ in
+                    if scrollState.workingCardChanged() == .scrollToBottom {
+                        proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                    }
+                }
                 .onChange(of: slot.name) { _, _ in
                     scrollState.resetForRoomSwitch()
                     lastSeenLocal = rows.map(\.item.local).max() ?? 0
@@ -170,7 +176,8 @@ struct CCChatPage<Composer: View>: View {
     }
 #endif
 
-/// 「处理中」卡片（新聊天页）：不进列表，固定在输入栏上方（设计稿 §0.1「不是行」那张表）。bot 不在干活时不占高度。
+/// 「处理中」卡片（新聊天页）：不进列表，固定在输入栏上方（设计稿 §0.1「不是行」那张表）。bot 不在干活时不占高度；
+/// 在干活时**一出现就是固定高度**（`CCWorkingCardRules`，Chris 12-19 21:35），步骤多了只在卡片里滚，不长高。
 /// 能拿到这一轮的日志 id 时整张可点，进步骤详情页（同老界面）。
 struct CCWorkingStrip: View {
     let slot: CCRoomSlot
@@ -179,6 +186,9 @@ struct CCWorkingStrip: View {
     @State private var stopping = false
     /// 停止失败 / 当时没有在跑的一轮：卡片上方一行提示，几秒后消失。
     @State private var stopNote: String?
+
+    /// 卡片在不在（Mac 列表靠它在同一个事务里让位，见 `CCMacChatScrollState.workingCardChanged`）。
+    static func shows(_ st: CCBotStatus) -> Bool { st.snap?.on == true }
 
     var body: some View {
         let st = slot.botStatus
@@ -190,7 +200,7 @@ struct CCWorkingStrip: View {
                 .padding(.horizontal, 4 * .grid)
                 .accessibilityIdentifier("cc.working.note")
         }
-        if st.snap?.on == true {
+        if Self.shows(st) {
             let log = st.currentLog.flatMap { $0 == st.snap?.log ? $0 : nil }
             Group {
                 if let log, let openSteps {

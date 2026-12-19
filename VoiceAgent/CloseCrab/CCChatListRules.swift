@@ -307,6 +307,15 @@ nonisolated struct CCMacChatScrollState: Equatable, Sendable {
         return following ? .scrollToBottom : .none
     }
 
+    /// 「处理中」卡片出现 / 消失（Chris 12-19 21:35：「还是会盖住我说的话」）。卡片固定在输入栏上方、
+    /// 高度从出现起就是最大值（`CCWorkingCardRules`），所以一轮里列表可视区只矮一次、高一次。
+    /// 贴底时**跟卡片同一个事务**就滚到底，不等下一次几何回调 —— 几何回调里的滚底要晚一帧，
+    /// 那一帧卡片已经画出来、Chris 刚发的那句还压在它底下。几何回调那条路照旧兜底（两次滚底在底部是幂等的）。
+    /// 读历史（不贴底）时什么都不做：卡片出现 / 消失都不能把人拉回底部。
+    func workingCardChanged() -> Action {
+        following ? .scrollToBottom : .none
+    }
+
     mutating func jumpToBottom() -> Action {
         following = true
         pendingBounce = nil
