@@ -198,9 +198,11 @@ nonisolated enum CCStore {
 
     /// 耳机控制模式：开 ＝ 当锁屏播放卡片的主人（AirPods 按键可用，音频独占）；
     /// 关 ＝ 退回接耳机控制之前的样子（混音、不独占，语音输入法不用先打断我们）。
-    /// 控制栏那颗耳机按钮切它。**默认开**，保持 2026-09-24 以来的行为。
+    /// 控制栏那颗耳机按钮切它。**默认关**（Chris 2026-12-19 21:23：「以后也默认关」）。
+    /// 关着时后台不挂麦克风引擎（`CCBackgroundMic`），后台 / 锁屏照常能放声音。
+    /// 已经手动切过的人按 UserDefaults 里存的值走，不受这个默认值影响。
     static var headsetControl: Bool {
-        get { UserDefaults.standard.object(forKey: Key.headsetControl) as? Bool ?? true }
+        get { UserDefaults.standard.object(forKey: Key.headsetControl) as? Bool ?? false }
         set { UserDefaults.standard.set(newValue, forKey: Key.headsetControl) }
     }
 
