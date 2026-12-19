@@ -119,11 +119,7 @@ for want in [false, true] {
 }
 
 // 时间参数钉需求不钉数字
-check("⭐ 前台定时探活只是兜底：间隔 ≥ 5 分钟（省电，主要靠事件触发）", P.probeIntervalForeground >= 300)
-check("前台探活间隔 ≤ 15 分钟（兜底不能太稀）", P.probeIntervalForeground <= 900)
-check("⭐ 后台不定时探（省电）", P.probeIntervalBackground == nil)
-check("probeInterval 前台取前台值", P.probeInterval(foreground: true) == P.probeIntervalForeground)
-check("probeInterval 后台为 nil", P.probeInterval(foreground: false) == nil)
+check("⭐ 不定时探活（只靠回前台/换网/切房间事件，Chris 12-19 省电）", P.periodicProbe == false)
 check("⭐ SDK 的 ack 等待短于硬超时（否则硬超时先到，错误码永远拿不到）",
       P.probeAckTimeout < P.probeHardTimeout)
 check("SDK 响应等待短于硬超时", P.probeResponseTimeout < P.probeHardTimeout)
@@ -207,3 +203,4 @@ check("没网：不踢", P.networkKickReason(wasSatisfied: true, satisfied: fals
 
 print(failed == 0 ? "✓ \(passed) 条全过" : "✗ \(failed) 条失败 / \(passed) 条通过")
 exit(failed == 0 ? 0 : 1)
+

@@ -101,13 +101,9 @@ public enum CCReconnectPolicy {
 
     /// 探活用的 RPC 方法名。服务端没注册 ⇒ 回 1400，这正是我们要的「活着」。
     public static let probeMethod = "cc.ping"
-    /// 前台多久探一次。5 分钟：「连着但不通」很少见（12-19 那次是几天一回），
-    /// 定时探只是兜底；主要靠事件触发 —— 回前台、换网、切到某个房间时立刻探那一下（Chris 12-19
-    /// 14:13：「为了这点事把我的电废了不行，得谨慎」）。
-    public static let probeIntervalForeground: Double = 300
-    /// 后台**不定时探**（nil）：后台每轮探 7 个房间都要把无线电叫醒，划不来；
-    /// 回前台那一下会立刻全探一遍，卡住的房间最多晚到用户打开 App 时被发现。
-    public static let probeIntervalBackground: Double? = nil
+    /// **不定时探活**（Chris 12-19 14:17：「别定期探活」）。「连着但不通」几天才一回，
+    /// 只在用户要用的那一刻探：回前台、换网（`kick`）、切到某个房间（`activate`）。
+    public static let periodicProbe = false
     /// 一次探测的硬上限。SDK 的 `performRpc` 在数据通道坏掉时不保证按时返回，自己掐表。
     public static let probeHardTimeout: Double = 10
     /// 交给 SDK 的 ack 等待（`maxRoundTripLatency`）和响应等待。都短于硬上限。
@@ -121,10 +117,6 @@ public enum CCReconnectPolicy {
     /// App 每分钟把自己拆了重连 —— 那种情况重进也治不好，别白折腾。
     public static let minForceGap: Double = 120
 
-    /// nil ＝ 这个状态下不定时探。
-    public static func probeInterval(foreground: Bool) -> Double? {
-        foreground ? probeIntervalForeground : probeIntervalBackground
-    }
 
     /// 一次探测的结论。
     public enum ProbeOutcome: Equatable {

@@ -1091,23 +1091,10 @@ final class CCRooms {
 
     // MARK: - 探活
 
-    /// 兜底的探活节拍：只在前台、5 分钟一轮；后台不定时探（省电，Chris 12-19）。
-    /// 主要靠事件：回前台 / 换网（`kick`）、切到某个房间（`activate`）时立刻探。
+    /// 不再有定时探活节拍（Chris 12-19：别定期探，省电）；只靠事件：回前台 / 换网 / 切到房间。
     private func startLivenessLoop() {
         livenessLoop?.cancel()
-        livenessLoop = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                let fg = self?.foreground ?? true
-                guard let wait = CCReconnectPolicy.probeInterval(foreground: fg) else {
-                    // 后台：不探，隔一会儿再看是不是回前台了（只是醒来读一个布尔，不发包）
-                    try? await Task.sleep(for: .seconds(60))
-                    continue
-                }
-                try? await Task.sleep(for: .seconds(wait))
-                guard let self, !Task.isCancelled, self.foreground else { continue }
-                self.probeAll(reason: "定时")
-            }
-        }
+        livenessLoop = nil
     }
 
     /// 给每个「连着」的房间探一次活。各房间并发、互不等待。
