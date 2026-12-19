@@ -100,7 +100,7 @@ record() {
   rc=$?
   if [ "$rc" != "0" ] || [ ! -e "$out" ]; then
     if [ "$sc" = "S0" ]; then target="CCChatUITestHost"; else target="VoiceAgent"; fi
-    say "  xctrace --all-processes 失败（rc=$rc），改 --attach $target 重录"
+    say "  xctrace --all-processes 失败（rc=${rc}），改 --attach ${target} 重录"
     rm -rf "$out"
     xcrun xctrace record --template "$TEMPLATE" --device "$DEV" --attach "$target" --time-limit "${secs}s" \
       --output "$out" $NOPROMPT >> "$OUT/logs/xctrace-$sc.log" 2>&1 < /dev/null
@@ -142,7 +142,7 @@ fi
 say "== 前置检查 → $OUT"
 unlocked || { say "⛔ 手机锁着（devicectl lockState passcodeRequired 不是 false），请 Chris 解锁后重跑"; exit 1; }
 xcrun xctrace list devices 2>&1 | awk '/^== Devices ==$/{on=1;next} /^== /{on=0} on' | grep -q "$DEV" \
-  || { say "⛔ xctrace list devices 的 == Devices == 段里没有 $DEV（未有线连接或离线；要硬件 UDID，不是 CoreDevice ID）"; exit 1; }
+  || { say "⛔ xctrace list devices 的 == Devices == 段里没有 ${DEV}（未有线连接或离线；要硬件 UDID，不是 CoreDevice ID）"; exit 1; }
 TEMPLATES="$(xcrun xctrace list templates 2>&1)"
 if echo "$TEMPLATES" | grep -q 'Power Profiler'; then TEMPLATE="Power Profiler"
 elif echo "$TEMPLATES" | grep -q 'Activity Monitor'; then TEMPLATE="Activity Monitor"
@@ -181,10 +181,10 @@ run_one() {
     S7-sleep)  envs=(CC_POWER_SCENARIO=S7-sleep CC_POWER_ROOMS=all CC_POWER_IDLE=1) ;;
     S7-dual)   envs=(CC_POWER_SCENARIO=S7-dual CC_POWER_ROOMS=all CC_POWER_DUAL=1) ;;
     S7-lock)   envs=(CC_POWER_SCENARIO=S7-lock CC_POWER_ROOMS=all) ;;
-    *) say "未知场景 $sc，跳过"; return ;;
+    *) say "未知场景 ${sc}，跳过"; return ;;
   esac
-  unlocked || { say "⛔ $sc 开始前手机锁了，停"; return 1; }
-  say "== $sc：摆场景"
+  unlocked || { say "⛔ ${sc} 开始前手机锁了，停"; return 1; }
+  say "== ${sc}：摆场景"
   prep=$(ui testPowerPrepare "${envs[@]}")
   say "  $prep"
   if [ "$sc" = "S7-lock" ]; then
