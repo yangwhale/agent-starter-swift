@@ -120,6 +120,26 @@ nonisolated enum CCChatListRules {
         return first ... last
     }
 
+    // MARK: - 「处理中」卡片这一行（Chris 12-19 22:02「它本身就是蹦出来的一条序列里的消息，我滚动的时候它也得跟着大家一块滚动」）
+
+    /// 卡片在列表里的行 id。不进仓库（它不是一条消息、没有 oseq），由列表在提交时拼到最后。
+    static let workingRowID = "__cc_working__"
+
+    static func isWorkingRow(_ id: String) -> Bool { id == workingRowID }
+
+    /// 列表要显示的行：仓库里的消息按原顺序，bot 在干活时**最后再拼一行卡片**。
+    /// 卡片永远是最后一行 —— 一轮里 bot 的回复先到时插在卡片上面（回复是仓库里的一行，卡片不在仓库里），
+    /// 卡片消失时回复正好成为最后一条，不用再挪。
+    static func rowIDs(messages: [String], working: Bool) -> [String] {
+        working ? messages.filter { !isWorkingRow($0) } + [workingRowID] : messages.filter { !isWorkingRow($0) }
+    }
+
+    /// 这一批提交里卡片在不在：手指在屏幕上 / 键盘在动时先保持已提交的样子，停下来再一起提交 ——
+    /// 跟消息的插入、删除同一条规矩（会改内容高度的变化不在拖动中提交，§4.3）。
+    static func workingToCommit(desired: Bool, committed: Bool, deferring: Bool) -> Bool {
+        deferring ? committed : desired
+    }
+
     // MARK: - 邻居描述（Telegram 的思路：只有邻居变了的那一行重算）
 
     /// 一行用来算邻居描述的最少信息。`ts` 是秒（服务端时间；待发行用估过时差的设备时间）。
@@ -197,7 +217,8 @@ nonisolated enum CCChatListRules {
 
 /// Mac 列表（`CCChatListMac`）滚动贴底状态机：把滚动位置与容器/内容尺寸变化收在同一次几何回调里，
 /// 避免独立 `onScrollGeometryChange` 与 `onGeometryChange` 竞态把布局缩小误判成用户上翻；
-/// 同时识别 macOS `NSScrollView` 布局缩小后的回弹帧，避免末条消息被底部「处理中」卡片挡住。
+/// 同时识别 macOS `NSScrollView` 布局缩小（输入栏变高、快捷回复条 / 播放条出现）后的回弹帧，避免末条消息被输入栏那块挡住。
+/// 「处理中」卡片是列表的最后一行（12-19 22:02），出现 / 消失走 `tailChanged(isLocalSend: false)`，跟别人发来的新消息同一条规则。
 nonisolated struct CCMacChatScrollState: Equatable, Sendable {
     struct Geometry: Equatable, Sendable {
         var offsetY: Double
@@ -299,21 +320,14 @@ nonisolated struct CCMacChatScrollState: Equatable, Sendable {
         return .none
     }
 
+    /// 列表尾部换了：新的一条消息到了，或者「处理中」卡片这一行出现 / 消失（它是最后一行，算别人发来的、`isLocalSend == false`）。
+    /// 本机发送一律回到底部；其余贴底才跟，读历史时不拉回。
     mutating func tailChanged(isLocalSend: Bool) -> Action {
         if isLocalSend {
             following = true
             return .scrollToBottom
         }
         return following ? .scrollToBottom : .none
-    }
-
-    /// 「处理中」卡片出现 / 消失（Chris 12-19 21:35：「还是会盖住我说的话」）。卡片固定在输入栏上方、
-    /// 高度从出现起就是最大值（`CCWorkingCardRules`），所以一轮里列表可视区只矮一次、高一次。
-    /// 贴底时**跟卡片同一个事务**就滚到底，不等下一次几何回调 —— 几何回调里的滚底要晚一帧，
-    /// 那一帧卡片已经画出来、Chris 刚发的那句还压在它底下。几何回调那条路照旧兜底（两次滚底在底部是幂等的）。
-    /// 读历史（不贴底）时什么都不做：卡片出现 / 消失都不能把人拉回底部。
-    func workingCardChanged() -> Action {
-        following ? .scrollToBottom : .none
     }
 
     mutating func jumpToBottom() -> Action {

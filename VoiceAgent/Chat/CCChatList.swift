@@ -7,6 +7,8 @@
     //   - 数据只读仓库（`CCChatFeed.store`）：来一条只插一行、改一行只重配那一格（铁律三）；
     //   - 每一批更新在同一个主线程回合里：记锚点 → 提交（不带动画）→ 布局 → 补偏移；贴底就留在底，往上翻着锚定行不动；
     //   - 拖动 / 惯性 / 键盘动画中不提交会改高度的变化，停下来一次提交；
+    //   - 「处理中」卡片是最后一行（`CCChatListRules.workingRowID`，不在仓库里，提交时拼上；Chris 12-19 22:02），
+    //     出现 / 消失跟消息的插入 / 删除走同一条提交路径：贴底留在底，往上翻着锚定行不动；
     //   - 输入栏由这个控制器托管、钉在 keyboardLayoutGuide 上，键盘弹收和列表 inset 同一个动画块（第 0 步 r4）；
     //   - 右下角「一键到底」按钮 ＋ 未读角标（按 oseq 数行，Chris 12-16 21:10）。
 
@@ -131,6 +133,11 @@
         private var jumpVisible = false
         private let jumpButton = UIButton(type: .custom)
         private let badge = UILabel()
+        /// bot 此刻在不在干活（卡片该不该在）。由 `observeWorking` 跟着 `slot.botStatus` 更新。
+        private var workingShown = false
+        /// `workingShown` 变了、还没提交（拖动 / 键盘动画中先攒着，跟 `pending` 一起提交）。
+        private var workingDirty = false
+        private var hasPending: Bool { !pending.isEmpty || workingDirty }
 
         init(slot: CCRoomSlot, env: CCChatEnv, composer: AnyView) {
             self.slot = slot
@@ -142,6 +149,10 @@
         @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
         private func row(_ id: String) -> AnyView {
+            if CCChatListRules.isWorkingRow(id) {
+                return AnyView(CCWorkingRow(slot: slot, chatWidth: rowWidth)
+                    .modifier(CCChatEnvModifier(slot: slot, env: env)))
+            }
             guard let it = store.item(id) else { return AnyView(EmptyView()) }
             return AnyView(CCChatRowView(item: it, slot: slot, chatWidth: rowWidth, showTime: showTime[id] ?? false,
                                          flash: flashID == id)
@@ -194,6 +205,7 @@
             composerHost = h
             setupJumpButton()
             listenID = slot.feed.listen { [weak self] changes in self?.enqueue(changes) }
+            observeWorking()
             NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillChange(_:)),
                                                    name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         }
@@ -247,6 +259,8 @@
         private static let syncRows = 30
 
         private func cacheKey(_ id: String) -> String? {
+            // 卡片高度固定（`CCWorkingCardRules`）：只跟宽度、宽屏与否有关，一个宽度量一次
+            if CCChatListRules.isWorkingRow(id) { return "\(id)|\(Int(rowWidth))|\(env.wide)" }
             guard let it = store.item(id) else { return nil }
             return "\(id)|\(Int(rowWidth))|\(showTime[id] ?? false)|\(it.trev)|\(it.text.count)|\(it.rrev)|"
                 + "\(it.reactions?.count ?? 0)|\(it.atts?.count ?? 0)|\(it.quote?.id ?? "")|\(it.turnLog ?? "")|\(it.send.rawValue)|\(it.error ?? "")"
@@ -314,7 +328,8 @@
 
         /// 进房间：所有行的高度先同步算完，提交、贴底，再显示（§4.3「进房间 / 切回来」）。
         func loadAll() {
-            let ids = store.ids
+            workingDirty = false
+            let ids = CCChatListRules.rowIDs(messages: store.ids, working: workingShown)
             // 最后一屏多一点同步量准（定位贴底要它们），更早的有缓存用缓存、没有先估，显示后补量（§4.3「进房间」）
             let syncFrom = max(0, ids.count - Self.syncRows)
             for i in ids.indices {
@@ -354,7 +369,8 @@
         }
 
         private func remeasureAll() {
-            let ids = store.ids
+            workingDirty = false
+            let ids = CCChatListRules.rowIDs(messages: store.ids, working: workingShown)
             for i in ids.indices { setRow(i, ids: ids) }
             committedIDs = ids
             commit(reconfigure: Set(ids), anchorFollow: following, reloadAll: true)
@@ -362,8 +378,23 @@
 
         // MARK: 增量
 
-        private func enqueue(_ changes: [CCChatStore.Change]) {
-            pending += changes
+        /// 跟着 `slot.botStatus` 看卡片该不该在。`withObservationTracking` 只报一次「要变了」，所以每次回调都重新挂上；
+        /// 值真的变了才排一次提交（快照每几秒来一次，大多数时候 on 不变）。
+        private func observeWorking() {
+            let on = withObservationTracking {
+                CCWorkingRow.shows(slot.botStatus)
+            } onChange: { [weak self] in
+                // 回调在「即将改变」时、在任意线程上来：跳回主线程、等值落定再读
+                Task { @MainActor in self?.observeWorking() }
+            }
+            guard on != workingShown else { return }
+            workingShown = on
+            guard loaded else { return }   // 还没进房间：loadAll 会按 workingShown 拼行
+            workingDirty = true
+            scheduleFlush()
+        }
+
+        private func scheduleFlush() {
             guard !flushScheduled else { return }
             flushScheduled = true
             // 同一个主线程回合里来的变化合成一批（§4.8）
@@ -373,10 +404,15 @@
             }
         }
 
+        private func enqueue(_ changes: [CCChatStore.Change]) {
+            pending += changes
+            scheduleFlush()
+        }
+
         private var userTouching: Bool { collectionView.isTracking || collectionView.isDragging || collectionView.isDecelerating }
 
         func flush() {
-            guard loaded, !pending.isEmpty else { return }
+            guard loaded, hasPending else { return }
             if pending.contains(.reload) {
                 pending = []
                 remeasureAll()
@@ -392,9 +428,16 @@
                 }
             }
             pending = later
-            guard !now.isEmpty else { return }
+            // 卡片这一行跟消息的插入 / 删除同一条规矩：拖动 / 键盘动画中先保持已提交的样子
+            let deferring = userTouching || keyboardAnimating
+            let committedWorking = committedIDs.last.map(CCChatListRules.isWorkingRow) ?? false
+            let working = CCChatListRules.workingToCommit(desired: workingShown, committed: committedWorking,
+                                                          deferring: deferring)
+            let workingChanges = working != committedWorking
+            if !deferring { workingDirty = false }
+            guard !now.isEmpty || workingChanges else { return }
 
-            let ids = store.ids
+            let ids = CCChatListRules.rowIDs(messages: store.ids, working: working)
             var index: [String: Int] = [:]
             var reconfigure = Set<String>()
             func idx(_ id: String) -> Int? {
@@ -425,6 +468,8 @@
                     break
                 }
             }
+            // 卡片这一行刚出现：量它（同一宽度只真量一次，之后走缓存）
+            if working, !committedWorking, let i = idx(CCChatListRules.workingRowID) { setRow(i, ids: ids) }
             let inserted = Set(ids).subtracting(committedIDs)
             reconfigure.subtract(inserted)
             committedIDs = ids
@@ -567,7 +612,7 @@
                 self.following = true
                 self.maxSeenOseq = max(self.maxSeenOseq, self.store.latestOseq)
                 self.refreshSeenAndButton()
-                if !self.pending.isEmpty { self.flush() }
+                if self.hasPending { self.flush() }
             })
         }
 
@@ -637,7 +682,7 @@
             case .snapToBottom: scrollToBottom(animated: true)
             case .browse: following = false
             }
-            if !pending.isEmpty { flush() }
+            if hasPending { flush() }
         }
 
         // MARK: 键盘与输入栏（改 inset，不改 frame）
@@ -661,7 +706,7 @@
                                    self.applyInsetForComposer()
                                }, completion: { _ in
                                    self.keyboardAnimating = false
-                                   if !self.pending.isEmpty { self.flush() }
+                                   if self.hasPending { self.flush() }
                                })
             } else {
                 UIView.performWithoutAnimation {
@@ -671,7 +716,7 @@
             }
         }
 
-        /// 底部 inset ＝ 视图底边 − 输入栏顶边（输入栏这块含「处理中」卡片，卡片出现 / 消失它跟着变高变矮）
+        /// 底部 inset ＝ 视图底边 − 输入栏顶边（输入栏这块含快捷回复条 / 播放条，出现 / 消失它跟着变高变矮）
         /// ＋ 一道缝（`CCHitRules.listBottomGap`）；贴底就留在底部，往上翻着就按变化量平移。不自己起动画。
         private func applyInsetForComposer() {
             guard collectionView != nil, let h = composerHost else { return }

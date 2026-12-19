@@ -6,7 +6,11 @@
 //   ③ 底部 inset 变化：贴底 ⇒ 到底；往上翻着 ⇒ 按变化量平移；
 //   ④ 布局排布与可见范围；
 //   ⑤ 邻居描述：时间分隔 / 连发合并；插入只影响自己和下面一行；
-//   ⑥ 探针判定：锚定行换了不算位移；静止期外不计；空白帧计数。
+//   ⑥ 探针判定：锚定行换了不算位移；静止期外不计；空白帧计数；
+//   ⑦ 一键到底按钮与未读；
+//   ⑧ Mac 滚动状态机：输入栏那块变高 / AppKit 回弹 / 读历史不抢滚 / 主动跳转；
+//   ⑨ 「处理中」卡片是列表最后一行（Chris 12-19 22:02）：出现 / 换步骤 / 回复插在上面 / 消失，贴底跟、读历史不拉回；
+//   ⑩ 卡片这一行在列表里的位置（`rowIDs`）与拖动中先不提交（`workingToCommit`）。
 //
 // 跑法：
 //   mkdir -p /tmp/swtest-list && cp VoiceAgent/CloseCrab/CCChatListRules.swift /tmp/swtest-list/
@@ -129,48 +133,49 @@ check("看到更新的就推进", L.updatedMaxSeen(previous: 5000, visibleOseqs:
 check("离底 3 屏 ⇒ 先瞬移到离底一屏", L.jumpTeleportOffset(distanceFromBottom: 2400, viewportHeight: 800, maxOffset: 10000) == 9200)
 check("离底 1.5 屏 ⇒ 不瞬移，直接动画", L.jumpTeleportOffset(distanceFromBottom: 1200, viewportHeight: 800, maxOffset: 10000) == nil)
 
-// ⑧ Mac 滚动状态机（CCMacChatScrollState）：卡片出现 / 增高 / AppKit 回弹 / 消失 / 读历史不抢滚 / 主动跳转
+// ⑧ Mac 滚动状态机（CCMacChatScrollState）：输入栏那块（多行输入 / 快捷回复条 / 播放条）变高 / 再变高 / AppKit 回弹 / 收回 / 读历史不抢滚 / 主动跳转
+//    卡片 12-19 22:02 起进了列表，不再挤可视区；这里的「可视区缩小」现在来自输入栏那块
 typealias MG = CCMacChatScrollState.Geometry
 do {
     var s = CCMacChatScrollState()
     let g0 = MG(offsetY: 1000, contentHeight: 1500, containerHeight: 500)
     check("Mac 初始贴底", s.geometryChanged(old: nil, new: g0, userScrolling: false) == .none && s.following)
 
-    // 卡片出现：容器缩小 90pt，但 offset 还没动（原竞态场景）⇒ 保持贴底并要求滚底
+    // 输入栏那块变高：容器缩小 90pt，但 offset 还没动（原竞态场景）⇒ 保持贴底并要求滚底
     let gAppear = MG(offsetY: 1000, contentHeight: 1500, containerHeight: 410)
-    check("Mac 卡片出现不误判上翻且滚底",
+    check("Mac 输入栏变高不误判上翻且滚底",
           s.geometryChanged(old: g0, new: gAppear, userScrolling: false) == .scrollToBottom && s.following)
 
     // 滚底落地
     let gAppearSettled = MG(offsetY: 1090, contentHeight: 1500, containerHeight: 410)
-    check("Mac 卡片出现滚底落地", s.geometryChanged(old: gAppear, new: gAppearSettled, userScrolling: false) == .none && s.following)
+    check("Mac 输入栏变高滚底落地", s.geometryChanged(old: gAppear, new: gAppearSettled, userScrolling: false) == .none && s.following)
 
-    // 卡片增高（再缩 55pt）：先按 defaultScrollAnchor 到了 1145，再被 NSScrollView 弹回 1090
+    // 输入栏再变高（再缩 55pt）：先按 defaultScrollAnchor 到了 1145，再被 NSScrollView 弹回 1090
     let gGrow1 = MG(offsetY: 1145, contentHeight: 1500, containerHeight: 355)
-    check("Mac 卡片增高首帧贴底", s.geometryChanged(old: gAppearSettled, new: gGrow1, userScrolling: false) == .none && s.following)
+    check("Mac 输入栏再变高首帧贴底", s.geometryChanged(old: gAppearSettled, new: gGrow1, userScrolling: false) == .none && s.following)
     let gGrowBounce = MG(offsetY: 1090, contentHeight: 1500, containerHeight: 355)
-    check("Mac 卡片增高 AppKit 回弹被识别并拉回底",
+    check("Mac 输入栏再变高 AppKit 回弹被识别并拉回底",
           s.geometryChanged(old: gGrow1, new: gGrowBounce, userScrolling: false) == .scrollToBottom && s.following)
     let gGrowSettled = MG(offsetY: 1145, contentHeight: 1500, containerHeight: 355)
-    check("Mac 卡片增高拉回落地", s.geometryChanged(old: gGrowBounce, new: gGrowSettled, userScrolling: false) == .none && s.following)
+    check("Mac 输入栏再变高拉回落地", s.geometryChanged(old: gGrowBounce, new: gGrowSettled, userScrolling: false) == .none && s.following)
 
-    // 卡片消失：容器恢复 500pt，继续贴底
+    // 输入栏收回：容器恢复 500pt，继续贴底
     let gHide = MG(offsetY: 1000, contentHeight: 1500, containerHeight: 500)
-    check("Mac 卡片消失恢复贴底", s.geometryChanged(old: gGrowSettled, new: gHide, userScrolling: false) == .none && s.following)
+    check("Mac 输入栏收回恢复贴底", s.geometryChanged(old: gGrowSettled, new: gHide, userScrolling: false) == .none && s.following)
 
     // 用户上翻读历史（超一屏）⇒ 解除贴底、显示回到底部按钮
     let gUp = MG(offsetY: 400, contentHeight: 1500, containerHeight: 500)
     check("Mac 用户上翻解除贴底", s.geometryChanged(old: gHide, new: gUp, userScrolling: true) == .none && !s.following)
     check("Mac 上翻超一屏显示跳底按钮", s.showsJumpButton)
 
-    // 读历史时卡片出现 / 增高 / 消失 / bot 来新消息 ⇒ 全都不抢滚
+    // 读历史时输入栏变高 / 收回 / bot 来新消息 ⇒ 全都不抢滚
     let gHistCard = MG(offsetY: 400, contentHeight: 1500, containerHeight: 410)
-    check("Mac 读历史时卡片出现不抢滚", s.geometryChanged(old: gUp, new: gHistCard, userScrolling: false) == .none && !s.following)
+    check("Mac 读历史时输入栏变高不抢滚", s.geometryChanged(old: gUp, new: gHistCard, userScrolling: false) == .none && !s.following)
     check("Mac 读历史时 bot 新消息不拉回", s.tailChanged(isLocalSend: false) == .none && !s.following)
     let gHistNewContent = MG(offsetY: 400, contentHeight: 1620, containerHeight: 410)
     check("Mac 读历史时内容变高不抢滚", s.geometryChanged(old: gHistCard, new: gHistNewContent, userScrolling: false) == .none && !s.following)
     let gHistHide = MG(offsetY: 400, contentHeight: 1620, containerHeight: 500)
-    check("Mac 读历史时卡片消失不抢滚", s.geometryChanged(old: gHistNewContent, new: gHistHide, userScrolling: false) == .none && !s.following)
+    check("Mac 读历史时输入栏收回不抢滚", s.geometryChanged(old: gHistNewContent, new: gHistHide, userScrolling: false) == .none && !s.following)
 
     // 读历史时用户发消息 ⇒ 立刻跟底
     check("Mac 读历史时本机发送跟底", s.tailChanged(isLocalSend: true) == .scrollToBottom && s.following)
@@ -189,63 +194,128 @@ do {
     let gBarUp = MG(offsetY: 700, contentHeight: 1620, containerHeight: 500)
     check("Mac 拖滚动条上翻解除贴底", s.geometryChanged(old: gBot, new: gBarUp, userScrolling: false) == .none && !s.following)
 
-    // 内容不满一屏时卡片出现保持贴底且不误滚
+    // 内容不满一屏时输入栏变高保持贴底且不误滚
     var short = CCMacChatScrollState()
     let s0 = MG(offsetY: 0, contentHeight: 200, containerHeight: 500)
     _ = short.geometryChanged(old: nil, new: s0, userScrolling: false)
     let s1 = MG(offsetY: 0, contentHeight: 200, containerHeight: 410)
-    check("Mac 内容不满一屏卡片出现保持贴底", short.geometryChanged(old: s0, new: s1, userScrolling: false) == .none && short.following)
+    check("Mac 内容不满一屏输入栏变高保持贴底", short.geometryChanged(old: s0, new: s1, userScrolling: false) == .none && short.following)
 }
 
-// ⑨ 固定高度卡片（Chris 12-19 21:35「从一行变两行变三行……别来回变」）：一轮里可视区只让一次、收一次；
-//    卡片出现 / 消失跟列表同一个事务就滚底（不等几何回调晚一帧），读历史时两样都不拉回
+// ⑨ 「处理中」卡片是列表的最后一行（Chris 12-19 22:02「它本身就是蹦出来的一条序列里的消息，我滚动的时候它也得跟着大家一块滚动」）。
+//    原来卡片钉在输入栏上方、出现 / 消失时挤可视区（12-19 21:35 的 `workingCardChanged`），现在它出现 / 消失 ＝ 列表尾部多一行 / 少一行，
+//    走 `tailChanged(isLocalSend: false)`，跟别人发来的新消息同一条规则；可视区高度一轮里一直不变。
+//    原来覆盖的场景逐条改写：贴底时出现 / 消失都贴底、同帧落地不再滚、晚一帧几何兜底、换步骤不滚、回复到了仍贴底、
+//    消失只收一次不回弹、读历史两样都不拉回；新增：读历史时回复插在卡片上面不拉回、读历史时本机发送照样回底。
 do {
-    let cardH = 120.0
+    let cardH = 150.0   // 卡片这一行（固定高）＋ 行间距
+    let vh = 500.0      // 可视区：卡片在列表里，一轮里不变
     var s = CCMacChatScrollState()
-    let g0 = MG(offsetY: 1000, contentHeight: 1500, containerHeight: 500)
+    let g0 = MG(offsetY: 1000, contentHeight: 1500, containerHeight: vh)
     _ = s.geometryChanged(old: nil, new: g0, userScrolling: false)
     // Chris 发一句：本机发送 ⇒ 滚底，内容高 60
     check("卡片前本机发送滚底", s.tailChanged(isLocalSend: true) == .scrollToBottom)
-    let gSent = MG(offsetY: 1060, contentHeight: 1560, containerHeight: 500)
+    let gSent = MG(offsetY: 1060, contentHeight: 1560, containerHeight: vh)
     check("本机发送落地贴底", s.geometryChanged(old: g0, new: gSent, userScrolling: false) == .none && s.following)
 
-    // 卡片出现：同一个事务就要求滚底（不等几何回调）
-    check("贴底时卡片出现当场滚底", s.workingCardChanged() == .scrollToBottom && s.following)
-    // 这次滚底跟可视区缩小同一帧落地：offset 已经是新底 ⇒ 几何回调什么都不用做、不误判上翻
-    let gCard = MG(offsetY: 1060 + cardH, contentHeight: 1560, containerHeight: 500 - cardH)
-    check("卡片出现与滚底同帧落地：贴底、不再滚", s.geometryChanged(old: gSent, new: gCard, userScrolling: false) == .none && s.following)
-    check("卡片出现后最后一行贴在卡片上方（离底 0）", s.distanceFromBottom == 0)
-    // 万一滚底没赶上同一帧（offset 还在旧位置）：几何回调兜底，仍然滚底、仍然贴底
-    var late = s
-    let gLate = MG(offsetY: 1060, contentHeight: 1560, containerHeight: 500 - cardH)
+    // 卡片这一行出现：尾部多一行 ⇒ 贴底就跟（同一个事务滚底）
+    check("贴底时卡片行出现：滚底", s.tailChanged(isLocalSend: false) == .scrollToBottom && s.following)
+    // 滚底跟内容变高同一帧落地（底部锚点）：offset 已经是新底 ⇒ 几何回调什么都不用做
+    let gCard = MG(offsetY: 1060 + cardH, contentHeight: 1560 + cardH, containerHeight: vh)
+    check("卡片行出现与滚底同帧落地：贴底、不再滚", s.geometryChanged(old: gSent, new: gCard, userScrolling: false) == .none && s.following)
+    check("卡片行出现后它就是最底下那一行（离底 0）", s.distanceFromBottom == 0)
+    // 万一滚底没赶上同一帧（offset 还在旧位置，卡片在视口下面）：几何回调兜底，仍然滚底、仍然贴底
+    var late = CCMacChatScrollState()
+    let gLate = MG(offsetY: 1060, contentHeight: 1560 + cardH, containerHeight: vh)
+    _ = late.geometryChanged(old: nil, new: gSent, userScrolling: false)
     check("滚底晚一帧时几何回调兜底", late.geometryChanged(old: gSent, new: gLate, userScrolling: false) == .scrollToBottom && late.following)
 
-    // 卡片内部换步骤：高度不变 ⇒ 几何不变 ⇒ 不滚、不改贴底（原来 1→2→3→4 行每次都是一次缩小＋回弹）
-    for _ in 0 ..< 10 {
-        check("换步骤几何不变不滚", s.geometryChanged(old: gCard, new: gCard, userScrolling: false) == .none && s.following)
-    }
+    // 卡片里换步骤：行高固定 ⇒ 几何不变 ⇒ 不滚、不改贴底
+    var stepOK = true
+    for _ in 0 ..< 10 where !(s.geometryChanged(old: gCard, new: gCard, userScrolling: false) == .none && s.following) { stepOK = false }
+    check("换步骤几何不变不滚（10 次）", stepOK)
+    check("换步骤可视区不变", s.containerHeight == vh)
 
-    // bot 回复进来（内容变高）仍贴底跟随
-    check("卡片在时 bot 回复跟底", s.tailChanged(isLocalSend: false) == .scrollToBottom)
-    let gReply = MG(offsetY: 1260, contentHeight: 1640, containerHeight: 500 - cardH)
+    // bot 回复在卡片还在时到了：插在卡片上面（最后一条消息换了）⇒ 贴底仍跟
+    check("卡片在时 bot 回复（插在卡片上面）跟底", s.tailChanged(isLocalSend: false) == .scrollToBottom)
+    let gReply = MG(offsetY: 1060 + cardH + 80, contentHeight: 1640 + cardH, containerHeight: vh)
     check("卡片在时 bot 回复落地贴底", s.geometryChanged(old: gCard, new: gReply, userScrolling: false) == .none && s.following)
 
-    // 卡片消失：同事务滚底；可视区高回去，AppKit 把 offset 夹到新底（只收回一次）
-    check("贴底时卡片消失滚底", s.workingCardChanged() == .scrollToBottom && s.following)
-    let gGone = MG(offsetY: 1140, contentHeight: 1640, containerHeight: 500)
-    check("卡片消失只收回一次：贴底、不滚", s.geometryChanged(old: gReply, new: gGone, userScrolling: false) == .none && s.following)
-    check("卡片消失后离底 0", s.distanceFromBottom == 0)
-    check("卡片消失后静止帧不再滚（不往回弹）", s.geometryChanged(old: gGone, new: gGone, userScrolling: false) == .none && s.following)
+    // 卡片这一行消失：尾部少一行 ⇒ 贴底就跟；内容变矮、offset 被夹到新底（回复正好是最后一条）
+    check("贴底时卡片行消失：滚底", s.tailChanged(isLocalSend: false) == .scrollToBottom && s.following)
+    let gGone = MG(offsetY: 1140, contentHeight: 1640, containerHeight: vh)
+    check("卡片行消失只收一次：贴底、不滚", s.geometryChanged(old: gReply, new: gGone, userScrolling: false) == .none && s.following)
+    check("卡片行消失后离底 0", s.distanceFromBottom == 0)
+    check("卡片行消失后静止帧不再滚（不往回弹）", s.geometryChanged(old: gGone, new: gGone, userScrolling: false) == .none && s.following)
 
-    // 读历史：卡片出现 / 消失都不拉回底部
-    let gUp = MG(offsetY: 300, contentHeight: 1640, containerHeight: 500)
+    // 读历史：卡片出现 / 换步骤 / 回复插在它上面 / 消失，都不拉回底部、offset 不动（正在看的内容不跳）
+    let gUp = MG(offsetY: 300, contentHeight: 1640, containerHeight: vh)
     _ = s.geometryChanged(old: gGone, new: gUp, userScrolling: true)
     check("上翻后不贴底", !s.following)
-    check("读历史时卡片出现不拉回", s.workingCardChanged() == .none && !s.following)
-    let gUpCard = MG(offsetY: 300, contentHeight: 1640, containerHeight: 500 - cardH)
-    check("读历史时卡片出现几何不拉回", s.geometryChanged(old: gUp, new: gUpCard, userScrolling: false) == .none && !s.following)
-    check("读历史时卡片消失不拉回", s.workingCardChanged() == .none && !s.following)
-    check("读历史时卡片消失几何不拉回", s.geometryChanged(old: gUpCard, new: gUp, userScrolling: false) == .none && !s.following)
+    check("读历史时卡片行出现不拉回", s.tailChanged(isLocalSend: false) == .none && !s.following)
+    let gUpCard = MG(offsetY: 300, contentHeight: 1640 + cardH, containerHeight: vh)
+    check("读历史时卡片行出现几何不拉回", s.geometryChanged(old: gUp, new: gUpCard, userScrolling: false) == .none && !s.following)
+    check("读历史时换步骤不拉回", s.geometryChanged(old: gUpCard, new: gUpCard, userScrolling: false) == .none && !s.following)
+    check("读历史时回复插在卡片上面不拉回", s.tailChanged(isLocalSend: false) == .none && !s.following)
+    let gUpReply = MG(offsetY: 300, contentHeight: 1720 + cardH, containerHeight: vh)
+    check("读历史时回复落地几何不拉回", s.geometryChanged(old: gUpCard, new: gUpReply, userScrolling: false) == .none && !s.following)
+    check("读历史时卡片行消失不拉回", s.tailChanged(isLocalSend: false) == .none && !s.following)
+    let gUpGone = MG(offsetY: 300, contentHeight: 1720, containerHeight: vh)
+    check("读历史时卡片行消失几何不拉回", s.geometryChanged(old: gUpReply, new: gUpGone, userScrolling: false) == .none && !s.following)
+    check("读历史时跳底按钮还在", s.showsJumpButton)
+
+    // 读历史时 bot 在忙、本机又发一句（排队那条，插在卡片上面）⇒ 本机发送照样回底
+    _ = s.geometryChanged(old: gUpGone, new: gUpCard, userScrolling: false)
+    check("卡片在时读历史本机发送回底", s.tailChanged(isLocalSend: true) == .scrollToBottom && s.following)
+}
+
+// ⑩ 卡片这一行在列表里的位置（`rowIDs`）：永远最后一行；回复先到插在它上面；卡片消失时回复是最后一条
+do {
+    let W = L.workingRowID
+    check("不在忙：只有消息", L.rowIDs(messages: ["a", "b"], working: false) == ["a", "b"])
+    check("在忙：卡片拼在最后", L.rowIDs(messages: ["a", "b"], working: true) == ["a", "b", W])
+    check("空房间在忙：只有卡片一行", L.rowIDs(messages: [], working: true) == [W])
+    check("空房间不在忙：空", L.rowIDs(messages: [], working: false).isEmpty)
+    // 一轮：Chris 发 m → 卡片出现 → 回复 r 到了（仓库里多一行）→ 卡片消失
+    let t1 = L.rowIDs(messages: ["a", "m"], working: true)
+    let t2 = L.rowIDs(messages: ["a", "m", "r"], working: true)
+    let t3 = L.rowIDs(messages: ["a", "m", "r"], working: false)
+    check("卡片出现在最后一条消息下面", t1 == ["a", "m", W])
+    check("回复插在卡片上面、卡片仍是最后", t2 == ["a", "m", "r", W])
+    check("回复插入只在卡片前多一行（卡片上面的行不动）", Array(t2.prefix(2)) == Array(t1.prefix(2)) && t2.last == W)
+    check("卡片消失后回复就是最后一条", t3.last == "r" && !t3.contains(W))
+    check("卡片消失不挪别的行", t3 == Array(t2.dropLast()))
+    // 一轮里多条回复 / 提示行：都排在卡片上面
+    check("多条回复都在卡片上面", L.rowIDs(messages: ["m", "r1", "n", "r2"], working: true) == ["m", "r1", "n", "r2", W])
+    // 仓库里万一混进了卡片 id（不该有）：不重复、仍只在最后
+    check("卡片 id 不重复", L.rowIDs(messages: ["a", W, "b"], working: true) == ["a", "b", W])
+    check("卡片 id 不在忙时不出现", L.rowIDs(messages: ["a", W], working: false) == ["a"])
+    check("认得卡片行", L.isWorkingRow(W) && !L.isWorkingRow("ccr-1") && !L.isWorkingRow(""))
+    check("卡片 id 不会撞服务端行 id 前缀", !W.hasPrefix("ccr-") && !W.hasPrefix("cca-") && !W.hasPrefix("ccn-"))
+
+    // 拖动 / 键盘动画中先不提交卡片的出现 / 消失（跟消息插入删除同一条），停下来再提交 —— 2×2×2 真值表
+    for desired in [false, true] {
+        for committed in [false, true] {
+            check("不在拖动：照目标提交 d=\(desired) c=\(committed)",
+                  L.workingToCommit(desired: desired, committed: committed, deferring: false) == desired)
+            check("拖动中：保持已提交 d=\(desired) c=\(committed)",
+                  L.workingToCommit(desired: desired, committed: committed, deferring: true) == committed)
+        }
+    }
+    // 拖动中卡片出现又消失（一轮很短）：始终不提交，停下来时也已经不在 ⇒ 列表没闪一下
+    var committed = false
+    for (desired, deferring) in [(true, true), (true, true), (false, true), (false, false)] {
+        committed = L.workingToCommit(desired: desired, committed: committed, deferring: deferring)
+    }
+    check("拖动中一闪而过的一轮不进列表", committed == false)
+    // 拖动中出现、停下来还在 ⇒ 停下来那一批提交
+    committed = false
+    var seq: [Bool] = []
+    for (desired, deferring) in [(true, true), (true, true), (true, false)] {
+        committed = L.workingToCommit(desired: desired, committed: committed, deferring: deferring)
+        seq.append(committed)
+    }
+    check("拖动中出现、松手后提交", seq == [false, false, true])
 }
 
 print("CCChatListRules: \(passed) passed, \(failed) failed")

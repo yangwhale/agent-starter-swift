@@ -456,7 +456,7 @@ struct ChatView: View {
     /// 卡片自己画底色、圆角和顶上的标题条（12-19 21:47），不再套 `ccBubble`；上限跟回复气泡同一个数（内容上限 ＋ 两边内边距）。
     private func workingBubble(openable: Bool) -> some View {
         CCMaxWidth(max: bubbleLimit + 2 * CCChatType.bubblePadH) {
-            CCWorkingCard(status: slot.botStatus, openable: openable)
+            CCWorkingCard(status: slot.botStatus, openable: openable, showsTail: true)
         }
         .contentShape(Rectangle())
     }
@@ -1337,8 +1337,6 @@ struct CCChatRowView: View {
     /// bot 气泡行尾 `Spacer` 的最小宽：气泡最多顶到离右边这么远。
     static let trailingGap: CGFloat = 12 * .grid
 
-    /// bot 气泡左边缘离聊天区左边多远：边距 ＋ 头像 ＋ 间距。「处理中」卡片按它左对齐（Mac 20+36+14＝70、iOS 12+36+8＝56）。
-    static var bubbleLeading: CGFloat { sideInset + avatarSide + avatarGap }
     /// 一行里气泡以外的东西一共占多宽（`CCBubbleWidth.rowBubble` 的 `rowReserve`）：Mac 138、iOS 116。
     static var bubbleRowReserve: CGFloat { 2 * sideInset + avatarSide + avatarGap + trailingGap }
 
@@ -1435,7 +1433,9 @@ struct CCChatRowView: View {
 
     // MARK: 小件
 
-    private var botAvatar: some View { CCSquareAvatar(room: slot.name, side: Self.avatarSide) }
+    private var botAvatar: some View { Self.botAvatarView(room: slot.name) }
+    /// bot 回复气泡左边的头像。「处理中」卡片那一行（`CCWorkingRow`）用同一个，尺寸位置一模一样。
+    static func botAvatarView(room: String) -> some View { CCSquareAvatar(room: room, side: avatarSide) }
     private var myAvatar: some View { CCMyAvatarButton(side: Self.avatarSide) }
 
     private func quoteAction(_ q: CCQuoteRef?) -> (() -> Void)? {

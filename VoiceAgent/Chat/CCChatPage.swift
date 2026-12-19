@@ -64,6 +64,8 @@ struct CCChatPage<Composer: View>: View {
             // 行的值本身进 ForEach 数据（`CCChatDisplayRow`）：只改状态的那一行也会重画（Chris 12-17 15:46）
             let rows = feed.store.displayRows()
             let lastRow = rows.last
+            // 「处理中」卡片是最后一行（12-19 22:02）：消息都排完再拼它，一轮里先到的回复自然在它上面
+            let working = CCWorkingRow.shows(slot.botStatus)
             return ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 0) {
@@ -73,6 +75,10 @@ struct CCChatPage<Composer: View>: View {
                                               showTime: r.showTime, flash: flash == r.id)
                                     .id(r.id)
                             }
+                            if working {
+                                CCWorkingRow(slot: slot, chatWidth: width)
+                                    .id(CCChatListRules.workingRowID)
+                            }
                         }
                         .padding(.top, 2 * .grid)
                         Color.clear
@@ -81,7 +87,7 @@ struct CCChatPage<Composer: View>: View {
                     }
                 }
                 .defaultScrollAnchor(.bottom)
-                // 内容 / 可视区变大变小（最后一行多出「已取消 · 重发 · 删除」、卡片出现消失）时也按底部对齐
+                // 内容 / 可视区变大变小（最后一行多出「已取消 · 重发 · 删除」、卡片这一行出现消失、输入栏变高）时也按底部对齐
                 .defaultScrollAnchor(.bottom, for: .sizeChanges)
                 .onScrollGeometryChange(for: CCMacChatScrollState.Geometry.self) { g in
                     CCMacChatScrollState.Geometry(
@@ -112,9 +118,9 @@ struct CCChatPage<Composer: View>: View {
                         proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                     }
                 }
-                // 卡片出现 / 消失跟这里同一个事务：贴底就当场滚到底，不让卡片先盖住最后一条再被顶出来
-                .onChange(of: CCWorkingStrip.shows(slot.botStatus)) { _, _ in
-                    if scrollState.workingCardChanged() == .scrollToBottom {
+                // 卡片这一行出现 / 消失 ＝ 列表尾部换了一行，跟别人发来的新消息同一条规则：贴底就跟、读历史不拉回
+                .onChange(of: working) { _, _ in
+                    if scrollState.tailChanged(isLocalSend: false) == .scrollToBottom {
                         proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                     }
                 }
@@ -176,91 +182,104 @@ struct CCChatPage<Composer: View>: View {
     }
 #endif
 
-/// 「处理中」卡片（新聊天页）：不进列表，固定在输入栏上方（设计稿 §0.1「不是行」那张表）。bot 不在干活时不占高度；
-/// 在干活时**一出现就是固定高度**（`CCWorkingCardRules`，Chris 12-19 21:35），步骤多了只在卡片里滚，不长高。
-/// 能拿到这一轮的日志 id 时整张可点，进步骤详情页（同老界面）。
-struct CCWorkingStrip: View {
+/// 「处理中」卡片（新聊天页）：**列表的最后一行**，跟消息一起滚（Chris 12-19 22:02：「它本身就是蹦出来的一条序列里的消息，
+/// 我滚动的时候它也得跟着大家一块滚动……活生生钉死 1/5 的屏幕空间赖着不走」）。行 id 是 `CCChatListRules.workingRowID`，
+/// 不进仓库；列表在提交时拼在最后（`CCChatListRules.rowIDs`），一轮里先到的回复插在它上面，卡片消失时回复正好是最后一条。
+///
+/// 画法跟 bot 回复那一行一样：左边**同一个头像**（`CCChatRowView.botAvatarView`，同尺寸、同边距、同间距），
+/// 卡片左边缘跟 bot 气泡对齐，左上角一个标题条颜色的小三角指向头像。卡片宽固定取气泡最大宽、高度从出现起固定
+/// （`CCWorkingCardRules`，12-19 21:35）——在列表里换步骤时这一行不变高，上面的消息不跳。
+/// 能拿到这一轮的日志 id 时整张可点，进步骤详情页（同老界面）；长按 / 右键「停止这一轮」。
+struct CCWorkingRow: View {
     let slot: CCRoomSlot
+    /// 聊天区宽度（含左右边距），跟 `CCChatRowView.chatWidth` 同一个数：卡片宽按它算。
+    let chatWidth: CGFloat
     @Environment(\.ccOpenSteps) private var openSteps
+    @Environment(\.ccWide) private var wide
     /// 长按 / 右键选了「停止这一轮」：卡片先显示「正在停止…」，服务端确认后随 `cc.status` 变空闲消失。
     @State private var stopping = false
-    /// 停止失败 / 当时没有在跑的一轮：卡片上方一行提示，几秒后消失。
+    /// 停止失败 / 当时没有在跑的一轮：盖在卡片底部一行红字，几秒后消失。**盖在卡片上、不另占一行**：
+    /// 卡片是列表的一行，行高只量一次，多出一行字会撑破格子。
     @State private var stopNote: String?
-    /// 输入栏那一列的宽（＝聊天列表的宽：Mac 同一个 VStack、iOS 托管控制器左右贴边）。卡片宽按它算。
-    /// 卡片不在时也量（外层一直在），卡片一出现就是对的宽，不先按上限画一帧。
-    @State private var columnWidth: CGFloat = 0
-    @Environment(\.ccWide) private var wide
 
-    /// 卡片在不在（Mac 列表靠它在同一个事务里让位，见 `CCMacChatScrollState.workingCardChanged`）。
+    /// 卡片这一行在不在（列表拼行时问它，见 `CCChatListRules.rowIDs`）。
     static func shows(_ st: CCBotStatus) -> Bool { st.snap?.on == true }
 
+    /// 卡片宽：**跟 bot 回复气泡同一个函数**（Chris 12-19 21:47「宽度大家都一样」）。气泡是内容短就收窄，
+    /// 卡片流水一直在变、跟着收会来回抖，所以固定取最大宽；窗口变窄时跟气泡一起变窄。
+    private var cardWidth: CGFloat { CCChatRowView.bubbleOuterMax(chatWidth: chatWidth, wide: wide) }
+
     var body: some View {
-        VStack(spacing: 0) { content }
-            .frame(maxWidth: .infinity)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { columnWidth = $0 }
+        HStack(alignment: .top, spacing: CCChatRowView.avatarGap) {
+            CCChatRowView.botAvatarView(room: slot.name)
+            cardBlock
+                // 宽度还没量到（0 或 ∞）就让它自己撑，量到以后固定
+                .frame(width: cardWidth.isFinite && cardWidth > 0 ? cardWidth : nil)
+            Spacer(minLength: CCChatRowView.trailingGap)
+        }
+        .padding(.horizontal, CCChatRowView.sideInset)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("cc.row.working")
     }
 
-    /// 卡片宽：**跟 bot 回复气泡同一个函数**（Chris 12-19 21:47「它不应该跟大家说话的那个气泡框一个规则吗？
-    /// 别超过，宽度大家都一样」）。气泡是内容短就收窄，卡片流水一直在变、跟着收会来回抖，所以固定取最大宽；
-    /// 窗口变窄时跟气泡一起变窄。Mac / iPad 两栏 ＝ min(列宽 × 0.64, 730, 列宽 − 138/116)，iPhone ＝ 列宽 − 116。
-    private var cardWidth: CGFloat { CCChatRowView.bubbleOuterMax(chatWidth: columnWidth, wide: wide) }
-
     @ViewBuilder
-    private var content: some View {
+    private var cardBlock: some View {
         let st = slot.botStatus
-        if let note = stopNote {
-            Text(verbatim: note)
-                .font(.system(size: 12))
-                .foregroundStyle(.red)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 4 * .grid)
-                .accessibilityIdentifier("cc.working.note")
+        let log = st.currentLog.flatMap { $0 == st.snap?.log ? $0 : nil }
+        Group {
+            if let log, let openSteps {
+                Button {
+                    openSteps(CCStepsRoute(log: log, sub: "", title: "本轮"))
+                } label: {
+                    card(openable: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(Text(verbatim: "查看这一轮的全部步骤"))
+            } else {
+                card(openable: false)
+            }
         }
-        if Self.shows(st) {
-            let log = st.currentLog.flatMap { $0 == st.snap?.log ? $0 : nil }
-            Group {
-                if let log, let openSteps {
-                    Button {
-                        openSteps(CCStepsRoute(log: log, sub: "", title: "本轮"))
-                    } label: {
-                        card(openable: true)
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    card(openable: false)
-                }
+        .overlay {
+            if stopping {
+                RoundedRectangle(cornerRadius: CCWorkingCard.cornerRadius, style: .continuous)
+                    .fill(.regularMaterial)
+                    .overlay(Label("正在停止这一轮…", systemImage: "stop.circle").font(.system(size: 14, weight: .medium)))
+                    .accessibilityIdentifier("cc.working.stopping")
             }
-            // 固定取气泡最大宽、左边跟 bot 气泡对齐（让出头像位）；宽度还没量到（iPhone 上是 ∞）就先撑满
-            .frame(width: cardWidth.isFinite ? cardWidth : nil)
-            .overlay {
-                if stopping {
-                    RoundedRectangle(cornerRadius: CCWorkingCard.cornerRadius, style: .continuous)
-                        .fill(.regularMaterial)
-                        .overlay(Label("正在停止这一轮…", systemImage: "stop.circle").font(.system(size: 14, weight: .medium)))
-                        .accessibilityIdentifier("cc.working.stopping")
-                }
-            }
-            // 长按（iOS）/ 右键（Mac）：系统菜单，一项红色「停止这一轮」，写清楚后台任务不受影响
-            .contextMenu {
-                if slot.feed.serverSupportsStop {
-                    Button(role: .destructive) { stop() } label: {
-                        Label("停止这一轮", systemImage: "stop.circle")
-                    }
-                    Text(verbatim: "只停当前正在跑的这一轮，后台任务不受影响")
-                } else {
-                    // 这个 bot 的服务端还没有 cc.turn.stop（caps 里没有 stop）：原来菜单是空的，Mac 右键像没反应
-                    // （Chris 12-17 16:10 在 hulk 房间，hulk 还是 6c5782a）。给一行灰字说清楚。
-                    Button {} label: { Label("停止这一轮（这个 bot 的服务端版本太旧，还不支持）", systemImage: "stop.circle") }
-                        .disabled(true)
-                }
-            }
-            .accessibilityIdentifier("cc.working")
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, CCChatRowView.bubbleLeading)
-            .padding(.trailing, CCChatRowView.sideInset)
-            .padding(.vertical, .grid)
-            .onChange(of: st.snap?.on) { _, on in if on != true { stopping = false } }
         }
+        .overlay(alignment: .bottom) {
+            if let note = stopNote {
+                Text(verbatim: note)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.red)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 3 * .grid)
+                    .padding(.vertical, .grid)
+                    .background(.regularMaterial)
+                    .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: CCWorkingCard.cornerRadius,
+                                                      bottomTrailingRadius: CCWorkingCard.cornerRadius,
+                                                      style: .continuous))
+                    .accessibilityIdentifier("cc.working.note")
+            }
+        }
+        // 长按（iOS）/ 右键（Mac）：系统菜单，一项红色「停止这一轮」，写清楚后台任务不受影响
+        .contextMenu {
+            if slot.feed.serverSupportsStop {
+                Button(role: .destructive) { stop() } label: {
+                    Label("停止这一轮", systemImage: "stop.circle")
+                }
+                Text(verbatim: "只停当前正在跑的这一轮，后台任务不受影响")
+            } else {
+                // 这个 bot 的服务端还没有 cc.turn.stop（caps 里没有 stop）：原来菜单是空的，Mac 右键像没反应
+                // （Chris 12-17 16:10 在 hulk 房间，hulk 还是 6c5782a）。给一行灰字说清楚。
+                Button {} label: { Label("停止这一轮（这个 bot 的服务端版本太旧，还不支持）", systemImage: "stop.circle") }
+                    .disabled(true)
+            }
+        }
+        .accessibilityIdentifier("cc.working")
+        .onChange(of: st.snap?.on) { _, on in if on != true { stopping = false } }
     }
 
     private func stop() {
@@ -294,7 +313,7 @@ struct CCWorkingStrip: View {
     }
 
     private func card(openable: Bool) -> some View {
-        CCWorkingCard(status: slot.botStatus, openable: openable)
+        CCWorkingCard(status: slot.botStatus, openable: openable, showsTail: true)
             .contentShape(Rectangle())
     }
 }

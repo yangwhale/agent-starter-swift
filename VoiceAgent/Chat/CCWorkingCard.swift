@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// 聊天窗口最底下那张「bot 正在干活」卡片：顶上一条飞书同款的浅青绿标题条，下面是流水区（浅灰底）。
+/// 聊天列表最后一行那张「bot 正在干活」卡片：顶上一条飞书同款的浅青绿标题条，下面是流水区（浅灰底）。
 /// 底色和圆角卡片自己画（标题条要跟着卡片上边两个圆角走）；宽度和左对齐由外面定 ——
-/// 新聊天页是 `CCWorkingStrip`（固定取 bot 气泡最大宽 `CCChatRowView.bubbleOuterMax`，左边跟 bot 气泡对齐），
-/// 老界面是 `ChatView.workingCard`（头像右边，同一个气泡上限）。
+/// 新聊天页是 `CCWorkingRow`（列表里的一行，bot 头像 ＋ 卡片，卡片固定取 bot 气泡最大宽 `CCChatRowView.bubbleOuterMax`），
+/// 老界面是 `ChatView.workingCard`（头像右边，同一个气泡上限）。两边都在列表里、跟消息一起滚（Chris 12-19 22:02）。
 ///
 /// Chris 12-09 08:2x：「现在 CloseCrab 聊天窗口里缺少一种一发消息就能看到服务器正在干活的感受，
 /// 像飞书那样一传话就弹出一个卡片，卡片里的内容其实没啥用我也不怎么看，但它一直在那刷刷刷刷着，
@@ -26,7 +26,7 @@ import SwiftUI
 ///   规则同 `CCBotStatusStrip.mainSummary`。
 /// - **高度从出现那一刻起固定**（Chris 12-19 21:35）：流水区永远占 `CCWorkingCardRules.reservedLines`（4）行，
 ///   没满的行留空；螃蟹 / 举手那一行固定 `indicatorSide` 高，换帧换图不改行高。一轮里卡片只在出现和消失时改一次高度，
-///   聊天列表的可视区也就只让一次、收一次（Mac 见 `CCChatListMac`，iOS 是输入栏托管那套 inset）。
+///   它是列表里的一行，高度不变 ⇒ 换步骤时上面的消息一动不动（iOS 的行高只量一次，见 `CCChatListController.measure`）。
 ///   规则在 `CCWorkingCardRules`（离线测过）。
 /// - **标题条**（Chris 12-19 21:47「上边螃蟹跑的那个条条，应该跟飞书一样的背景色」）：顶行撑满卡片宽，
 ///   底色是飞书进度卡片 `turquoise` 模板那种浅青绿（在等人时浅橘），标题字深青绿 / 深橘，秒数和「›」灰。
@@ -35,6 +35,9 @@ struct CCWorkingCard: View {
     var status: CCBotStatus
     /// 整张能点开步骤详情页（2026-12-14）。真的话顶上那行最右画一个「›」，告诉人这里能点。
     var openable = false
+    /// 左上角画气泡那样的小三角、指向左边的头像（12-19 22:02 卡片前面加了头像）。三角落在标题条那一段
+    /// （标题条 32pt 高，三角在 12…23pt），颜色取标题条左端的底色，看起来是标题条伸出去的一角。
+    var showsTail = false
 
     /// 定时器起点。**存下来，不每次写 `.now`** —— 理由见 `CCBotStatusStrip.epoch`。
     @State private var epoch = Date.now
@@ -45,7 +48,7 @@ struct CCWorkingCard: View {
 
     /// 顶上那行的固定高度：螃蟹帧和举手都放进这么高的框，换帧 / 换图不改这一行的高度。
     private static let indicatorSide: CGFloat = 18
-    /// 卡片圆角。`CCWorkingStrip` 的「正在停止…」遮罩用同一个数。
+    /// 卡片圆角。`CCWorkingRow` 的「正在停止…」遮罩用同一个数。
     static let cornerRadius: CGFloat = 10
     private static let padH: CGFloat = 3 * .grid
 
@@ -64,6 +67,15 @@ struct CCWorkingCard: View {
         .background(Color.primary.opacity(0.05))
         // 标题条的上边两个角跟着卡片圆角走：整张一起裁
         .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
+        // 三角挂在裁剪外面（不然被圆角裁掉）；尺寸和位置跟 `ccBubble` 的尾巴同一组数
+        .background(alignment: .topLeading) {
+            if showsTail {
+                CCBubbleTail(pointsLeft: true)
+                    .fill(tint(\.start))
+                    .frame(width: 6, height: 11)
+                    .offset(x: -5, y: 12)
+            }
+        }
         .accessibilityElement(children: .combine)
     }
 

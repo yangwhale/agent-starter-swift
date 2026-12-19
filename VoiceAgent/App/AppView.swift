@@ -127,8 +127,8 @@ struct AppView: View {
     /// 新聊天页（`feat/chat-pipeline`）：列表只读 `CCChatFeed` 的仓库；iOS 上输入栏交给列表托管、钉在键盘上。
     private func pipelineChatStack() -> some View {
         CCChatPage(slot: slot, composerKey: String(describing: inlineQuickReply)) {
+            // 「处理中」卡片不在这里：它是列表的最后一行（`CCWorkingRow`，Chris 12-19 22:02「它也得跟着大家一块滚动」）
             VStack(spacing: 0) {
-                CCWorkingStrip(slot: slot)
                 if let presence = inlineQuickReply {
                     CCQuickReplyBar(slot: slot, presence: presence, compact: true)
                         .padding(.horizontal, 4 * .grid)
