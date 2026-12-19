@@ -19,9 +19,11 @@ struct ChatInputView: View {
     /// 这一行现在是「按住说话」还是打字框。默认语音（这个 app 主要靠说），记住上次的选择。
     @AppStorage("cc.chatInputVoice") private var voiceMode = true
     @State private var plusPresented = false
-    /// 常用短句（12-14 22:28 起从输入行挪进「＋」面板；面板关完再弹，两个 sheet 不能叠着弹）。
-    @State private var phrasesPresented = false
-    @State private var pendingPhrases = false
+    #if os(iOS)
+        @State private var emojiPresented = false
+        @State private var emojiTarget = CCEmojiTarget()
+        @State private var resumeTyping = false
+    #endif
     /// 附件选取（＋ 面板里点了「照片 / 拍摄 / 文件」）。面板先关、关完再弹系统界面（两个 sheet 不能叠着弹）。
     @State private var attachPick: CCAttachPick?
     @State private var pendingPick: CCAttachPick?
@@ -74,9 +76,22 @@ struct ChatInputView: View {
                             .frame(minHeight: 40)
                             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(CCChatLook.field))
                     }
-                    // 原来这里是「常用短句」（Chris 2026-12-14 22:28：「从来都没用过，还占着一个好位置」），
-                    // 换成「在跑的任务」：哪几轮还有主助手 / 子助手在跑，点一行进那一轮的步骤页。常用短句挪进「＋」面板。
                     CCActiveTurnsButton(style: .phone) { setTyping(false) }
+                    Button {
+                        resumeTyping = typing
+                        emojiTarget.capture()
+                        setTyping(false)
+                        emojiPresented = true
+                    } label: {
+                        Image(systemName: "face.smiling")
+                            .font(.system(size: 29, weight: .light))
+                            .foregroundStyle(.fg0)
+                            .frame(width: CCHitRules.Phone.emojiWidth, height: 30)
+                            .ccHitOutset(CCHitRules.Phone.emoji)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: "插入表情"))
+                    .accessibilityIdentifier("cc.emoji")
                     plusButton()
                 }
                 .padding(.horizontal, 10)
@@ -121,21 +136,23 @@ struct ChatInputView: View {
                     pendingPick = nil
                     attachPick = p
                 }
-                if pendingPhrases {
-                    pendingPhrases = false
-                    phrasesPresented = true
-                }
             }) {
-                CCPlusPanel(onPick: { pendingPick = $0 }, onPhrases: { pendingPhrases = true })
+                CCPlusPanel(onPick: { pendingPick = $0 })
                     .presentationDetents([.height(CCPlusPanel.height)])
             }
             .modifier(CCAttachPickers(sender: slot.attach, pick: $attachPick))
-            .sheet(isPresented: $phrasesPresented) {
-                CCPhrasesSheet()
-                    .presentationDetents([.medium, .large])
+            .sheet(isPresented: $emojiPresented, onDismiss: {
+                if resumeTyping { setTyping(true) }
+            }) {
+                CCEmojiPicker { emoji in
+                    messageText = voiceMode ? messageText + emoji : emojiTarget.insert(emoji, fallback: messageText)
+                    voiceMode = false
+                    resumeTyping = true
+                }
+                .presentationDetents([.medium, .large])
             }
         #elseif os(macOS)
-            // Mac：照微信 Mac 版 —— 底部一整块大的多行输入框，下面一排小图标（在跑的任务、回形针、常用短句、按住说话的麦克风），
+            // Mac：照微信 Mac 版 —— 底部一整块大的多行输入框，下面一排小图标（在跑的任务、回形针、表情、按住说话的麦克风），
             // 右下角「发送」。回车发送、Shift+回车换行。Chris 2026-12-09 截图重做，见 `CCMacComposer`。
             CCMacComposer()
         #else
@@ -172,7 +189,7 @@ struct ChatInputView: View {
                 .foregroundStyle(.fg0)
                 .frame(width: 30, height: 30)
                 .overlay(Circle().strokeBorder(Color.fg0, lineWidth: 1.4))
-                // 左边跟「在跑的任务」对半分空隙（原来各扩 7 重叠 4pt），右边扩到行尾内边距里补回 44（`CCHitRules.Phone`）。
+                // 左边跟笑脸对半分空隙（原来各扩 7 重叠 4pt），右边扩到行尾内边距里补回 44（`CCHitRules.Phone`）。
                 .ccHitOutset(CCHitRules.Phone.plus)
         }
         .buttonStyle(.plain)
@@ -206,7 +223,7 @@ struct ChatInputView: View {
         /// iOS 打字框：UIKit `UITextView`（`CCPhoneTextView`），为了长按「粘贴」能贴图片、iPad 拖文件到框上进托盘。
         /// 外观跟原来的 `TextField` 一样（同字号、同内边距、占位字），最多三行。
         private func phoneTextField() -> some View {
-            CCPhoneTextView(text: $messageText, focused: $typing, sender: slot.attach) {
+            CCPhoneTextView(text: $messageText, focused: $typing, emojiTarget: emojiTarget, sender: slot.attach) {
                 if sendPipeline() { return }
                 Task { await sendMessage() }
             }

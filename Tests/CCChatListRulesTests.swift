@@ -129,5 +129,73 @@ check("看到更新的就推进", L.updatedMaxSeen(previous: 5000, visibleOseqs:
 check("离底 3 屏 ⇒ 先瞬移到离底一屏", L.jumpTeleportOffset(distanceFromBottom: 2400, viewportHeight: 800, maxOffset: 10000) == 9200)
 check("离底 1.5 屏 ⇒ 不瞬移，直接动画", L.jumpTeleportOffset(distanceFromBottom: 1200, viewportHeight: 800, maxOffset: 10000) == nil)
 
+// ⑧ Mac 滚动状态机（CCMacChatScrollState）：卡片出现 / 增高 / AppKit 回弹 / 消失 / 读历史不抢滚 / 主动跳转
+typealias MG = CCMacChatScrollState.Geometry
+do {
+    var s = CCMacChatScrollState()
+    let g0 = MG(offsetY: 1000, contentHeight: 1500, containerHeight: 500)
+    check("Mac 初始贴底", s.geometryChanged(old: nil, new: g0, userScrolling: false) == .none && s.following)
+
+    // 卡片出现：容器缩小 90pt，但 offset 还没动（原竞态场景）⇒ 保持贴底并要求滚底
+    let gAppear = MG(offsetY: 1000, contentHeight: 1500, containerHeight: 410)
+    check("Mac 卡片出现不误判上翻且滚底",
+          s.geometryChanged(old: g0, new: gAppear, userScrolling: false) == .scrollToBottom && s.following)
+
+    // 滚底落地
+    let gAppearSettled = MG(offsetY: 1090, contentHeight: 1500, containerHeight: 410)
+    check("Mac 卡片出现滚底落地", s.geometryChanged(old: gAppear, new: gAppearSettled, userScrolling: false) == .none && s.following)
+
+    // 卡片增高（再缩 55pt）：先按 defaultScrollAnchor 到了 1145，再被 NSScrollView 弹回 1090
+    let gGrow1 = MG(offsetY: 1145, contentHeight: 1500, containerHeight: 355)
+    check("Mac 卡片增高首帧贴底", s.geometryChanged(old: gAppearSettled, new: gGrow1, userScrolling: false) == .none && s.following)
+    let gGrowBounce = MG(offsetY: 1090, contentHeight: 1500, containerHeight: 355)
+    check("Mac 卡片增高 AppKit 回弹被识别并拉回底",
+          s.geometryChanged(old: gGrow1, new: gGrowBounce, userScrolling: false) == .scrollToBottom && s.following)
+    let gGrowSettled = MG(offsetY: 1145, contentHeight: 1500, containerHeight: 355)
+    check("Mac 卡片增高拉回落地", s.geometryChanged(old: gGrowBounce, new: gGrowSettled, userScrolling: false) == .none && s.following)
+
+    // 卡片消失：容器恢复 500pt，继续贴底
+    let gHide = MG(offsetY: 1000, contentHeight: 1500, containerHeight: 500)
+    check("Mac 卡片消失恢复贴底", s.geometryChanged(old: gGrowSettled, new: gHide, userScrolling: false) == .none && s.following)
+
+    // 用户上翻读历史（超一屏）⇒ 解除贴底、显示回到底部按钮
+    let gUp = MG(offsetY: 400, contentHeight: 1500, containerHeight: 500)
+    check("Mac 用户上翻解除贴底", s.geometryChanged(old: gHide, new: gUp, userScrolling: true) == .none && !s.following)
+    check("Mac 上翻超一屏显示跳底按钮", s.showsJumpButton)
+
+    // 读历史时卡片出现 / 增高 / 消失 / bot 来新消息 ⇒ 全都不抢滚
+    let gHistCard = MG(offsetY: 400, contentHeight: 1500, containerHeight: 410)
+    check("Mac 读历史时卡片出现不抢滚", s.geometryChanged(old: gUp, new: gHistCard, userScrolling: false) == .none && !s.following)
+    check("Mac 读历史时 bot 新消息不拉回", s.tailChanged(isLocalSend: false) == .none && !s.following)
+    let gHistNewContent = MG(offsetY: 400, contentHeight: 1620, containerHeight: 410)
+    check("Mac 读历史时内容变高不抢滚", s.geometryChanged(old: gHistCard, new: gHistNewContent, userScrolling: false) == .none && !s.following)
+    let gHistHide = MG(offsetY: 400, contentHeight: 1620, containerHeight: 500)
+    check("Mac 读历史时卡片消失不抢滚", s.geometryChanged(old: gHistNewContent, new: gHistHide, userScrolling: false) == .none && !s.following)
+
+    // 读历史时用户发消息 ⇒ 立刻跟底
+    check("Mac 读历史时本机发送跟底", s.tailChanged(isLocalSend: true) == .scrollToBottom && s.following)
+
+    // 引用跳转 ⇒ 解除贴底
+    s.jumpToMessage()
+    check("Mac 引用跳转解除贴底", !s.following)
+
+    // 主动点跳底按钮 ⇒ 恢复贴底并滚底
+    check("Mac 主动跳底恢复贴底", s.jumpToBottom() == .scrollToBottom && s.following)
+    check("Mac 贴底后隐藏跳底按钮", !s.showsJumpButton)
+
+    // 非 phase 的滚动条拖拽上翻也能解除贴底
+    let gBot = MG(offsetY: 1120, contentHeight: 1620, containerHeight: 500)
+    _ = s.geometryChanged(old: gHistHide, new: gBot, userScrolling: false)
+    let gBarUp = MG(offsetY: 700, contentHeight: 1620, containerHeight: 500)
+    check("Mac 拖滚动条上翻解除贴底", s.geometryChanged(old: gBot, new: gBarUp, userScrolling: false) == .none && !s.following)
+
+    // 内容不满一屏时卡片出现保持贴底且不误滚
+    var short = CCMacChatScrollState()
+    let s0 = MG(offsetY: 0, contentHeight: 200, containerHeight: 500)
+    _ = short.geometryChanged(old: nil, new: s0, userScrolling: false)
+    let s1 = MG(offsetY: 0, contentHeight: 200, containerHeight: 410)
+    check("Mac 内容不满一屏卡片出现保持贴底", short.geometryChanged(old: s0, new: s1, userScrolling: false) == .none && short.following)
+}
+
 print("CCChatListRules: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

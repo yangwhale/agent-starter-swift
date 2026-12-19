@@ -4,7 +4,7 @@ import SwiftUI
 
 /// 输入栏的「在跑的任务」按钮（2026-12-14 22:28 HKT，Chris：「右下角那个常用短语按钮，我从来都没用过，还占着一个好位置。
 /// 把它换成步骤展开那种按钮……一点就展开一个列表，列出还有几个 turn 正在工作。点其中一个，效果跟点那个 turn 里
-/// 蓝色带数字的按钮一样」）。常用短句挪进了「＋」面板（Mac 没有「＋」面板，挪到回形针右边）。
+/// 蓝色带数字的按钮一样」）。
 ///
 /// - 有轮次在跑：图标蓝、右上角蓝底数字（**在跑的轮次数**，不是子助手数）＋外圈呼吸 —— 角标就是回复气泡步骤图标那个
 ///   （`CCStepsEntryBadge`），「减少动态效果」开着不呼吸；没有在跑的：图标灰、不挂角标。
@@ -74,7 +74,7 @@ struct CCActiveTurnsButton: View {
                 .foregroundStyle(tint)
                 .frame(width: 30, height: 30)
                 .overlay(Circle().strokeBorder(tint, lineWidth: 1.4))
-                // 原来 inset -7（44×44），跟右边「＋」只隔 10 ⇒ 重叠 4pt 抢点；现在两颗中间对半分（`CCHitRules.Phone`）。
+                // 原来 inset -7（44×44），跟右边笑脸只隔 10 ⇒ 重叠 4pt 抢点；现在两颗中间对半分（`CCHitRules.Phone`）。
                 .ccHitOutset(CCHitRules.Phone.activeTurns)
         case .mac:
             #if os(macOS)

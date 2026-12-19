@@ -111,7 +111,7 @@ nonisolated enum CCHitRules {
         }
     }
 
-    /// Mac 输入框下面那排：在跑的任务、回形针、常用短句、麦克风。
+    /// Mac 输入框下面那排：在跑的任务、回形针、表情、麦克风。
     /// 原来布局框 26、间距 16；现在 28、间距 14 —— 图标中心一点没挪。
     enum Composer {
         static let layout: CGFloat = 28
@@ -151,9 +151,7 @@ nonisolated enum CCHitRules {
         }
     }
 
-    /// 手机输入行：[语音/键盘] [输入框] [在跑的任务] [＋]，圆圈直径 30、间距 10、上下内边距 8。
-    /// 原来每颗都 `inset(by: -7)`（44×44），但「在跑的任务」和「＋」之间只隔 10，各扩 7 ⇒ 重叠 4 pt 抢点。
-    /// 现在这两颗之间对半分（各 5），另一边多扩一点补回 44。
+    /// 输入框右侧「任务 / 笑脸 / ＋」平分两道间距；笑脸两侧只各扩 5，布局框多给 4 以补足 44。
     enum Phone {
         static let circle: CGFloat = 30
         static let spacing: CGFloat = 10
@@ -162,6 +160,8 @@ nonisolated enum CCHitRules {
 
         static let mode = Insets(left: v, right: v, top: v, bottom: v)
         static let activeTurns = Insets(left: 9, right: splitGap(spacing).trailing, top: v, bottom: v)
+        static let emojiWidth = 44 - spacing
+        static let emoji = Insets(left: splitGap(spacing).leading, right: splitGap(spacing).trailing, top: v, bottom: v)
         static let plus = Insets(left: splitGap(spacing).leading, right: 9, top: v, bottom: v)
     }
 }

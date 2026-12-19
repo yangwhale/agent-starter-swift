@@ -15,13 +15,50 @@ nonisolated enum CCReactionRules {
     /// 表情浮条一排的 7 个（§13.7，第二期）。✅ 从网格提上来排在 👍 后面：这一排正好是「点了 bot 会响应」的 7 个
     /// （服务端 `core/reactions.APP_TRIGGER`：👍 ✅ 认可、❌ 否决、❓ 要解释、❤️ 😂 🎉 情绪），网格里的只记录。
     static let common = ["👍", "✅", "❤️", "😂", "🎉", "❓", "❌"]
-    /// 浮条点「+」展开的网格里的 12 个（✅ 挪走后补 💪，保持 6 × 2）。两张表合起来就是服务端白名单（`app_react.ALLOWED`）。
-    static let more = ["🤔", "👌", "👏", "🙏", "🔥", "💯", "👀", "😅", "😮", "😢", "👎", "💪"]
+    /// 消息和回应共用 Unicode；展示名只用于选择器，不写入历史。
+    static let catalog: [(emoji: String, name: String)] = [
+        ("👍", "赞"), ("✅", "同意"), ("❤️", "爱心"), ("😂", "笑哭"),
+        ("🎉", "庆祝"), ("❓", "疑问"), ("❌", "不对"), ("😏", "机智"),
+        ("😎", "得意"), ("🤦", "捂脸"), ("🤭", "偷笑"), ("🍉", "吃瓜"),
+        ("🐶", "旺柴"), ("🤔", "思考"), ("👌", "OK"), ("👏", "鼓掌"),
+        ("🙏", "合十"), ("🔥", "火"), ("💯", "满分"), ("👀", "围观"),
+        ("😅", "尴尬"), ("😮", "惊讶"), ("😢", "流泪"), ("👎", "踩"),
+        ("💪", "加油"), ("🙂", "微笑"), ("😁", "呲牙"), ("😆", "大笑"),
+        ("🤣", "笑倒"), ("😊", "害羞"), ("😉", "眨眼"), ("😜", "调皮"),
+        ("😝", "吐舌"), ("🥰", "喜欢"), ("😍", "色"), ("😘", "飞吻"),
+        ("😚", "亲亲"), ("🤗", "拥抱"), ("🫡", "敬礼"), ("🤫", "嘘"),
+        ("😇", "无辜"), ("🤓", "学霸"), ("🤑", "发财"), ("🥳", "派对"),
+        ("🤩", "崇拜"), ("😋", "美味"), ("🤤", "流口水"), ("😌", "愉快"),
+        ("🙄", "翻白眼"), ("😑", "无语"), ("😐", "发呆"), ("😶", "闭嘴"),
+        ("😳", "脸红"), ("😬", "呲牙咧嘴"), ("🥺", "可怜"), ("😔", "失落"),
+        ("😞", "难过"), ("😭", "大哭"), ("😤", "哼"), ("😠", "生气"),
+        ("😡", "发怒"), ("🤯", "炸裂"), ("😱", "惊恐"), ("😨", "害怕"),
+        ("😓", "冷汗"), ("😰", "紧张"), ("😵", "晕"), ("😷", "口罩"),
+        ("🤢", "恶心"), ("🤮", "吐"), ("🤧", "感冒"), ("😴", "睡觉"),
+        ("😪", "困"), ("🥱", "哈欠"), ("🤷", "摊手"), ("🤡", "小丑"),
+        ("💀", "骷髅"), ("👋", "再见"), ("🤝", "握手"), ("🤜", "碰拳"),
+        ("✌️", "胜利"), ("🫰", "比心"), ("🙌", "击掌"), ("✋", "举手"),
+        ("☝️", "稍等"), ("💔", "心碎"), ("💋", "唇印"), ("🌹", "玫瑰"),
+        ("☀️", "太阳"), ("🌙", "月亮"), ("🍋", "柠檬"), ("☕", "咖啡"),
+        ("🍺", "啤酒"), ("🧋", "奶茶"), ("🎂", "蛋糕"), ("🎁", "礼物"),
+        ("🧧", "红包"), ("🏆", "奖杯"), ("💣", "炸弹"), ("🎆", "烟花"),
+        ("🎵", "音乐"), ("🏀", "篮球"), ("⚽", "足球"),
+    ]
 
-    /// 白名单里的写法（`❤` / `❤️` 都认成 `❤️`）；不认识 ⇒ nil。
+    static let more = catalog.dropFirst(common.count).map { $0.emoji }
+    private static let byKey = Dictionary(uniqueKeysWithValues: catalog.map {
+        ($0.emoji.replacingOccurrences(of: "\u{FE0F}", with: ""), $0.emoji)
+    })
+
     static func canonical(_ e: String) -> String? {
-        let bare = e.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\u{FE0F}", with: "")
-        return (common + more).first { $0.replacingOccurrences(of: "\u{FE0F}", with: "") == bare }
+        byKey[e.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\u{FE0F}", with: "")]
+    }
+
+    static func insertionRange(_ selection: NSRange?, in text: String) -> NSRange {
+        if let selection, selection.location != NSNotFound, selection.location >= 0, selection.length >= 0,
+           selection.location <= text.utf16.count, selection.length <= text.utf16.count - selection.location,
+           Range(selection, in: text) != nil { return selection }
+        return NSRange(location: text.utf16.count, length: 0)
     }
 
     /// 能不能点：只有 bot 的回复 / bot 发的文件（服务端影子 side=bot 的那三种前缀）。
@@ -119,7 +156,7 @@ nonisolated enum CCReactionRules {
     static let barCell: Double = 40
     static let barGap: Double = 2
     static let barPad: Double = 6
-    /// 展开后网格几列（12 个 ⇒ 两整行）。
+    /// 展开后网格几列。
     static let gridColumns = 6
 
     /// 浮条宽：一排 7 个 ＋ 最右的「+」，正好放下；容器太窄（iPhone SE 竖屏的窄聊天区）就收到容器减两边边距，格子跟着挤。

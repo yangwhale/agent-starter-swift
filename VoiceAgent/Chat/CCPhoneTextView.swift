@@ -16,6 +16,7 @@
     struct CCPhoneTextView: UIViewRepresentable {
         @Binding var text: String
         @Binding var focused: Bool
+        let emojiTarget: CCEmojiTarget
         let sender: CCAttachSender
         var onSubmit: () -> Void
 
@@ -26,6 +27,7 @@
 
         func makeUIView(context: Context) -> CCPasteTextView {
             let tv = CCPasteTextView()
+            emojiTarget.editor = tv
             CCPasteTextView.made += 1
             tv.serial = CCPasteTextView.made
             tv.delegate = context.coordinator

@@ -8,7 +8,7 @@
 //   ③ Mac 输入栏：布局 ≥ 28，图标中心不挪（26＋16 ＝ 28＋14）；
 //   ④ 回复气泡播放键 ＋ 步骤图标：两个平台每颗点击区都 ≥ 下限；**相邻既不重叠（不抢点）也不留缝（没有死区）**
 //      —— 有没有「跳过本段」两种排法都验；外扩不越过上面的正文间距和气泡内边距；iPhone 整排总宽跟原来一样；
-//   ⑤ 手机输入行：三颗圆圈点击区都 ≥ 44×44；「在跑的任务」和「＋」不重叠不留缝（原来重叠 4pt 抢点）；
+//   ⑤ 手机输入行：四颗圆圈点击区都 ≥ 44×44；「在跑的任务」「笑脸」和「＋」不重叠不留缝（原来重叠 4pt 抢点）；
 //      不越过输入框、不越出输入行内边距；
 //   ⑥ nonisolated 编译期断言。
 //
@@ -146,12 +146,14 @@ for (n, i) in [("语音/键盘", H.Phone.mode), ("在跑的任务", H.Phone.acti
     check("⭐ \(n)：点击区 ≥ 44×44", hs.width >= 44 && hs.height >= 44, "\(hs)")
     check("\(n)：上下不越出输入行内边距（8）", i.top <= H.Phone.verticalPadding && i.bottom <= H.Phone.verticalPadding)
 }
-// [语音] [输入框 200] [在跑的任务] [＋]
-let phoneRow = H.hitSpans(widths: [30, 200, 30, 30], spacing: H.Phone.spacing,
-                          insets: [H.Phone.mode, .zero, H.Phone.activeTurns, H.Phone.plus])
-let tail = H.seams(Array(phoneRow[2...3]))
-check("⭐ 在跑的任务 ↔ ＋：不重叠（原来 4pt 抢点）", tail.overlap <= 0, "\(tail)")
-check("⭐ 在跑的任务 ↔ ＋：不留缝", tail.gap <= 0, "\(tail)")
+let emojiHit = H.Phone.emoji.hitSize(CGSize(width: H.Phone.emojiWidth, height: H.Phone.circle))
+check("笑脸：点击区 ≥ 44×44", emojiHit.width >= 44 && emojiHit.height >= 44)
+// [语音] [输入框 200] [在跑的任务] [笑脸] [＋]
+let phoneRow = H.hitSpans(widths: [30, 200, 30, H.Phone.emojiWidth, 30], spacing: H.Phone.spacing,
+                          insets: [H.Phone.mode, .zero, H.Phone.activeTurns, H.Phone.emoji, H.Phone.plus])
+let tail = H.seams(Array(phoneRow[2...4]))
+check("⭐ 在跑的任务 ↔ 笑脸 ↔ ＋：不重叠（原来 4pt 抢点）", tail.overlap <= 0, "\(tail)")
+check("⭐ 在跑的任务 ↔ 笑脸 ↔ ＋：不留缝", tail.gap <= 0, "\(tail)")
 check("语音键不越过输入框", H.seams(Array(phoneRow[0...1])).overlap <= 0)
 check("在跑的任务不越过输入框", H.seams(Array(phoneRow[1...2])).overlap <= 0)
 check("＋ 不越出输入行右内边距（10）", H.Phone.plus.right <= 10)

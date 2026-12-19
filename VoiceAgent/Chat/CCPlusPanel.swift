@@ -1,7 +1,10 @@
 import LiveKitComponents
 import SwiftUI
 #if os(iOS)
+    import CoreText
     import UIKit
+#elseif os(macOS)
+    import AppKit
 #endif
 
 #if os(iOS)
@@ -17,17 +20,10 @@ import SwiftUI
 /// （`ChatInputView` 的 `onDismiss`），两个 sheet 不能叠着弹。
 struct CCPlusPanel: View {
     var onPick: (CCAttachPick) -> Void
-    /// 点了「常用短句」：面板先关，输入行在面板关完以后弹短句 sheet（同 `onPick`）。
-    var onPhrases: () -> Void
-
-    /// 显式写出来：下面有 `private` 的环境属性，自动生成的逐成员构造器出不了本文件。
-    init(onPick: @escaping (CCAttachPick) -> Void = { _ in }, onPhrases: @escaping () -> Void = {}) {
+    init(onPick: @escaping (CCAttachPick) -> Void = { _ in }) {
         self.onPick = onPick
-        self.onPhrases = onPhrases
     }
 
-    /// 两行格子的高度。12-14 22:57 去掉第一排四格后最多 6 格（语音通话开关打开时 ＋ 照片 / 拍摄 / 文件 /
-    /// 常用短句 / 粘贴图片），平时 4–5 格，一律两行以内；两行一直是 260（三行时是 360）。
     static let height: CGFloat = 260
 
     @Environment(CCRoomSlot.self) private var slot
@@ -56,11 +52,6 @@ struct CCPlusPanel: View {
             }
             item("文件", "folder") {
                 onPick(.files)
-                dismiss()
-            }
-            // 原来在输入行「＋」左边那颗，2026-12-14 22:28 让位给「在跑的任务」（Chris：「从来都没用过，还占着一个好位置」）。
-            item("常用短句", "text.bubble") {
-                onPhrases()
                 dismiss()
             }
             // 剪贴板里有图（截图、别的 App 里拷的图）才出这一格。`hasImages` 不触发系统的「允许粘贴」询问，
@@ -105,100 +96,115 @@ struct CCPlusPanel: View {
 
 #if os(iOS) || os(macOS)
 
-/// 常用短句（「＋」面板里那一格；2026-12-14 22:28 前是输入行加号左边那颗，Mac 在回形针右边）。点一句就直接发给 bot，跟打字发出去走同一条路。
-///
-/// Chris 2026-12-08 07:38：微信表情那个位置放「常用短句」。默认几句，左滑删，底下能加，存在本机。
-struct CCPhrasesSheet: View {
-    @Environment(CCRoomSlot.self) private var slot
+@MainActor
+final class CCEmojiTarget {
+    #if os(macOS)
+        weak var editor: NSTextView?
+    #else
+        weak var editor: UITextView?
+        private var selection: NSRange?
+
+        func capture() {
+            editor?.unmarkText()
+            selection = editor?.selectedRange
+        }
+
+        func insert(_ emoji: String, fallback: String) -> String {
+            guard let editor else { return fallback + emoji }
+            editor.selectedRange = CCReactionRules.insertionRange(selection, in: editor.text)
+            editor.insertText(emoji)
+            editor.invalidateIntrinsicContentSize()
+            return editor.text
+        }
+    #endif
+}
+#endif
+
+#if os(iOS)
+struct CCEmojiPicker: View {
+    let pick: (String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("cc.phrases") private var stored = ""
-    @State private var draft = ""
+    @State private var category = 0
+    @State private var section = 0
 
-    static let defaults = ["继续", "好，就这么办", "先停一下", "现在进展怎么样？",
-                           "简短总结一下", "讲大白话", "展开讲讲", "没听懂，换个说法"]
-
-    private var phrases: [String] {
-        stored.isEmpty ? Self.defaults : stored.components(separatedBy: "\n").filter { !$0.isEmpty }
-    }
-
-    private func save(_ list: [String]) { stored = list.joined(separator: "\n") }
+    // iOS 26 的基础字库覆盖 E16。更新的序列只在系统能排成一个非缺失字形时展示。
+    private static let groups: [CCEmojiCatalog.Category] = {
+        let frequent = CCEmojiCatalog.Section(title: "", items: CCReactionRules.catalog.map { $0.emoji })
+        let font = UIFont.systemFont(ofSize: 30)
+        let all = CCEmojiCatalog.categories { emoji in
+            let text = NSAttributedString(string: emoji, attributes: [.font: font])
+            let line = CTLineCreateWithAttributedString(text)
+            guard CTLineGetGlyphCount(line) == 1,
+                  let runs = CTLineGetGlyphRuns(line) as? [CTRun], let run = runs.first else { return false }
+            var glyph: CGGlyph = 0
+            CTRunGetGlyphs(run, CFRange(location: 0, length: 1), &glyph)
+            return glyph != 0
+        }
+        return [.init(title: "常用", sections: [frequent])] + all
+    }()
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(phrases, id: \.self) { p in
-                        #if os(macOS)
-                        // Mac 的 List 没有左滑删除 / 编辑模式：每行右边一颗垃圾桶。
-                        HStack {
-                            phraseButton(p)
-                            Spacer()
-                            Button {
-                                save(phrases.filter { $0 != p })
-                            } label: {
-                                Image(systemName: "trash").foregroundStyle(.fg3)
-                            }
-                            .buttonStyle(.plain)
-                            .help(Text(verbatim: "删掉这句"))
+        let group = Self.groups[category]
+        VStack(spacing: 0) {
+            HStack {
+                Text("插入表情").font(.headline)
+                Spacer()
+                Button("取消") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal)
+            .frame(height: 44)
+            tabs(Self.groups.map(\.title), selected: category) { i in
+                section = 0
+                category = i
+            }
+            if group.sections.count > 1 {
+                tabs(group.sections.map(\.title), selected: section) { section = $0 }
+            }
+            Divider()
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 2)], spacing: 2) {
+                    ForEach(group.sections[section].items, id: \.self) { emoji in
+                        Button {
+                            pick(emoji)
+                            dismiss()
+                        } label: {
+                            Text(verbatim: emoji)
+                                .font(.system(size: 30))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
-                        #else
-                        phraseButton(p)
-                        #endif
-                    }
-                    .onDelete { idx in
-                        var l = phrases
-                        l.remove(atOffsets: idx)
-                        save(l)
-                    }
-                    .onMove { from, to in
-                        var l = phrases
-                        l.move(fromOffsets: from, toOffset: to)
-                        save(l)
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("cc.emoji.\(emoji)")
                     }
                 }
-                Section {
-                    HStack {
-                        TextField("加一句常用的话", text: $draft)
-                            .submitLabel(.done)
-                            .onSubmit(add)
-                        Button("添加", action: add)
-                            .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                }
+                .padding(8)
             }
-            .navigationTitle(Text(verbatim: "常用短句"))
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { EditButton() }
-            #else
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                        .keyboardShortcut(.cancelAction)
-                }
-            }
-            #endif
+            .id(group.title + group.sections[section].title)
         }
     }
 
-    private func phraseButton(_ p: String) -> some View {
-        Button {
-            Task { await CCSendFeedback.send(.choice) { await slot.session.send(text: p) != nil } }
-            dismiss()
-        } label: {
-            Text(verbatim: p).foregroundStyle(.fg0)
+    private func tabs(_ titles: [String], selected: Int, choose: @escaping (Int) -> Void) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(titles.indices, id: \.self) { i in
+                    Button { choose(i) } label: {
+                        Text(verbatim: titles[i])
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Color.accentColor.opacity(selected == i ? 0.16 : 0)))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected == i ? .isSelected : [])
+                    .accessibilityIdentifier("cc.emoji.category.\(titles[i])")
+                }
+            }
+            .padding(.horizontal, 8)
         }
-        #if os(macOS)
-        .buttonStyle(.plain)
-        #endif
-    }
-
-    private func add() {
-        let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, !phrases.contains(t) else { return }
-        save(phrases + [t])
-        draft = ""
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
-
 #endif

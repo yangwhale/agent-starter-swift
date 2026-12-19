@@ -194,3 +194,139 @@ nonisolated enum CCChatListRules {
         return Verdict(maxQuietDelta: maxDelta, blankFrames: blank, samples: samples.count)
     }
 }
+
+/// Mac 列表（`CCChatListMac`）滚动贴底状态机：把滚动位置与容器/内容尺寸变化收在同一次几何回调里，
+/// 避免独立 `onScrollGeometryChange` 与 `onGeometryChange` 竞态把布局缩小误判成用户上翻；
+/// 同时识别 macOS `NSScrollView` 布局缩小后的回弹帧，避免末条消息被底部「处理中」卡片挡住。
+nonisolated struct CCMacChatScrollState: Equatable, Sendable {
+    struct Geometry: Equatable, Sendable {
+        var offsetY: Double
+        var contentHeight: Double
+        var containerHeight: Double
+        var insetTop: Double = 0
+        var insetBottom: Double = 0
+
+        var maxOffset: Double {
+            CCChatListRules.maxOffset(contentHeight: contentHeight, viewportHeight: containerHeight,
+                                      insetTop: insetTop, insetBottom: insetBottom)
+        }
+
+        var distanceFromBottom: Double {
+            CCChatListRules.distanceFromBottom(offsetY: offsetY, contentHeight: contentHeight,
+                                               viewportHeight: containerHeight, insetTop: insetTop,
+                                               insetBottom: insetBottom)
+        }
+    }
+
+    enum Action: Equatable, Sendable {
+        case none
+        case scrollToBottom
+    }
+
+    private struct PendingBounce: Equatable, Sendable {
+        var preOffsetY: Double
+        var maxDelta: Double
+    }
+
+    /// 逻辑上是否处于「贴底跟随」态。只有用户主动上翻或引用跳转才变 false，布局变化绝不误改。
+    private(set) var following: Bool = true
+    private(set) var distanceFromBottom: Double = 0
+    private(set) var containerHeight: Double = 0
+    private var lastGeometry: Geometry?
+    private var pendingBounce: PendingBounce?
+
+    mutating func geometryChanged(old: Geometry?, new: Geometry, userScrolling: Bool) -> Action {
+        let prev = lastGeometry ?? old
+        let wasFollowing = following
+        let newDist = new.distanceFromBottom
+        lastGeometry = new
+        distanceFromBottom = newDist
+        containerHeight = new.containerHeight
+
+        if userScrolling {
+            pendingBounce = nil
+            following = newDist <= CCChatListRules.snapZone
+            return .none
+        }
+
+        let layoutChanged: Bool
+        if let prev {
+            layoutChanged = abs(new.containerHeight - prev.containerHeight) > 0.5
+                || abs(new.contentHeight - prev.contentHeight) > 0.5
+                || abs(new.insetBottom - prev.insetBottom) > 0.5
+        } else {
+            layoutChanged = false
+        }
+
+        if layoutChanged {
+            if wasFollowing {
+                following = true
+                if let prev {
+                    let delta = max(0, new.maxOffset - prev.maxOffset)
+                    if delta > 0.5 {
+                        let baseOffset = pendingBounce?.preOffsetY ?? prev.offsetY
+                        let accumDelta = max(delta, (pendingBounce?.maxDelta ?? 0) + delta)
+                        pendingBounce = PendingBounce(preOffsetY: baseOffset, maxDelta: accumDelta)
+                    } else if newDist <= CCChatListRules.followTolerance {
+                        pendingBounce = nil
+                    }
+                }
+                return newDist > CCChatListRules.followTolerance ? .scrollToBottom : .none
+            }
+            pendingBounce = nil
+            return .none
+        }
+
+        if newDist <= CCChatListRules.snapZone {
+            following = true
+            if newDist <= CCChatListRules.followTolerance { pendingBounce = nil }
+            return .none
+        }
+
+        if wasFollowing, let b = pendingBounce {
+            let looksLikeLayoutBounce = new.offsetY >= b.preOffsetY - 2.0 && newDist <= b.maxDelta + 2.0
+            pendingBounce = nil
+            if looksLikeLayoutBounce {
+                following = true
+                return .scrollToBottom
+            }
+        }
+
+        let oldDist = prev?.distanceFromBottom ?? 0
+        if newDist > oldDist + 0.5 {
+            following = false
+        }
+        return .none
+    }
+
+    mutating func tailChanged(isLocalSend: Bool) -> Action {
+        if isLocalSend {
+            following = true
+            return .scrollToBottom
+        }
+        return following ? .scrollToBottom : .none
+    }
+
+    mutating func jumpToBottom() -> Action {
+        following = true
+        pendingBounce = nil
+        return .scrollToBottom
+    }
+
+    mutating func jumpToMessage() {
+        following = false
+        pendingBounce = nil
+    }
+
+    mutating func resetForRoomSwitch() {
+        following = true
+        distanceFromBottom = 0
+        lastGeometry = nil
+        pendingBounce = nil
+    }
+
+    var showsJumpButton: Bool {
+        CCChatListRules.showsJumpButton(following: following, distanceFromBottom: distanceFromBottom,
+                                        viewportHeight: containerHeight)
+    }
+}
