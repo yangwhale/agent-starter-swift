@@ -1091,14 +1091,20 @@ final class CCRooms {
 
     // MARK: - 探活
 
-    /// 常驻的探活节拍：前台 30 秒、后台 2 分钟一轮（iOS 挂起时这个循环跟着睡，回前台由 `kick` 补）。
+    /// 兜底的探活节拍：只在前台、5 分钟一轮；后台不定时探（省电，Chris 12-19）。
+    /// 主要靠事件：回前台 / 换网（`kick`）、切到某个房间（`activate`）时立刻探。
     private func startLivenessLoop() {
         livenessLoop?.cancel()
         livenessLoop = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                let wait = CCReconnectPolicy.probeInterval(foreground: self?.foreground ?? true)
+                let fg = self?.foreground ?? true
+                guard let wait = CCReconnectPolicy.probeInterval(foreground: fg) else {
+                    // 后台：不探，隔一会儿再看是不是回前台了（只是醒来读一个布尔，不发包）
+                    try? await Task.sleep(for: .seconds(60))
+                    continue
+                }
                 try? await Task.sleep(for: .seconds(wait))
-                guard let self, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, self.foreground else { continue }
                 self.probeAll(reason: "定时")
             }
         }
@@ -1152,6 +1158,8 @@ final class CCRooms {
         let previous = active
         activeName = name
         config.room = name          // 让抽屉、启动页那些读 config.room 的地方跟上
+        // 切到这个房间时顺手探一下活：用户正要用它，卡住的话立刻发现（事件触发，代替高频定时探）。
+        if let slot = slots.first(where: { $0.name == name }) { probe(slot, reason: "切到这个房间") }
         _ = previous
         // ⭐ 不再只关「上一个」—— 走总闸，一次把所有不该开的都关掉。
         //    只关上一个在两个房间时就漏：第三个、第四个没人管。

@@ -119,11 +119,11 @@ for want in [false, true] {
 }
 
 // 时间参数钉需求不钉数字
-check("⭐ 前台探活间隔 ≤60 秒（用户盯着屏幕，一分钟内要发现）", P.probeIntervalForeground <= 60)
-check("前台探活间隔 ≥10 秒（别把 7 个房间的数据通道刷满）", P.probeIntervalForeground >= 10)
-check("后台间隔不短于前台", P.probeIntervalBackground >= P.probeIntervalForeground)
+check("⭐ 前台定时探活只是兜底：间隔 ≥ 5 分钟（省电，主要靠事件触发）", P.probeIntervalForeground >= 300)
+check("前台探活间隔 ≤ 15 分钟（兜底不能太稀）", P.probeIntervalForeground <= 900)
+check("⭐ 后台不定时探（省电）", P.probeIntervalBackground == nil)
 check("probeInterval 前台取前台值", P.probeInterval(foreground: true) == P.probeIntervalForeground)
-check("probeInterval 后台取后台值", P.probeInterval(foreground: false) == P.probeIntervalBackground)
+check("probeInterval 后台为 nil", P.probeInterval(foreground: false) == nil)
 check("⭐ SDK 的 ack 等待短于硬超时（否则硬超时先到，错误码永远拿不到）",
       P.probeAckTimeout < P.probeHardTimeout)
 check("SDK 响应等待短于硬超时", P.probeResponseTimeout < P.probeHardTimeout)
