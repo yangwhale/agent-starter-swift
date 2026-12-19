@@ -49,57 +49,117 @@ struct CCChatPage<Composer: View>: View {
         let slot: CCRoomSlot
         @State private var width: CGFloat = 0
         @State private var flash: String?
-        /// 贴着底（离底 ≤ 40）：可视高度变了（输入栏上面的「处理中」卡片出现 / 消失）就重新贴底，最后一行不被挡（Chris 12-17 15:57）
-        @State private var atBottom = true
+        @State private var scrollState = CCMacChatScrollState()
+        @State private var userScrolling = false
+        @State private var lastSeenLocal = 0
+        @State private var jumpToken = 0
         /// 右键浮层（含表情浮条）：跟老界面一样挂在整个聊天区上（SwiftUI 列表，坐标系连得上）。
         @State private var menuHost = CCMessageMenuHost()
+
+        private static let bottomAnchorID = "__cc_mac_chat_bottom__"
 
         var body: some View {
             let feed = slot.feed
             _ = feed.revision
             // 行的值本身进 ForEach 数据（`CCChatDisplayRow`）：只改状态的那一行也会重画（Chris 12-17 15:46）
             let rows = feed.store.displayRows()
-            let ids = rows.map(\.id)
+            let lastRow = rows.last
             return ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 3 * .grid) {
-                        ForEach(rows) { r in
-                            CCChatRowView(item: r.item, slot: slot, chatWidth: width,
-                                          showTime: r.showTime, flash: flash == r.id)
-                                .id(r.id)
+                    VStack(spacing: 0) {
+                        LazyVStack(spacing: 3 * .grid) {
+                            ForEach(rows) { r in
+                                CCChatRowView(item: r.item, slot: slot, chatWidth: width,
+                                              showTime: r.showTime, flash: flash == r.id)
+                                    .id(r.id)
+                            }
                         }
+                        .padding(.top, 2 * .grid)
+                        Color.clear
+                            .frame(height: 2 * .grid + CCHitRules.listBottomGap)
+                            .id(Self.bottomAnchorID)
                     }
-                    .padding(.top, 2 * .grid)
-                    .padding(.bottom, 2 * .grid + CCHitRules.listBottomGap)
                 }
                 .defaultScrollAnchor(.bottom)
                 // 内容 / 可视区变大变小（最后一行多出「已取消 · 重发 · 删除」、卡片出现消失）时也按底部对齐
                 .defaultScrollAnchor(.bottom, for: .sizeChanges)
-                .onScrollGeometryChange(for: Bool.self) { g in
-                    g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 40
-                } action: { _, v in atBottom = v }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
-                    if atBottom, let last = ids.last { proxy.scrollTo(last, anchor: .bottom) }
+                .onScrollGeometryChange(for: CCMacChatScrollState.Geometry.self) { g in
+                    CCMacChatScrollState.Geometry(
+                        offsetY: Double(g.contentOffset.y),
+                        contentHeight: Double(g.contentSize.height),
+                        containerHeight: Double(g.containerSize.height),
+                        insetTop: Double(g.contentInsets.top),
+                        insetBottom: Double(g.contentInsets.bottom)
+                    )
+                } action: { old, new in
+                    if scrollState.geometryChanged(old: old, new: new, userScrolling: userScrolling) == .scrollToBottom {
+                        proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                    }
                 }
                 .onScrollPhaseChange { _, phase in
+                    userScrolling = (phase == .interacting || phase == .decelerating)
                     if phase != .idle {
                         menuHost.dismiss()
                         CCBubbleSelection.clearActive()
                     }
                 }
-                .onChange(of: ids.last) { _, last in
-                    if let last { proxy.scrollTo(last, anchor: .bottom) }
+                .onChange(of: lastRow?.id) { _, id in
+                    guard id != nil else { return }
+                    let local = lastRow?.item.local ?? 0
+                    let isLocalSend = local > lastSeenLocal
+                    if isLocalSend { lastSeenLocal = local }
+                    if scrollState.tailChanged(isLocalSend: isLocalSend) == .scrollToBottom {
+                        proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                    }
                 }
-                .onAppear { if let last = ids.last { proxy.scrollTo(last, anchor: .bottom) } }
+                .onChange(of: slot.name) { _, _ in
+                    scrollState.resetForRoomSwitch()
+                    lastSeenLocal = rows.map(\.item.local).max() ?? 0
+                    proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                }
+                .onChange(of: jumpToken) { _, _ in
+                    if scrollState.jumpToBottom() == .scrollToBottom {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                        }
+                    }
+                }
+                .onAppear {
+                    lastSeenLocal = rows.map(\.item.local).max() ?? 0
+                    proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                }
                 .onChange(of: feed.macJump) { _, id in
                     guard let id else { return }
                     feed.macJump = nil
+                    scrollState.jumpToMessage()
                     withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
                     flash = id
                     Task { @MainActor in
                         try? await Task.sleep(for: .milliseconds(900))
                         if flash == id { flash = nil }
                     }
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if scrollState.showsJumpButton {
+                    Button {
+                        jumpToken += 1
+                    } label: {
+                        Image(systemName: "chevron.down.2")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(CCMacLook.icon)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(CCMacLook.composer))
+                            .overlay(Circle().strokeBorder(CCMacLook.composerBorder, lineWidth: 1))
+                            .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                    .help(Text(verbatim: "回到最新"))
+                    .accessibilityLabel(Text(verbatim: "回到最新"))
+                    .accessibilityIdentifier("cc.toBottom")
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 12)
+                    .transition(.opacity)
                 }
             }
             .environment(\.ccMessageMenuHost, menuHost)
