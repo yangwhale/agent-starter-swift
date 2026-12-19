@@ -68,6 +68,7 @@ final class CCAttention {
         lastSent = now
         Task { @MainActor in
             do {
+                CCPowerCount.rpc(slot.name, CCAttentionRules.rpc)
                 _ = try await room.localParticipant.performRpc(destinationIdentity: target,
                                                                method: CCAttentionRules.rpc,
                                                                payload: "{}", responseTimeout: 8)

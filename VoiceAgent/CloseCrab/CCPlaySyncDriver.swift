@@ -381,6 +381,7 @@ final class CCPlaySyncDriver {
         let payload = CCPlaySync.inventoryPayload(fids)
         Task {
             do {
+                CCPowerCount.rpc(slot.name, CCReplyQueueRules.rpcGot)
                 _ = try await room.localParticipant.performRpc(
                     destinationIdentity: target, method: CCReplyQueueRules.rpcGot, payload: payload, responseTimeout: 5)
             } catch {

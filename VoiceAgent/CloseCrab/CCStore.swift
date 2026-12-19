@@ -86,10 +86,17 @@ nonisolated enum CCStore {
     static var room: String {
         get {
             let saved = nonEmpty(UserDefaults.standard.string(forKey: Key.room))
-            if let saved, rooms.contains(saved) { return saved }
-            return rooms.first ?? ""
+            let base = saved.flatMap { rooms.contains($0) ? $0 : nil } ?? rooms.first ?? ""
+            // 耗电对照测试（Debug 构建 + `-ccPowerTest YES`）：按 `-ccPowerRooms` 算，见 `CCPowerTest`
+            if let spec = CCPowerTest.current.rooms {
+                return CCPowerTest.resolve(spec: spec, all: rooms, savedActive: base).active
+            }
+            return base
         }
-        set { UserDefaults.standard.set(newValue, forKey: Key.room) }
+        set {
+            guard !CCPowerTest.current.freezesSettings else { return }
+            UserDefaults.standard.set(newValue, forKey: Key.room)
+        }
     }
 
     /// 勾选为「在线」的房间 —— 连着、听得见声音的那几个。
@@ -108,7 +115,10 @@ nonisolated enum CCStore {
     /// 否则头像方块的位置会随着你勾来勾去乱跳，肌肉记忆全废。
     static var onlineRoomsCSV: String {
         get { nonEmpty(UserDefaults.standard.string(forKey: Key.onlineRooms)) ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: Key.onlineRooms) }
+        set {
+            guard !CCPowerTest.current.freezesSettings else { return }
+            UserDefaults.standard.set(newValue, forKey: Key.onlineRooms)
+        }
     }
 
     /// 规则本身在 `CCRoomSelection` 里，这儿只负责存取。
@@ -116,11 +126,14 @@ nonisolated enum CCStore {
     /// 而这个文件碰 UserDefaults / Keychain，离开真机就跑不了。
     static var onlineRooms: [String] {
         get {
-            CCRoomSelection.normalize(
-                all: rooms,
-                picked: onlineRoomsCSV.split(separator: ",").map { String($0) },
-                active: room
-            )
+            let picked: [String]
+            if let spec = CCPowerTest.current.rooms {
+                // 耗电对照测试：勾选按 `-ccPowerRooms` 算，不读也不写持久化的那份
+                picked = CCPowerTest.resolve(spec: spec, all: rooms, savedActive: room).online
+            } else {
+                picked = onlineRoomsCSV.split(separator: ",").map { String($0) }
+            }
+            return CCRoomSelection.normalize(all: rooms, picked: picked, active: room)
         }
         set {
             onlineRoomsCSV = CCRoomSelection
@@ -139,6 +152,7 @@ nonisolated enum CCStore {
                 .split(separator: ",").map(String.init))
         }
         set {
+            guard !CCPowerTest.current.freezesSettings else { return }
             UserDefaults.standard.set(newValue.sorted().joined(separator: ","),
                                       forKey: Key.mutedRooms)
         }
@@ -264,13 +278,27 @@ nonisolated enum CCStore {
     /// bot「等你回话」「刚干完」时叮一声。**默认开**，没有设置页入口（Chris：开关有就行）。
     /// 后台闲置休眠时长（Chris 12-19，iOS 生效）。没存过 / 认不出 ⇒ 30 分钟。
     static var idleSleep: CCIdleSleepPolicy.Choice {
-        get { CCIdleSleepPolicy.Choice.parse(UserDefaults.standard.object(forKey: Key.idleSleepMinutes) as? Int) }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: Key.idleSleepMinutes) }
+        get {
+            if let m = CCPowerTest.current.idleMinutes { return CCIdleSleepPolicy.Choice.parse(m) }
+            return CCIdleSleepPolicy.Choice.parse(UserDefaults.standard.object(forKey: Key.idleSleepMinutes) as? Int)
+        }
+        set {
+            guard !CCPowerTest.current.freezesSettings else { return }
+            UserDefaults.standard.set(newValue.rawValue, forKey: Key.idleSleepMinutes)
+        }
     }
 
     static var faceChime: Bool {
         get { !UserDefaults.standard.bool(forKey: Key.faceChimeOff) }
         set { UserDefaults.standard.set(!newValue, forKey: Key.faceChimeOff) }
+    }
+
+    /// 耗电对照测试的 `cc.power` 探针（`-ccPowerReport YES`）：**持久化**的那几项原值，测前测后各读一次比对。
+    /// 只读持久域 —— 参数域里的临时覆盖不算（`UserDefaults.standard` 读的是合并后的值，这里要的是磁盘上那份）。
+    static func persistedSnapshot() -> String {
+        let d = Bundle.main.bundleIdentifier.flatMap { UserDefaults.standard.persistentDomain(forName: $0) } ?? [:]
+        func v(_ k: String) -> String { d[k].map { "\($0)" } ?? "-" }
+        return "online=\(v(Key.onlineRooms));room=\(v(Key.room));idle=\(v(Key.idleSleepMinutes));muted=\(v(Key.mutedRooms))"
     }
 
     // MARK: - 共享密钥（Keychain）

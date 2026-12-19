@@ -462,6 +462,7 @@ final class CCBotStatus {
         while true {
             let reply: String
             do {
+                CCPowerCount.rpc(roomName, CCStepDetail.rpcMethod)
                 reply = try await room.localParticipant.performRpc(
                     destinationIdentity: target,
                     method: CCStepDetail.rpcMethod,
@@ -503,6 +504,7 @@ final class CCBotStatus {
         for _ in 0 ..< CCTurnSteps.maxPages {
             let reply: String
             do {
+                CCPowerCount.rpc(roomName, CCTurnSteps.rpcMethod)
                 reply = try await room.localParticipant.performRpc(
                     destinationIdentity: target,
                     method: CCTurnSteps.rpcMethod,

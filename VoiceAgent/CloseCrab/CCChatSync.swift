@@ -85,6 +85,7 @@ final class CCChatSync {
         for _ in 0 ..< CCChatSyncRules.maxPages {
             let reply: String
             do {
+                CCPowerCount.rpc(roomName, CCChatSyncRules.rpcMethod)
                 reply = try await room.localParticipant.performRpc(
                     destinationIdentity: target,
                     method: CCChatSyncRules.rpcMethod,

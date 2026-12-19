@@ -320,6 +320,7 @@ final class CCPlaybackRemote {
         }
 
         do {
+            CCPowerCount.rpc(roomName, "cc.playback.\(method)")
             let reply = try await room.localParticipant.performRpc(
                 destinationIdentity: target,
                 method: "cc.playback.\(method)",

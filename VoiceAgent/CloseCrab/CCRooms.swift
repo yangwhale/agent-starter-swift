@@ -101,7 +101,8 @@ final class CCRoomSlot: Identifiable {
                     // （lk-hk 是 1.13.x；12-19 实测 `wss://live.higcp.com/native/lk/rtc/v1` 经 GCLB / Caddy 返回 401 鉴权错 ＝ 路径通）。
                     // 服务端不认（`/rtc/v1/validate` 404）时 SDK 自己退回双连接（`Room+Engine.swift` fullConnectSequence），
                     // 快速重连沿用首连时选定的模式（`signalClient.useV0SignalPath`）。
-                    singlePeerConnection: true
+                    // 耗电对照测试可以用 `-ccPowerDualPC YES` 关掉做对照（只在 Debug 构建，见 `CCPowerTest`）。
+                    singlePeerConnection: !CCPowerTest.current.dualPC
                 )),
                 preConnectAudio: false
             ),
@@ -200,6 +201,10 @@ final class CCRoomSlot: Identifiable {
         // 附件的收（cc.file 字节流 → 缓存，附件第一期）；发在上面的 `attach`（顺带收 cc.file.ack 和 cc.line.atts）。
         // 同样一个 Room 只挂一次。
         CCFileStore.shared.register(on: session.room, roomName: name)
+        #if os(iOS)
+            // 耗电对照测试的每分钟打点（`-ccPowerTest YES` 才挂，平时什么都不做）。
+            CCPowerMeter.shared.register(room: session.room, name: name)
+        #endif
 
         // 把连接的变化转发出去，方块才会自己刷新。
         // 包 `Task { @MainActor }`：sink 的闭包是 nonisolated 的，
@@ -437,6 +442,7 @@ final class CCRoomSlot: Identifiable {
             Task { @MainActor in
                 let r: CCReconnectPolicy.ProbeOutcome
                 do {
+                    CCPowerCount.rpc(self.name, CCReconnectPolicy.probeMethod)
                     _ = try await room.localParticipant.performRpc(
                         destinationIdentity: target,
                         method: CCReconnectPolicy.probeMethod,

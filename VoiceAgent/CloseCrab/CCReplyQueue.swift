@@ -167,6 +167,7 @@ final class CCReplyQueue {
         let payload = CCReplyQueueRules.rpcPayload(fid: fid)
         Task {
             do {
+                CCPowerCount.rpc(room, method)
                 _ = try await lkRoom.localParticipant.performRpc(
                     destinationIdentity: target, method: method, payload: payload, responseTimeout: 5)
             } catch {

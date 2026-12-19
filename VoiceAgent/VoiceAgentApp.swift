@@ -35,6 +35,8 @@ struct VoiceAgentApp: App {
         #if os(iOS)
         // 后台闲置休眠（默认 30 分钟，`CCIdleSleep`）。只在 iPhone / iPad。
         CCIdleSleep.shared.attach(rooms: rooms)
+        // 耗电对照测试的每分钟打点（Debug 构建 + `-ccPowerTest YES` 才启动，见 CCPowerTest / CCPowerMeter）。
+        CCPowerMeter.shared.startIfEnabled(rooms: rooms)
         #endif
         #if os(iOS) && canImport(WatchConnectivity)
         // 手表按住说话。启动就激活：手表发消息会在后台把 app 叫起来，那时候 delegate 得已经装好。

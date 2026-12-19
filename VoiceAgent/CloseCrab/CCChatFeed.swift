@@ -188,6 +188,7 @@ final class CCChatFeed {
 
     private func rpc(_ method: String, _ payload: [String: Any], timeout: TimeInterval = 8) async throws -> [String: Any] {
         let data = try JSONSerialization.data(withJSONObject: payload)
+        CCPowerCount.rpc(roomName, method)
         let raw = try await room.localParticipant.performRpc(destinationIdentity: target, method: method,
                                                              payload: String(decoding: data, as: UTF8.self),
                                                              responseTimeout: timeout)

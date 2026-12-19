@@ -13,6 +13,7 @@
 | `CCMotionPolicy.swift` | `CCMotionPolicyTests.swift` | 56 | 「减弱动态效果」的 2×2 真值表、开关关闭时 decorative 不参与决策、开关打开时两档必须有区分度、幂等 |
 | `CCReconnectPolicy.swift`（＋`CCPresence.swift`） | `CCReconnectPolicyTests.swift` | 83 | 断线重连：退避单调、封顶、**不设次数上限**、2×2×2 真值表（用户挂断不连、SDK 自己重连时 app 不插手、已在连时不重复发起）；卡住看门狗也盯 `.connecting`；**连着但不通**（2026-12-19 bunny 71 分钟那次）：RPC 错误码→活着/不通/说不清（1400「方法不认识」＝活着）、探活 2×2×2、不定时探活（只靠回前台/换网/切房间事件触发）、ack＜硬超时、最坏 1 分钟内强制）、记账状态机（两次不通才拆、强制间隔保护、时钟倒退不卡死、一直不通一小时里反复强制且间隔达标）、网络切换（Wi-Fi↔蜂窝）也踢；15 条变异 15 杀 |
 | `CCIdleSleepPolicy.swift`（＋`CCAttentionRules.swift`） | `CCIdleSleepPolicyTests.swift` | 67 | 后台闲置休眠（2026-12-19）：只在后台计时、锁屏两步不挪起点、到点只睡一次、容差与醒晚了；**只有用户动作复位**（逐个 Interaction），bot 回复 / 自动播放 / bot 忙都不复位、**bot 忙一宿照样第 30 分钟睡**；别的设备的时刻（全局联动）取较大者、未来时刻夹到现在、睡了叫不醒；回前台恢复并重新给满；永不 / 改档 / 1 分钟测试档；时钟往回拨；睡眠动作顺序（交还会话最后、先停麦和本地播放）；`cc.attention` 节流 60 秒与属性解析；12 条变异 12 杀 |
+| `CCPowerTest.swift` | `CCPowerTestTests.swift` | 23 | 耗电对照测试启动参数（2026-12-19，只在 Debug 构建生效）：子开关只认总开关 `-ccPowerTest YES`（漏了总开关＝什么都不覆盖、也不冻结）；冻结写只跟总开关、`-ccPowerReport` 不冻；`-ccPowerRooms` 的 all / active / 名单（下架的丢掉、全丢光退回 active、当前房间不在名单挪到第一个、按服务端顺序）；tag 进文件名所以只收 `[A-Za-z0-9_-]`≤40；`current` 能从 nonisolated 读（编译期断言）；编译要加 `-D DEBUG`；5 条变异 5 杀 |
 | `CCPresence.swift` | `CCPresenceTests.swift` | 52 | 在线小圆点五态：挂断灰不是红、断线想连是红、刚连上质量未知是绿、SDK 重连是黄；非 connected 时不看 bot/质量；读屏文字齐全且互异 |
 | `CCFaceMood.swift`（＋`CCPresence.swift`） | `CCFaceMoodTests.swift` | 311 | 活脸八张脸：没连上不看残值、**连着但 bot 不在＝睡着**、**「在听」压过「等你」**（原固件 listening 压过 needs_you）、「等你」压过「在说话」、静音不画说话、「刚干完」3 秒窗口左闭右开且时间倒退不算；128 行真值表对照参考实现；叮声只认边沿（刚连上第一份不叮、wait 挂着不重复叮、干完必须带总结）、3 秒去重按房间×事件分键 |
 | `CCFaceMotion.swift`（＋`CCFaceMood` `CCPresence` `CCFaceGrokEyes` `CCMetalGlow`） | `CCFaceMotionTests.swift` | 276 | AgentTouch 移植的数逐字对原固件：眨眼 320 ms／闭 134 ms、GCFG 间隔与进场先眨、胶囊干活眨 grok 不眨；扫视 3.8 s；问号 / 省略号点阵逐位对 glcdfont；**空闲满 10 分钟每 2–5 分钟「没人理」4.5 秒**（只插进空闲、叹气算一次换状态）；表情池 V0 进场、绝不连着同一张、needs ≥3 s、180 ms 过渡；grok 弹簧按原固件 30 fps 半隐式欧拉推（第一帧 0.262、过冲 1.6%、第 11 帧贴死）、池子首张进场、眨眼绕质心压扁；**眼白下沿恒为 271＋浮动**；减弱动态时画面不随时间变；小尺寸无心情道具但有头饰；遮罩不透明度层次与「切口＝挖掉」；跟声音柱子共用的阴影参数 |
@@ -229,6 +230,17 @@ r8 对照坐实：App 自己往输入框插字再发（H）、只许苹果键盘
 - 键盘在不在看 App 内的 `keyboardWillChangeFrame` 终点高度（测试页已经记），**不看 `app.keyboards`**：第三方输入法（微信输入法）下它永远查不到。
 - **跑完一定要把 App 关掉**（`app.terminate()`）。XCUITest 给的启动参数（`-cc.rooms` 只留一个房间、`-ccUITestSystemKeyboard` 禁用第三方键盘等）在那个进程活着期间一直有效；12-17 00:15 Chris 接着用的正是冒烟测试拉起来的进程，结果「只有 Jarvis 能点、别的房间都不让点」。在 Chris 的日常手机上跑完冒烟，回报里要写「App 已关掉」。
 - 列表行的位置探针要跳过「已提交未渲染」帧（集合视图模型层偏移已变、表现层还是旧的、没有动画在跑），否则插入那一帧会读出「被输入栏盖住、差一整行」的假象；测试页的结论里会写跳过了几帧。
+
+### 耗电对照测试（全自动，`UITests/run-power-ab.sh`，2026-12-19）
+
+手机插在 Mac 上、解锁一次之后不用人碰：脚本按场景逐个「冷启动 App（带 `-ccPowerTest` 参数）→ 等房间全连上 →
+把黑屏 host（`CCChatUITestHost -ccPowerHold YES`：全黑、关自动锁屏）拉到前台让 App 进后台 → xctrace 录 10 分钟 →
+看 App 是否被挂起 → 冷却」，最后汇总 `summary.md`。测试在 `UITests/CCChatUITests/CCPowerUITests.swift`，
+App 侧参数在 `VoiceAgent/CloseCrab/CCPowerTest.swift`，每分钟打点在 `CCPowerMeter.swift`，汇总脚本 `UITests/power_summary.py`。
+
+- **为什么不锁屏**：锁了要密码，后面的场景就没人能解锁。屏幕一直亮着（黑屏），读数里带一份「屏幕亮着」的系统底噪，各场景相同、对比时抵掉；跟「真锁屏」的差别靠可选的最后一组 `WITH_LOCK=1`（S7-lock）补。
+- **不改用户设置**：`-ccPowerTest YES` 时 `CCStore` 的房间勾选 / 当前房间 / 闲置时长 / 静音名单 setter 一律不写，读按参数覆盖。不用 `-cc.onlineRooms` 这种参数域覆盖 —— 参数域只管读，App 一写就把临时值落进持久域。测前测后各拍一次持久化原值（`testPowerSnapshot`）比对。
+- 收尾 `testPowerFinish` 关掉测试进程、不带参数重新拉起 App、回主屏。
 
 Mac：`xcodebuild … -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build`，然后
 `VoiceAgent.app/Contents/MacOS/VoiceAgent -ccSpike YES -ccSpikeAuto YES -ccSpikeQuit YES` 跑 10 次，结果在 `~/Documents/spike-mac-*.json`。

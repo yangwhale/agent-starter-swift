@@ -384,6 +384,7 @@ private struct CCShell: View {
             // ⭐ 闲置休眠**排第一**：回前台时先把音频会话要回来、房间连回去，下面那些（挂麦、踢重连）才有意义。
             //    进后台时从这一刻开始数（默认 30 分钟，见 CCIdleSleep / CCIdleSleepPolicy）。
             CCIdleSleep.shared.scene(active: phase == .active)
+            CCPowerMeter.shared.mark("scene_\(phase == .active ? "active" : phase == .background ? "background" : "inactive")")
             #endif
             // 「用户在看 App」广播给别的设备（`cc.attention`，见 CCAttention）：前台时节流发，后台停。
             CCAttention.shared.setForeground(phase == .active)
