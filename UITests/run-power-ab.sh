@@ -199,7 +199,11 @@ PY
 
 last=$(echo $SCENARIOS | awk '{print $NF}')
 for sc in $SCENARIOS; do
-  run_one "$sc" || break
+  if ! run_one "$sc"; then
+    pull_meter
+    say "⛔ 手机锁了，停在 $sc 之前，没做收尾。请 Chris 解锁后执行：FINISH_ONLY=1 OUT=$OUT $0 $XCRUN $DEV"
+    exit 1
+  fi
   if [ "$sc" != "$last" ] && [ "$COOL_MIN" -gt 0 ]; then
     say "  冷却 ${COOL_MIN} 分钟（App 关掉、黑屏 host 在前台）"
     ui testPowerPrepare CC_POWER_SCENARIO=S0 > /dev/null
