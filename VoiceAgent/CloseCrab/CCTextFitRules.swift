@@ -93,6 +93,8 @@ nonisolated enum CCTextFitRules {
         var fontSize: Double
         var lineSpacing: Double
         var markdown: Bool
+        /// 代码块框里的等宽字（`CCBubbleTextStyle.code`，2026-12-19）：同一段字按代码画和按正文画量出来不一样。
+        var code: Bool = false
     }
 
     /// 尺寸缓存：每段字一小格「提议 → 尺寸」。按段数封顶，满了先进先出；单段的提议种类超过 `perText`

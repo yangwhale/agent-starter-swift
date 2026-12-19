@@ -158,6 +158,9 @@ extension CCChatType {
     /// 只做解析、不定字体：行内 markdown（保留换行）＋ 行首圆点 ＋ 附件占位 ＋ 假链接换成 ccwarn。
     /// SwiftUI `Text` 用的 `markdown(_:size:)` 和气泡里可选文字（`CCBubbleRichText`，UIKit / AppKit 文本控件）
     /// 用的是**同一份解析结果**，所以两边显示的字、粗体 / 代码 / 链接的位置一字不差（12-16 三次返工）。
+    ///
+    /// 只认行内语法：``` 围栏代码块（块级）不在这里解析 —— 气泡先按围栏切段（`CCMarkdownBlocks`，2026-12-19），
+    /// 到这里的只有文字段，代码段由 `CCCodeBlockView` 画。
     @MainActor
     static func markdownParsed(_ s: String) -> AttributedString {
         let src = CCChatText.bullets(CCChatText.attachments(s))

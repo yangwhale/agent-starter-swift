@@ -27,11 +27,20 @@ import SwiftUI
 // MARK: - 样式 → 富文本
 
 /// 气泡正文的样子。`markdown == false` 的（自己打的字）按原文画，不解析 `**`。
+/// `code == true`：代码块框里的那段（`CCCodeBlockView`）—— 等宽字、按原文画、不解析 markdown。
 struct CCBubbleTextStyle: Equatable {
     var size: CGFloat
     var lineSpacing: CGFloat
     var color: Color
     var markdown: Bool
+    var code: Bool = false
+
+    /// 同一个气泡里代码块用的样子：字号小一号（等宽字同字号看着比正文大，约 0.875 倍跟正文观感齐平），
+    /// 行距比正文紧（代码按行读，正文那种 1.57 倍行高太散）。
+    var codeStyle: CCBubbleTextStyle {
+        let s = (size * 0.875).rounded()
+        return CCBubbleTextStyle(size: s, lineSpacing: (s * 0.3).rounded(), color: color, markdown: false, code: true)
+    }
 }
 
 #if os(iOS) || os(macOS)
@@ -45,6 +54,10 @@ struct CCBubbleTextStyle: Equatable {
 
     /// 把气泡文字做成 `NSAttributedString`（给 `UITextView` / `NSTextView`）。跟 SwiftUI 版 `CCChatType.markdown`
     /// 读的是同一份解析结果，只把 SwiftUI 的字体换成平台字体：粗体 `boldWeight`（Medium）、行内代码等宽、斜体、删除线、链接。
+    ///
+    /// 代码块（2026-12-19）：气泡本身已经按围栏切段（`CCBubbleText` → 文字段 / `CCCodeBlockView`），
+    /// 到这里的一般是切好的一段。`style.code` ⇒ 整段等宽原文。还带着围栏进来的（第 0 步原型 `Spike/` 直接拿它量高）：
+    /// 文字段走行内解析、代码段等宽原文、围栏去掉，段与段之间一个换行 —— 只为量出来的高度跟真画的大致对得上。
     @MainActor
     enum CCBubbleRichText {
         static func make(_ text: String, style: CCBubbleTextStyle) -> NSAttributedString {
@@ -52,11 +65,30 @@ struct CCBubbleTextStyle: Equatable {
             para.lineSpacing = style.lineSpacing
             para.lineBreakMode = .byWordWrapping
             let base: [NSAttributedString.Key: Any] = [
-                .font: font(size: style.size, strong: false, italic: false, code: false),
+                .font: font(size: style.size, strong: false, italic: false, code: style.code),
                 .foregroundColor: CCPlatformColor(style.color),
                 .paragraphStyle: para,
             ]
-            guard style.markdown else { return NSAttributedString(string: text, attributes: base) }
+            guard style.markdown, !style.code else { return NSAttributedString(string: text, attributes: base) }
+            let blocks = CCMarkdownBlocks.split(text)
+            guard blocks.count == 1, case let .text(only) = blocks[0] else {
+                let out = NSMutableAttributedString()
+                let codeStyle = style.codeStyle
+                for (i, b) in blocks.enumerated() {
+                    if i > 0 { out.append(NSAttributedString(string: "\n", attributes: base)) }
+                    switch b {
+                    case let .text(t): out.append(inline(t, style: style, base: base))
+                    case let .code(c): out.append(make(c.code, style: codeStyle))
+                    }
+                }
+                return out
+            }
+            return inline(only, style: style, base: base)
+        }
+
+        /// 行内 markdown（同 `CCChatType.markdownParsed`）→ 平台字体。
+        private static func inline(_ text: String, style: CCBubbleTextStyle,
+                                   base: [NSAttributedString.Key: Any]) -> NSAttributedString {
             let a = CCChatType.markdownParsed(text)
             let out = NSMutableAttributedString()
             for run in a.runs {
@@ -117,7 +149,8 @@ struct CCBubbleTextStyle: Equatable {
         func size(text: String, style: CCBubbleTextStyle, width: CGFloat,
                   attributed: () -> NSAttributedString) -> CGSize {
             let key = CCTextFitRules.TextKey(text: text, fontSize: Double(style.size),
-                                             lineSpacing: Double(style.lineSpacing), markdown: style.markdown)
+                                             lineSpacing: Double(style.lineSpacing), markdown: style.markdown,
+                                             code: style.code)
             let probe = CCTextFitRules.probe(Double(width))
             if let hit = cache.get(key, probe) { return hit }
             // 同一段字在更宽的提议下量过、用到的宽不超过这次的提议：折法一样，直接复用（不算未命中）
@@ -255,12 +288,133 @@ private struct CCSelectableBubbleModifier: ViewModifier {
     }
 }
 
-// MARK: - 正文控件
+// MARK: - 正文：按代码块切段
 
 /// 气泡里的正文。`text` 是原文（markdown 时是 markdown 源）；`copyAll` 是「整条拷贝」拷的那份（`CCCopyRules`）；
 /// `quote` 为 nil ⇒ 这条不能引用（没发出去的），整条选中时菜单里也没有「引用」。
+///
+/// 代码块（2026-12-19，Chris 20:28「App 里 ``` 包起来的段落显示不出来，飞书里是灰框」）：
+/// markdown 正文先按围栏切段（`CCMarkdownBlocks`，规则和测试在那边），竖排：文字段照旧是 `CCBubbleTextCore`
+/// （行内 markdown、长按全选），代码段画成 `CCCodeBlockView`（等宽、浅灰底圆角框、右上角复制）。
+/// **没有代码块的消息只有一段、走的就是原来那个控件，显示一字不差。**
+///
+/// 高度不用另算：每段自己回答尺寸提议（文本控件走 `CCTextMeasurer`，代码框的头一行是 SwiftUI），竖排相加就是整条的高；
+/// 新聊天页列表是拿同一个行视图离屏量行高（`CCChatList.measure`），自然跟着变。
+///
+/// 长按 / 边距右键只转给一段（`claimsBox`）：第一段文字，没有文字就第一个代码块。整条拷贝 / 引用照旧是整条消息；
+/// 代码块里那段文字被整段选中时拷的是代码原文（`copyAll` 传代码）。
+struct CCBubbleText: View {
+    let text: String
+    let style: CCBubbleTextStyle
+    let copyAll: String?
+    let quote: (() -> Void)?
+    /// 表情回应（§13）：nil ＝ 这条不能点（不是 bot 回复 / 服务端不支持）。`reacted` ＝ 已经点了的，浮条上画选中态。
+    var react: ((String) -> Void)? = nil
+    var reacted: [String] = []
+
+    /// 段与段（文字 ↔ 代码框）之间的竖向间距。
+    static let blockGap: CGFloat = 8
+
+    var body: some View {
+        let blocks: [CCMarkdownBlocks.Block] = style.markdown && !style.code ? CCMarkdownBlocks.split(text) : [.text(text)]
+        if blocks.count == 1, !blocks[0].isCode {
+            core(text, claims: true)
+        } else {
+            let claimant = blocks.firstIndex { !$0.isCode } ?? 0
+            VStack(alignment: .leading, spacing: Self.blockGap) {
+                ForEach(Array(blocks.enumerated()), id: \.offset) { i, b in
+                    switch b {
+                    case let .text(t):
+                        core(t, claims: i == claimant)
+                    case let .code(c):
+                        CCCodeBlockView(code: c, style: style, quote: quote, react: react, reacted: reacted,
+                                        claimsBox: i == claimant)
+                    }
+                }
+            }
+        }
+    }
+
+    private func core(_ t: String, claims: Bool) -> CCBubbleTextCore {
+        CCBubbleTextCore(text: t, style: style, copyAll: copyAll, quote: quote, react: react, reacted: reacted,
+                         claimsBox: claims)
+    }
+}
+
+/// 气泡里的一个代码块：浅灰底圆角框，头一行左边语言标记（没写就空着）、右边「复制」；下面等宽原文，长行自动折行（不横向拖动）。
+/// 框撑满气泡宽（有代码块的气泡按最大宽画，跟飞书一样）。代码文字本身也是 `CCBubbleTextCore`（等宽样式 `codeStyle`），
+/// 所以 Mac 上能拖选、右键，iOS 长按落到它时整段选中拷的是代码原文。
+struct CCCodeBlockView: View {
+    let code: CCMarkdownBlocks.Code
+    /// 所在气泡的正文样式（字色跟它；字号 / 行距用它的 `codeStyle`）。
+    let style: CCBubbleTextStyle
+    let quote: (() -> Void)?
+    var react: ((String) -> Void)? = nil
+    var reacted: [String] = []
+    var claimsBox: Bool = false
+
+    @State private var copied = false
+
+    /// 底色：浅色在白 / 浅灰气泡上压一层 5% 黑，深色在深灰气泡上提一层 7% 白 —— 叠加色，两种气泡底上都看得出框又不抢字。
+    static let fill = Color.ccAdaptive(light: Color.black.opacity(0.05), dark: Color.white.opacity(0.07))
+    /// 描边：发丝线，深浅色各一档。
+    static let stroke = Color.ccAdaptive(light: Color.black.opacity(0.08), dark: Color.white.opacity(0.10))
+    static let corner: CGFloat = 8
+
+    var body: some View {
+        let cs = style.codeStyle
+        let small = max(10, cs.size - 2)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Text(verbatim: code.lang ?? "")
+                    .font(.system(size: small, design: .monospaced))
+                    .foregroundStyle(style.color.opacity(0.5))
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Button(action: copy) {
+                    HStack(spacing: 3) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        Text(verbatim: copied ? "已复制" : "复制")
+                    }
+                    .font(.system(size: small))
+                    .foregroundStyle(style.color.opacity(copied ? 0.75 : 0.55))
+                    .padding(.horizontal, 4)
+                    .frame(minHeight: 24)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, -4)   // 按钮自带 4pt 内边距（热区），图标本身跟代码右边对齐
+                .disabled(code.code.isEmpty)
+                .accessibilityLabel(Text(verbatim: copied ? "已复制代码" : "复制代码"))
+            }
+            if !code.code.isEmpty {
+                CCBubbleTextCore(text: code.code, style: cs, copyAll: code.code, quote: quote, react: react,
+                                 reacted: reacted, claimsBox: claimsBox)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 2)
+        .padding(.bottom, code.code.isEmpty ? 2 : 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Self.corner, style: .continuous).fill(Self.fill))
+        .overlay(RoundedRectangle(cornerRadius: Self.corner, style: .continuous).strokeBorder(Self.stroke, lineWidth: 0.5))
+    }
+
+    private func copy() {
+        CCStepsLook.copy(code.code)
+        copied = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            copied = false
+        }
+    }
+}
+
+// MARK: - 正文控件（一段）
+
+/// 气泡正文的一段（没有代码块时就是整条）。参数同 `CCBubbleText`；`claimsBox` 见下。
 #if os(iOS)
-    struct CCBubbleText: UIViewRepresentable {
+    struct CCBubbleTextCore: UIViewRepresentable {
         let text: String
         let style: CCBubbleTextStyle
         let copyAll: String?
@@ -268,6 +422,9 @@ private struct CCSelectableBubbleModifier: ViewModifier {
         /// 表情回应（§13）：nil ＝ 这条不能点（不是 bot 回复 / 服务端不支持）。`reacted` ＝ 已经点了的，浮条上画选中态。
         var react: ((String) -> Void)? = nil
         var reacted: [String] = []
+        /// 这一段是不是气泡的「全选目标」（`CCBubbleSelectBox.target`）：一个气泡切成几段时（有代码块），
+        /// 长按 / 边距右键只转给其中一段（`CCBubbleText` 挑），不然谁最后刷新谁抢走。
+        var claimsBox: Bool = true
 
         func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -296,7 +453,7 @@ private struct CCSelectableBubbleModifier: ViewModifier {
             c.openURL = context.environment.openURL
             c.host = context.environment.ccMessageMenuHost
             c.box = context.environment.ccBubbleSelectBox
-            c.box?.target = c
+            if claimsBox { c.box?.target = c }
             c.render(text: text, style: style)
         }
 
@@ -314,7 +471,7 @@ private struct CCSelectableBubbleModifier: ViewModifier {
 
         final class Coordinator: NSObject, UITextViewDelegate, UIEditMenuInteractionDelegate, UIGestureRecognizerDelegate,
             CCBubbleSelectable {
-            var parent: CCBubbleText?
+            var parent: CCBubbleTextCore?
             var openURL: OpenURLAction?
             private(set) var attributed = NSAttributedString()
             /// 显示出来的字（`CCSelectMenuRules` 按它判断「是不是整条」）。
@@ -590,7 +747,7 @@ private struct CCSelectableBubbleModifier: ViewModifier {
     }
 
 #elseif os(macOS)
-    struct CCBubbleText: NSViewRepresentable {
+    struct CCBubbleTextCore: NSViewRepresentable {
         let text: String
         let style: CCBubbleTextStyle
         let copyAll: String?
@@ -598,6 +755,9 @@ private struct CCSelectableBubbleModifier: ViewModifier {
         /// 表情回应（§13）：nil ＝ 这条不能点（不是 bot 回复 / 服务端不支持）。`reacted` ＝ 已经点了的，浮条上画选中态。
         var react: ((String) -> Void)? = nil
         var reacted: [String] = []
+        /// 这一段是不是气泡的「全选目标」（`CCBubbleSelectBox.target`）：一个气泡切成几段时（有代码块），
+        /// 长按 / 边距右键只转给其中一段（`CCBubbleText` 挑），不然谁最后刷新谁抢走。
+        var claimsBox: Bool = true
 
         func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -629,7 +789,7 @@ private struct CCSelectableBubbleModifier: ViewModifier {
             c.openURL = context.environment.openURL
             c.host = context.environment.ccMessageMenuHost
             c.box = context.environment.ccBubbleSelectBox
-            if let box = context.environment.ccBubbleSelectBox {
+            if claimsBox, let box = context.environment.ccBubbleSelectBox {
                 box.target = c
                 box.textView = tv
             }
@@ -649,7 +809,7 @@ private struct CCSelectableBubbleModifier: ViewModifier {
         }
 
         final class Coordinator: NSObject, NSTextViewDelegate, CCBubbleSelectable {
-            var parent: CCBubbleText?
+            var parent: CCBubbleTextCore?
             var openURL: OpenURLAction?
             weak var tv: CCBubbleNSTextView?
             weak var host: CCMessageMenuHost?
@@ -775,7 +935,7 @@ private struct CCSelectableBubbleModifier: ViewModifier {
     }
 
     final class CCBubbleNSTextView: NSTextView {
-        weak var bubbleCoordinator: CCBubbleText.Coordinator?
+        weak var bubbleCoordinator: CCBubbleTextCore.Coordinator?
 
         override func menu(for event: NSEvent) -> NSMenu? {
             bubbleCoordinator?.contextMenu(for: event) ?? super.menu(for: event)
@@ -801,7 +961,7 @@ private struct CCSelectableBubbleModifier: ViewModifier {
     }
 #else
     /// 其它平台（visionOS）：照旧 SwiftUI `Text`，没有长按全选。
-    struct CCBubbleText: View {
+    struct CCBubbleTextCore: View {
         let text: String
         let style: CCBubbleTextStyle
         let copyAll: String?
@@ -809,12 +969,13 @@ private struct CCSelectableBubbleModifier: ViewModifier {
         /// 表情回应（§13）：nil ＝ 这条不能点（不是 bot 回复 / 服务端不支持）。`reacted` ＝ 已经点了的，浮条上画选中态。
         var react: ((String) -> Void)? = nil
         var reacted: [String] = []
+        var claimsBox: Bool = true
 
         var body: some View {
             Group {
-                if style.markdown { Text(CCChatType.markdown(text, size: style.size)) } else { Text(verbatim: text) }
+                if style.markdown && !style.code { Text(CCChatType.markdown(text, size: style.size)) } else { Text(verbatim: text) }
             }
-            .font(.system(size: style.size))
+            .font(.system(size: style.size, design: style.code ? .monospaced : .default))
             .lineSpacing(style.lineSpacing)
             .foregroundStyle(style.color)
         }
