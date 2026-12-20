@@ -40,11 +40,12 @@
         static func spoke(room: String) {
             // 人就在前台 → 什么都不做
             guard !NSApplication.shared.isActive else { return }
+            let title = CCBotName.display(room)   // 显示名（服务端注册的），通知 id 仍用房间名
             Task {
                 await ensureAuthorized()
                 guard authorized else { return }
                 let content = UNMutableNotificationContent()
-                content.title = room
+                content.title = title
                 content.body = "说完了"
                 content.sound = .default
                 let req = UNNotificationRequest(

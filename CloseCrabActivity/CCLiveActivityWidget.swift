@@ -67,7 +67,7 @@ struct CCLiveActivityWidget: Widget {
                 DynamicIslandExpandedRegion(.trailing) {
                     VStack(alignment: .trailing, spacing: 1) {
                         HStack(spacing: 5) {
-                            Text(shown.room)
+                            Text(shown.shownName)
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
                             CCActivityDot(dot: shown.dot, size: 7)
@@ -155,7 +155,7 @@ struct CCActivityLockScreen: View {
                 CCActivityAvatar(state: shown, side: 44)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(shown.room)
+                        Text(shown.shownName)
                             .font(.headline)
                             .lineLimit(1)
                             .layoutPriority(1)
@@ -184,7 +184,7 @@ struct CCActivityLockScreen: View {
         .padding(.vertical, 10)
         // 读屏：一句话念完（脸是纯图形，不能只靠形状传信息 —— 跟 app 里活脸同一条）。
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(verbatim: "\(shown.room)，\(shown.faceMood.spoken)，\(shown.statusLine)，\(shown.dot.spoken)"))
+        .accessibilityLabel(Text(verbatim: "\(shown.shownName)，\(shown.faceMood.spoken)，\(shown.statusLine)，\(shown.dot.spoken)"))
     }
 }
 
@@ -415,7 +415,7 @@ struct CCActivityQuickReplies: View {
                 .buttonStyle(.plain)
                 // 读屏念完整原句（简写只是视觉上的退让）。
                 .accessibilityLabel(Text(verbatim: r.text))
-                .accessibilityHint(Text(verbatim: state.waitText.map { "回复 \(state.room)：\($0)" } ?? ""))
+                .accessibilityHint(Text(verbatim: state.waitText.map { "回复 \(state.shownName)：\($0)" } ?? ""))
             }
         }
     }
@@ -511,7 +511,7 @@ struct CCActivityPeerDots: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: "切到 \(p.name)"))
+                .accessibilityLabel(Text(verbatim: "切到 \(p.shownName)"))
             }
         }
     }
@@ -526,7 +526,7 @@ struct CCActivityPeers: View {
             ForEach(peers, id: \.name) { p in
                 Button(intent: CCLiveActivitySwitchIntent(room: p.name)) {
                     HStack(spacing: 3) {
-                        Text(p.name)
+                        Text(p.shownName)
                             .font(.caption)
                             .lineLimit(1)
                             .fixedSize()
@@ -538,7 +538,7 @@ struct CCActivityPeers: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: "切到 \(p.name)"))
+                .accessibilityLabel(Text(verbatim: "切到 \(p.shownName)"))
             }
         }
         .foregroundStyle(.white.opacity(0.9))

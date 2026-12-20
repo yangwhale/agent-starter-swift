@@ -51,7 +51,7 @@ struct CCTalkBar: View {
 
     private var look: CCVoiceNoteRules.Look {
         CCVoiceNoteRules.look(phase: note.phase, micAlwaysOn: isAlwaysOn,
-                              micHeld: mic.isHolding, cancelArmed: note.cancelArmed, botName: slot.name)
+                              micHeld: mic.isHolding, cancelArmed: note.cancelArmed, botName: CCBotName.display(slot.name))
     }
 
     var body: some View {

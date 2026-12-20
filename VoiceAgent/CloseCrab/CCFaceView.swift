@@ -57,7 +57,7 @@ struct CCSlotFace: View {
         .frame(width: side, height: side)
         // 小脸挂在方块 / 侧栏行里，那两处已经合成了一句完整的读屏文字 —— 不重复念。
         .accessibilityHidden(compact)
-        .accessibilityLabel(Text(verbatim: "\(slot.name)\(mood(at: .now).spoken)"))
+        .accessibilityLabel(Text(verbatim: "\(CCBotName.display(slot.name))\(mood(at: .now).spoken)"))
     }
 
     private func mood(at date: Date) -> CCFaceMood {

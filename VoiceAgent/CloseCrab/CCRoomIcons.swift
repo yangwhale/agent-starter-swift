@@ -9,7 +9,14 @@ import SwiftUI
     import UniformTypeIdentifiers
 #endif
 
-/// 每个房间的小图标 —— 存在本机，一个 emoji 而已。
+/// 每个房间的小图标 —— 一个 emoji 而已。
+///
+/// ## emoji 以服务端为准（2026-12-20 起）
+///
+/// bot 房间的 emoji 存在服务端（`bots/{bot}.avatar`，随 `/api/rooms` 下发），这里的 `map` 只是缓存：
+/// 用户在这台改了 → `set` 写缓存并交给 `CCBotProfileSync` 推上去；拉到名单 → `applyServer` 跟上服务端。
+/// Chris 12-20 20:27「在一端选了，另一端都不变化，这不对」。**图片和活脸仍只在本机**（20:30 只做 emoji）。
+/// 成员牌子（键 `"房间|角色"`）和「我的头像」不是 bot，照旧只存本机。
 ///
 /// ## emoji 为主，也能传自己的图
 ///
@@ -63,7 +70,7 @@ final class CCRoomIcons {
         var next = faceSkins
         if let skin {
             next[room] = skin
-            set("", for: room)          // 空串＝清 emoji，不会反过来清活脸
+            setLocal("", for: room)     // 空串＝清 emoji，不会反过来清活脸。只清本机，不推服务端（活脸只在本机）
             setImage(nil, for: room)    // nil＝清图片，同上
         } else {
             next.removeValue(forKey: room)
@@ -220,8 +227,23 @@ final class CCRoomIcons {
         images[room] != nil || hasCustomIcon(room)
     }
 
-    /// 设一个图标。传空串 = 恢复默认（首字母）。
+    /// 用户设一个图标。传空串 = 恢复默认（首字母）。bot 房间的会推到服务端（`CCBotProfileSync`），别的设备下次拉名单时跟上。
     func set(_ icon: String, for room: String) {
+        setLocal(icon, for: room)
+        CCBotProfileSync.shared.userSet(icon, for: room)
+    }
+
+    /// 服务端的值来了（`CCBotProfileSync`）：只改缓存，**不动活脸**（活脸是这台设备自己的选择）。
+    func applyServer(_ icon: String, for room: String) {
+        let trimmed = icon.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (map[room] ?? "") != trimmed else { return }
+        var next = map
+        if trimmed.isEmpty { next.removeValue(forKey: room) } else { next[room] = trimmed }
+        map = next
+        UserDefaults.standard.set(next, forKey: Self.key)
+    }
+
+    private func setLocal(_ icon: String, for room: String) {
         var next = map
         let trimmed = icon.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { next.removeValue(forKey: room) } else { next[room] = trimmed }
@@ -327,7 +349,7 @@ struct CCIconPickerSheet: View {
                     .padding(.bottom)
                 }
             }
-            .navigationTitle(Text(verbatim: room == CCMyAvatar.key ? "我的头像" : "\(room) 的图标"))
+            .navigationTitle(Text(verbatim: room == CCMyAvatar.key ? "我的头像" : "\(CCBotName.display(room)) 的图标"))
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif

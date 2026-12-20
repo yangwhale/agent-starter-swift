@@ -392,6 +392,8 @@ private struct CCShell: View {
             #endif
             // 「用户在看 App」广播给别的设备（`cc.attention`，见 CCAttention）：前台时节流发，后台停。
             CCAttention.shared.setForeground(phase == .active)
+            // 回前台拉一次房间名单：别的设备改过的头像 / 显示名在这时跟上（不做实时推送，Chris 12-20 20:30）。
+            if phase == .active { CCBotProfileSync.shared.foreground() }
             rooms.enforceGlobalMic(foreground: phase == .active)
             // 探活间隔跟着前后台走（前台 30 秒、后台 2 分钟，见 CCReconnectPolicy「连着但不通」）。
             rooms.setForeground(phase == .active)
@@ -695,7 +697,7 @@ private struct CCShell: View {
                     .environment(\.ccAttachDropOuter, true)
             }
             // 文件 / 图片拖到右侧聊天页任何地方（标题栏、聊天列表、输入框）都进托盘、整块亮「松开添加」。
-            .modifier(CCAttachDropTarget(sender: slot.attach, botName: slot.name))
+            .modifier(CCAttachDropTarget(sender: slot.attach, botName: CCBotName.display(slot.name)))
             // 换 bot 时整页重建：`ChatView` 的进度轮询挂号（onAppear / onDisappear）、滚动位置、输入框草稿都按房间来。
             .id(slot.name)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

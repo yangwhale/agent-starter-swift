@@ -46,7 +46,7 @@
 
         var body: some View {
             if let active = rooms.active {
-                Text(verbatim: "当前：\(active.name)")
+                Text(verbatim: "当前：\(CCBotName.display(active.name))")
                 Button(active.isMuted ? "取消静音" : "静音") {
                     // 走跟界面同一条路，不要在这儿另写一套开关逻辑 ——
                     // 两套状态迟早会对不上。
@@ -64,7 +64,7 @@
                 Button {
                     rooms.activate(slot.name)
                 } label: {
-                    Text(verbatim: slot.name == rooms.activeName ? "● \(slot.name)" : "  \(slot.name)")
+                    Text(verbatim: slot.name == rooms.activeName ? "● \(CCBotName.display(slot.name))" : "  \(CCBotName.display(slot.name))")
                 }
                 .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
             }

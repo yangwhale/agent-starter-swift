@@ -260,7 +260,7 @@ struct ChatView: View {
                 VStack(alignment: .trailing, spacing: .grid) {
                     CCRemoteVoiceBubble(slot: slot, ref: ref, text: CCHistoryAudioRules.transcript(l.text),
                                         avatarGap: Self.avatarGap, textSize: bodySize, maxContent: bubbleLimit,
-                                        mine: mine, quote: quoteAction(CCQuoteRules.make(line: l, botName: slot.name))) { myAvatar }
+                                        mine: mine, quote: quoteAction(CCQuoteRules.make(line: l, botName: CCBotName.display(slot.name)))) { myAvatar }
                     quoteBlock(l.quote)
                         .padding(.trailing, Self.avatarSide + Self.avatarGap)
                     botReactions(l.id)
@@ -476,7 +476,7 @@ struct ChatView: View {
     /// 也不挂播放控制。
     private func noticeLine(_ l: CCChatHistory.Line) -> some View {
         let text = l.text
-        let q = CCQuoteRules.make(line: l, botName: slot.name)
+        let q = CCQuoteRules.make(line: l, botName: CCBotName.display(slot.name))
         return HStack(alignment: .top, spacing: Self.avatarGap) {
             Image(systemName: "tray.and.arrow.down.fill")
                 .font(.system(size: Self.avatarSide * 0.42))
@@ -514,7 +514,7 @@ struct ChatView: View {
         let quote = l.quote ?? split?.quote
         let msg: CCAttachSender.Message? = l.id.hasPrefix("cca-") ? slot.attach.state(cid: String(l.id.dropFirst(4))) : nil
         // 没发出去的不能引（R2）
-        let q = msg?.state == .failed ? nil : CCQuoteRules.make(line: l, botName: slot.name)
+        let q = msg?.state == .failed ? nil : CCQuoteRules.make(line: l, botName: CCBotName.display(slot.name))
         return HStack(alignment: .top, spacing: Self.avatarGap) {
             Spacer(minLength: 12 * .grid)
             if let msg { attachStatus(msg) }
@@ -564,10 +564,10 @@ struct ChatView: View {
                 CCAttachPieces(slot: slot, pieces: d.pieces, mine: mineSide, wide: wide, maxWidth: bubbleLimit)
                     // 附件长按 / 右键菜单里的「引用」（引单个附件）。没发出去的不能引。
                     .environment(\.ccQuoteAttachment, msg?.state == .failed ? nil : { (meta: CCAttachMeta) in
-                        slot.quote = CCQuoteRules.make(att: meta, lineID: l.id, agent: l.agent, botName: slot.name)
+                        slot.quote = CCQuoteRules.make(att: meta, lineID: l.id, agent: l.agent, botName: CCBotName.display(slot.name))
                     })
                 if let cap = d.caption {
-                    let capQuote = msg?.state == .failed ? nil : CCQuoteRules.make(line: l, botName: slot.name, caption: cap)
+                    let capQuote = msg?.state == .failed ? nil : CCQuoteRules.make(line: l, botName: CCBotName.display(slot.name), caption: cap)
                     CCMaxWidth(max: bubbleLimit) {
                         // 我发的按原文，bot 发的按 markdown（同原来）
                         CCBubbleText(text: cap,
@@ -666,12 +666,12 @@ struct ChatView: View {
     private func botReactions(_ lineID: String) -> some View {
         let r = CCBotReactionBook.shared.reactions(room: slot.name, lineID: lineID)
         if !r.isEmpty {
-            CCReactionPills(emojis: r, mine: false, botName: slot.name, tap: nil)
+            CCReactionPills(emojis: r, mine: false, botName: CCBotName.display(slot.name), tap: nil)
         }
     }
 
     private func agentQuote(_ l: CCChatHistory.Line) -> (() -> Void)? {
-        quoteAction(CCQuoteRules.make(line: l, botName: slot.name))
+        quoteAction(CCQuoteRules.make(line: l, botName: CCBotName.display(slot.name)))
     }
 
     // bot 回复是 markdown（**粗体**、`代码`、列表）。`Text(String)` 不解析 markdown，原样显示星号 ——
@@ -1421,7 +1421,7 @@ struct CCChatRowView: View {
                 VStack(alignment: .trailing, spacing: .grid) {
                     CCRemoteVoiceBubble(slot: slot, ref: ref, text: CCHistoryAudioRules.transcript(item.text),
                                         avatarGap: Self.avatarGap, textSize: bodySize, maxContent: bubbleLimit,
-                                        mine: mine, quote: quoteAction(CCQuoteRules.make(line: line, botName: slot.name))) { myAvatar }
+                                        mine: mine, quote: quoteAction(CCQuoteRules.make(line: line, botName: CCBotName.display(slot.name)))) { myAvatar }
                     quoteBlock(item.quote).padding(.trailing, Self.avatarSide + Self.avatarGap)
                     botReactions.padding(.trailing, Self.avatarSide + Self.avatarGap)
                 }
@@ -1453,7 +1453,7 @@ struct CCChatRowView: View {
     @ViewBuilder
     private var botReactions: some View {
         if let r = item.reactions, !r.isEmpty {
-            CCReactionPills(emojis: r, mine: false, botName: slot.name, tap: nil)
+            CCReactionPills(emojis: r, mine: false, botName: CCBotName.display(slot.name), tap: nil)
         }
     }
 
@@ -1527,7 +1527,7 @@ struct CCChatRowView: View {
 
     private var noticeLine: some View {
         let text = item.text
-        let q = CCQuoteRules.make(line: line, botName: slot.name)
+        let q = CCQuoteRules.make(line: line, botName: CCBotName.display(slot.name))
         return HStack(alignment: .top, spacing: Self.avatarGap) {
             Image(systemName: "tray.and.arrow.down.fill")
                 .font(.system(size: Self.avatarSide * 0.42))
@@ -1552,7 +1552,7 @@ struct CCChatRowView: View {
 
     private var agentBubble: some View {
         let fid: String? = item.id.hasPrefix("ccr-") ? String(item.id.dropFirst(4)) : nil
-        let q = quoteAction(CCQuoteRules.make(line: line, botName: slot.name))
+        let q = quoteAction(CCQuoteRules.make(line: line, botName: CCBotName.display(slot.name)))
         let turn = self.turn
         return CCHoverReader { hovering in
             HStack(alignment: .top, spacing: Self.avatarGap) {
@@ -1589,7 +1589,7 @@ struct CCChatRowView: View {
         let split = CCQuoteRules.splitPrefixed(item.text)
         let text = split?.body ?? item.text
         let quote = item.quote ?? split?.quote
-        let q = item.send == .failed ? nil : CCQuoteRules.make(line: line, botName: slot.name)
+        let q = item.send == .failed ? nil : CCQuoteRules.make(line: line, botName: CCBotName.display(slot.name))
         return HStack(alignment: .top, spacing: Self.avatarGap) {
             Spacer(minLength: 12 * .grid)
             sendStatus
@@ -1633,7 +1633,7 @@ struct CCChatRowView: View {
                         s.quote = CCQuoteRules.make(att: meta, lineID: l.id, agent: l.agent, botName: s.name)
                     } : nil)
                 if let cap = d.caption {
-                    let capQuote = canQuote ? CCQuoteRules.make(line: l, botName: slot.name, caption: cap) : nil
+                    let capQuote = canQuote ? CCQuoteRules.make(line: l, botName: CCBotName.display(slot.name), caption: cap) : nil
                     CCMaxWidth(max: bubbleLimit) {
                         CCBubbleText(text: cap,
                                      style: .init(size: bodySize, lineSpacing: bodyLineSpacing,

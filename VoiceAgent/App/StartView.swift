@@ -149,7 +149,7 @@ struct StartView: View {
             HStack(spacing: CC.Space.snug) {
                 Image(systemName: "person.wave.2.fill")
                     .foregroundStyle(.fgAccent)
-                Text(verbatim: config.room.isEmpty ? "挑一个房间" : config.room)
+                Text(verbatim: config.room.isEmpty ? "挑一个房间" : CCBotName.display(config.room))
                     .foregroundStyle(.fg0)
                 Spacer()
                 Image(systemName: "chevron.up.chevron.down")

@@ -300,6 +300,8 @@ final class CCWatchLink {
             CCWatchProtocol.askTexts: ask.map(\.text),
             CCWatchProtocol.askShorts: ask.map(\.short),
             CCWatchProtocol.rooms: rooms?.slots.map(\.name) ?? [],
+            CCWatchProtocol.names: Dictionary((rooms?.slots.map(\.name) ?? []).map { ($0, CCBotName.display($0)) },
+                                              uniquingKeysWith: { a, _ in a }),
             CCWatchProtocol.mutedKey: muted,
         ]
         let session = WCSession.default

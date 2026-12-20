@@ -5,24 +5,16 @@ import SwiftUI
 // Chris 12-09 09:17 拿微信首页截图逐项对比后定的「全部照改」。
 // 单独一个文件、不包 `#if os(iOS)`：显示名在 iPad / Mac 的标题和重连提示里也用。
 
-/// bot 名字的**显示**写法：首字母大写（bunny → Bunny、xiaoaitongxue → Xiaoaitongxue）。
+/// bot 名字的**显示**写法：服务端注册的显示名（`bots/{bot}.display_name`，随 `/api/rooms` 下发），
+/// 没有就首字母大写（bunny → Bunny）。
 ///
-/// Chris 12-09 09:17。只改显示，房间名本身（连 LiveKit、存本地、发消息用的）一律不动。
-/// 只动第一个字符，不用 `capitalized` —— 那个会把 `cc-tw` 变成 `Cc-Tw`、把后面的大写压成小写。
+/// Chris 12-09 09:17 定首字母大写；12-15 23:29 要中文名；12-20 20:26 改成「注册在 Firestore、App 去读」，
+/// 原来写死的中文对照表删了（过渡期垫底见 `CCBotProfileRules.legacySeed`）。规则在 `CCBotProfileRules.display`。
+/// 只改显示，房间名本身（连 LiveKit、存本地、发消息用的）一律不动。
+/// **所有显示 bot 名字的地方都走这里**（列表、标题、通知、锁屏卡片、手表）。
 enum CCBotName {
-    /// 有中文名的 bot 直接显示中文（Chris 12-15 23:29「天猫精灵、小爱同学、铁木为啥不能用中文显示」）。
-    /// 只改显示；其余照旧首字母大写。
-    static let chinese: [String: String] = [
-        "tianmaojingling": "天猫精灵",
-        "xiaoaitongxue": "小爱同学",
-        "tiemu": "铁木",
-        "xiaodingdang": "小叮当",      // Chris 12-20 20:25，新 Mac 上的 bot
-    ]
-
     static func display(_ room: String) -> String {
-        if let zh = chinese[room.lowercased()] { return zh }
-        guard let first = room.first else { return room }
-        return first.uppercased() + room.dropFirst()
+        CCBotProfileRules.display(room, names: CCRoomDirectory.shared.displayNames)
     }
 }
 

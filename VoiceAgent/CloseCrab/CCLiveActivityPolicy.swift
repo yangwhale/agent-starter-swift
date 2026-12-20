@@ -316,7 +316,8 @@ nonisolated enum CCLiveActivityPolicy {
                           play: PlayMark = .none,
                           wait: String = "", repliedLine: String? = nil,
                           options: [String] = [], labels: [String] = [],
-                          emoji: String? = nil) -> CCLiveActivityState {
+                          emoji: String? = nil,
+                          titles: [String: String] = [:]) -> CCLiveActivityState {
         // 子任务数跟状态行同一条规矩：断线时是残值，不显示。
         let live = mood != .asleep && mood != .searching
         // 等你回话：卡片上把暂停 / 重播换成快捷回复。刚回复过（「已回复」还在显示）就先不给，
@@ -338,7 +339,7 @@ nonisolated enum CCLiveActivityPolicy {
             isPaused: isActive && isPaused,
             canReplay: canReplay,
             peers: peers.filter { $0.name != room }.prefix(maxPeers)
-                .map { CCLiveActivityState.Peer(name: $0.name, dot: $0.dot.rawValue) },
+                .map { CCLiveActivityState.Peer(name: $0.name, dot: $0.dot.rawValue, title: titles[$0.name]) },
             // 起点只在「在播」时给、停住的秒数只在「不在播」时给 —— 两个判据都跟上面
             // isPlaying 同源，扩展那边不会碰到「说在播、却只有暂停秒数」的组合。
             playStart: isActive && !isPaused ? play.start : nil,
@@ -349,7 +350,9 @@ nonisolated enum CCLiveActivityPolicy {
         // 体积不变、也就等于旧 app 的格式（`playStart` 那三个同一个理由）。
         s.showsQuickReply = quick ? true : nil
         s.waitText = mood == .waiting && !waitTrim.isEmpty ? truncate(waitTrim, max: headlineMax) : nil
-        s.avatar = avatar(room: room, skin: skin, emoji: emoji)
+        // 显示名（服务端注册的，2026-12-20）：卡片上写它；首字母兜底也按它取（铁木 → 铁，不是 T）。
+        s.title = titles[room]
+        s.avatar = avatar(room: titles[room] ?? room, skin: skin, emoji: emoji)
         // 推荐答案只跟着按钮走：按钮不出现就不写（nil ⇒ JSON 里没这个键）。
         // 存的是清洗后的原句，扩展那边再过一遍 `CCQuickReply.choices(options:)`。
         let hasOwn = options.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }

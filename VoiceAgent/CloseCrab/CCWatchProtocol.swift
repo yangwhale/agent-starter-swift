@@ -80,6 +80,9 @@ nonisolated enum CCWatchProtocol {
     // 录音消息里也带上房间名（`room`），`pick` 万一丢了也不会发错人。
 
     static let rooms = "rs"
+    /// 房间名 → 显示名（2026-12-20，服务端注册的名片，`CCBotName.display`）。手表照着写名字；
+    /// 旧版手机不带 ⇒ 手表退回房间名。房间名本身（选人、发录音）不变。
+    static let names = "rn"
     static let pick = "pick"
     /// 横着拖过这么多 pt（且明显比竖着拖得多）才算换人，免得按住说话时手指一晃就换掉。
     static let swipeDistance: Double = 30

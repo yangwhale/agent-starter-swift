@@ -141,7 +141,7 @@ struct AppView: View {
         .modifier(ChatTopEdge(crisp: inlineQuickReply != nil))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         #if os(iOS) || os(macOS)
-        .modifier(CCAttachDropTarget(sender: slot.attach, botName: slot.name, enabled: !attachDropOuter))
+        .modifier(CCAttachDropTarget(sender: slot.attach, botName: CCBotName.display(slot.name), enabled: !attachDropOuter))
         #endif
     }
 
@@ -175,7 +175,7 @@ struct AppView: View {
         #if os(iOS) || os(macOS)
         // 把文件 / 图片拖进聊天区（含输入框）就进附件托盘（附件第一期，设计 §4.1：Mac、iPad）。
         // 宽屏外层（整个聊天页含标题栏）已经挂了一份时让位（`ccAttachDropOuter`）。
-        .modifier(CCAttachDropTarget(sender: slot.attach, botName: slot.name, enabled: !attachDropOuter))
+        .modifier(CCAttachDropTarget(sender: slot.attach, botName: CCBotName.display(slot.name), enabled: !attachDropOuter))
         #endif
     }
 

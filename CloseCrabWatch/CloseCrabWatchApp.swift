@@ -60,6 +60,14 @@ final class CCWatchModel {
     private(set) var sentRoom = ""
     /// 手机上的全部房间（左右滑在这里面挑），手机推过来。
     private(set) var rooms: [String] = []
+    /// 房间名 → 显示名（手机推过来；旧版手机不带 ＝ 空，退回房间名）。
+    private(set) var names: [String: String] = [:]
+
+    /// 写在表上的名字：显示名，没有就房间名。
+    func display(_ room: String) -> String {
+        let n = names[room]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return n.isEmpty ? room : n
+    }
     /// 手表选中的那个房间现在是不是静音（手机在 state 里推；旧版手机不带 ＝ false）。
     private(set) var muted = false
     /// 表上选的房间，记在表上（重开 App 还是它）。空 ＝ 还没选过，跟手机当前房间。
@@ -505,11 +513,12 @@ final class CCWatchModel {
             if ok || reachable { lastReachable = .now }   // 从可达变不可达那一刻也记，宽限从这时算
             reachable = ok
             if ok { hello(); retryNowIfPending() }
-        case .state(let raw, let room, let texts, let shorts, let rooms, let muted):
+        case .state(let raw, let room, let texts, let shorts, let rooms, let names, let muted):
             guard let p = CCWatchProtocol.Phase(rawValue: raw) else { return }
             phase = p
             self.room = room
             self.rooms = rooms
+            self.names = names
             self.muted = muted
             askTexts = texts
             askShorts = shorts
@@ -538,7 +547,8 @@ final class CCWatchModel {
 nonisolated final class CCWatchSideForwarder: NSObject, WCSessionDelegate, @unchecked Sendable {
     enum Event: Sendable {
         case reachable(Bool)
-        case state(phase: String, room: String, askTexts: [String], askShorts: [String], rooms: [String], muted: Bool)
+        case state(phase: String, room: String, askTexts: [String], askShorts: [String], rooms: [String],
+                   names: [String: String], muted: Bool)
         case voiceResult(CCWatchProtocol.VoiceResult)
         /// 录音没传到手机（`transferFile` 自己报的错）
         case transferFailed(id: String, why: String)
@@ -569,6 +579,7 @@ nonisolated final class CCWatchSideForwarder: NSObject, WCSessionDelegate, @unch
                        askTexts: msg[CCWatchProtocol.askTexts] as? [String] ?? [],
                        askShorts: msg[CCWatchProtocol.askShorts] as? [String] ?? [],
                        rooms: msg[CCWatchProtocol.rooms] as? [String] ?? [],
+                       names: msg[CCWatchProtocol.names] as? [String: String] ?? [:],
                        muted: msg[CCWatchProtocol.mutedKey] as? Bool ?? false))
     }
 

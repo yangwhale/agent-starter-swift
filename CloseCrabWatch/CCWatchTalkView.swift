@@ -14,7 +14,7 @@ struct CCWatchTalkView: View {
     private var look: (title: String, hint: String, icon: String, tone: CCVoiceNoteRules.Tone) {
         CCWatchProtocol.watchLook(reachable: model.shownReachable, phonePhase: model.phase,
                                   note: model.note, cancelArmed: model.cancelArmed,
-                                  room: model.note == .sent ? model.sentRoom : model.room)
+                                  room: model.display(model.note == .sent ? model.sentRoom : model.room))
     }
 
     private var color: Color {
@@ -159,7 +159,7 @@ struct CCWatchTalkView: View {
                     }
                 } else {
                     // 不止一个 bot 时房间名两边加 ‹ ›，提示可以左右滑。
-                    Text(look.hint == model.room && model.rooms.count >= 2 ? "‹ \(model.room) ›" : look.hint)
+                    Text(look.hint == model.display(model.room) && model.rooms.count >= 2 ? "‹ \(model.display(model.room)) ›" : look.hint)
                         .font(.system(size: 10, design: .rounded))
                         .opacity(0.8)
                         .lineLimit(1)

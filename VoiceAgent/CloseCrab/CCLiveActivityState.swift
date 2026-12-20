@@ -32,11 +32,20 @@ nonisolated struct CCLiveActivityState: Codable, Hashable, Sendable {
         var name: String
         /// `CCPresenceDot.rawValue`
         var dot: String
+        /// 显示名（2026-12-20，服务端注册的，见 `CCBotProfileRules`）。**可选**：旧 app 推的卡没这个键 ⇒ 显示房间名。
+        var title: String?
+
+        /// 卡片上写的名字。`name` 仍是房间名，按钮的 intent 用它。
+        var shownName: String { (title?.isEmpty ?? true) ? name : title! }
     }
 
     /// 当前房间名（＝ bot 名）。按钮的 intent 也带着它 —— 按下去时控制的是卡片上写的
     /// 那个房间，哪怕这一秒你在 app 里已经切走了。
     var room: String
+    /// 当前房间的显示名（2026-12-20，同 `Peer.title`）。**可选**：旧 app 推的卡没这个键 ⇒ 显示房间名。
+    var title: String?
+    /// 卡片上写的名字（显示名，没有就房间名）。
+    var shownName: String { (title?.isEmpty ?? true) ? room : title! }
     /// `CCFaceMood.rawValue`
     var mood: String
     /// `CCFaceSkin.rawValue`。房间没选活脸时给 classic（卡片上总得有张脸，见 Policy）。

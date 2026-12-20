@@ -12,14 +12,48 @@ struct CCRoom: Identifiable, Equatable, Decodable {
     let online: Bool?
     let ready: Bool?
     let participants: Int?
+    /// 名片（2026-12-20，见 `CCBotProfileRules`）：服务端注册的显示名，没有是 nil。
+    let displayName: String?
+    /// 服务端头像 emoji。**`.unknown` ＝ 这一项没有 `avatar` 键**（老签发服务），跟「服务端说没设」（`.none`）分开。
+    let avatar: CCBotProfileRules.ServerAvatar
 
     var id: String { name }
 
-    init(name: String, online: Bool? = nil, ready: Bool? = nil, participants: Int? = nil) {
+    init(name: String, online: Bool? = nil, ready: Bool? = nil, participants: Int? = nil,
+         displayName: String? = nil, avatar: CCBotProfileRules.ServerAvatar = .unknown) {
         self.name = name
         self.online = online
         self.ready = ready
         self.participants = participants
+        self.displayName = displayName
+        self.avatar = avatar
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name, online, ready, participants
+        case displayName = "display_name"
+        case avatar
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        online = try c.decodeIfPresent(Bool.self, forKey: .online)
+        ready = try c.decodeIfPresent(Bool.self, forKey: .ready)
+        participants = try c.decodeIfPresent(Int.self, forKey: .participants)
+        displayName = try? c.decodeIfPresent(String.self, forKey: .displayName)
+        if !c.contains(.avatar) {
+            avatar = .unknown
+        } else if let s = (try? c.decodeIfPresent(String.self, forKey: .avatar))?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+            avatar = .emoji(s)
+        } else {
+            avatar = .none
+        }
+    }
+
+    var profile: CCBotProfileRules.ServerRoom {
+        .init(name: name, displayName: displayName, avatar: avatar)
     }
 }
 
@@ -42,8 +76,15 @@ final class CCRoomDirectory {
     /// 「列表是旧的」和「列表是新的」长得一模一样，不说没人知道。
     private(set) var lastError: String?
 
+    /// 房间名 → 服务端注册的显示名（`CCBotName.display` 读它）。缓存在本机，冷启动 / 断网时照样显示中文名。
+    /// 一次都没从新签发服务拿到过时是 `CCBotProfileRules.legacySeed`（过渡期垫底，别变回拼音）。
+    private(set) var displayNames: [String: String]
+    private static let namesKey = "cc.botDisplayNames"
+
     private init() {
         rooms = CCStore.rooms.map { CCRoom(name: $0) }
+        displayNames = UserDefaults.standard.dictionary(forKey: Self.namesKey) as? [String: String]
+            ?? CCBotProfileRules.legacySeed
     }
 
     func refresh() async {
@@ -72,6 +113,16 @@ final class CCRoomDirectory {
 
             rooms = decoded.rooms
             lastError = nil
+
+            // 名片：显示名整份换成服务端的（老签发服务不认识名片时原样保留），头像交给 `CCBotProfileSync` 对齐。
+            let profiles = decoded.rooms.map(\.profile)
+            let names = CCBotProfileRules.mergeNames(cached: displayNames, from: profiles)
+            if names != displayNames || UserDefaults.standard.object(forKey: Self.namesKey) == nil,
+               CCBotProfileRules.serverKnowsProfiles(profiles) {
+                displayNames = names
+                UserDefaults.standard.set(names, forKey: Self.namesKey)
+            }
+            CCBotProfileSync.shared.didLoad(profiles)
 
             // 缓存整份覆盖，并顺手校一次当前选择：上次选的 bot 可能已经下架了，
             // 不校的话选择器显示空白、点连接才报「房间不允许」。

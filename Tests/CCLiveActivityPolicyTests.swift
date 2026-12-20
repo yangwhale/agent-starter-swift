@@ -680,5 +680,25 @@ nonisolated func touchFromNonisolated() -> Int {
 }
 check("卡片数据和规则能从 nonisolated 上下文用（编译过就算过）", touchFromNonisolated() > 0)
 
+// ── 显示名（2026-12-20，服务端注册的名片）────────────────────────────────
+do {
+    let titled = P.makeState(room: "tiemu", mood: .idle, skin: nil, presence: .online, snapHeadline: nil,
+                             runningSubtasks: 0, timerStart: Date(), isActive: false, isPaused: false, canReplay: false,
+                             peers: [(name: "tiemu", dot: .online), (name: "xiaoaitongxue", dot: .off), (name: "hulk", dot: .off)],
+                             titles: ["tiemu": "铁木", "xiaoaitongxue": "小爱同学"])
+    check("显示名：卡片写显示名", titled.shownName == "铁木" && titled.room == "tiemu")
+    check("显示名：小圆点写显示名、intent 仍用房间名",
+          titled.peers.map(\.shownName) == ["小爱同学", "hulk"] && titled.peers.map(\.name) == ["xiaoaitongxue", "hulk"])
+    check("显示名：首字母兜底按显示名取（铁，不是 T）", titled.avatar == "铁")
+    let plain = P.makeState(room: "bunny", mood: .idle, skin: nil, presence: .online, snapHeadline: nil,
+                            runningSubtasks: 0, timerStart: Date(), isActive: false, isPaused: false, canReplay: false, peers: [])
+    let json = String(data: (try? JSONEncoder().encode(plain)) ?? Data(), encoding: .utf8) ?? ""
+    check("显示名：没给就不进 JSON（体积 / 旧格式不变）", plain.title == nil && !json.contains("\"title\""))
+    check("显示名：没给就写房间名", plain.shownName == "bunny")
+    // 新 app 推的卡（带 title）旧扩展能解：合成的 Codable 忽略多出的键 —— 这里反方向钉：旧卡（没 title）新扩展能解。
+    let old = try? JSONDecoder().decode(CCLiveActivityState.self, from: Data(json.utf8))
+    check("显示名：旧卡（没 title 键）新扩展照样解码", old?.shownName == "bunny")
+}
+
 print("\n\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

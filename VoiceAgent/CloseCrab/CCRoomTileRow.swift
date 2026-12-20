@@ -264,7 +264,7 @@ private struct CCRoomTile: View {
         // `children: .ignore` 把里面全部忽略掉，只留我们自己写的那句话 ——
         // 也顺带让下面 `accessibilityLabel` 真的落在一个元素上。
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: "\(slot.name)，\(presence.spoken)，\(ringDescription)"))
+        .accessibilityLabel(Text(verbatim: "\(CCBotName.display(slot.name))，\(presence.spoken)，\(ringDescription)"))
         .accessibilityAddTraits(tileTraits)
         // ⚠️ **双击和长按对 VoiceOver 用户等于不存在** —— 那两个手势被
         // VoiceOver 自己接管了，传不到我们的 `gestures` 上。

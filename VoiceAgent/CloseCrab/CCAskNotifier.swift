@@ -199,7 +199,7 @@
             let all = Array(byID.values)
 
             let id = CCAskNotifyPolicy.identifier(room: room)
-            let title = CCAskNotifyPolicy.title(room: room)
+            let title = CCAskNotifyPolicy.title(room: CCBotName.display(room))   // 显示名（服务端注册的），不是房间 id
             let body = CCAskNotifyPolicy.body(wait: text)
             let texts = choices.map(\.text)
             print("[CCAskNotifier] 发 \(room)：\(body)（\(choices.map(\.short).joined(separator: " / "))）")
@@ -284,7 +284,7 @@
         private static func notifyFailure(room: String, text: String, reason: String) {
             let id = CCAskNotifyPolicy.identifier(room: room)
             Task {
-                await deliver(categories: [], id: id, title: "\(room)：回复没发出去",
+                await deliver(categories: [], id: id, title: "\(CCBotName.display(room))：回复没发出去",
                               body: "「\(text)」—— \(reason)。打开 app 再回一次。", categoryID: nil,
                               room: room, texts: [])
             }

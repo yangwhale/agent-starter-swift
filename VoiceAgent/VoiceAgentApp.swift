@@ -32,6 +32,8 @@ struct VoiceAgentApp: App {
         #endif
         // 「用户在看 App」的全局联动（`cc.attention`）：发（Mac 键鼠 / iOS 前台）＋ 收（手机闲置计时）。
         CCAttention.shared.attach(rooms: rooms)
+        // bot 名片（显示名 ＋ 头像 emoji）以服务端为准：启动拉一次名单、升级后迁移本机 emoji（见 CCBotProfileSync）。
+        CCBotProfileSync.shared.attach(rooms: rooms)
         #if os(iOS)
         // 后台闲置休眠（默认 30 分钟，`CCIdleSleep`）。只在 iPhone / iPad。
         CCIdleSleep.shared.attach(rooms: rooms)

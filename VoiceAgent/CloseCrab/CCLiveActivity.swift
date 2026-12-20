@@ -415,7 +415,9 @@
                 room: i.room, mood: i.mood, skin: i.skin, presence: i.presence,
                 snapHeadline: i.snapHeadline, runningSubtasks: i.subs, timerStart: start,
                 isActive: i.isActive, isPaused: i.isPaused, canReplay: i.canReplay,
-                peers: i.peers, play: play, wait: i.wait, repliedLine: line, options: i.opts, labels: i.optl, emoji: i.emoji)
+                peers: i.peers, play: play, wait: i.wait, repliedLine: line, options: i.opts, labels: i.optl, emoji: i.emoji,
+                titles: Dictionary(([i.room] + i.peers.map { $0.name }).map { ($0, CCBotName.display($0)) },
+                                   uniquingKeysWith: { a, _ in a }))
         }
 
         // MARK: - ActivityKit
