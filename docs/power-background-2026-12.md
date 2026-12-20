@@ -132,8 +132,21 @@ App 自己打点，后台每分钟均值：
   - **1 房间**：`S1-jarvis-unmuted`（VP 开 + `PlayAndRecord`）→ `S1-no-vp-playback`（VP 关 + `.playback`）：`audiomxd` **12.26% → 8.89%**（**−3.37 个百分点 / −27.5%**），Mach 系统调用 **365.5 → 214.5/s（−41.3%）**，中断唤醒基本不变（3,205.7 → 3,128.6 次/分）；`VoiceAgent` 1.31% → 1.36% 基本不变。整机总 CPU 负载（`sysmon-system.cpu-total-load`）从 49.43 降至 **45.18（−4.25）**。
   - **0 房间（无 WebRTC / 无 VPIO）**：`S0-audio-only`（`PlayAndRecord`）→ `S0-audio-only-playback`（`.playback`）：`audiomxd` **11.65% → 8.79%**（**−2.86 个百分点**），Mach 系统调用 **363.1 → 212.8/s（−41.4%）**，整机总 CPU 负载 42.41 → **37.45（−4.96）**。
 - **结论修正**：可省的 **~2.9–3.4 个百分点** `audiomxd` CPU 中，**绝大部分（~2.86%）纯粹来自 `AVAudioSessionCategoryPlayAndRecord` 类别本身**（即使 0 房间未启 VPIO 也一样多吃 2.86% 与 150 次/秒 Mach 调用），WebRTC VP 在未录音时仅多 ~0.04–0.6%；而剩余 **~8.8%** 属于后台纯播放（`.playback`）硬件输出管道本身，不可进一步靠关 VP 消掉。
-- **打算的改法**：平时纯播放（`.playback`）＋关平台 VP；按住说话时临时切 `.playAndRecord` 录完切回（需评估切会话延迟，见 12-07 历史记录）。
-- **状态**：已实测并定位精确归因，待拍板。
+- **改法（Chris 12-20 08:01 拍板，已改代码，待装机实测）**：
+  - **共享模式（独占音频关，默认）平时 `.playback`**（SDK 那份，带混音，跟 tommy 测的 `S1-no-vp-playback` 同一套）；
+    按住说话按下时切到 `voiceNoteTransient`（可录），松手后留 `releaseLinger`＝2 秒再切回（连着补一句不用再切）。
+    规则抽成纯函数 `CCPTTAudioRules`（`Tests/CCPTTAudioRulesTests.swift`，62 条，10 条变异 10 杀）。
+  - **不变的**：独占音频开着时照旧常驻 `voiceNoteResident`（后台挂麦、锁屏捏 AirPods 开录靠它）；语音常开（引擎在录）照旧用 SDK 通话配置。
+  - **语音处理没单独关**：VPIO 只在 LiveKit 采集时才配置（SDK `setPlatformVoiceProcessingAllowed` 注释：「the next capture's options decide」），
+    按住说话走的是 `AVAudioRecorder`、不经 LiveKit 采集；唯一用 VP 的是语音常开（全双工，要回声消除），所以没碰。
+    实测里 VP 在未录音时只占 ~0.04–0.6%，大头在类别。
+  - **按下切会话可能变慢**（12-07 见过运行中的引擎 `setCategory` 2.85–4 秒）：切换挪到后台串行队列，主线程只 `await` 等它切好，
+    期间松手照常记成「没切好就松手、作废」，不会卡触摸。
+  - **bot 外放时按下 ⇒ 压低播放**（`CCPTTDuck`）：远程 bot 的流、本地回复文件、直播时移积压、历史 / 自己的原声，统一压到 `duckGain`＝0.1（约 −20 dB），
+    录完恢复。压低不暂停：暂停会被 `CCPlaySyncDriver` 当成用户意图同步给服务端和别的设备。静音房间、被时移压住的 bot 那张嘴仍是 0。
+  - **打点**：每次按下打一行 `PTT_LATENCY first_audio_ms=… session_ms=… switched=0/1`（`CCPTTTrace`，os_log subsystem `com.higcp.closecrab` category `ptt`），
+    `first_audio_ms` ＝ 按下到 `AVAudioRecorder.currentTime` 第一次大于 0。
+- **状态**：已改代码（见状态总表），待 tommy 装机验证功能、量按下延迟、短测 S1 / S7-lock。
 
 ### 9. 独占音频：后台挂着麦克风 ✅ 正式通宵实测确认
 
@@ -181,12 +194,12 @@ App 自己打点，后台每分钟均值：
 | 5 | 每房间保活与轮询 | 实测修正，暂不断房间 | 静音每房间 +0.33% CPU；大头在 #13、#14 |
 | 6 | 播放状态查询后台放慢 | 已上，正式实测确认 | 主线程唤醒 990→22/分（−98%），S1 CPU −46% |
 | 7 | 服务器 ICE lite | 已上 | App 保活包 −49%，叠加 #6 后 Wi-Fi 包 −55% |
-| 8 | 关语音处理 / 切 `.playback` | 2×2 实测完，待拍板 | audiomxd 12.26%→8.89%（−3.4%，主要来自切类别） |
+| 8 | 平时 `.playback`、按住说话才可录 ＋ 按下压低播放 | 已改代码（12-20），待装机实测 | 预期 audiomxd 12.26%→8.89%（−3.4%，主要来自切类别）；按下延迟待量 |
 | 9 | 独占音频默认关 | 已上，正式实测确认 | 空闲唤醒 8,432→4,239/分（−50%），CPU −0.5% |
 | 10 | 静音房间行为 | 设计如此 | — |
 | 11 | bot 上行舒适噪声 | 不影响手机，未做 | — |
 | 12 | 锁屏卡片渲染进程 | 随第 6 项解决（实测） | 闲置中位 0.00%，唤醒 350→5–10/分（−97%） |
-| 13 | SDK `RemoteAudioTrack` 空挂渲染器 | 新发现，待改 SDK | **占 S7-lock 67% App CPU**，650 次/秒 `kevent_id` |
+| 13 | SDK `RemoteAudioTrack` 空挂渲染器 | 评估后暂不改（Chris 12-20） | 占 S7-lock 67% App CPU，但只在未休眠的半小时内，约省总开销 1/8，要维护 SDK fork |
 | 14 | WebRTC `worker_thread` 定时唤醒循环 | 新发现（实测定位） | **占 `wk_int` 95%–100%**（1 房 70/s → 7 房 154–222/s） |
 | 15 | 真锁屏对照（`S7-lock`） | 已实测 | 亮屏→锁屏 `wk_int` 自动 −33%，但 audiomxd 仍 12.1% |
 
@@ -209,7 +222,8 @@ App 自己打点，后台每分钟均值：
     2. `Sources/LiveKit/Support/MulticastDelegate.swift:89–97`：`notify()` 在 `delegates` 为空时**不早退**，照样把捕获了 `AVAudioPCMBuffer` 的闭包 `_queue.async` 派进串行队列。
 - **怎么改**：修改 `client-sdk-swift`（fork 或提上游 PR）：① `RemoteAudioTrack` 改成**按需挂载 `_adapter`**（首个 `add(audioRenderer:)` 时才 `LKRTCAudioTrack.add(_adapter)`，最后一个 `remove` 后立刻 `remove(_adapter)`）；② `MulticastDelegate.notify` 补 `guard !delegates.isEmpty else { return }` 兜底。
 - **效果（基于 `S7-lock` 实测推断，待改 SDK 验证）**：预计可直接削掉 `VoiceAgent` 后台闲置 CPU **50%–67%**（7 房间约省 1.5–2.0 个百分点，1 房间约省 0.5–0.8 个百分点），并把 600–650 次/秒 `kevent_id` 与 17,000 次/分 GCD 唤醒彻底归零。
-- **状态**：已定位根因，收益排序第一的纯代码改动（零体验妥协），待改 SDK 验证。
+- **状态**：**评估后暂不改**：收益只在未休眠的半小时内，约省总开销 1/8，要维护 SDK fork，Chris 12-20 决定先不做。
+  （12-20 已在 `yangwhale/client-sdk-swift` 分支 `closecrab/on-demand-audio-renderer` 上写好改法与单测，提交 `2c7cbce`，未合入 App、未提上游，留作以后参考。）
 
 ### 14. WebRTC `worker_thread` 定时等待循环是 `VoiceAgent` 中断唤醒（`wk_int`）95%–100% 的真正来源 🔎 实测
 
