@@ -77,12 +77,36 @@ for manual in [false, true] {
     }
 }
 
+// MARK: - 按下当场静掉远程音轨：跟静音 / 时移压着叠加，松手按原设置还原（Chris 12-20 09:32）
+
+for muted in [false, true] {
+    for silenced in [false, true] {
+        for isSpeaker in [false, true] {
+            for ptt in [false, true] {
+                let got = R.remoteVolume(muted: muted, silenced: silenced, isSpeaker: isSpeaker, pttSilenced: ptt)
+                let want: Double = (muted || ptt || (silenced && isSpeaker)) ? 0 : 1
+                check("远程音量 muted=\(muted) silenced=\(silenced) speaker=\(isSpeaker) ptt=\(ptt)", got == want, "得 \(got) 应 \(want)")
+            }
+        }
+    }
+}
+check("⭐ 按住说话中 ⇒ 远程音轨 0（不等服务端停推流）",
+      R.remoteVolume(muted: false, silenced: false, isSpeaker: true, pttSilenced: true) == 0)
+check("⭐ 按住说话中 ⇒ 别人的音轨（非 speaker）也 0",
+      R.remoteVolume(muted: false, silenced: false, isSpeaker: false, pttSilenced: true) == 0)
+check("⭐ 松手还原：没静音的房间回 1", R.remoteVolume(muted: false, silenced: false, isSpeaker: true, pttSilenced: false) == 1)
+check("⭐ 松手还原：静音的房间仍是 0", R.remoteVolume(muted: true, silenced: false, isSpeaker: true, pttSilenced: false) == 0)
+check("松手还原：时移压着的 bot 那张嘴仍是 0", R.remoteVolume(muted: false, silenced: true, isSpeaker: true, pttSilenced: false) == 0)
+check("⭐ 要继续 ⇒ 远程等继续回来再还原", R.restoreRemoteAfterResume(resuming: true))
+check("⭐ 不继续 ⇒ 远程马上还原", !R.restoreRemoteAfterResume(resuming: false))
+
 // MARK: - nonisolated 编译期断言：规则非主线程也能调（见 Tests/README.md「nonisolated」一节）
 
 nonisolated func offMainCallsCompile() {
     _ = CCPTTAudioRules.shouldPause(V(st: .playing, fid: "A"), localPlayingThisRoom: false)
     _ = CCPTTAudioRules.hold(for: V(st: .playing, fid: "A"))
     _ = CCPTTAudioRules.shouldResume(nil, manual: false, now: V(st: .idle, fid: ""))
+    _ = CCPTTAudioRules.remoteVolume(muted: false, silenced: false, isSpeaker: true, pttSilenced: true)   // 在 Task.detached 里调
 }
 offMainCallsCompile()
 

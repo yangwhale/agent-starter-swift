@@ -214,7 +214,8 @@ final class CCPlaySyncDriver {
             case .stopLocal:
                 if local.isLoaded(room: name) { local.stop() }
             case let .load(fid, at, paused):
-                if !local.play(slot: slot, fid: fid, at: at, paused: paused, duck: false) {
+                // 按住说话中（`CCPTTPause`）：装好先停着，松手再跟状态走。
+                if !local.play(slot: slot, fid: fid, at: at, paused: paused || slot.pttLocalHeld, duck: false) {
                     CCPTTTrace.mark("对齐 \(name)：本地放不了 \(fid)\(s.isLocal ? "" : "，交还直播流")")
                     if !s.isLocal { rooms[name]?.takeover.release() }
                 } else if rooms[name]?.pending?.predicted.fid == fid, rooms[name]?.pending?.predicted.dur == nil,
@@ -227,6 +228,7 @@ final class CCPlaySyncDriver {
                 local.setPosition(at)
             case let .resumeLocal(at):
                 local.setPosition(at)
+                if slot.pttLocalHeld { continue }     // 按住说话中：本机先停着（`CCPTTPause`）
                 local.resumeLocal()
             case let .seekLocal(t):
                 local.setPosition(t)

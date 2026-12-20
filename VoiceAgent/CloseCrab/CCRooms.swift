@@ -623,6 +623,19 @@ final class CCRoomSlot: Identifiable {
     /// bot 那张嘴此刻在本端是不是被拧到 0（时移压着，或者本机放本地文件接管了 live 段）。「在说话」、卡片都按它判听不听得见。
     var speakerSilenced: Bool { speakerDucked || liveSuppressed }
 
+    /// 按住说话期间这个房间的远程音轨临时拧到 0（`CCPTTPause`，Chris 12-20 09:32：按下当场就得停，不等服务端停推流）。
+    /// 跟静音叠加（`CCPTTAudioRules.remoteVolume`）：只拧音量，不碰 `set(enabled:)`，松手按静音设置还原。
+    private(set) var pttSilenced = false
+    /// 按住说话期间本地播放器别被对齐又放起来（`CCPlaySyncDriver.reconcile` 看它）：服务端暂停还没落定时，状态仍是「在放」。
+    var pttLocalHeld = false
+
+    func setPTTSilenced(_ on: Bool) {
+        guard on != pttSilenced else { return }
+        pttSilenced = on
+        handledTracks.removeAll()         // 目标变了，所有轨道都要重新处理一遍
+        enforceMute()
+    }
+
     func setLiveSuppressed(_ on: Bool) {
         guard on != liveSuppressed else { return }
         liveSuppressed = on
@@ -713,12 +726,15 @@ final class CCRoomSlot: Identifiable {
 
         let muted = isMuted
         let silenced = speakerSilenced
+        let ptt = pttSilenced
         Task.detached {
             for (pub, track, isSpeaker) in pending {
                 // 本地先静音 —— 瞬时，不受网络影响，而且**这一步才是真正静音的**。
                 // 本地在放回复（`speakerDucked`）时 bot 那张嘴也是 0，但**不**走下面那步 ——
                 // 不干预服务器推不推（Chris 12-09）。
-                track.volume = (muted || (silenced && isSpeaker)) ? 0 : 1
+                // 按住说话时整个房间临时拧到 0（`pttSilenced`），跟静音叠加。
+                track.volume = CCPTTAudioRules.remoteVolume(muted: muted, silenced: silenced,
+                                                            isSpeaker: isSpeaker, pttSilenced: ptt)
                 // 再让服务端别发了（省一整套解码）。失败不致命：音量已经是 0。
                 try? await pub.set(enabled: !muted)
             }
