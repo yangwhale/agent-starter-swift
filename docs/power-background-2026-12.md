@@ -239,6 +239,7 @@ App 自己打点，后台每分钟均值：
   - **App 现在用的**：`https://github.com/yangwhale/client-sdk-swift`，钉提交 `cf47515934c18b0c5df5cf336946ce1ce284afe1`（分支 `closecrab/on-demand-audio-renderer`，基于官方 2.17.0 `f07831a`）。两个提交：`2c7cbce` 按需挂渲染器 ＋ `notify` 空订阅早退；`cf47515` 审查后补的 —— 音轨销毁时的摘除改回走 SDK 的释放队列（`park`），不排在串行 RTC 执行器后面（原 `2c7cbce` 在 `deinit` 里经 `blocking` 同步跳 RTC 执行器，断开房间时会跟一大批销毁动作挤在一条串行队列上）。
   - **行为差异**：`add(audioRenderer:)` 返回后要过一次 WebRTC 阻塞调用（通常不到 1 毫秒到几毫秒）才开始收帧，渲染器可能少收开头 0–1 帧（每帧 10 ms）。时移起点（`CCLiveTimeshift.bind`）先挂渲染器再压远程音量，理论上最多丢一帧，真机验证时专门听开头。渲染器对象如果没 `remove` 就被释放（弱引用自动清掉），sink 会一直挂到音轨销毁 —— 跟改之前一样耗电，不出错；App 里两处都成对 `remove`。
   - **改回官方（一行配置）**：Xcode 工程 `project.pbxproj` 里 `XCRemoteSwiftPackageReference "client-sdk-swift"` 把 `repositoryURL` 改回 `https://github.com/livekit/client-sdk-swift`、`requirement` 改回 `kind = upToNextMajorVersion; minimumVersion = 2.17.0;`，`Package.resolved` 里这一条改回 `location` 官方地址＋`revision f07831a7f06bca9e2fc2e136db591b7b42f16d8d`／`version 2.17.0`；或者直接 `git revert` 换依赖那个提交。App 代码一行没动，两边 API 完全一样。
+  - **以后跟上游升级**：流程、补丁清单、真机验证清单和版本记录见 [`livekit-sdk-upgrade.md`](livekit-sdk-upgrade.md)，脚本 `tools/livekit-sdk-upgrade.sh`。
 
 ### 14. WebRTC `worker_thread` 定时等待循环是 `VoiceAgent` 中断唤醒（`wk_int`）95%–100% 的真正来源 🔎 实测
 
