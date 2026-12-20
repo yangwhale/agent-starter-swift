@@ -136,6 +136,7 @@ final class CCLocalReplyPlayer {
         let relay = FinishRelay(onFinish: Self.makeFinish(generation))
         p.delegate = relay
         p.isMeteringEnabled = true      // 绿框 / 柱子用（`meterTick`）
+        p.volume = CCPTTDuck.shared.volume   // 按住说话中新起的也压着（`CCPTTDuck`）
         p.prepareToPlay()
         p.currentTime = max(0, min(offset, max(p.duration - 0.1, 0)))
         if !paused, !p.play() {
@@ -183,6 +184,9 @@ final class CCLocalReplyPlayer {
         played = p.currentTime
         startTicker()
     }
+
+    /// 按住说话压低 / 恢复（`CCPTTDuck`）。只改音量，不碰暂停状态和服务端同步。
+    func setDuckVolume(_ v: Float) { player?.volume = v }
 
     /// 播放器此刻的位置（秒，现读 `AVAudioPlayer`，不等 0.2 秒一次的 `played`）。没装 0。
     var currentPosition: Double { player?.currentTime ?? 0 }

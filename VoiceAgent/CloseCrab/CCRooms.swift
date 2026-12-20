@@ -186,6 +186,8 @@ final class CCRoomSlot: Identifiable {
         CCHistoryAudio.shared.register(on: session.room, roomName: name)
         // 回复语音本地按序播放（服务端 `cc.reply.turn` / `cc.reply.stop`，2026-12-14）。同样一个 Room 只挂一次。
         CCReplyQueue.shared.register(slot: self)
+        // 按住说话时压低远程音轨（`CCPTTDuck`）。
+        CCPTTDuck.shared.register(self)
         // 服务端播放状态（`cc.playback.state`，2026-12-15）：所有设备跟着它走。同样一个 Room 只挂一次。
         playback.owner = self
         // 按住说话带引用（R6）：松手那一刻取输入框上挂着的引用；服务端不支持（老服务端）就不带、引用条留着。
@@ -643,6 +645,12 @@ final class CCRoomSlot: Identifiable {
         updateSpeaking()                  // 远程那条算不算「在说话」跟着变
     }
 
+    /// 按住说话压低 / 恢复（`CCPTTDuck`）：所有远程音轨按新目标重设一遍音量。
+    func refreshRemoteVolumes() {
+        handledTracks.removeAll()
+        enforceMute()
+    }
+
     func applyMute(_ muted: Bool) {
         isMuted = muted
         CCStore.setMuted(muted, room: name)
@@ -710,13 +718,15 @@ final class CCRoomSlot: Identifiable {
         }
 
         let muted = isMuted
-        let ducked = speakerSilenced
+        let silenced = speakerSilenced
+        let pttDucked = CCPTTDuck.shared.isDucked
         Task.detached {
             for (pub, track, isSpeaker) in pending {
                 // 本地先静音 —— 瞬时，不受网络影响，而且**这一步才是真正静音的**。
                 // 本地在放回复（`speakerDucked`）时 bot 那张嘴也是 0，但**不**走下面那步 ——
-                // 不干预服务器推不推（Chris 12-09）。
-                track.volume = (muted || (ducked && isSpeaker)) ? 0 : 1
+                // 不干预服务器推不推（Chris 12-09）。按住说话时其余的压低（`CCPTTDuck`）。
+                track.volume = CCPTTAudioRules.remoteVolume(muted: muted, silenced: silenced,
+                                                            isSpeaker: isSpeaker, ducked: pttDucked)
                 // 再让服务端别发了（省一整套解码）。失败不致命：音量已经是 0。
                 try? await pub.set(enabled: !muted)
             }

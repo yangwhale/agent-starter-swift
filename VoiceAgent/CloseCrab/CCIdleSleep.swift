@@ -10,7 +10,7 @@ import Observation
 /// ## 后台能不能数满 30 分钟
 ///
 /// 能，而且这正是要解决的问题本身：App 声明了 `UIBackgroundModes: audio`，后台时音频会话常驻激活
-/// （`CCAudioSessionPolicy`：独占音频常驻 playAndRecord，共享模式 12-20 起平时 `.playback`）、WebRTC 播放引擎连着房间在跑、
+/// （`CCAudioSessionPolicy` 两种模式都常驻 playAndRecord）、WebRTC 播放引擎连着房间在跑、
 /// 「独占音频」开着时还挂着后台麦（`CCBackgroundMic`）—— iOS 不挂起正在用音频的 App，
 /// 12-17 / 12-19 两轮耗电分析看到的就是「后台一直不被挂起」。进程在跑，`Task.sleep` 就会按时醒。
 ///

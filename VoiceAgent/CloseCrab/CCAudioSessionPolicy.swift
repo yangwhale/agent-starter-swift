@@ -211,13 +211,11 @@ final class CCAudioSessionPolicy {
     static let exclusiveExplanation = """
     开（独占）：占住系统音频和耳机按键（锁屏卡片、捏 AirPods），录音通道常驻（不在采集，麦克风橙点不亮），\
     按住说话零等待，锁屏时捏一下 AirPods 就能开录。别的 App（比如飞书语音输入法）用麦克风可能变慢。
-    关（共享）：平时只放音（省电），按住说话时才打开录音通道，跟别的 App 混音：\
-    不占锁屏卡片和耳机按键，不打断别的 App 的声音。两种模式下麦克风都只在按住说话时才采集。
+    关（共享）：录音通道同样常驻、按住说话同样零等待，但跟别的 App 混音：不占锁屏卡片和耳机按键，\
+    不打断别的 App 的声音。两种模式下麦克风都只在按住说话时才采集。
     """
     ///
-    /// ⚠️ 2026-12-20 起「关」默认（A 档）平时改回只放音（`.playback`，混音），按住说话时才切 `voiceNoteTransient`、
-    /// 松手 `CCPTTAudioRules.releaseLinger` 秒后切回（耗电案例第 8 项）；B 档（`-ccPTTSessionMode B`）照旧常驻。
-    /// 12-07 19:06 到 12-20 之间「关」也常驻。
+    /// ⚠️ 19:06 起「关」也常驻（`voiceNoteTransient`，混音），见 Observer.apply；下面「关」那条是旧行为。
     /// - 开（独占）：会话**常驻** `voiceNoteResident`（playAndRecord，不混音，A2DP 输出 ＋ 机身麦克风）——
     ///   放音、闲着都不释放。不混音才有资格当锁屏卡片、收耳机按键；同时它本来就占着音频槽，
     ///   按住说话按下时零切换，只剩 `record()`（Chris 12-07 16:32 定的绑定）。
@@ -319,51 +317,26 @@ final class CCAudioSessionPolicy {
     }
 
 
-    /// 按下时会话切换跑在这条串行队列上（`beginVoiceNote` 等它做完、`endVoiceNote` 不等）。
+    /// 开始录一段之前调：把会话切到能录的配置。返回会话此刻是不是 `.playAndRecord`。
     ///
-    /// ## 为什么不在主线程上切了
+    /// **接管了会话时不自己 setCategory**，而是告诉观察者「现在要录」—— 否则引擎下一次
+    /// 报状态（比如 bot 开始说话）时观察者会按「只放音」把类别切回 `.playback`，
+    /// 录音当场哑掉。让唯一管类别的那个人知道这件事，比两个人抢着设可靠。
+    /// **主线程同步做**（Chris 12-07 20:11：真变了需要重设时，没设好就该等；挪到后台反而状态不确定）。
+    /// fbd043d 曾把这些挪到后台串行队列，那是为了绕开「独占音频」关时按下要 setCategory 4 秒；
+    /// 现在两种模式都常驻，按下本来就不切会话（观察者判断「已按这套激活着」直接返回），
+    /// 只有切开关那一下会重设。
     ///
-    /// 12-07 20:11 Chris 定的是「真变了需要重设时，没设好就该等」—— **等**这一条不变：
-    /// `beginVoiceNote` 照样等会话切好才 `record()`。变的只是**谁在等**：12-20 起共享模式平时是 `.playback`，
-    /// 每次按下都要切一次类别，而 `setCategory` 在引擎跑着时实测卡过 2.85–4 秒（见 `Observer.apply` 注释）。
-    /// 放在主线程上，那几秒连「松手」的触摸都收不到 —— 录音会多录一截、按钮卡住。
-    /// 放到这条队列上，主线程只是 `await`，期间松手照常记成 `releasedEarly`。
-    /// 串行保证「按下切到可录」和「松手切回只放音」永远按发生顺序执行。
-    /// 观察者本来就是从音频线程调进来的（加锁），换一条后台线程调它是同一种用法。
-    nonisolated private static let switchQueue = DispatchQueue(label: "closecrab.audio-session.ptt", qos: .userInteractive)
-
-    /// 松手后延迟切回只放音的那个任务（`CCPTTAudioRules.releaseLinger`）。再按下就取消。
-    private var lingerTask: Task<Void, Never>?
-
-    /// 开始录一段之前调：把会话切到能录的配置。
+    /// 开始录一段之前调。返回会话此刻是不是 `.playAndRecord`。（签名还是 async，调用方不用改。）
     ///
     /// **接管了会话时不自己 setCategory**，而是告诉观察者「现在要录」—— 让唯一管类别的那个人
     /// 知道这件事，比两个人抢着设可靠。
-    ///
-    /// - Returns: `ok` 会话此刻是不是 `.playAndRecord`；`switched` 这次按下有没有切会话
-    ///   （A 档共享模式平时只放音，按下要切；独占音频常驻、B 档、或松手后 2 秒内又按，不切）；`ms` 等了多少毫秒。
-    func beginVoiceNote() async -> (ok: Bool, switched: Bool, ms: Int) {
-        lingerTask?.cancel()
-        lingerTask = nil
+    func beginVoiceNote() async -> Bool {
         let session = AVAudioSession.sharedInstance()
-        let t0 = Date()
         CCPTTTrace.mark("会话：开始确认可录（当前 \(session.category.rawValue)/\(session.mode.rawValue)）")
-        var switched = false
         if installed {
-            switched = CCPTTAudioRules.pressNeedsSwitch(recording: observer.engineFlags()?.recording ?? false,
-                                                        lingering: observer.isVoiceNote(),
-                                                        headsetControl: headsetControl,
-                                                        mode: CCPTTAudioRules.current,
-                                                        forcePlayback: CCPowerTest.current.noVP)
-            let obs = observer
-            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                Self.switchQueue.async {
-                    obs.setVoiceNote(true)
-                    cont.resume()
-                }
-            }
+            observer.setVoiceNote(true)
         } else {
-            switched = true
             let c = CCAudioSessionPolicy.voiceNoteTransient
             do {
                 try session.setCategory(c.category, mode: c.mode, options: c.categoryOptions)
@@ -374,25 +347,15 @@ final class CCAudioSessionPolicy {
             }
         }
         let ok = session.category == .playAndRecord
-        let ms = Int(Date().timeIntervalSince(t0) * 1000)
-        CCPTTTrace.mark("会话：确认完（\(ok ? "可录" : "⚠️ 不可录 \(session.category.rawValue)")，\(switched ? "切了会话" : "没切")，\(ms) ms）")
-        return (ok, switched, ms)
+        CCPTTTrace.mark("会话：确认完（\(ok ? "可录" : "⚠️ 不可录 \(session.category.rawValue)")）")
+        return ok
     }
 
-    /// 录完（或放弃）之后调。接管时**过 `releaseLinger` 秒**再让观察者按引擎当下的状态重算
-    /// （共享模式就是切回 `.playback`；独占音频常驻，什么都不变）。这期间再按下就不用切。
-    /// 没接管时退回 SDK 那份只放音配置。
+    /// 录完（或放弃）之后调。接管时由观察者按引擎当下的状态重算一遍（两种模式都常驻，
+    /// 一般什么都不用做）；没接管时退回 SDK 那份只放音配置。
     func endVoiceNote() {
         if installed {
-            lingerTask?.cancel()
-            let obs = observer
-            lingerTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(CCPTTAudioRules.releaseLinger))
-                guard !Task.isCancelled else { return }
-                CCPTTTrace.mark("会话：松手 \(Int(CCPTTAudioRules.releaseLinger)) 秒内没再按，按引擎状态重算（共享模式切回只放音）")
-                Self.switchQueue.async { obs.setVoiceNote(false) }
-                self?.lingerTask = nil
-            }
+            observer.setVoiceNote(false)
         } else {
             let c = AudioSessionConfiguration.playback
             try? AVAudioSession.sharedInstance().setCategory(c.category, mode: c.mode, options: c.categoryOptions)
@@ -547,20 +510,6 @@ final class CCAudioSessionPolicy {
             // **但一定要让人看得见** —— 见 `muteMode` 上面那段。
             muteMode = "⚠️ 设置失败，闭麦仍占麦: \(error.localizedDescription)"
             print("[CCAudioSessionPolicy] 静音模式：\(muteMode)")
-        }
-
-        // B 最快档（`-ccPTTSessionMode B`）：始终 PlayAndRecord、只关平台语音处理（Chris 12-20 08:15）。
-        // ⚠️ 代价：语音常开（全双工连语音助手）也没有平台回声消除了 —— SDK 注释：关掉后 `automatic`
-        //    退回 WebRTC 软件处理。B 档只是对照档，选定之前先看这一条能不能接受。
-        let pttMode = CCPTTAudioRules.current
-        print("[CCAudioSessionPolicy] 按住说话档位：\(pttMode.rawValue)（\(pttMode == .saver ? "省电：平时只放音、按下切可录" : "最快：始终可录、关语音处理")）")
-        if CCPTTAudioRules.disablesPlatformVoiceProcessing(pttMode) {
-            do {
-                try manager.setPlatformVoiceProcessingAllowed(false)
-                print("[CCAudioSessionPolicy] B 档：已关平台语音处理")
-            } catch {
-                print("[CCAudioSessionPolicy] ⚠️ B 档关语音处理失败: \(error.localizedDescription)")
-            }
         }
 
         if CCPowerTest.current.noVP {
@@ -816,13 +765,6 @@ final class CCAudioSessionPolicy {
             return last
         }
 
-        /// 观察者眼里「正在按住说话」（含松手后还没切回的那 `releaseLinger` 秒）。
-        func isVoiceNote() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return voiceNote
-        }
-
         /// 切模式：记下新值，并且**如果正在放音就立刻重设类别**（清掉去重键再算一遍）。
         /// 按住说话开始 / 结束。跟 `setHeadsetControl` 同一个做法：记下、清去重键、按引擎
         /// 最近一次的状态立刻重算。引擎还没报过状态时按「两边都不要」算 ——
@@ -912,27 +854,19 @@ final class CCAudioSessionPolicy {
                 return
             }
 
-            // 选哪套会话见 `CCPTTAudioRules.sessionKind`（表格在那边）：
-            //   麦克风常开（连语音助手）→ SDK 的通话配置（不变）
-            //   开（独占）→ voiceNoteResident 常驻（不变：后台挂麦、锁屏捏 AirPods 开录都靠它）
-            //   关（共享）→ A 档（默认）：平时 `.playback`（2026-12-20 起，耗电案例第 8 项：PlayAndRecord 类别本身就让
-            //              audiomxd 多吃约 3 个百分点），按住说话时 voiceNoteTransient，松手 2 秒后切回
-            //              B 档（`-ccPTTSessionMode B`）：常驻 voiceNoteTransient，按下不切（跟 12-07 ～ 12-19 一样，外加关语音处理）
-            // 历史：12-07 19:06 起两种模式都常驻 playAndRecord，图按下零等待（原来「关」时按下才切，setCategory 要 4 秒）。
-            // 12-20 起共享模式按下又要切了，所以按下的切换挪到后台串行队列上等（见 `switchQueue`），不卡主线程。
-            let kind = CCPTTAudioRules.sessionKind(recording: isRecordingEnabled, voiceNote: voiceNote,
-                                                   headsetControl: headsetControl,
-                                                   mode: CCPTTAudioRules.current,
-                                                   forcePlayback: CCPowerTest.current.noVP)
-            let config: AudioSessionConfiguration
-            switch kind {
-            case .call:
-                config = AudioManager.shared.audioSession.isSpeakerOutputPreferred
-                    ? .playAndRecordSpeaker : .playAndRecordReceiver
-            case .resident: config = CCAudioSessionPolicy.voiceNoteResident
-            case .recordTransient: config = CCAudioSessionPolicy.voiceNoteTransient
-            case .playback: config = AudioSessionConfiguration.playback
-            }
+            // 2026-12-07 19:06 Chris 拍板：两种模式**都常驻**一个可录的 playAndRecord 会话，引擎闲着也不释放；
+            // 进后台 / 锁屏 / 回前台都不碰会话，只在「独占音频」开关切换那一刻换一次配置。
+            // 麦克风平时不采集（类别是 playAndRecord 不等于输入在跑，橙点只在 record() 后亮）。
+            //   开（独占）：voiceNoteResident —— 不混音，占 Now Playing / 耳机按键
+            //   关（共享）：voiceNoteTransient —— 带 mixWithOthers，不抢别的 App 的音频、不占 Now Playing
+            // 按住说话按下两种模式都只剩 record()。（原来「关」时放掉会话、按下才切，setCategory 要 4 秒。）
+            // 麦克风常开（连语音助手）时用 SDK 的通话配置；其余情况按「独占音频」开关二选一。
+            let config: AudioSessionConfiguration = isRecordingEnabled
+                ? (AudioManager.shared.audioSession.isSpeakerOutputPreferred
+                    ? .playAndRecordSpeaker : .playAndRecordReceiver)
+                : (CCPowerTest.current.noVP && !voiceNote) ? AudioSessionConfiguration.playback
+                : headsetControl ? CCAudioSessionPolicy.voiceNoteResident
+                : CCAudioSessionPolicy.voiceNoteTransient
 
             do {
                 // 类别 / 模式 / 选项都没变就不再 setCategory —— 运行中的引擎被重设一次类别

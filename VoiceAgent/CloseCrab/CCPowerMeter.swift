@@ -82,7 +82,7 @@ nonisolated enum CCPowerCount {
             write(["event": "start", "tag": c.tag, "rooms_spec": c.rooms ?? "-", "idle_min": c.idleMinutes ?? -1,
                    "dual_pc": c.dualPC, "mute_spec": c.mute ?? "-",
                    "headset_override": c.headsetControl.map { $0 ? "on" : "off" } ?? "-",
-                   "audio_only": c.audioOnly, "no_vp": c.noVP, "ptt_mode": CCPTTAudioRules.current.rawValue, "audio": audioSnapshot(),
+                   "audio_only": c.audioOnly, "no_vp": c.noVP, "audio": audioSnapshot(),
                    "persisted": CCStore.persistedSnapshot()])
             last = Sample.now(mainWakes: mainWakes.value)
             loop = Task { @MainActor [weak self] in
