@@ -177,7 +177,8 @@ public nonisolated enum CCVoiceNoteRules {
 
     /// 短于这个的录音直接丢（Chris 12-17 16:10：0.1″ / 0.2″ 两段近乎静音，hulk 的服务端转写编出了
     /// 「零点零分」和一大段 Coze 教程的话，还留了气泡）。改掉 12-07「多短都发」的旧规矩。
-    public static let minDuration: TimeInterval = 0.5
+    /// 不到 1 秒的丢掉：正常说一句有效内容怎么也要超过 1 秒（Chris 12-20 09:39；原来 0.5 秒，12-17 16:10）。
+    public static let minDuration: TimeInterval = 1.0
 
     /// 客户端不判静音；**太短的丢**（< `minDuration`），录音坏了（空 / 超大）的拦。
     /// `duration` 为 nil（手表那段，时长要从文件读）时不判时长。
