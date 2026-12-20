@@ -1,39 +1,63 @@
 import Foundation
 
-/// 按住说话时「压低播放」的规则 —— **纯逻辑**，只依赖 Foundation，离线可测
-/// （`Tests/CCPTTAudioRulesTests.swift`）。执行在 `CCPTTDuck`（各播放器）和 `CCRoomSlot.enforceMute`（远程音轨）。
+/// 按住说话时「暂停播放、松手继续」的规则 —— **纯逻辑**，只依赖 Foundation，离线可测
+/// （`Tests/CCPTTAudioRulesTests.swift`）。执行在 `CCPTTPause`。
 ///
 /// ## 来由（耗电案例第 8 项，`docs/power-background-2026-12.md`）
 ///
-/// 12-20 同一批改动里本来还有「共享模式平时纯播放、按下才切到可录」，实测按下切类别开麦至少 1.5 秒，
-/// Chris 08:42 判定不可接受、撤回，会话回到常驻 `.playAndRecord`（见 `CCAudioSessionPolicy`）。
-/// 压低这部分 Chris 要求留着：bot 外放时按下插话，压低后漏进麦克风的那点比你说话小得多，也听得清自己。
+/// 原来按下是把播放**压低**到 0.1（只在外放时压）。Chris 12-20 09:19：「按住按钮的时候，你能先把声音扣住吗？
+/// 不管是本地还是远程的，先暂停一下，我松手以后你再继续播。」—— 改成按下**暂停**、松手**继续**，走服务端播放状态
+/// （`cc.playback.pause` / `resume`）：暂停会同步到所有设备，一起停一起继续（听的只有他一个人，09:20 认可）。
+/// 不看耳机 / 外放路由：不管戴不戴耳机都暂停。
+///
+/// 服务端的暂停 ＝ 把状态的锚点记在当前位置、钟停（`playstate.pause`），直播段连播放器一起停（不再推流）；
+/// 继续 ＝ 从锚点接着放（`playstate.resume`），不跳段、不重放。
 nonisolated enum CCPTTAudioRules {
-    /// 按住说话期间，App 自己放出来的声音（远程 bot 的流、本地回复文件、时移积压、历史语音）压到多少。
-    ///
-    /// **压低、不暂停**：暂停要跟服务端播放状态同步（`CCPlaybackRules` / `CCPlaySyncDriver` 会把本地
-    /// 暂停当成用户意图同步出去、或者按服务端状态又放起来），按一下说话不该改别的设备上的播放状态。
-    /// 0.1 ≈ −20 dB：外放时漏进麦克风的 bot 声音比你说话小得多（STT 听不出来），又还能隐约听见在说什么，
-    /// 松手原样恢复。戴耳机时本来就没有回声，不压（见 `shouldDuck`）。
-    static let duckGain: Float = 0.1
+    /// 服务端播放状态里跟这件事有关的几位（`CCPlaySync.State` 的子集；老服务端由远程进度换算）。
+    enum Play: Equatable { case playing, paused, idle }
 
-    /// 这次按下要不要压低：**只有外放（扬声器）才压**。戴耳机（有线 / 蓝牙 / AirPods）、听筒时
-    /// 声音不会漏进麦克风，压低没有意义，反而让人以为声音坏了（Chris 12-20 09:02：「为啥用耳机听的时候也被压低了」）。
-    /// - Parameter outputIsSpeaker: 当前音频输出走的是不是扬声器（iOS 看 `currentRoute.outputs` 里有没有
-    ///   `.builtInSpeaker`；Mac 拿不到可靠的路由时按扬声器算）。
-    static func shouldDuck(outputIsSpeaker: Bool) -> Bool { outputIsSpeaker }
+    struct View: Equatable {
+        var st: Play
+        /// 当前段（idle 时是刚放完的那段）。
+        var fid: String
+        /// 暂停按在两段之间：下一段装好先停在 0 秒。
+        var hold: Bool = false
+        /// 排在当前段后面的段。
+        var queue: [String] = []
+    }
 
-    /// 播放器该用的音量。
-    static func playerVolume(ducked: Bool) -> Float { ducked ? duckGain : 1 }
+    /// 按下那一刻记下的「这次是我们停的」。
+    struct Hold: Equatable {
+        /// 按下时在放的段。
+        var fid: String
+        /// 按下时排在它后面的段：暂停 RPC 到服务端时这段刚好放完，服务端会记成「下一段先停住」，
+        /// 松手时停着的就是队列里的下一段 —— 那也是我们停的。
+        var queue: [String]
+    }
 
-    /// 远程音轨该用的音量（`CCRoomSlot.enforceMute`）。
-    /// - Parameters:
-    ///   - muted: 这个房间静音了。
-    ///   - silenced: bot 那张嘴在本端被拧到 0（直播时移 / 本机接管 live 段，`speakerSilenced`）。
-    ///   - isSpeaker: 这条是 `<房间>-speaker`（bot 本体），`silenced` 只管它。
-    ///   - ducked: 正在按住说话。
-    static func remoteVolume(muted: Bool, silenced: Bool, isSpeaker: Bool, ducked: Bool) -> Double {
-        if muted || (silenced && isSpeaker) { return 0 }
-        return Double(playerVolume(ducked: ducked))
+    /// 按下时要不要发服务端暂停：**这个房间**在放（服务端说在放且没暂停，或本机正放着这个房间的段）。没在放什么都不做。
+    static func shouldPause(_ v: View, localPlayingThisRoom: Bool) -> Bool {
+        v.st == .playing || localPlayingThisRoom
+    }
+
+    /// 按下时要记的那一笔（`shouldPause` 为真时）。
+    static func hold(for v: View) -> Hold { Hold(fid: v.fid, queue: v.queue) }
+
+    /// 松手时要不要发继续。只有**我们停的、而且停着的还是我们停的那样**才继续：
+    /// - 按下时没停（`hold == nil`）→ 不动；
+    /// - 期间本机用户自己按过播放控制（暂停 / 继续 / 重播 / 跳过 / ±10 秒，`manual`）→ 不动，听他的；
+    /// - 现在停着、停的是按下时那段（或按下时排在后面的段：暂停撞上换段被记成「下一段先停住」）→ 继续；
+    /// - 现在是两段之间「下一段先停住」→ 继续（取消先停住）；
+    /// - 其他（已经在放 ＝ 别的设备按了继续 / 重播 / 跳过；空闲 ＝ 被停止或放完；停在一段不相干的段上）→ 不动。
+    static func shouldResume(_ hold: Hold?, manual: Bool, now: View) -> Bool {
+        guard let hold, !manual else { return false }
+        switch now.st {
+        case .paused:
+            return !now.fid.isEmpty && (now.fid == hold.fid || hold.queue.contains(now.fid))
+        case .idle:
+            return now.hold
+        case .playing:
+            return false
+        }
     }
 }

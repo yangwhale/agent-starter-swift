@@ -157,8 +157,9 @@ final class CCVoiceNote {
         // 上一段还在松手后的 200 ms 尾巴里：立刻收尾发出去，再开始这一段。
         if recorder != nil, phase == .sending { finish() }
         CCPTTTrace.begin("按下（\(roomName)）" + (touchLagMs.map { "，触摸发生到回调 \($0) ms" } ?? ""))
-        // bot 正在外放的话先压低（漏进麦克风的那点比你说话小得多，见 `CCPTTDuck`）。松手录完恢复。
-        CCPTTDuck.shared.set(true)
+        // 这个房间在放的话先暂停（服务端状态，所有设备一起停；不归服务端管的本地声音本地停），松手继续（`CCPTTPause`）。
+        // 只记账 ＋ 异步发 RPC，不挡开麦。
+        CCPTTPause.shared.press(room: roomName)
         // 手指一接触：同一帧变绿 ＋ 震（Chris 17:17 / 17:45），不等录音机起来。
         CCHaptics.pttLive()
         flashTask?.cancel()
@@ -437,7 +438,7 @@ final class CCVoiceNote {
         defer { prepareNext() }          // 下一次按下也只剩 record()
         maxTimer?.cancel()
         maxTimer = nil
-        CCPTTDuck.shared.set(false)      // 录完（或作废）：播放音量恢复
+        CCPTTPause.shared.release()      // 录完（或作废）：继续放（只在是我们停的时候，见 `CCPTTPause`）
         #if os(iOS)
             // 取消 / 作废走到这里时，后台挂麦那一段也要收尾（不然下一段会接着往旧文件里写）。
             if viaBackgroundMic {
@@ -451,7 +452,7 @@ final class CCVoiceNote {
     }
 
     private func releaseSession() {
-        CCPTTDuck.shared.set(false)      // 没录成（会话没就绪就松手 / 录音机起不来）也要恢复
+        CCPTTPause.shared.release()      // 没录成（会话没就绪就松手 / 录音机起不来）也要继续
         #if os(iOS) || os(visionOS)
             if holdsSession {
                 holdsSession = false
@@ -589,7 +590,7 @@ final class CCVoiceNote {
     // MARK: - 结果提示
 
     private func fail(_ why: String) {
-        CCPTTDuck.shared.set(false)
+        CCPTTPause.shared.release()
         print("[CCVoiceNote] \(roomName) 失败：\(why)")
         CCHaptics.pttFailed()
         flash(.failed(why), for: CCVoiceNoteRules.flashFail)

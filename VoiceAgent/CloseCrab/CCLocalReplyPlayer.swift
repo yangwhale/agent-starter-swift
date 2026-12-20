@@ -136,7 +136,6 @@ final class CCLocalReplyPlayer {
         let relay = FinishRelay(onFinish: Self.makeFinish(generation))
         p.delegate = relay
         p.isMeteringEnabled = true      // 绿框 / 柱子用（`meterTick`）
-        p.volume = CCPTTDuck.shared.volume   // 按住说话中新起的也压着（`CCPTTDuck`）
         p.prepareToPlay()
         p.currentTime = max(0, min(offset, max(p.duration - 0.1, 0)))
         if !paused, !p.play() {
@@ -184,9 +183,6 @@ final class CCLocalReplyPlayer {
         played = p.currentTime
         startTicker()
     }
-
-    /// 按住说话压低 / 恢复（`CCPTTDuck`）。只改音量，不碰暂停状态和服务端同步。
-    func setDuckVolume(_ v: Float) { player?.volume = v }
 
     /// 播放器此刻的位置（秒，现读 `AVAudioPlayer`，不等 0.2 秒一次的 `played`）。没装 0。
     var currentPosition: Double { player?.currentTime ?? 0 }
@@ -407,7 +403,10 @@ extension CCLocalReplyPlayer {
     ///
     /// - Parameter refreshFirst: 先拉一次远程进度再判断。一颗键（锁屏时轮询可能停着、本地状态是旧的）必须给 true，
     ///   理由见 `CCNowPlaying.toggle(via:)`；气泡上点的、本地没装着这段时也会自动先拉。
-    func perform(_ intent: CCPlaybackRules.Intent, slot: CCRoomSlot, fid: String?, refreshFirst: Bool = false) async {
+    /// - Parameter fromPTT: 按住说话自己发的暂停 / 继续（`CCPTTPause`）。其余都是用户按的：记一笔，松手时不自作主张继续。
+    func perform(_ intent: CCPlaybackRules.Intent, slot: CCRoomSlot, fid: String?, refreshFirst: Bool = false,
+                 fromPTT: Bool = false) async {
+        if !fromPTT { CCPTTPause.shared.noteManual(room: slot.name) }
         // 服务端支持播放状态（2026-12-15）：每颗键都只改服务端状态，本机跟着状态走（`CCPlaySyncDriver`）——
         // Mac 上点重播，戴着耳机的手机一起响（Chris 11:07）。老服务端才走下面那套本地 / 远程分开判的老路。
         //

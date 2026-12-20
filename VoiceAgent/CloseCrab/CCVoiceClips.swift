@@ -37,6 +37,8 @@ final class CCVoiceClips {
     @ObservationIgnored var onResent: ((String) -> Void)?
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var stopTask: Task<Void, Never>?
+    /// 按住说话把它停着（`pttHold`），松手接着放。
+    @ObservationIgnored private var pttHeld = false
 
     init(room: String) {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -107,7 +109,6 @@ final class CCVoiceClips {
         stop()
         do {
             let p = try AVAudioPlayer(contentsOf: clip.url)
-            p.volume = CCPTTDuck.shared.volume   // 按住说话中新起的也压着（`CCPTTDuck`）
             p.prepareToPlay()
             guard p.play() else { return }
             player = p
@@ -123,10 +124,30 @@ final class CCVoiceClips {
         }
     }
 
-    /// 按住说话压低 / 恢复（`CCPTTDuck`）。
-    func setDuckVolume(_ v: Float) { player?.volume = v }
+    /// 按住说话时本地暂停、松手接着放（`CCPTTPause`）。这条不归服务端播放状态管，直接停本机的播放器；
+    /// 期间被停掉 / 换了别的（`stop` 清掉 `pttHeld`）就不再接着放。
+    func pttHold(_ on: Bool) {
+        if on {
+            guard let p = player, p.isPlaying else { return }
+            p.pause()
+            stopTask?.cancel()
+            stopTask = nil
+            pttHeld = true
+            return
+        }
+        guard pttHeld else { return }
+        pttHeld = false
+        guard let p = player, p.play() else { stop(); return }
+        let left = max(p.duration - p.currentTime, 0)
+        stopTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(left + 0.1))
+            guard !Task.isCancelled else { return }
+            self?.stop()
+        }
+    }
 
     func stop() {
+        pttHeld = false
         stopTask?.cancel()
         stopTask = nil
         player?.stop()

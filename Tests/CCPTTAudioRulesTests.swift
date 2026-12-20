@@ -1,8 +1,9 @@
-// 按住说话时压低播放（`CCPTTAudioRules`）的测试。
+// 按住说话时暂停播放、松手继续（`CCPTTAudioRules`）的测试。
 //
-// 要害（耗电案例第 8 项；12-20 08:42 撤回「按下才切类别」后，Chris 要求压低留着）：
-//   按住说话时所有播放压到 duckGain（真压低、但不是静音）；静音房间 / 被时移压住的 bot 那张嘴仍是 0；
-//   松手回 1。
+// 要害（耗电案例第 8 项；Chris 12-20 09:19–09:20 取代原来的「按下压低」）：
+//   这个房间在放（服务端说在放，或本机正放着这个房间的段）才暂停，没在放不动；
+//   松手只在「是我们停的、而且停着的还是那样」时继续 —— 期间手动操作过、别的设备按了继续 / 重播 / 跳过 / 停止，都不自作主张；
+//   暂停撞上换段（服务端记成「下一段先停住」）也认得出是我们停的。
 //
 // 跑法见 Tests/README.md：
 //
@@ -27,44 +28,61 @@ func check(_ label: String, _ cond: Bool, _ detail: String = "") {
 }
 
 typealias R = CCPTTAudioRules
+typealias V = CCPTTAudioRules.View
 
-// MARK: - 压低播放
+// MARK: - 按下要不要停
 
-print("压低播放")
-check("没按 ⇒ 播放器原音量 1", R.playerVolume(ducked: false) == 1)
-check("按着 ⇒ 播放器压到 duckGain", R.playerVolume(ducked: true) == R.duckGain)
-// 钉需求：真的压低了（至少 −12 dB，漏进麦克风的比说话小得多），但不是彻底静音（还能隐约听见）。
-check("⭐ duckGain 至少压 12 dB（≤ 0.25）", R.duckGain <= 0.25, "\(R.duckGain)")
-check("duckGain 不是 0（压低不是暂停/静音）", R.duckGain > 0, "\(R.duckGain)")
-for muted in [false, true] {
-    for silenced in [false, true] {
-        for isSpeaker in [false, true] {
-            for ducked in [false, true] {
-                let v = R.remoteVolume(muted: muted, silenced: silenced, isSpeaker: isSpeaker, ducked: ducked)
-                let want: Double = (muted || (silenced && isSpeaker)) ? 0 : (ducked ? Double(R.duckGain) : 1)
-                check("远程 muted=\(muted) silenced=\(silenced) speaker=\(isSpeaker) ducked=\(ducked) ⇒ \(want)", v == want, "实际 \(v)")
+let playingA = V(st: .playing, fid: "A", queue: ["B", "C"])
+check("⭐ 服务端在放 ⇒ 暂停", R.shouldPause(playingA, localPlayingThisRoom: false))
+check("服务端在放、本机也在放 ⇒ 暂停", R.shouldPause(playingA, localPlayingThisRoom: true))
+check("⭐ 服务端说停着、本机也没放 ⇒ 不动", !R.shouldPause(V(st: .paused, fid: "A"), localPlayingThisRoom: false))
+check("⭐ 空闲、本机没放 ⇒ 不动（没在放什么都不做）", !R.shouldPause(V(st: .idle, fid: "A"), localPlayingThisRoom: false))
+check("空闲但两段之间先停住、本机没放 ⇒ 不动", !R.shouldPause(V(st: .idle, fid: "A", hold: true), localPlayingThisRoom: false))
+check("⭐ 本机正放着这个房间的段（服务端还没跟上 / 老服务端）⇒ 暂停",
+      R.shouldPause(V(st: .idle, fid: "A"), localPlayingThisRoom: true))
+check("记下的那笔 ＝ 按下时的当前段 ＋ 排在后面的段", R.hold(for: playingA) == R.Hold(fid: "A", queue: ["B", "C"]))
+
+// MARK: - 松手要不要继续
+
+let h = R.hold(for: playingA)
+check("⭐ 我们停的、还停在那段 ⇒ 继续", R.shouldResume(h, manual: false, now: V(st: .paused, fid: "A")))
+check("⭐ 按下时没停（没在放）⇒ 不继续", !R.shouldResume(nil, manual: false, now: V(st: .paused, fid: "A")))
+check("没停 ＋ 现在在放 ⇒ 不继续", !R.shouldResume(nil, manual: false, now: V(st: .playing, fid: "A")))
+check("⭐ 期间本机手动按过 ⇒ 不继续（就算还停在那段）", !R.shouldResume(h, manual: true, now: V(st: .paused, fid: "A")))
+check("期间手动按过 ＋ 两段之间先停住 ⇒ 不继续", !R.shouldResume(h, manual: true, now: V(st: .idle, fid: "A", hold: true)))
+check("⭐ 已经在放（别的设备按了继续）⇒ 不继续", !R.shouldResume(h, manual: false, now: V(st: .playing, fid: "A")))
+check("⭐ 在放别的段（别的设备跳过 / 重播）⇒ 不继续", !R.shouldResume(h, manual: false, now: V(st: .playing, fid: "B")))
+check("⭐ 空闲（被停止 / 放完）⇒ 不继续", !R.shouldResume(h, manual: false, now: V(st: .idle, fid: "A")))
+check("⭐ 暂停撞上换段：两段之间先停住 ⇒ 继续（取消先停住）",
+      R.shouldResume(h, manual: false, now: V(st: .idle, fid: "A", hold: true)))
+check("⭐ 暂停撞上换段：下一段装好停在 0 秒 ⇒ 继续", R.shouldResume(h, manual: false, now: V(st: .paused, fid: "B")))
+check("排得更后的段停着 ⇒ 也是我们停的那串，继续", R.shouldResume(h, manual: false, now: V(st: .paused, fid: "C")))
+check("⭐ 停在一段不相干的段上（别的设备重播了旧段再停）⇒ 不继续",
+      !R.shouldResume(h, manual: false, now: V(st: .paused, fid: "Z")))
+check("停着但 fid 空 ⇒ 不继续", !R.shouldResume(R.Hold(fid: "", queue: []), manual: false, now: V(st: .paused, fid: "")))
+let localOnly = R.hold(for: V(st: .idle, fid: "A"))
+check("本机在放、服务端空闲时停的：服务端停成「先停住」⇒ 继续",
+      R.shouldResume(localOnly, manual: false, now: V(st: .idle, fid: "A", hold: true)))
+
+// 全表：继续 ⇔ 没手动 且 （停在 A/B/C 之一 或 空闲且先停住）
+for manual in [false, true] {
+    for st in [R.Play.playing, .paused, .idle] {
+        for fid in ["A", "B", "Z", ""] {
+            for hold in [false, true] {
+                let got = R.shouldResume(h, manual: manual, now: V(st: st, fid: fid, hold: hold))
+                let want = !manual && ((st == .paused && ["A", "B", "C"].contains(fid)) || (st == .idle && hold))
+                check("全表 manual=\(manual) \(st) \(fid) hold=\(hold)", got == want, "得 \(got) 应 \(want)")
             }
         }
     }
 }
-check("⭐ 静音房间按住说话也还是 0（压低不能把静音的放出声）",
-      R.remoteVolume(muted: true, silenced: false, isSpeaker: false, ducked: true) == 0)
-check("⭐ 被时移压住的 bot 那张嘴按着也还是 0",
-      R.remoteVolume(muted: false, silenced: true, isSpeaker: true, ducked: true) == 0)
-check("silenced 只管 bot 那张嘴，语音助手照常（按着时压低）",
-      R.remoteVolume(muted: false, silenced: true, isSpeaker: false, ducked: true) == Double(R.duckGain))
-check("⭐ 松手回原音量（1，不是 duckGain）",
-      R.remoteVolume(muted: false, silenced: false, isSpeaker: true, ducked: false) == 1)
 
-check("⭐ 外放时按下才压低", R.shouldDuck(outputIsSpeaker: true))
-check("⭐ 戴耳机 / 听筒时按下不压低（Chris 12-20 09:02）", !R.shouldDuck(outputIsSpeaker: false))
-
-// MARK: - nonisolated 编译期断言：远程音轨的音量在 Task.detached 里设
+// MARK: - nonisolated 编译期断言：规则非主线程也能调（见 Tests/README.md「nonisolated」一节）
 
 nonisolated func offMainCallsCompile() {
-    _ = CCPTTAudioRules.remoteVolume(muted: false, silenced: false, isSpeaker: false, ducked: false)
-    _ = CCPTTAudioRules.playerVolume(ducked: true)
-    _ = CCPTTAudioRules.shouldDuck(outputIsSpeaker: true)
+    _ = CCPTTAudioRules.shouldPause(V(st: .playing, fid: "A"), localPlayingThisRoom: false)
+    _ = CCPTTAudioRules.hold(for: V(st: .playing, fid: "A"))
+    _ = CCPTTAudioRules.shouldResume(nil, manual: false, now: V(st: .idle, fid: ""))
 }
 offMainCallsCompile()
 

@@ -80,6 +80,8 @@ final class CCLiveTimeshift {
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var gateTicks = 0
     @ObservationIgnored private var gateActive = 0
+    /// 按住说话中（`pttHold`）：积压先不放。
+    @ObservationIgnored private var pttHeld = false
 
     /// 提前排几块（每块 ≤ `Recorder.chunkSeconds`）。3 × 0.2 秒，够主线程偶尔慢一拍不断音。
     private static let aheadChunks = 3
@@ -100,6 +102,7 @@ final class CCLiveTimeshift {
             return
         }
         guard phase == .buffering else { return }       // 已经在放积压了
+        if pttHeld { return }                           // 按住说话中：松手再放（`pttHold`）
         if recorder.isEmpty { finish() } else { startPlayback() }
     }
 
@@ -125,11 +128,26 @@ final class CCLiveTimeshift {
         tracks.append(t)
     }
 
-    /// 按住说话压低 / 恢复（`CCPTTDuck`）。
+    /// 按住说话时积压先不放、松手接着放（`CCPTTPause`）。积压是本机攒下的直播流，不归服务端播放状态管，本地直接停。
     ///
-    /// ⚠️ 压的是 `mainMixerNode.outputVolume`：电平表头 tap 装在 mainMixer 的**输出**上，
-    /// 压着时柱子 / 绿框也跟着变小（听着小、看着也小，一致），松手恢复。
-    func setDuckVolume(_ v: Float) { engine?.mainMixerNode.outputVolume = v }
+    /// 停的做法跟「本地又出声」一样（`pausePlayback`，没放完的块退回缓冲头，一点不丢），阶段回 `buffering`：
+    /// 远程那路照旧压着，服务端要是还在推（别的段 / 没停住）就接着攒。按着期间本地回放停了也不起播。
+    /// 松手：本地没在出声就从积压处接着放，积压空了回直播。
+    func pttHold(_ on: Bool) {
+        guard on != pttHeld else { return }
+        pttHeld = on
+        if on {
+            if phase == .playing {
+                pausePlayback()
+                phase = .buffering
+            }
+            return
+        }
+        guard phase == .buffering, let s = slot else { return }
+        let local = CCLocalReplyPlayer.shared
+        if local.isPlaying, local.room == s.name { return }      // 本地还在出声：照原规则等它停
+        if recorder.isEmpty { finish() } else { startPlayback() }
+    }
 
     // MARK: - 绑定 / 收尾
 
@@ -190,7 +208,6 @@ final class CCLiveTimeshift {
             finish()
             return
         }
-        e.mainMixerNode.outputVolume = CCPTTDuck.shared.volume   // 按住说话中新起的也压着（`CCPTTDuck`）
         engine = e
         player = p
         format = fmt
