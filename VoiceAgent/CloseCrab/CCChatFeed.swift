@@ -386,7 +386,7 @@ final class CCChatFeed {
         case .remove:
             store.removeLocal(id)
         case .pauseAsking:
-            // 不下结论、照旧转圈；断线重连 / 回前台补拉时（checkUnconfirmed）再问
+            // 不下结论（界面上本来就不转圈，`CCVoiceSendMark`）；断线重连 / 回前台补拉时（checkUnconfirmed）再问
             print("[CCChatFeed] \(roomName) \(id) 服务端一直 \(d?["status"] as? String ?? "没回")，先不问了")
             return true
         }

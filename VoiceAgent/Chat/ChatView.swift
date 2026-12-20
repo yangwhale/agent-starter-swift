@@ -704,7 +704,8 @@ struct ChatView: View {
         return HStack(alignment: .top, spacing: Self.avatarGap) {
             Spacer(minLength: 12 * .grid)
             // 没发出去：气泡左边一个小三角，点一下按原 id 重发（跟微信那个红叹号一个位置）。
-            if !clip.sent { retryButton(clip) }
+            // 发出去了什么都不挂（Chris 12-21：不要转圈），见 `CCVoiceSendMark`。
+            retryButton(clip)
             VStack(alignment: .trailing, spacing: .grid) {
             CCVoiceBubbleBody(
                 playing: playing,
@@ -732,14 +733,16 @@ struct ChatView: View {
         }
     }
 
-    /// 重发键。补发途中换成转圈，防止连点发好几遍。
+    /// 重发键。补发途中收起（防止连点发好几遍），补发超过 1 秒还没完才挂一个不动的小时钟（不转圈，Chris 12-21）。
     @ViewBuilder
     private func retryButton(_ clip: CCVoiceClips.Clip) -> some View {
-        if slot.voiceNote.resending.contains(clip.id) {
-            ProgressView()
-                .controlSize(.small)
-                .frame(width: 36, height: 36)
-        } else {
+        let since = slot.voiceNote.resending[clip.id]
+        switch CCVoiceSendMark.mark(clipSent: clip.sent, resendingFor: since.map { Date().timeIntervalSince($0) }, send: .none) {
+        case .none, .queued:
+            if let since { CCVoiceResendClock(since: since) }
+        case .slow:
+            CCVoiceResendClock(since: since ?? Date())
+        case .retry:
             Button {
                 slot.voiceNote.resend(clip)
             } label: {
@@ -1664,26 +1667,31 @@ struct CCChatRowView: View {
         let s = slot
         return HStack(alignment: .top, spacing: Self.avatarGap) {
             Spacer(minLength: 12 * .grid)
-            if !clip.sent {
-                if slot.voiceNote.resending.contains(clip.id) {
-                    spinner
-                } else {
-                    Button {
-                        s.voiceNote.resend(clip)
-                    } label: {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 20))
-                            .foregroundStyle(.orange)
-                            .frame(width: 36, height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(verbatim: "没发出去，点一下重发"))
-                    .accessibilityIdentifier("cc.row.voiceRetry")
+            // 字节流发完就当已发出、什么都不挂（Chris 12-21 00:07：等转写那几秒转圈，像没发出去）。
+            // 后台照旧跟服务端核对，判出没有送达才亮重发键；在 bot 那边排队 ⇒ 小时钟（可取消），跟打字那条一样。
+            let since = slot.voiceNote.resending[clip.id]
+            switch CCVoiceSendMark.mark(clipSent: clip.sent, resendingFor: since.map { Date().timeIntervalSince($0) },
+                                        send: item.send) {
+            case .none:
+                // 补发刚开始：先不挂，到 1 秒还没完自己亮小时钟
+                if let since { CCVoiceResendClock(since: since) }
+            case .slow:
+                CCVoiceResendClock(since: since ?? Date())
+            case .queued:
+                if slot.botStatus.snap?.on == true { CCQueuedBadge(slot: slot, id: item.id) }
+            case .retry:
+                Button {
+                    s.voiceNote.resend(clip)
+                } label: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.orange)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
                 }
-            } else {
-                // 发完了也要等服务端确认才算送达（12-17）：核对中转圈；在 bot 那边排队 ⇒ 小时钟（可取消），跟打字那条一样
-                sendStatus
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: "没发出去，点一下重发"))
+                .accessibilityIdentifier("cc.row.voiceRetry")
             }
             VStack(alignment: .trailing, spacing: .grid) {
                 CCVoiceBubbleBody(
@@ -1741,6 +1749,37 @@ struct CCChatRowView: View {
     }
 }
 
+
+/// 补发（点了重发键）途中气泡左边那一格：头 1 秒什么都不画，还没发完才亮一个**不动的**浅灰小时钟 ——
+/// 不转圈（Chris 12-21 00:07「一转圈圈人就会焦虑」）。阈值在 `CCVoiceSendMark.slowAfter`。
+struct CCVoiceResendClock: View {
+    let since: Date
+    @State private var shown: Bool
+
+    init(since: Date) {
+        self.since = since
+        _shown = State(initialValue: CCVoiceSendMark.slowDelay(elapsed: Date().timeIntervalSince(since)) == 0)
+    }
+
+    var body: some View {
+        Group {
+            if shown {
+                Image(systemName: "clock")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(Text(verbatim: "还在发"))
+            } else {
+                Color.clear
+            }
+        }
+        .frame(width: 36, height: 36)
+        .task(id: since) {
+            let wait = CCVoiceSendMark.slowDelay(elapsed: Date().timeIntervalSince(since))
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            if !Task.isCancelled { shown = true }
+        }
+    }
+}
 
 /// 自己那条还在 bot 那边排队（前面还有一轮在跑）：气泡左边一个小时钟。点一下 / 长按 ⇒ 「取消发送」（`cc.line.cancel`，按行 id）。
 /// 取消成功气泡变灰、写「已取消」；已经在跑 ⇒ 提示去长按「处理中」卡片停；已经处理完 ⇒ 提示。

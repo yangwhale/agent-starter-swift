@@ -493,7 +493,7 @@ final class CCChatStore {
 /// **本机字节流发完 ≠ 服务端收到。** 只认服务端的确认：`cc.line.get` 拿到那一行、或者转写回传（服务端收到才会转写）。
 /// 服务端带 `voiceack`（流在收 / 在转写时回 pending）才启用「没有送达」；老服务端转写期间也回 gone，分不清，照老规矩落定。
 /// **只有服务端明确回 gone、且从发出算起过了 15 秒，才算没有送达**（Chris 12-17 14:55）：pending、问不到、
-/// 影子没加载完都只转圈，等太久就先不问了（仍转圈），断线重连 / 回前台时再核对。
+/// 影子没加载完都只是接着等（界面上不转圈，见 `CCVoiceSendMark`），等太久就先不问了，断线重连 / 回前台时再核对。
 /// 误判成「没有送达」代价小：重发用同一个 clip id，服务端按 id 去重（影子里已有就不再交给 bot）。
 nonisolated enum CCVoiceDelivery {
     /// 本机发完（字节流写完返回）这么久，服务端还明确说 gone ⇒ 没有送达。
@@ -501,7 +501,7 @@ nonisolated enum CCVoiceDelivery {
     /// 本机写完 5 秒还是 gone ＝ 流头根本没到。历史日志里没有「App 发完 → 服务端读到」的时刻，统计不出来，
     /// 先按 5 秒（Chris 12-17 14:56）；服务端已开始记录流头延迟，攒够了再按 P99 调（设计稿附录 B r14）。
     static let deadline: TimeInterval = 5
-    /// 服务端一直说 pending / 一直问不到：问这么久就先停（不下结论、照旧转圈），等下次重连 / 补拉再问
+    /// 服务端一直说 pending / 一直问不到：问这么久就先停（不下结论），等下次重连 / 补拉再问
     static let pendingCap: TimeInterval = 180
     /// 老版本留下的「没听到声音」行：这么老、服务端也没有 ⇒ 直接从本机清掉（12-17 07:45 那批）
     static let legacyCleanup: TimeInterval = 600
@@ -542,6 +542,45 @@ nonisolated enum CCVoiceDelivery {
         case .pending, .unknown, .noAnswer: return age < pendingCap ? .waitAgain : .pauseAsking
         }
     }
+}
+
+
+/// 按住说话那条气泡左边挂什么（Chris 12-21 00:07：「发出去以后前面在那转圈圈到底干啥？…感觉一直没发出去。
+/// 发出去就发出去，不要转圈圈」）。
+///
+/// 原来：字节流发完、气泡上屏后行状态是 `.pending`，要等 `cc.line.get` 拿到服务端那一行才变已发出 ——
+/// 而服务端是**转写完才记那一行**，所以等转写的这几秒一直转圈。
+/// 现在：**字节流发完就当已发出，什么都不挂**；后台照旧跟服务端核对（`CCVoiceDelivery`），
+/// 真判出没有送达再亮重发键。转写回来正文静静地出现在气泡里，等的时候不放占位。
+///
+/// 气泡要等字节流发完才上屏，所以「上传中」只剩一种：点重发以后的补发。补发通常零点几秒，
+/// **超过 `slowAfter` 还没发完才挂一个不动的小时钟**，不转圈；补发失败照旧回到重发键。
+nonisolated enum CCVoiceSendMark {
+    enum Mark: Equatable {
+        /// 什么都不挂（已发出 / 核对中 / 补发刚开始）
+        case none
+        /// 补发超过 `slowAfter` 还没完：不动的小时钟
+        case slow
+        /// 没发出去：重发键
+        case retry
+        /// 在 bot 那边排队：可取消的小时钟（跟打字那条一样）
+        case queued
+    }
+
+    /// 补发多久没完才挂小时钟。
+    static let slowAfter: TimeInterval = 1
+
+    /// - `clipSent`：本机这段算不算发出去了（`CCVoiceClips.Clip.sent`，判没有送达时会改回 false）
+    /// - `resendingFor`：正在补发的话，已经补发了多少秒；没在补发 ＝ nil
+    /// - `send`：这一行在仓库里的状态（老聊天页没有仓库，传 `.none`）
+    static func mark(clipSent: Bool, resendingFor: TimeInterval?, send: CCChatItem.Send) -> Mark {
+        if let t = resendingFor { return t >= slowAfter ? .slow : .none }
+        guard clipSent else { return .retry }
+        return send == .queued ? .queued : .none
+    }
+
+    /// 补发已经 `elapsed` 秒，还要等多久才该亮小时钟（0 ＝ 现在就该亮）。
+    static func slowDelay(elapsed: TimeInterval) -> TimeInterval { max(0, slowAfter - max(0, elapsed)) }
 }
 
 

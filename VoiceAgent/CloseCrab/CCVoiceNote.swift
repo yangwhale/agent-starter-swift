@@ -83,8 +83,8 @@ final class CCVoiceNote {
     private(set) var phase: CCVoiceNotePhase = .idle
     /// 手指上滑进了取消区（「松开取消」）。只在按着的时候有意义。
     private(set) var cancelArmed = false
-    /// 正在补发的那几段（气泡旁边转圈）。
-    private(set) var resending: Set<String> = []
+    /// 正在补发的那几段 → 开始补发的时刻（超过 `CCVoiceSendMark.slowAfter` 气泡旁边才挂小时钟）。
+    private(set) var resending: [String: Date] = [:]
 
     @ObservationIgnored private let session: Session
     @ObservationIgnored let roomName: String
@@ -499,12 +499,12 @@ final class CCVoiceNote {
     /// ⚠️ 「失败」里有一种是**发送超时**：那时字节流可能其实到了，只是没等到确认。
     /// 这种再补发，bot 会收到两遍同一段。可接受 —— 点重发的人本来就认为它没到。
     func resend(_ clip: CCVoiceClips.Clip) {
-        guard !clip.sent, !resending.contains(clip.id) else { return }
-        resending.insert(clip.id)
+        guard !clip.sent, resending[clip.id] == nil else { return }
+        resending[clip.id] = Date()
         Task {
             let quote = CCQuoteBook.shared.quote(room: roomName, lineID: "ccv-\(clip.id)")
             let why = await upload(clip.url, id: clip.id, quote: quote)
-            resending.remove(clip.id)
+            resending[clip.id] = nil
             if let why {
                 print("[CCVoiceNote] \(roomName) 补发失败：\(why)")
                 CCSendFeedback.fire(.resend, .failed)
