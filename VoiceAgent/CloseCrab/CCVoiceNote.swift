@@ -267,12 +267,15 @@ final class CCVoiceNote {
             // 挂着的麦没在跑（独占音频关着）就照旧走下面那条，失败了会说「录音机起不来」。
             // 后台而且没挂麦（独占音频关着）：系统不会让我们开录，直接说清楚原因，
             // 别让手表 / 耳机那头以为在录（12-08 14:31：手表卡在「发送中」）。
-            if UIApplication.shared.applicationState != .active, !CCBackgroundMic.shared.isArmed {
+            // ⚠️ 判 `== .background`，不是 `!= .active`（Chris 12-20 11:11：从后台切回来马上按麦，老说「手机在后台」不给发）。
+            //    切回前台的过渡里状态是 `.inactive`，此时 App 已经在屏幕上、能正常开录；按 `!= .active` 判就会误拦。
+            //    12-19 独占音频默认关以后没挂麦，这条误拦才变得常见。
+            if UIApplication.shared.applicationState == .background, !CCBackgroundMic.shared.isArmed {
                 releaseSession()
                 fail("手机在后台：打开独占音频才能用")
                 return
             }
-            if UIApplication.shared.applicationState != .active, CCBackgroundMic.shared.isArmed {
+            if UIApplication.shared.applicationState == .background, CCBackgroundMic.shared.isArmed {
                 let url = FileManager.default.temporaryDirectory
                     .appendingPathComponent("cc-ptt-\(UUID().uuidString).m4a")
                 do {
