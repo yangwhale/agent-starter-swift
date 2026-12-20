@@ -101,6 +101,8 @@ final class CCVoiceNote {
     @ObservationIgnored private var fileURL: URL?
     /// 还在 `.starting` 时手指就抬起来了 —— 起完录音机马上收尾。
     @ObservationIgnored private var releasedEarly = false
+    /// 这次按下来自屏幕上的按钮（见 `press(onScreen:)`）。
+    @ObservationIgnored private var pressOnScreen = false
     @ObservationIgnored private var maxTimer: Task<Void, Never>?
     @ObservationIgnored private var flashTask: Task<Void, Never>?
     /// 第几次按下。`start()` 里等权限是异步的，等的时候可能已经 cancel 又按了一次 ——
@@ -149,7 +151,8 @@ final class CCVoiceNote {
 
     /// 手指落下。`DragGesture.onChanged` 会连着来很多次，只有第一次算数（`acceptsPress`）。
     /// - Parameter touchLagMs: 触摸发生到回调的毫秒数（UIKit 触摸层才有），记进日志。
-    func press(micAlwaysOn: Bool, touchLagMs: Int? = nil) {
+    /// - Parameter onScreen: 按的是屏幕上的按钮（App 必然在前台），不做「在后台」拦截。
+    func press(micAlwaysOn: Bool, touchLagMs: Int? = nil, onScreen: Bool = false) {
         guard CCVoiceNoteRules.canBegin(phase: phase, micAlwaysOn: micAlwaysOn) else {
             CCPTTTrace.mark("按下被挡：阶段 \(phase)\(micAlwaysOn ? "，麦克风常开中" : "")")
             return
@@ -165,6 +168,7 @@ final class CCVoiceNote {
         flashTask?.cancel()
         releasedEarly = false
         cancelArmed = false
+        pressOnScreen = onScreen
         phase = .starting
         generation += 1
         let gen = generation
@@ -270,12 +274,14 @@ final class CCVoiceNote {
             // ⚠️ 判 `== .background`，不是 `!= .active`（Chris 12-20 11:11：从后台切回来马上按麦，老说「手机在后台」不给发）。
             //    切回前台的过渡里状态是 `.inactive`，此时 App 已经在屏幕上、能正常开录；按 `!= .active` 判就会误拦。
             //    12-19 独占音频默认关以后没挂麦，这条误拦才变得常见。
-            if UIApplication.shared.applicationState == .background, !CCBackgroundMic.shared.isArmed {
+            // 屏幕上的按钮按得到，App 就一定在前台（Chris 12-20 11:14：「手机在后台我哪有机会按这个按钮」）——
+            // 这道拦截只给手表 / 耳机 / 锁屏遥控这些不经屏幕的按下用。
+            if !pressOnScreen, UIApplication.shared.applicationState == .background, !CCBackgroundMic.shared.isArmed {
                 releaseSession()
                 fail("手机在后台：打开独占音频才能用")
                 return
             }
-            if UIApplication.shared.applicationState == .background, CCBackgroundMic.shared.isArmed {
+            if !pressOnScreen, UIApplication.shared.applicationState == .background, CCBackgroundMic.shared.isArmed {
                 let url = FileManager.default.temporaryDirectory
                     .appendingPathComponent("cc-ptt-\(UUID().uuidString).m4a")
                 do {

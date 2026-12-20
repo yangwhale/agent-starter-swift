@@ -90,7 +90,7 @@ struct CCTalkBar: View {
         // 「可以开口了」那一记震动在 `CCVoiceNote` 里：录音机真的起来了才震。
         .overlay {
             CCTouchPad(
-                began: { lag in note.press(micAlwaysOn: localMedia.isMicrophoneEnabled, touchLagMs: lag) },
+                began: { lag in note.press(micAlwaysOn: localMedia.isMicrophoneEnabled, touchLagMs: lag, onScreen: true) },
                 // 上滑取消（像微信 / 飞书）：往上拖过 60 pt 变红「松开取消」，拖回来恢复。
                 moved: { dy in note.drag(dy: dy) },
                 ended: { note.release() }
@@ -100,7 +100,7 @@ struct CCTalkBar: View {
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { v in
-                    note.press(micAlwaysOn: localMedia.isMicrophoneEnabled)
+                    note.press(micAlwaysOn: localMedia.isMicrophoneEnabled, onScreen: true)
                     note.drag(dy: Double(v.translation.height))
                 }
                 .onEnded { _ in note.release() }
