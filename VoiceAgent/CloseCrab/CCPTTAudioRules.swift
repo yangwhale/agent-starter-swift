@@ -11,7 +11,8 @@ import Foundation
 /// 不看耳机 / 外放路由：不管戴不戴耳机都暂停。
 ///
 /// 按下当场本地先静（Chris 12-20 09:32：「无脑先把本地停一下，停了以后再发信号给服务器」）：本地播放器 pause、
-/// 这个房间的远程音轨音量拧 0，同一帧做完；服务端暂停随后异步发。
+/// 这个房间的远程音轨音量拧 0，同一帧做完；服务端暂停随后异步发。松手当场还原音量、撤掉本地「先停着」，
+/// 要继续就异步发继续、不等回执（Chris 09:36：「松手直接把音量调回来，然后告诉服务器接着播就完了」）。
 ///
 /// 服务端的暂停 ＝ 把状态的锚点记在当前位置、钟停（`playstate.pause`），直播段连播放器一起停（不再推流）；
 /// 继续 ＝ 从锚点接着放（`playstate.resume`），不跳段、不重放。
@@ -45,10 +46,6 @@ nonisolated enum CCPTTAudioRules {
     static func remoteVolume(muted: Bool, silenced: Bool, isSpeaker: Bool, pttSilenced: Bool) -> Double {
         (muted || pttSilenced || (silenced && isSpeaker)) ? 0 : 1
     }
-
-    /// 松手时远程音轨的临时静掉什么时候还原：要继续 ⇒ 等继续发出去、回来以后（服务端那路重新推了再出声）；
-    /// 不继续 ⇒ 马上还原（按房间静音设置，见 `remoteVolume`）。本地播放器的「先停着」松手当场撤掉，跟服务端状态走。
-    static func restoreRemoteAfterResume(resuming: Bool) -> Bool { resuming }
 
     /// 按下时要不要发服务端暂停：**这个房间**在放（服务端说在放且没暂停，或本机正放着这个房间的段）。没在放什么都不做。
     static func shouldPause(_ v: View, localPlayingThisRoom: Bool) -> Bool {

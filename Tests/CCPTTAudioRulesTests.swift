@@ -97,8 +97,6 @@ check("⭐ 按住说话中 ⇒ 别人的音轨（非 speaker）也 0",
 check("⭐ 松手还原：没静音的房间回 1", R.remoteVolume(muted: false, silenced: false, isSpeaker: true, pttSilenced: false) == 1)
 check("⭐ 松手还原：静音的房间仍是 0", R.remoteVolume(muted: true, silenced: false, isSpeaker: true, pttSilenced: false) == 0)
 check("松手还原：时移压着的 bot 那张嘴仍是 0", R.remoteVolume(muted: false, silenced: true, isSpeaker: true, pttSilenced: false) == 0)
-check("⭐ 要继续 ⇒ 远程等继续回来再还原", R.restoreRemoteAfterResume(resuming: true))
-check("⭐ 不继续 ⇒ 远程马上还原", !R.restoreRemoteAfterResume(resuming: false))
 
 // MARK: - nonisolated 编译期断言：规则非主线程也能调（见 Tests/README.md「nonisolated」一节）
 
