@@ -1,4 +1,7 @@
 import Foundation
+#if os(iOS)
+import AVFoundation
+#endif
 
 /// 按住说话期间把 App 自己放出来的声音**压低**，松手恢复（耗电案例第 8 项，Chris 12-20 08:01 提出）。
 ///
@@ -37,7 +40,22 @@ final class CCPTTDuck {
         slots.append(Weak(slot: slot))
     }
 
+    /// 当前输出是不是扬声器。iOS 读音频会话路由；Mac 拿不到可靠路由，按扬声器算（照旧压低）。
+    private static func outputIsSpeaker() -> Bool {
+        #if os(iOS)
+        let outs = AVAudioSession.sharedInstance().currentRoute.outputs
+        return outs.contains { $0.portType == .builtInSpeaker }
+        #else
+        return true
+        #endif
+    }
+
     func set(_ on: Bool) {
+        // 只有外放才压：戴耳机 / 听筒时不压（`CCPTTAudioRules.shouldDuck`）。松手的恢复不看路由，压过就还。
+        if on && !CCPTTAudioRules.shouldDuck(outputIsSpeaker: Self.outputIsSpeaker()) {
+            CCPTTTrace.mark("没走外放，按住说话不压低播放")
+            return
+        }
         guard on != isDucked else { return }
         isDucked = on
         CCPTTTrace.mark(on ? "压低播放（按住说话）" : "恢复播放音量")

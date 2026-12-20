@@ -14,8 +14,14 @@ nonisolated enum CCPTTAudioRules {
     /// **压低、不暂停**：暂停要跟服务端播放状态同步（`CCPlaybackRules` / `CCPlaySyncDriver` 会把本地
     /// 暂停当成用户意图同步出去、或者按服务端状态又放起来），按一下说话不该改别的设备上的播放状态。
     /// 0.1 ≈ −20 dB：外放时漏进麦克风的 bot 声音比你说话小得多（STT 听不出来），又还能隐约听见在说什么，
-    /// 松手原样恢复。戴耳机时本来就没有回声，压低只是让你听清自己在说什么。
+    /// 松手原样恢复。戴耳机时本来就没有回声，不压（见 `shouldDuck`）。
     static let duckGain: Float = 0.1
+
+    /// 这次按下要不要压低：**只有外放（扬声器）才压**。戴耳机（有线 / 蓝牙 / AirPods）、听筒时
+    /// 声音不会漏进麦克风，压低没有意义，反而让人以为声音坏了（Chris 12-20 09:02：「为啥用耳机听的时候也被压低了」）。
+    /// - Parameter outputIsSpeaker: 当前音频输出走的是不是扬声器（iOS 看 `currentRoute.outputs` 里有没有
+    ///   `.builtInSpeaker`；Mac 拿不到可靠的路由时按扬声器算）。
+    static func shouldDuck(outputIsSpeaker: Bool) -> Bool { outputIsSpeaker }
 
     /// 播放器该用的音量。
     static func playerVolume(ducked: Bool) -> Float { ducked ? duckGain : 1 }

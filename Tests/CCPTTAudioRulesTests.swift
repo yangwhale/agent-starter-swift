@@ -56,11 +56,15 @@ check("silenced 只管 bot 那张嘴，语音助手照常（按着时压低）",
 check("⭐ 松手回原音量（1，不是 duckGain）",
       R.remoteVolume(muted: false, silenced: false, isSpeaker: true, ducked: false) == 1)
 
+check("⭐ 外放时按下才压低", R.shouldDuck(outputIsSpeaker: true))
+check("⭐ 戴耳机 / 听筒时按下不压低（Chris 12-20 09:02）", !R.shouldDuck(outputIsSpeaker: false))
+
 // MARK: - nonisolated 编译期断言：远程音轨的音量在 Task.detached 里设
 
 nonisolated func offMainCallsCompile() {
     _ = CCPTTAudioRules.remoteVolume(muted: false, silenced: false, isSpeaker: false, ducked: false)
     _ = CCPTTAudioRules.playerVolume(ducked: true)
+    _ = CCPTTAudioRules.shouldDuck(outputIsSpeaker: true)
 }
 offMainCallsCompile()
 
