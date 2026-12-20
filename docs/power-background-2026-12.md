@@ -212,7 +212,7 @@ App 自己打点，后台每分钟均值：
 | 10 | 静音房间行为 | 设计如此 | — |
 | 11 | bot 上行舒适噪声 | 不影响手机，未做 | — |
 | 12 | 锁屏卡片渲染进程 | 随第 6 项解决（实测） | 闲置中位 0.00%，唤醒 350→5–10/分（−97%） |
-| 13 | SDK `RemoteAudioTrack` 空挂渲染器 | 评估后暂不改（Chris 12-20） | 占 S7-lock 67% App CPU，但只在未休眠的半小时内，约省总开销 1/8，要维护 SDK fork |
+| 13 | SDK `RemoteAudioTrack` 空挂渲染器 | **已上线，验证通过**（12-20，fork `cf47515`） | S1 `kevent_id` 53.6–93.4/s→**0.0/s**、`madvise` 3,270→**0**；App CPU S1 **1.28%→0.73–0.78%**（−39–43%），S7-lock 中位 **3.23%→1.82%**（−44%）；说话脉冲实证按需挂/摘 |
 | 14 | WebRTC `worker_thread` 定时唤醒循环 | 新发现（实测定位） | **占 `wk_int` 95%–100%**（1 房 70/s → 7 房 154–222/s） |
 | 15 | 真锁屏对照（`S7-lock`） | 已实测 | 亮屏→锁屏 `wk_int` 自动 −33%，但 audiomxd 仍 12.1% |
 
@@ -234,8 +234,20 @@ App 自己打点，后台每分钟均值：
     1. `Sources/LiveKit/Track/Remote/RemoteAudioTrack.swift:59–64`：`init` 时**无条件**把 `_adapter` 挂到 `LKRTCAudioTrack`（`add(adapter)`），哪怕没有任何订阅者；
     2. `Sources/LiveKit/Support/MulticastDelegate.swift:89–97`：`notify()` 在 `delegates` 为空时**不早退**，照样把捕获了 `AVAudioPCMBuffer` 的闭包 `_queue.async` 派进串行队列。
 - **怎么改**：修改 `client-sdk-swift`（fork 或提上游 PR）：① `RemoteAudioTrack` 改成**按需挂载 `_adapter`**（首个 `add(audioRenderer:)` 时才 `LKRTCAudioTrack.add(_adapter)`，最后一个 `remove` 后立刻 `remove(_adapter)`）；② `MulticastDelegate.notify` 补 `guard !delegates.isEmpty else { return }` 兜底。
-- **效果（基于 `S7-lock` 实测推断，待改 SDK 验证）**：预计可直接削掉 `VoiceAgent` 后台闲置 CPU **50%–67%**（7 房间约省 1.5–2.0 个百分点，1 房间约省 0.5–0.8 个百分点），并把 600–650 次/秒 `kevent_id` 与 17,000 次/分 GCD 唤醒彻底归零。
-- **状态**：**12-20 改用 fork 试用中，待真机验证和耗电短测**。早上评估时决定先不做（收益只在未休眠的半小时内，约省总开销 1/8，要维护 SDK fork）；Chris 12-20 13:37 改主意：「把自己编的那个 LiveKit SDK 用一下，看看好不好用。」
+- **效果（2026-12-20 真机短测实测，App `4335d59` / SDK fork `cf47515`，数据见 `gs://chrisya-gpu-pg-uc1/power-ios/sdkfork-20261220/`）**：
+  - **S1 干净闲置（1 房间 `jarvis` 未静音、常驻 `PlayAndRecord`、`vp=True`，对照 `overnight-20261220` 同配置 `S1-jarvis-unmuted` 及线程级基线 `S1-active` / `S1-no-vp-playback`）**：
+    - `AURemoteIO::IOThread` `kevent_id`：**53.6–93.4 次/秒 → 0.0 次/秒**（`S1-jarvis-unmuted-systrace.trace`，60.9s 内 **0 次**，**−100% 彻底归零**）；
+    - 全进程 `madvise`：**3,270 次/61.0s → 0 次/60.9s**（**−100% 彻底归零**）；匿名 GCD 线程全进程 `workq_kernreturn` 仅 1,054 次/60.9s（17.3/s）；
+    - `VoiceAgent` App CPU（`CCPowerMeter` 干净后台窗）：基线 **1.28%**（中位 1.28%）→ 首轮 6 分钟 **0.73%**（中位 0.73%，**−43.0%**）、次轮 41 分钟长窗 **0.78%**（中位 0.77%，**−39.1%**，`power-meter-S1-jarvis-unmuted.jsonl` / `power-meter-S1-jarvis-unmuted-p2.jsonl`）；
+    - `wk_idle`：基线 2,326 次/分 → 41 分钟长窗 **2,008 次/分**（−13.7%）；`wk_int`：基线 4,474 次/分 → **4,495–4,504 次/分**（基本不变，印证第 14 项 `worker_thread` 定时循环）。
+  - **说话脉冲按需挂 / 摘验证（`S1-speak-pulse-systrace.trace`，90s，前台 `jarvis` 房间，5s 分桶见 `speak-pulse2-summary.txt`）**：
+    - `0–30s` 静默：`AURemoteIO::IOThread` `kevent_id = 0.0/s`、`madvise = 0`；
+    - `35–60s` Jarvis 说话期间（截图 `power-pulse2-20s.png` 确认顶部 5 根音量柱子正常起跳）：精确回升至 **50.0/s**（250 次/5s，1:1 匹配音频帧率）；
+    - `65–90s` 停说后（截图 `power-pulse2-45s.png` 确认柱子自然落回头像、不定在半高）：瞬间跌回 **0.0/s**、`madvise = 0`，证实按需挂/摘生效。
+  - **S7-lock 真锁屏（7 房间零对话、`PlayAndRecord`，`power-meter-S7-lock-fork.jsonl`，25 分钟干净窗，对照基线 `power-meter-S7-lock.jsonl`）**：
+    - `VoiceAgent` App CPU：基线均值 **3.21%**（中位 **3.23%**）→ fork 版均值 **1.95%**（中位 **1.82%**，**均值 −39.3% / 中位 −43.7%**，实省 1.26–1.41 个百分点）；`wk_idle` 中位 4,760 → **3,951 次/分**；`S7-lock` 的 `System Trace` 与 `Activity Monitor` 因 MacBook 重启及 Xcode 27 导盘卡住未录完（按 Chris 17:21 指示收尾不再重录）。
+  - **稳定性**：连续功能/前台/锁屏实测均 **0 闪退**（`systemCrashLogs` 无今日 `VoiceAgent` 崩溃），测前/测后持久化设置快照一字不差（`snapshot-pre.txt` ＝ `snapshot-post.txt`）。
+- **状态**：**已上线，验证通过**（12-20，Chris 17:21 确认收尾继续使用 fork 版 SDK）。
   - **App 现在用的**：`https://github.com/yangwhale/client-sdk-swift`，钉提交 `cf47515934c18b0c5df5cf336946ce1ce284afe1`（分支 `closecrab/on-demand-audio-renderer`，基于官方 2.17.0 `f07831a`）。两个提交：`2c7cbce` 按需挂渲染器 ＋ `notify` 空订阅早退；`cf47515` 审查后补的 —— 音轨销毁时的摘除改回走 SDK 的释放队列（`park`），不排在串行 RTC 执行器后面（原 `2c7cbce` 在 `deinit` 里经 `blocking` 同步跳 RTC 执行器，断开房间时会跟一大批销毁动作挤在一条串行队列上）。
   - **行为差异**：`add(audioRenderer:)` 返回后要过一次 WebRTC 阻塞调用（通常不到 1 毫秒到几毫秒）才开始收帧，渲染器可能少收开头 0–1 帧（每帧 10 ms）。时移起点（`CCLiveTimeshift.bind`）先挂渲染器再压远程音量，理论上最多丢一帧，真机验证时专门听开头。渲染器对象如果没 `remove` 就被释放（弱引用自动清掉），sink 会一直挂到音轨销毁 —— 跟改之前一样耗电，不出错；App 里两处都成对 `remove`。
   - **改回官方（一行配置）**：Xcode 工程 `project.pbxproj` 里 `XCRemoteSwiftPackageReference "client-sdk-swift"` 把 `repositoryURL` 改回 `https://github.com/livekit/client-sdk-swift`、`requirement` 改回 `kind = upToNextMajorVersion; minimumVersion = 2.17.0;`，`Package.resolved` 里这一条改回 `location` 官方地址＋`revision f07831a7f06bca9e2fc2e136db591b7b42f16d8d`／`version 2.17.0`；或者直接 `git revert` 换依赖那个提交。App 代码一行没动，两边 API 完全一样。
