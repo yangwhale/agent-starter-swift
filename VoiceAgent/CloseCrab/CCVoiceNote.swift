@@ -267,20 +267,10 @@ final class CCVoiceNote {
         #endif
 
         #if os(iOS)
-            // App 在后台：系统不让新开录音（`record()` 直接返回 false），改用退后台前就挂好的麦。
-            // 挂着的麦没在跑（独占音频关着）就照旧走下面那条，失败了会说「录音机起不来」。
-            // 后台而且没挂麦（独占音频关着）：系统不会让我们开录，直接说清楚原因，
-            // 别让手表 / 耳机那头以为在录（12-08 14:31：手表卡在「发送中」）。
-            // ⚠️ 判 `== .background`，不是 `!= .active`（Chris 12-20 11:11：从后台切回来马上按麦，老说「手机在后台」不给发）。
-            //    切回前台的过渡里状态是 `.inactive`，此时 App 已经在屏幕上、能正常开录；按 `!= .active` 判就会误拦。
-            //    12-19 独占音频默认关以后没挂麦，这条误拦才变得常见。
-            // 屏幕上的按钮按得到，App 就一定在前台（Chris 12-20 11:14：「手机在后台我哪有机会按这个按钮」）——
-            // 这道拦截只给手表 / 耳机 / 锁屏遥控这些不经屏幕的按下用。
-            if !pressOnScreen, UIApplication.shared.applicationState == .background, !CCBackgroundMic.shared.isArmed {
-                releaseSession()
-                fail("手机在后台：打开独占音频才能用")
-                return
-            }
+            // App 在后台：系统不让新开录音（`record()` 直接返回 false），改用退后台前就挂好的麦（独占音频开着时才挂）。
+            // 原来这里还有一道「手机在后台：打开独占音频才能用」的拦截，Chris 12-20 11:24 拍板整个删掉：
+            // 屏幕按钮按得到就一定在前台；手表自己录音不走这里；耳机按键只在独占音频开着（麦已挂好）时才到得了 App。
+            // 真碰上后台开不了录音，下面录音机会报「起不来」，不会让人以为在录。
             if !pressOnScreen, UIApplication.shared.applicationState == .background, CCBackgroundMic.shared.isArmed {
                 let url = FileManager.default.temporaryDirectory
                     .appendingPathComponent("cc-ptt-\(UUID().uuidString).m4a")
