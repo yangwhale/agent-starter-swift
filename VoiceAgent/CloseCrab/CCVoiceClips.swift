@@ -107,7 +107,6 @@ final class CCVoiceClips {
         stop()
         do {
             let p = try AVAudioPlayer(contentsOf: clip.url)
-            p.volume = CCPTTDuck.shared.volume   // 按住说话中新起的也压着（`CCPTTDuck`）
             p.prepareToPlay()
             guard p.play() else { return }
             player = p
@@ -122,9 +121,6 @@ final class CCVoiceClips {
             print("[CCVoiceClips] 放不了：\(error.localizedDescription)")
         }
     }
-
-    /// 按住说话压低 / 恢复（`CCPTTDuck`）。
-    func setDuckVolume(_ v: Float) { player?.volume = v }
 
     func stop() {
         stopTask?.cancel()

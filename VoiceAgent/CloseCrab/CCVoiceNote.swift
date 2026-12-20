@@ -164,8 +164,6 @@ final class CCVoiceNote {
         CCPTTTrace.begin("按下（\(roomName)）" + (touchLagMs.map { "，触摸发生到回调 \($0) ms" } ?? ""))
         pressedAt = Date()
         sessionWait = (0, false)
-        // bot 正在外放的话先压低（平时会话是纯播放、录音没有回声消除，见 `CCPTTDuck`）。松手录完恢复。
-        CCPTTDuck.shared.set(true)
         // 手指一接触：同一帧变绿 ＋ 震（Chris 17:17 / 17:45），不等录音机起来。
         CCHaptics.pttLive()
         flashTask?.cancel()
@@ -259,8 +257,9 @@ final class CCVoiceNote {
 
         #if os(iOS) || os(visionOS)
             holdsSession = true
-            // 独占音频常驻、或松手后 2 秒内又按：会话已就绪，这里只是确认。共享模式平时纯播放：要切到可录，
-            // 切换跑在后台串行队列上、这里 await 等它切好（见 `CCAudioSessionPolicy.switchQueue`）。
+            // 独占音频常驻、B 档（始终可录）、或松手后 2 秒内又按：会话已就绪，这里只是确认。
+            // A 档共享模式平时纯播放：要切到可录，切换跑在后台串行队列上、这里 await 等它切好
+            // （见 `CCAudioSessionPolicy.switchQueue`）。按下不碰播放（不暂停、不压低，Chris 12-20 08:15）。
             let begun = await CCAudioSessionPolicy.shared.beginVoiceNote()
             let sessionOK = begun.ok
             sessionWait = (begun.ms, begun.switched)
@@ -361,13 +360,15 @@ final class CCVoiceNote {
                 guard let self, self.generation == gen, self.recorder === rec else { return }
                 if rec.currentTime > 0 {
                     let ms = Int(Date().timeIntervalSince(t0) * 1000)
-                    CCPTTTrace.mark(CCPTTAudioRules.latencyLine(firstAudioMs: ms, sessionMs: wait.ms, switched: wait.switched))
+                    CCPTTTrace.mark(CCPTTAudioRules.latencyLine(firstAudioMs: ms, sessionMs: wait.ms, switched: wait.switched,
+                                                                mode: CCPTTAudioRules.current))
                     return
                 }
                 try? await Task.sleep(for: .seconds(CCPTTAudioRules.firstAudioPoll))
             }
             guard !Task.isCancelled else { return }
-            CCPTTTrace.mark(CCPTTAudioRules.latencyLine(firstAudioMs: nil, sessionMs: wait.ms, switched: wait.switched))
+            CCPTTTrace.mark(CCPTTAudioRules.latencyLine(firstAudioMs: nil, sessionMs: wait.ms, switched: wait.switched,
+                                                        mode: CCPTTAudioRules.current))
         }
     }
 
@@ -482,7 +483,6 @@ final class CCVoiceNote {
         maxTimer = nil
         firstAudioProbe?.cancel()
         firstAudioProbe = nil
-        CCPTTDuck.shared.set(false)      // 录完（或作废）：播放音量恢复
         #if os(iOS)
             // 取消 / 作废走到这里时，后台挂麦那一段也要收尾（不然下一段会接着往旧文件里写）。
             if viaBackgroundMic {
@@ -496,7 +496,6 @@ final class CCVoiceNote {
     }
 
     private func releaseSession() {
-        CCPTTDuck.shared.set(false)      // 没录成（会话没切好就松手 / 录音机起不来）也要恢复
         #if os(iOS) || os(visionOS)
             if holdsSession {
                 holdsSession = false
@@ -634,7 +633,6 @@ final class CCVoiceNote {
     // MARK: - 结果提示
 
     private func fail(_ why: String) {
-        CCPTTDuck.shared.set(false)
         print("[CCVoiceNote] \(roomName) 失败：\(why)")
         CCHaptics.pttFailed()
         flash(.failed(why), for: CCVoiceNoteRules.flashFail)

@@ -126,27 +126,32 @@ App 自己打点，后台每分钟均值：
 - **为什么会这样**：LiveKit 是一套通话 SDK，默认按打电话来配。
 - **为什么用不着**：语音处理是给「一边外放对方声音、一边录你说话」准备的，用来减掉回声。
   我们的说话方式是**按住说话**（半双工），平时只是在听。唯一的边角情况是 bot 正在外放、你按下去插话，
-  这个用「按下时暂停或压低播放」就能解决，戴耳机时连这个问题都没有。（Chris 12-19 23:32：「我是 PTT 模式，没必要做回声消除」）
+  这个原打算用「按下时暂停或压低播放」解决（12-20 08:15 Chris 改为按下不做任何处理、有回声就让它有），戴耳机时连这个问题都没有。（Chris 12-19 23:32：「我是 PTT 模式，没必要做回声消除」）
 - **实测结果（2×2 因子对照，推翻「audiomxd 13% 主要来自语音处理」的推断）**：
   来源：`S1-jarvis-unmuted-power.trace`、`S1-no-vp-playback-power.trace`、`S0-audio-only-power.trace`、`S0-audio-only-playback-power.trace` 的 `sysmon-process` 表（各 300s 干净窗口，`-ccPowerNoVP YES`，`9b58871`）：
   - **1 房间**：`S1-jarvis-unmuted`（VP 开 + `PlayAndRecord`）→ `S1-no-vp-playback`（VP 关 + `.playback`）：`audiomxd` **12.26% → 8.89%**（**−3.37 个百分点 / −27.5%**），Mach 系统调用 **365.5 → 214.5/s（−41.3%）**，中断唤醒基本不变（3,205.7 → 3,128.6 次/分）；`VoiceAgent` 1.31% → 1.36% 基本不变。整机总 CPU 负载（`sysmon-system.cpu-total-load`）从 49.43 降至 **45.18（−4.25）**。
   - **0 房间（无 WebRTC / 无 VPIO）**：`S0-audio-only`（`PlayAndRecord`）→ `S0-audio-only-playback`（`.playback`）：`audiomxd` **11.65% → 8.79%**（**−2.86 个百分点**），Mach 系统调用 **363.1 → 212.8/s（−41.4%）**，整机总 CPU 负载 42.41 → **37.45（−4.96）**。
 - **结论修正**：可省的 **~2.9–3.4 个百分点** `audiomxd` CPU 中，**绝大部分（~2.86%）纯粹来自 `AVAudioSessionCategoryPlayAndRecord` 类别本身**（即使 0 房间未启 VPIO 也一样多吃 2.86% 与 150 次/秒 Mach 调用），WebRTC VP 在未录音时仅多 ~0.04–0.6%；而剩余 **~8.8%** 属于后台纯播放（`.playback`）硬件输出管道本身，不可进一步靠关 VP 消掉。
-- **改法（Chris 12-20 08:01 拍板，已改代码，待装机实测）**：
-  - **共享模式（独占音频关，默认）平时 `.playback`**（SDK 那份，带混音，跟 tommy 测的 `S1-no-vp-playback` 同一套）；
-    按住说话按下时切到 `voiceNoteTransient`（可录），松手后留 `releaseLinger`＝2 秒再切回（连着补一句不用再切）。
-    规则抽成纯函数 `CCPTTAudioRules`（`Tests/CCPTTAudioRulesTests.swift`，62 条，10 条变异 10 杀）。
-  - **不变的**：独占音频开着时照旧常驻 `voiceNoteResident`（后台挂麦、锁屏捏 AirPods 开录靠它）；语音常开（引擎在录）照旧用 SDK 通话配置。
-  - **语音处理没单独关**：VPIO 只在 LiveKit 采集时才配置（SDK `setPlatformVoiceProcessingAllowed` 注释：「the next capture's options decide」），
-    按住说话走的是 `AVAudioRecorder`、不经 LiveKit 采集；唯一用 VP 的是语音常开（全双工，要回声消除），所以没碰。
-    实测里 VP 在未录音时只占 ~0.04–0.6%，大头在类别。
-  - **按下切会话可能变慢**（12-07 见过运行中的引擎 `setCategory` 2.85–4 秒）：切换挪到后台串行队列，主线程只 `await` 等它切好，
-    期间松手照常记成「没切好就松手、作废」，不会卡触摸。
-  - **bot 外放时按下 ⇒ 压低播放**（`CCPTTDuck`）：远程 bot 的流、本地回复文件、直播时移积压、历史 / 自己的原声，统一压到 `duckGain`＝0.1（约 −20 dB），
-    录完恢复。压低不暂停：暂停会被 `CCPlaySyncDriver` 当成用户意图同步给服务端和别的设备。静音房间、被时移压住的 bot 那张嘴仍是 0。
-  - **打点**：每次按下打一行 `PTT_LATENCY first_audio_ms=… session_ms=… switched=0/1`（`CCPTTTrace`，os_log subsystem `com.higcp.closecrab` category `ptt`），
-    `first_audio_ms` ＝ 按下到 `AVAudioRecorder.currentTime` 第一次大于 0。
-- **状态**：已改代码（见状态总表），待 tommy 装机验证功能、量按下延迟、短测 S1 / S7-lock。
+- **改法（Chris 12-20 08:01 拍板「平时纯播放、按住说话才开麦」；08:15 补充「按下不做任何额外处理，不暂停不压低，有回声就让它有；目标只有按下到录到声音越快越好」）**：
+  从 `.playback` 切到可录本身就是一次转换、可能慢，所以做成**两档都留在代码里**，装机实测后定：
+
+  | 档 | 共享模式平时 | 按下 | 语音处理 |
+  |---|---|---|---|
+  | **A 省电档（默认）** | `.playback`（SDK 那份，带混音，同 `S1-no-vp-playback`） | 切到 `voiceNoteTransient` 再 `record()`；松手留 2 秒再切回 | 不动 |
+  | **B 最快档** | 常驻 `voiceNoteTransient`（PlayAndRecord，同 12-07 ～ 12-19） | 直接 `record()`，不切类别 | 平台语音处理关（`setPlatformVoiceProcessingAllowed(false)`） |
+
+  - 切档：启动参数 `-ccPTTSessionMode A|B`（任何构建都认，不写＝A）。`CCPowerMeter` 的 start 事件带 `ptt_mode`。
+  - 两档都不变的：独占音频开着时常驻 `voiceNoteResident`（后台挂麦、锁屏捏 AirPods 靠它）；语音常开用 SDK 通话配置。
+  - ⚠️ B 档关平台语音处理会连带语音常开（全双工连语音助手）失去平台回声消除（SDK 退回 WebRTC 软件处理）。
+  - A 档的切换怎么尽量快：按住说话录音用的是 `AVAudioRecorder`（不是 LiveKit 的采集图），录音机已提前建好（`prepareNext`），
+    按下要做的只剩 `setCategory`（＋ `setActive(true)`，已激活时基本空操作）＋ `record()`；没有可「预建的图」可省。
+    会话切换挪到后台串行队列，主线程只 `await`，切的过程中松手照常作废、不卡触摸；`CCPTTTrace` 逐步打 `setCategory 开始/返回`、
+    `setActive(true) 开始/返回`，慢在哪一步装机一看便知。
+  - 规则抽成纯函数 `CCPTTAudioRules`（`Tests/CCPTTAudioRulesTests.swift`，69 条，12 条变异 12 杀）。
+  - **打点**：每次按下一行 `PTT_LATENCY mode=A|B first_audio_ms=… session_ms=… switched=0|1`（`CCPTTTrace`，os_log subsystem
+    `com.higcp.closecrab` category `ptt`）。`first_audio_ms` ＝ 按下到 `AVAudioRecorder.currentTime` 第一次大于 0（第一帧有效录音）。
+  - **选档门槛（提议，Chris 定）**：A 档按下延迟（10 次中位）≤ 150 ms 就用 A，否则用 B。
+- **状态**：两档已改代码（默认 A），待 tommy 装机：两档各量 10 次「按下 → 第一帧有效录音」（中位、最差），各跑一组 S1 干净闲置比 audiomxd 与 App CPU。
 
 ### 9. 独占音频：后台挂着麦克风 ✅ 正式通宵实测确认
 
@@ -194,7 +199,7 @@ App 自己打点，后台每分钟均值：
 | 5 | 每房间保活与轮询 | 实测修正，暂不断房间 | 静音每房间 +0.33% CPU；大头在 #13、#14 |
 | 6 | 播放状态查询后台放慢 | 已上，正式实测确认 | 主线程唤醒 990→22/分（−98%），S1 CPU −46% |
 | 7 | 服务器 ICE lite | 已上 | App 保活包 −49%，叠加 #6 后 Wi-Fi 包 −55% |
-| 8 | 平时 `.playback`、按住说话才可录 ＋ 按下压低播放 | 已改代码（12-20），待装机实测 | 预期 audiomxd 12.26%→8.89%（−3.4%，主要来自切类别）；按下延迟待量 |
+| 8 | A 档平时 `.playback`、按下才切可录 ／ B 档常驻 PlayAndRecord ＋ 关 VP | 两档已改代码（12-20，默认 A），待装机实测选档 | 预期 A 档 audiomxd 12.26%→8.89%（−3.4%，主要来自切类别）；两档按下延迟待量 |
 | 9 | 独占音频默认关 | 已上，正式实测确认 | 空闲唤醒 8,432→4,239/分（−50%），CPU −0.5% |
 | 10 | 静音房间行为 | 设计如此 | — |
 | 11 | bot 上行舒适噪声 | 不影响手机，未做 | — |

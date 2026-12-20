@@ -125,12 +125,6 @@ final class CCLiveTimeshift {
         tracks.append(t)
     }
 
-    /// 按住说话压低 / 恢复（`CCPTTDuck`）。
-    ///
-    /// ⚠️ 压的是 `mainMixerNode.outputVolume`：电平表头 tap 装在 mainMixer 的**输出**上，
-    /// 压着时柱子 / 绿框也跟着变小（听着小、看着也小，一致），松手恢复。
-    func setDuckVolume(_ v: Float) { engine?.mainMixerNode.outputVolume = v }
-
     // MARK: - 绑定 / 收尾
 
     private func bind(_ s: CCRoomSlot) {
@@ -190,7 +184,6 @@ final class CCLiveTimeshift {
             finish()
             return
         }
-        e.mainMixerNode.outputVolume = CCPTTDuck.shared.volume   // 按住说话中新起的也压着（`CCPTTDuck`）
         engine = e
         player = p
         format = fmt

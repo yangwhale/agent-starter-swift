@@ -211,12 +211,13 @@ final class CCAudioSessionPolicy {
     static let exclusiveExplanation = """
     开（独占）：占住系统音频和耳机按键（锁屏卡片、捏 AirPods），录音通道常驻（不在采集，麦克风橙点不亮），\
     按住说话零等待，锁屏时捏一下 AirPods 就能开录。别的 App（比如飞书语音输入法）用麦克风可能变慢。
-    关（共享）：平时只放音（省电），按住说话时才打开录音通道（按下到开录会多等一下），跟别的 App 混音：\
+    关（共享）：平时只放音（省电），按住说话时才打开录音通道，跟别的 App 混音：\
     不占锁屏卡片和耳机按键，不打断别的 App 的声音。两种模式下麦克风都只在按住说话时才采集。
     """
     ///
-    /// ⚠️ 2026-12-20 起「关」平时改回只放音（`.playback`，混音），按住说话时才切 `voiceNoteTransient`、
-    /// 松手 `CCPTTAudioRules.releaseLinger` 秒后切回（耗电案例第 8 项）。12-07 19:06 到 12-20 之间「关」也常驻。
+    /// ⚠️ 2026-12-20 起「关」默认（A 档）平时改回只放音（`.playback`，混音），按住说话时才切 `voiceNoteTransient`、
+    /// 松手 `CCPTTAudioRules.releaseLinger` 秒后切回（耗电案例第 8 项）；B 档（`-ccPTTSessionMode B`）照旧常驻。
+    /// 12-07 19:06 到 12-20 之间「关」也常驻。
     /// - 开（独占）：会话**常驻** `voiceNoteResident`（playAndRecord，不混音，A2DP 输出 ＋ 机身麦克风）——
     ///   放音、闲着都不释放。不混音才有资格当锁屏卡片、收耳机按键；同时它本来就占着音频槽，
     ///   按住说话按下时零切换，只剩 `record()`（Chris 12-07 16:32 定的绑定）。
@@ -340,7 +341,7 @@ final class CCAudioSessionPolicy {
     /// 知道这件事，比两个人抢着设可靠。
     ///
     /// - Returns: `ok` 会话此刻是不是 `.playAndRecord`；`switched` 这次按下有没有切会话
-    ///   （共享模式平时只放音，按下要切；独占音频常驻、或松手后 2 秒内又按，不切）；`ms` 等了多少毫秒。
+    ///   （A 档共享模式平时只放音，按下要切；独占音频常驻、B 档、或松手后 2 秒内又按，不切）；`ms` 等了多少毫秒。
     func beginVoiceNote() async -> (ok: Bool, switched: Bool, ms: Int) {
         lingerTask?.cancel()
         lingerTask = nil
@@ -352,6 +353,7 @@ final class CCAudioSessionPolicy {
             switched = CCPTTAudioRules.pressNeedsSwitch(recording: observer.engineFlags()?.recording ?? false,
                                                         lingering: observer.isVoiceNote(),
                                                         headsetControl: headsetControl,
+                                                        mode: CCPTTAudioRules.current,
                                                         forcePlayback: CCPowerTest.current.noVP)
             let obs = observer
             await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
@@ -545,6 +547,20 @@ final class CCAudioSessionPolicy {
             // **但一定要让人看得见** —— 见 `muteMode` 上面那段。
             muteMode = "⚠️ 设置失败，闭麦仍占麦: \(error.localizedDescription)"
             print("[CCAudioSessionPolicy] 静音模式：\(muteMode)")
+        }
+
+        // B 最快档（`-ccPTTSessionMode B`）：始终 PlayAndRecord、只关平台语音处理（Chris 12-20 08:15）。
+        // ⚠️ 代价：语音常开（全双工连语音助手）也没有平台回声消除了 —— SDK 注释：关掉后 `automatic`
+        //    退回 WebRTC 软件处理。B 档只是对照档，选定之前先看这一条能不能接受。
+        let pttMode = CCPTTAudioRules.current
+        print("[CCAudioSessionPolicy] 按住说话档位：\(pttMode.rawValue)（\(pttMode == .saver ? "省电：平时只放音、按下切可录" : "最快：始终可录、关语音处理")）")
+        if CCPTTAudioRules.disablesPlatformVoiceProcessing(pttMode) {
+            do {
+                try manager.setPlatformVoiceProcessingAllowed(false)
+                print("[CCAudioSessionPolicy] B 档：已关平台语音处理")
+            } catch {
+                print("[CCAudioSessionPolicy] ⚠️ B 档关语音处理失败: \(error.localizedDescription)")
+            }
         }
 
         if CCPowerTest.current.noVP {
@@ -899,12 +915,14 @@ final class CCAudioSessionPolicy {
             // 选哪套会话见 `CCPTTAudioRules.sessionKind`（表格在那边）：
             //   麦克风常开（连语音助手）→ SDK 的通话配置（不变）
             //   开（独占）→ voiceNoteResident 常驻（不变：后台挂麦、锁屏捏 AirPods 开录都靠它）
-            //   关（共享）→ 平时 `.playback`（2026-12-20 起，耗电案例第 8 项：PlayAndRecord 类别本身就让
+            //   关（共享）→ A 档（默认）：平时 `.playback`（2026-12-20 起，耗电案例第 8 项：PlayAndRecord 类别本身就让
             //              audiomxd 多吃约 3 个百分点），按住说话时 voiceNoteTransient，松手 2 秒后切回
+            //              B 档（`-ccPTTSessionMode B`）：常驻 voiceNoteTransient，按下不切（跟 12-07 ～ 12-19 一样，外加关语音处理）
             // 历史：12-07 19:06 起两种模式都常驻 playAndRecord，图按下零等待（原来「关」时按下才切，setCategory 要 4 秒）。
             // 12-20 起共享模式按下又要切了，所以按下的切换挪到后台串行队列上等（见 `switchQueue`），不卡主线程。
             let kind = CCPTTAudioRules.sessionKind(recording: isRecordingEnabled, voiceNote: voiceNote,
                                                    headsetControl: headsetControl,
+                                                   mode: CCPTTAudioRules.current,
                                                    forcePlayback: CCPowerTest.current.noVP)
             let config: AudioSessionConfiguration
             switch kind {

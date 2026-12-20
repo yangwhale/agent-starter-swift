@@ -1,37 +1,70 @@
 import Foundation
 
-/// 按住说话时的音频会话与「压低播放」规则 —— **纯逻辑**，只依赖 Foundation，离线可测
-/// （`Tests/CCPTTAudioRulesTests.swift`）。执行在 `CCAudioSessionPolicy.Observer.apply`（选会话）、
-/// `CCAudioSessionPolicy.beginVoiceNote / endVoiceNote`（切换时机）、`CCPTTDuck`（压低播放）。
+/// 按住说话的音频会话规则 —— **纯逻辑**，只依赖 Foundation，离线可测（`Tests/CCPTTAudioRulesTests.swift`）。
+/// 执行在 `CCAudioSessionPolicy.Observer.apply`（选会话）、`CCAudioSessionPolicy.beginVoiceNote / endVoiceNote`（切换时机）。
 ///
 /// ## 来由（耗电案例第 8 项，`docs/power-background-2026-12.md`）
 ///
 /// 2026-12-07 起两种模式都**常驻**一个可录的 `.playAndRecord` 会话，图的是按下零等待。
 /// 2026-12-20 通宵 2×2 实测：`.playAndRecord` 这个**类别本身**就让系统音频进程 audiomxd
 /// 多吃约 3 个百分点 CPU（12.26% → 8.89%，0 房间也一样 −2.86%），跟开没开语音处理基本无关。
-/// Chris 12-20 08:01 拍板：**平时纯播放，按住说话时才开麦。**
 ///
-/// 原则（Chris）：
-/// - 后台、锁屏能持续播放是根本，不能动 —— `.playback` 照样后台出声（`UIBackgroundModes: audio`）。
-/// - 说话是按住说话（半双工），不需要回声消除；bot 正在外放时按下，**先把播放压低**，松手恢复。
+/// Chris 12-20：
+/// - 08:01 平时纯播放、按住说话才开麦；后台、锁屏能持续播放是根本，不能动。
+/// - 08:15 按下时**不做任何额外处理**（不暂停、不压低播放，有回声就让它有）。目标只有一个：
+///   **按下到开始录到声音越快越好**。而从 `.playback` 切到可录本身就是一次转换，可能慢 ——
+///   所以做成两档都留着，装机实测后定：
+///
+/// | 档 | 平时（共享模式） | 按下 | 语音处理 |
+/// |---|---|---|---|
+/// | **A 省电档**（默认） | `.playback` | 切到 `voiceNoteTransient` 再 `record()`；松手 `releaseLinger` 秒后切回 | 不动 |
+/// | **B 最快档** | 常驻 `voiceNoteTransient`（PlayAndRecord） | 直接 `record()`，不切类别 | 平台语音处理关（`setPlatformVoiceProcessingAllowed(false)`） |
+///
+/// 切档：启动参数 `-ccPTTSessionMode B`（或 `A`），任何构建都认（读 `UserDefaults`，启动参数会映射进去）；
+/// 没给就用 `defaultMode`。档位在启动时定，运行中不变。
 ///
 /// ## 会话怎么选
 ///
 /// | 情况 | 会话 |
 /// |---|---|
-/// | 引擎在录（语音常开，连语音助手） | SDK 的通话配置（`.call`），不变 |
-/// | 独占音频开着 | 常驻 `voiceNoteResident`（`.resident`），不变 —— 后台挂麦、锁屏捏 AirPods 开录都靠它 |
+/// | 引擎在录（语音常开，连语音助手） | SDK 的通话配置（`.call`），两档都不变 |
+/// | 独占音频开着 | 常驻 `voiceNoteResident`（`.resident`），两档都不变 —— 后台挂麦、锁屏捏 AirPods 开录都靠它 |
 /// | 独占音频关着、正在按住说话（含松手后的 `releaseLinger`） | `voiceNoteTransient`（`.recordTransient`） |
-/// | 独占音频关着、平时 | `.playback`（SDK 那份，带混音）—— **这次改的就是这一格** |
+/// | 独占音频关着、平时 | A 档 `.playback` ／ B 档 `.recordTransient` |
 ///
 /// 耗电测试参数 `-ccPowerNoVP`（`forcePlayback`）沿用原来的语义：不在按住说话时一律 `.playback`。
 nonisolated enum CCPTTAudioRules {
+    enum Mode: String, Equatable {
+        /// A 省电档：平时 `.playback`，按下才切可录。
+        case saver = "A"
+        /// B 最快档：始终可录（PlayAndRecord）、关平台语音处理，按下不切类别。
+        case fastest = "B"
+    }
+
+    /// 没给启动参数时用哪档。先用 A（Chris 12-20 08:15），装机实测后再定。
+    static let defaultMode: Mode = .saver
+
+    /// 启动参数的键：`-ccPTTSessionMode A|B`。
+    static let modeKey = "ccPTTSessionMode"
+
+    /// 解析启动参数。认 `A` / `B`（大小写不敏感，前后空白去掉），别的一律退回 `defaultMode`。
+    static func mode(launchValue: String?) -> Mode {
+        guard let v = launchValue?.trimmingCharacters(in: .whitespaces).uppercased(), !v.isEmpty else { return defaultMode }
+        return Mode(rawValue: v) ?? defaultMode
+    }
+
+    /// 本次进程用哪档（启动时定）。
+    static let current: Mode = mode(launchValue: UserDefaults.standard.string(forKey: modeKey))
+
+    /// 这一档要不要关平台语音处理。
+    static func disablesPlatformVoiceProcessing(_ mode: Mode) -> Bool { mode == .fastest }
+
     enum SessionKind: Equatable, CustomStringConvertible {
         /// 引擎在录（语音常开）：SDK 的 `.playAndRecordSpeaker / Receiver`。
         case call
         /// 独占音频：常驻可录、不混音（`voiceNoteResident`）。
         case resident
-        /// 共享模式按住说话：临时可录、混音、只用机身麦（`voiceNoteTransient`）。
+        /// 共享模式可录：混音、只用机身麦（`voiceNoteTransient`）。A 档按住说话时用，B 档常驻。
         case recordTransient
         /// 平时只放音（`AudioSessionConfiguration.playback`）。
         case playback
@@ -42,7 +75,7 @@ nonisolated enum CCPTTAudioRules {
             switch self {
             case .call: "通话"
             case .resident: "常驻可录"
-            case .recordTransient: "临时可录"
+            case .recordTransient: "共享可录"
             case .playback: "只放音"
             }
         }
@@ -53,26 +86,28 @@ nonisolated enum CCPTTAudioRules {
     ///   - recording: 引擎报上来的 `isRecordingEnabled`（LiveKit 麦克风在采集）。
     ///   - voiceNote: 正在按住说话（或刚松手、还在 `releaseLinger` 里）。
     ///   - headsetControl: 「独占音频」开着。
+    ///   - mode: A / B 档。
     ///   - forcePlayback: 耗电测试参数 `-ccPowerNoVP`（只在 Debug ＋ 总开关下为真）。
     static func sessionKind(recording: Bool, voiceNote: Bool, headsetControl: Bool,
-                            forcePlayback: Bool = false) -> SessionKind {
+                            mode: Mode = defaultMode, forcePlayback: Bool = false) -> SessionKind {
         if recording { return .call }
         if forcePlayback, !voiceNote { return .playback }
         if headsetControl { return .resident }
-        return voiceNote ? .recordTransient : .playback
+        if voiceNote || mode == .fastest { return .recordTransient }
+        return .playback
     }
 
-    /// 按下时会不会要切会话（日志里报「按下到开录」时一起报，方便对照：切了的那次慢多少）。
+    /// 按下时会不会要切会话（打点里一起报：切了的那次慢多少）。
     static func pressNeedsSwitch(recording: Bool, lingering: Bool, headsetControl: Bool,
-                                 forcePlayback: Bool = false) -> Bool {
+                                 mode: Mode = defaultMode, forcePlayback: Bool = false) -> Bool {
         let before = sessionKind(recording: recording, voiceNote: lingering, headsetControl: headsetControl,
-                                 forcePlayback: forcePlayback)
+                                 mode: mode, forcePlayback: forcePlayback)
         let during = sessionKind(recording: recording, voiceNote: true, headsetControl: headsetControl,
-                                 forcePlayback: forcePlayback)
+                                 mode: mode, forcePlayback: forcePlayback)
         return before != during
     }
 
-    // MARK: - 松手后先别急着切回
+    // MARK: - 松手后先别急着切回（A 档）
 
     /// 松手后可录会话再留多久才切回 `.playback`。
     ///
@@ -80,31 +115,7 @@ nonisolated enum CCPTTAudioRules {
     /// 留 2 秒：够「松手 → 想起来再补一句」，又短到不影响省电（省的是挂一整天的那部分）。
     static let releaseLinger: TimeInterval = 2
 
-    // MARK: - 压低播放
-
-    /// 按住说话期间，App 自己放出来的声音（远程 bot 的流、本地回复文件、时移积压、历史语音）压到多少。
-    ///
-    /// **压低、不暂停**：暂停要跟服务端播放状态同步（`CCPlaybackRules` / `CCPlaySyncDriver` 会把本地
-    /// 暂停当成用户意图同步出去、或者按服务端状态又放起来），按一下说话不该改别的设备上的播放状态。
-    /// 0.1 ≈ −20 dB：外放时漏进麦克风的 bot 声音比你说话小得多（STT 听不出来），又还能隐约听见在说什么，
-    /// 松手原样恢复。戴耳机时本来就没有回声，压低只是让你听清自己在说什么。
-    static let duckGain: Float = 0.1
-
-    /// 播放器该用的音量。
-    static func playerVolume(ducked: Bool) -> Float { ducked ? duckGain : 1 }
-
-    /// 远程音轨该用的音量（`CCRoomSlot.enforceMute`）。
-    /// - Parameters:
-    ///   - muted: 这个房间静音了。
-    ///   - silenced: bot 那张嘴在本端被拧到 0（直播时移 / 本机接管 live 段，`speakerSilenced`）。
-    ///   - isSpeaker: 这条是 `<房间>-speaker`（bot 本体），`silenced` 只管它。
-    ///   - ducked: 正在按住说话。
-    static func remoteVolume(muted: Bool, silenced: Bool, isSpeaker: Bool, ducked: Bool) -> Double {
-        if muted || (silenced && isSpeaker) { return 0 }
-        return Double(playerVolume(ducked: ducked))
-    }
-
-    // MARK: - 「按下 → 真正录到声音」
+    // MARK: - 「按下 → 第一帧有效录音」
 
     /// 录音机 `record()` 返回以后，多久看一眼「有没有采样进来」（`AVAudioRecorder.currentTime > 0`）。
     static let firstAudioPoll: TimeInterval = 0.005
@@ -116,8 +127,9 @@ nonisolated enum CCPTTAudioRules {
     ///   - firstAudioMs: 按下到第一批采样进来（nil ＝ 超时没等到）。
     ///   - sessionMs: 按下时等会话就绪花了多久。
     ///   - switched: 这次按下有没有切会话。
-    static func latencyLine(firstAudioMs: Int?, sessionMs: Int, switched: Bool) -> String {
+    ///   - mode: 当前档位（A / B）。
+    static func latencyLine(firstAudioMs: Int?, sessionMs: Int, switched: Bool, mode: Mode) -> String {
         let first = firstAudioMs.map(String.init) ?? "timeout"
-        return "PTT_LATENCY first_audio_ms=\(first) session_ms=\(sessionMs) switched=\(switched ? 1 : 0)"
+        return "PTT_LATENCY mode=\(mode.rawValue) first_audio_ms=\(first) session_ms=\(sessionMs) switched=\(switched ? 1 : 0)"
     }
 }

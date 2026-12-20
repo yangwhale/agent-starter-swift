@@ -232,7 +232,6 @@ final class CCHistoryAudio {
         slot.voiceNote.clips.stop()           // 本机自己那条语音别同时响
         do {
             let p = try AVAudioPlayer(contentsOf: url)
-            p.volume = CCPTTDuck.shared.volume   // 按住说话中新起的也压着（`CCPTTDuck`）
             p.prepareToPlay()
             guard p.play() else { return }
             player = p
@@ -249,9 +248,6 @@ final class CCHistoryAudio {
             statuses[k] = .failed
         }
     }
-
-    /// 按住说话压低 / 恢复（`CCPTTDuck`）。
-    func setDuckVolume(_ v: Float) { player?.volume = v }
 
     func stop() {
         stopTask?.cancel()
