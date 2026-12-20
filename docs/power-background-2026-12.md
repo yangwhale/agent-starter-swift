@@ -235,8 +235,10 @@ App 自己打点，后台每分钟均值：
     2. `Sources/LiveKit/Support/MulticastDelegate.swift:89–97`：`notify()` 在 `delegates` 为空时**不早退**，照样把捕获了 `AVAudioPCMBuffer` 的闭包 `_queue.async` 派进串行队列。
 - **怎么改**：修改 `client-sdk-swift`（fork 或提上游 PR）：① `RemoteAudioTrack` 改成**按需挂载 `_adapter`**（首个 `add(audioRenderer:)` 时才 `LKRTCAudioTrack.add(_adapter)`，最后一个 `remove` 后立刻 `remove(_adapter)`）；② `MulticastDelegate.notify` 补 `guard !delegates.isEmpty else { return }` 兜底。
 - **效果（基于 `S7-lock` 实测推断，待改 SDK 验证）**：预计可直接削掉 `VoiceAgent` 后台闲置 CPU **50%–67%**（7 房间约省 1.5–2.0 个百分点，1 房间约省 0.5–0.8 个百分点），并把 600–650 次/秒 `kevent_id` 与 17,000 次/分 GCD 唤醒彻底归零。
-- **状态**：**评估后暂不改**：收益只在未休眠的半小时内，约省总开销 1/8，要维护 SDK fork，Chris 12-20 决定先不做。
-  （12-20 已在 `yangwhale/client-sdk-swift` 分支 `closecrab/on-demand-audio-renderer` 上写好改法与单测，提交 `2c7cbce`，未合入 App、未提上游，留作以后参考。）
+- **状态**：**12-20 改用 fork 试用中，待真机验证和耗电短测**。早上评估时决定先不做（收益只在未休眠的半小时内，约省总开销 1/8，要维护 SDK fork）；Chris 12-20 13:37 改主意：「把自己编的那个 LiveKit SDK 用一下，看看好不好用。」
+  - **App 现在用的**：`https://github.com/yangwhale/client-sdk-swift`，钉提交 `cf47515934c18b0c5df5cf336946ce1ce284afe1`（分支 `closecrab/on-demand-audio-renderer`，基于官方 2.17.0 `f07831a`）。两个提交：`2c7cbce` 按需挂渲染器 ＋ `notify` 空订阅早退；`cf47515` 审查后补的 —— 音轨销毁时的摘除改回走 SDK 的释放队列（`park`），不排在串行 RTC 执行器后面（原 `2c7cbce` 在 `deinit` 里经 `blocking` 同步跳 RTC 执行器，断开房间时会跟一大批销毁动作挤在一条串行队列上）。
+  - **行为差异**：`add(audioRenderer:)` 返回后要过一次 WebRTC 阻塞调用（通常不到 1 毫秒到几毫秒）才开始收帧，渲染器可能少收开头 0–1 帧（每帧 10 ms）。时移起点（`CCLiveTimeshift.bind`）先挂渲染器再压远程音量，理论上最多丢一帧，真机验证时专门听开头。渲染器对象如果没 `remove` 就被释放（弱引用自动清掉），sink 会一直挂到音轨销毁 —— 跟改之前一样耗电，不出错；App 里两处都成对 `remove`。
+  - **改回官方（一行配置）**：Xcode 工程 `project.pbxproj` 里 `XCRemoteSwiftPackageReference "client-sdk-swift"` 把 `repositoryURL` 改回 `https://github.com/livekit/client-sdk-swift`、`requirement` 改回 `kind = upToNextMajorVersion; minimumVersion = 2.17.0;`，`Package.resolved` 里这一条改回 `location` 官方地址＋`revision f07831a7f06bca9e2fc2e136db591b7b42f16d8d`／`version 2.17.0`；或者直接 `git revert` 换依赖那个提交。App 代码一行没动，两边 API 完全一样。
 
 ### 14. WebRTC `worker_thread` 定时等待循环是 `VoiceAgent` 中断唤醒（`wk_int`）95%–100% 的真正来源 🔎 实测
 

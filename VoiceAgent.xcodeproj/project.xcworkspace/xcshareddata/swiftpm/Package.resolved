@@ -4,10 +4,9 @@
     {
       "identity" : "client-sdk-swift",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/livekit/client-sdk-swift",
+      "location" : "https://github.com/yangwhale/client-sdk-swift",
       "state" : {
-        "revision" : "f07831a7f06bca9e2fc2e136db591b7b42f16d8d",
-        "version" : "2.17.0"
+        "revision" : "cf47515934c18b0c5df5cf336946ce1ce284afe1"
       }
     },
     {

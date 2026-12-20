@@ -1093,10 +1093,10 @@
 		};
 		B5E1B9102D14E9F500A38CB6 /* XCRemoteSwiftPackageReference "client-sdk-swift" */ = {
 			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/livekit/client-sdk-swift";
+			repositoryURL = "https://github.com/yangwhale/client-sdk-swift";
 			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 2.17.0;
+				kind = revision;
+				revision = cf47515934c18b0c5df5cf336946ce1ce284afe1;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
