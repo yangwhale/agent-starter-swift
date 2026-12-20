@@ -16,6 +16,7 @@ enum CCBotName {
         "tianmaojingling": "天猫精灵",
         "xiaoaitongxue": "小爱同学",
         "tiemu": "铁木",
+        "xiaodingdang": "小叮当",      // Chris 12-20 20:25，新 Mac 上的 bot
     ]
 
     static func display(_ room: String) -> String {
