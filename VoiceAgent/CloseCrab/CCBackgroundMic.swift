@@ -23,6 +23,15 @@ import Foundation
 /// - 场景进 `.inactive`（切后台 / 锁屏的第一步，App 这时还算前台）→ `start()`
 /// - 回 `.active` → `stop()`；正在录的那段录完再停
 /// - 前台按住说话照旧走 `AVAudioRecorder`，这里不掺和
+///
+/// ## 外接麦模式（Chris 2026-12-21，`CCExternalMic`）
+///
+/// 插着外接麦时前台、后台、锁屏**一直挂着**（`setExternal(true)`），跟场景无关；tap 上顺带做零 / 非零检测
+/// （`CCExternalMic.Monitor`），开麦 ⇒ 按下、关麦 ⇒ 松手。这期间按住说话（不管是开麦触发、屏幕按钮还是耳机）
+/// 一律从这台引擎写文件，不另起 `AVAudioRecorder` —— 一个输入两路同时采没必要，也少一个变数。
+///
+/// ⚠️ 插上时 App 若已在后台 / 锁屏、而引擎此刻没挂着，`start()` 多半会失败（后台不让新开录音，见上）。
+/// 失败照实记日志（`isRunning` 为假，界面照样写外接麦模式但开麦没反应），回前台 `scene(toActive:)` 再起一次。
 @MainActor
 final class CCBackgroundMic {
     static let shared = CCBackgroundMic()
@@ -34,9 +43,15 @@ final class CCBackgroundMic {
 
     var isRunning: Bool { engine?.isRunning ?? false }
     /// 后台挂麦这条路开着没有（就算被打断暂时停了，按下时也会就地重挂）。
-    var isArmed: Bool { wanted }
+    var isArmed: Bool { shouldRun }
     /// 现在「该挂着」吗（往后台走了、独占音频开着、还没回前台）。被打断后靠它决定要不要重挂。
     private var wanted = false
+    /// 外接麦模式：不分前后台一直挂着（`CCExternalMic`）。
+    private(set) var external = false
+    /// 场景要它挂着，或外接麦模式要它挂着。
+    private var shouldRun: Bool { wanted || external }
+    /// 外接麦模式且引擎真在跑：按住说话（任何来源）从这台引擎写。
+    var capturesForExternal: Bool { external && isRunning }
     private var observers: [NSObjectProtocol] = []
 
     private init() {
@@ -58,12 +73,12 @@ final class CCBackgroundMic {
 
     private func interrupted(ended: Bool) {
         CCPTTTrace.mark("后台挂麦：音频被打断\(ended ? "结束" : "开始")")
-        guard ended, wanted else { return }
+        guard ended, shouldRun else { return }
         restart(reason: "打断结束")
     }
 
     private func reconfigure() {
-        guard wanted else { return }
+        guard shouldRun else { return }
         restart(reason: "引擎配置变了（路由切换）")
     }
 
@@ -79,19 +94,45 @@ final class CCBackgroundMic {
     func scene(from old: Bool, toActive: Bool, toInactive: Bool) {
         if toActive {
             wanted = false
-            if writer.isCapturing { stopWhenIdle = true } else { stop() }
-        } else if old, toInactive, CCAudioSessionPolicy.shared.headsetControl, engine == nil {
+            if external {
+                // 外接麦模式不跟场景走；后台没起来的（插上时在锁屏）趁回前台补起。
+                if !isRunning { restart(reason: "回前台，外接麦模式补起") }
+            } else if writer.isCapturing { stopWhenIdle = true } else { stop() }
+        } else if old, toInactive, CCAudioSessionPolicy.shared.headsetControl {
+            // 外接麦模式下引擎已经在跑：照样记下「场景也要它」，拔掉后（独占开着）后台继续挂着。
             wanted = true
-            start()
+            if engine == nil { start() }
         }
     }
 
     /// 闲置休眠（`CCIdleSleep`）：停掉、也不再「想要」挂着 —— 打断结束 / 路由切换都不会再把它挂回来。
     /// 回前台时 `scene(toActive:)` 照常清状态；下次往后台走再按独占音频开关决定挂不挂。
     func suspendForIdle() {
-        guard wanted || engine != nil else { return }
+        guard shouldRun || engine != nil else { return }
         if writer.isCapturing { _ = writer.end() }     // 正写着的那段收尾（闲置到点了，没人在按）
         stop()
+    }
+
+    /// 外接麦模式进 / 出（`CCExternalMic`）。进：没挂着就现在挂（在后台可能失败，见类注释）。
+    /// 出：场景也不要它（前台，或独占音频关着时进的后台）就停；正在写的那段写完再停。
+    func setExternal(_ on: Bool) {
+        guard on != external else { return }
+        external = on
+        CCPTTTrace.mark("后台挂麦：外接麦模式\(on ? "开" : "关")")
+        if on {
+            if !isRunning { restart(reason: "外接麦模式") }
+        } else if !wanted {
+            if writer.isCapturing { stopWhenIdle = true } else { stop() }
+        }
+    }
+
+    /// 「独占音频」开关变了（`CCAudioSessionPolicy.setHeadsetControl`）。关了 ⇒ 场景那份不再要它
+    /// （独占关着时后台不挂，见类注释）；外接麦模式不受影响。开了不在这里起（后台起不来，等下次往后台走）。
+    func exclusiveChanged(_ on: Bool) {
+        guard !on, wanted else { return }
+        wanted = false
+        guard !external else { return }
+        if writer.isCapturing { stopWhenIdle = true } else { stop() }
     }
 
     private func start() {
@@ -102,14 +143,15 @@ final class CCBackgroundMic {
             CCPTTTrace.mark("后台挂麦：输入格式无效（\(format)），不挂")
             return
         }
-        input.installTap(onBus: 0, bufferSize: 2048, format: format, block: Self.makeTap(writer))
+        input.installTap(onBus: 0, bufferSize: 2048, format: format,
+                         block: Self.makeTap(writer, CCExternalMic.monitor))
         do {
             try e.start()
             engine = e
             CCPTTTrace.mark("后台挂麦：开始（\(Int(format.sampleRate)) Hz × \(format.channelCount)）")
         } catch {
             input.removeTap(onBus: 0)
-            CCPTTTrace.mark("后台挂麦：起不来 \(error.localizedDescription)")
+            CCPTTTrace.mark("后台挂麦：起不来 \(error.localizedDescription)\(external ? "（外接麦模式：回前台再起）" : "")")
         }
     }
 
@@ -121,18 +163,23 @@ final class CCBackgroundMic {
         e.stop()
         engine = nil
         CCPTTTrace.mark("后台挂麦：停")
+        // 引擎停了：开关检测从头来（正在讲的那段按松手发出去；再起来时麦若开着，要先关一次才算按下）。
+        CCExternalMic.monitor.restart()
     }
 
     /// ⚠️ **必须 nonisolated 构造。** tap 回调在音频线程上跑；在 MainActor 方法里写闭包，
     /// Swift 6 会把它推断成 MainActor 隔离，音频线程一调就崩（同 `CCNowPlaying.makeArtwork`）。
-    nonisolated private static func makeTap(_ w: Writer) -> AVAudioNodeTapBlock {
-        { buffer, _ in w.append(buffer) }
+    nonisolated private static func makeTap(_ w: Writer, _ m: CCExternalMic.Monitor) -> AVAudioNodeTapBlock {
+        { buffer, _ in
+            w.append(buffer)
+            m.feed(buffer)
+        }
     }
 
     /// 开始把声音写进 `url`（m4a）。挂着的麦没在跑就抛错，调用方退回 `AVAudioRecorder`。
     func beginCapture(url: URL) throws {
         // 被打断过、引擎停了：先就地重挂一次再写（仍算「继续用」，会话还是我们的）。
-        if wanted, !(engine?.isRunning ?? false) { restart(reason: "按下时发现没在跑") }
+        if shouldRun, !(engine?.isRunning ?? false) { restart(reason: "按下时发现没在跑") }
         guard let e = engine, e.isRunning else { throw MicError.notRunning }
         let format = e.inputNode.outputFormat(forBus: 0)
         let settings: [String: Any] = [

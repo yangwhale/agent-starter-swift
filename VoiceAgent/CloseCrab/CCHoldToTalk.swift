@@ -50,8 +50,18 @@ struct CCTalkBar: View {
     private var isAlwaysOn: Bool { localMedia.isMicrophoneEnabled && !mic.isHolding }
 
     private var look: CCVoiceNoteRules.Look {
-        CCVoiceNoteRules.look(phase: note.phase, micAlwaysOn: isAlwaysOn,
-                              micHeld: mic.isHolding, cancelArmed: note.cancelArmed, botName: CCBotName.display(slot.name))
+        #if os(iOS)
+            // 外接麦模式（CCExternalMic）：待机写「外接麦：开麦即说」，开麦触发的那段写「关麦发送」。
+            let ext = CCExternalMic.shared
+            return CCVoiceNoteRules.look(phase: note.phase, micAlwaysOn: isAlwaysOn,
+                                         micHeld: mic.isHolding, cancelArmed: note.cancelArmed,
+                                         botName: CCBotName.display(slot.name),
+                                         externalIdle: ext.idleLabel, externalHeld: ext.holds(note))
+        #else
+            return CCVoiceNoteRules.look(phase: note.phase, micAlwaysOn: isAlwaysOn,
+                                         micHeld: mic.isHolding, cancelArmed: note.cancelArmed,
+                                         botName: CCBotName.display(slot.name))
+        #endif
     }
 
     var body: some View {

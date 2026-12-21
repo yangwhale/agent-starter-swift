@@ -225,7 +225,12 @@ final class CCAudioSessionPolicy {
     ///   代价：耳机按键、锁屏卡片没了。
     ///
     /// 开着麦克风常开（连语音助手）时用 SDK 的通话配置，两种模式一样。
-    func setHeadsetControl(_ on: Bool) {
+    /// - Parameter auto: 是外接麦模式替用户切的（`CCExternalMic`），不是用户自己点的。
+    ///   用户自己切的要告诉 `CCExternalMic`：模式里切过，拔掉时就不再改回插之前的值。
+    func setHeadsetControl(_ on: Bool, auto: Bool = false) {
+        #if os(iOS)
+            if !auto { CCExternalMic.shared.userSetExclusive() }
+        #endif
         headsetControl = on
         CCStore.headsetControl = on
         observer.setHeadsetControl(on)   // 主线程同步：真变了要重设就等它设好
@@ -233,8 +238,10 @@ final class CCAudioSessionPolicy {
             // 关：撤卡片 ＋ 禁掉远程命令（只清信息的话系统会留一张空白卡，见 setSystemControls）。
             // 开：重新启用，在播时的进度轮询会把卡片画回来。
             CCNowPlaying.shared.setSystemControls(on)
+            // 关了：后台挂麦（场景那份）也不该再挂着 —— 外接麦拔掉、独占恢复成关的时候走到这里。
+            CCBackgroundMic.shared.exclusiveChanged(on)
         #endif
-        log("独占音频 → \(on ? "开（独占）" : "关（共享）")")
+        log("独占音频 → \(on ? "开（独占）" : "关（共享）")\(auto ? "（外接麦模式自动）" : "")")
     }
 
     // MARK: - 按住说话：录一段（`CCVoiceNote`）
@@ -280,19 +287,22 @@ final class CCAudioSessionPolicy {
     /// 让输入跟着输出走：插着外接麦（USB / Lightning / 线路输入）一律用它（Chris 12-21）；
     /// 否则输出在蓝牙耳机上就用那个耳机的麦，输出在机身（外放 / 听筒）就用机身麦。
     /// 已经一致就什么都不做 —— 设一次 preferredInput 就是一次路由变化。线程安全（只碰会话单例）。
+    /// 输入端口 → `CCInputPickRules.Kind`。外接麦开关（`CCExternalMic`）判「插着没有」也用这一份。
+    nonisolated static func inputKind(_ p: AVAudioSession.Port) -> CCInputPickRules.Kind {
+        switch p {
+        case .builtInMic: .builtIn
+        case .headsetMic: .wiredHeadset
+        case .usbAudio, .lineIn: .external
+        case .bluetoothHFP: .bluetooth
+        default: .other
+        }
+    }
+
     nonisolated static func followOutputForInput(_ session: AVAudioSession = .sharedInstance()) {
         guard session.category == .playAndRecord else { return }
         // 选哪类输入交给纯规则 `CCInputPickRules`（有测试）：插着外接麦一律用它（Chris 12-21），
         // 否则共享模式（混音）用机身麦、独占模式输入跟着输出走。
-        func kind(_ p: AVAudioSession.Port) -> CCInputPickRules.Kind {
-            switch p {
-            case .builtInMic: .builtIn
-            case .headsetMic: .wiredHeadset
-            case .usbAudio, .lineIn: .external
-            case .bluetoothHFP: .bluetooth
-            default: .other
-            }
-        }
+        let kind = inputKind
         func output(_ p: AVAudioSession.Port) -> CCInputPickRules.Output {
             switch p {
             case .bluetoothHFP, .bluetoothA2DP, .bluetoothLE: .bluetooth
@@ -623,6 +633,10 @@ final class CCAudioSessionPolicy {
                 if unplugged { self?.recover(reason: "设备拔掉了") }
                 // 戴上 / 摘下耳机、别的 App（比如输入法）用完把路由还回来时：输入跟着输出重新对齐。
                 CCAudioSessionPolicy.followOutputForInput()
+                #if os(iOS)
+                    // 外接麦插 / 拔 → 外接麦模式进 / 出（静音键 ＝ 按住说话，见 CCExternalMic）。
+                    CCExternalMic.shared.routeChanged()
+                #endif
             }
         }
 

@@ -123,6 +123,8 @@ nonisolated enum CCIdleSleepPolicy {
         private(set) var lastInteraction: Date?
         /// 已经睡了（到点收掉了，等回前台）。
         private(set) var asleep = false
+        /// 外接麦模式开着（`CCExternalMicRules.blocksIdleSleep`）：开着期间不睡 —— 每看一眼都把起点挪到现在。
+        private(set) var keepAwake = false
 
         init() {}
 
@@ -167,6 +169,16 @@ nonisolated enum CCIdleSleepPolicy {
             return true
         }
 
+        /// 外接麦模式进 / 出（Chris 12-21：插着外接麦锁屏也要能开麦即说，闲置休眠会把引擎停掉）。
+        /// 开着期间 `check` 每次都把起点挪到现在，所以永远不到点；**关掉那一刻也算起点** ——
+        /// 拔掉之后从拔掉那一刻重新数满一整段，而不是接着几小时前最后一次被人碰过的那个起点（那样一拔就睡）。
+        /// 睡了以后不改（同 `note`：睡着只有回前台能叫醒）。
+        mutating func setKeepAwake(_ on: Bool, now: Date) {
+            guard on != keepAwake else { return }
+            keepAwake = on
+            if background, !asleep { lastInteraction = now }
+        }
+
         /// 截止时刻。前台、睡了、永不 ⇒ nil。
         func deadline(_ choice: Choice) -> Date? {
             guard background, !asleep, let s = choice.seconds, let t = lastInteraction else { return nil }
@@ -177,6 +189,7 @@ nonisolated enum CCIdleSleepPolicy {
         /// 时钟往回拨（`now` 早于上次互动）⇒ 从现在重新起算：卡在未来的起点上就永远睡不着。
         mutating func check(now: Date, choice: Choice) -> Check {
             if let t = lastInteraction, now < t, background, !asleep { lastInteraction = now }
+            if keepAwake, background, !asleep { lastInteraction = now }
             guard let d = deadline(choice) else { return .idle }
             if now >= d.addingTimeInterval(-CCIdleSleepPolicy.timingSlack) {
                 asleep = true

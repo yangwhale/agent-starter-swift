@@ -307,6 +307,9 @@ private struct CCShell: View {
             let slot = active
             CCNowPlaying.shared.attachVoice(active.isConnected ? active.voiceNote : nil,
                                             micOn: { slot.localMedia.isMicrophoneEnabled })
+            // 外接麦开麦 ＝ 按下当前房间的按住说话（同耳机按键那条，见 CCExternalMic）
+            CCExternalMic.shared.attach(active.isConnected ? active.voiceNote : nil,
+                                        micOn: { slot.localMedia.isMicrophoneEnabled })
         }
         #endif
         #if os(macOS)

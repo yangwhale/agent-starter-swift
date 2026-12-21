@@ -213,9 +213,16 @@ public nonisolated enum CCVoiceNoteRules {
     ///   - micAlwaysOn: 麦克风手动常开着（不是按住开的）。
     ///   - micHeld: Mac 热键（或旧版手表）正按着开麦（`CCMicPolicy.isHolding`）。那条路没改，
     ///     这时条上照旧显示它的状态，不显示「按住说话」骗人。
+    /// 外接麦开麦触发的那段在录时的文案（对应手指按着时的「松开发送」，见 `CCExternalMicRules`）。
+    public static let externalHeldLabel = "关麦发送"
+
     /// - Parameter cancelArmed: 手指上滑到了取消区（只在按着的时候有意义）。
+    /// - Parameters:
+    ///   - externalIdle: 外接麦模式的待机文案（`CCExternalMicRules.idleLabel`）；nil ＝ 不在模式里。
+    ///   - externalHeld: 这段是外接麦开麦触发的（没有手指）：在录时写「关麦发送」不写「松开发送」。
     public static func look(phase: CCVoiceNotePhase, micAlwaysOn: Bool, micHeld: Bool = false,
-                            cancelArmed: Bool = false, botName: String) -> Look {
+                            cancelArmed: Bool = false, botName: String,
+                            externalIdle: String? = nil, externalHeld: Bool = false) -> Look {
         if micHeld, phase == .idle {
             return Look(label: "松开结束", icon: "waveform", tone: .live)
         }
@@ -224,15 +231,15 @@ public nonisolated enum CCVoiceNoteRules {
         }
         switch phase {
         case .idle:
-            return micAlwaysOn
-                ? Look(label: "麦克风常开中", icon: "mic.fill", tone: .micOn)
-                : Look(label: "按住说话", icon: "mic", tone: .idle)
+            if micAlwaysOn { return Look(label: "麦克风常开中", icon: "mic.fill", tone: .micOn) }
+            if let externalIdle { return Look(label: externalIdle, icon: "mic.circle", tone: .idle) }
+            return Look(label: "按住说话", icon: "mic", tone: .idle)
         case .starting:
             // Chris 12-07 17:17 / 17:45：手指一接触就变绿 ＋ 震，跟 press 同一帧，不等录音机起来。
             // （实测录音本身是即时开始的，开头的字录得进去；慢的只是视觉反馈。）
-            return Look(label: "松开发送", icon: "waveform", tone: .live)
+            return Look(label: externalHeld ? externalHeldLabel : "松开发送", icon: "waveform", tone: .live)
         case .recording:
-            return Look(label: "松开发送", icon: "waveform", tone: .live)
+            return Look(label: externalHeld ? externalHeldLabel : "松开发送", icon: "waveform", tone: .live)
         case .sending:
             return Look(label: "发送中…", icon: "arrow.up.circle", tone: .busy)
         case .sent:

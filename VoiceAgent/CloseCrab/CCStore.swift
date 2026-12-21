@@ -33,6 +33,7 @@ nonisolated enum CCStore {
         static let onlineRooms = "cc.onlineRooms"
         static let mutedRooms = "cc.mutedRooms"
         static let headsetControl = "cc.audio.headsetControl"
+        static let externalMicPriorExclusive = "cc.audio.externalMicPriorExclusive"
         static let voiceProcessing = "cc.voiceProcessing"
         static let backdrop = "cc.backdrop"
         static let appearance = "cc.appearance"
@@ -213,6 +214,16 @@ nonisolated enum CCStore {
         set {
             guard !CCPowerTest.current.freezesSettings else { return }
             UserDefaults.standard.set(newValue, forKey: Key.headsetControl)
+        }
+    }
+
+    /// 外接麦模式进之前「独占音频」是开是关（`CCExternalMicRules.Mode.priorExclusive`），拔掉时恢复成它。
+    /// nil ＝ 不用恢复。存下来是为了插着外接麦时 App 被杀、下次启动（不管还插不插着）照样知道该回到哪。
+    static var externalMicPriorExclusive: Bool? {
+        get { UserDefaults.standard.object(forKey: Key.externalMicPriorExclusive) as? Bool }
+        set {
+            if let v = newValue { UserDefaults.standard.set(v, forKey: Key.externalMicPriorExclusive) }
+            else { UserDefaults.standard.removeObject(forKey: Key.externalMicPriorExclusive) }
         }
     }
 

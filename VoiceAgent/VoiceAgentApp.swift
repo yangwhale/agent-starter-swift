@@ -57,6 +57,10 @@ struct VoiceAgentApp: App {
         CCAudioSessionPolicy.shared.install()
         CCAudioSessionPolicy.shared.installRecovery()
         #endif
+        #if os(iOS)
+        // 外接麦静音键 ＝ 按住说话（`CCExternalMic`）：开机就插着的话这里进模式；之后跟着路由变化走。
+        CCExternalMic.shared.start()
+        #endif
     }
 
     var body: some Scene {

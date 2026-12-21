@@ -102,6 +102,13 @@ final class CCIdleSleep {
     /// 设置里改了时长。
     func settingChanged() { evaluate() }
 
+    /// 外接麦模式进 / 出（`CCExternalMic`）：开着期间不睡，拔掉那一刻重新数（规则见 `Clock.setKeepAwake`）。
+    func externalMicChanged(_ on: Bool) {
+        clock.setKeepAwake(CCExternalMicRules.blocksIdleSleep(modeActive: on), now: Date())
+        CCPTTTrace.mark("闲置休眠：外接麦模式\(on ? "开着，不睡" : "关了，从现在重新计时")")
+        evaluate()
+    }
+
     /// 看一眼到没到点；到点就睡，没到就把定时器定到截止时刻。任何回调都可以随手调。
     func evaluate() {
         switch clock.check(now: Date(), choice: choice) {

@@ -274,19 +274,24 @@ final class CCVoiceNote {
             // 原来这里还有一道「手机在后台：打开独占音频才能用」的拦截，Chris 12-20 11:24 拍板整个删掉：
             // 屏幕按钮按得到就一定在前台；手表自己录音不走这里；耳机按键只在独占音频开着（麦已挂好）时才到得了 App。
             // 真碰上后台开不了录音，下面录音机会报「起不来」，不会让人以为在录。
-            if !pressOnScreen, UIApplication.shared.applicationState == .background, CCBackgroundMic.shared.isArmed {
+            // 外接麦模式（Chris 12-21，`CCExternalMic`）：常开引擎前台也挂着，任何来源的按下都从它写，不再另起录音机。
+            let viaExternal = CCBackgroundMic.shared.capturesForExternal
+            if viaExternal || (!pressOnScreen && UIApplication.shared.applicationState == .background
+                && CCBackgroundMic.shared.isArmed) {
                 let url = FileManager.default.temporaryDirectory
                     .appendingPathComponent("cc-ptt-\(UUID().uuidString).m4a")
                 do {
                     try CCBackgroundMic.shared.beginCapture(url: url)
                     viaBackgroundMic = true
                     fileURL = url
-                    CCPTTTrace.mark("后台：用挂着的麦开始写")
+                    CCPTTTrace.mark(viaExternal ? "外接麦模式：用常开引擎开始写" : "后台：用挂着的麦开始写")
                     phase = .recording
                     CCPTTSound.live()
                     CCPTTTrace.mark("变绿（松开发送）")
                     maxTimer = Task { [weak self] in
-                        try? await Task.sleep(for: .seconds(CCVoiceNoteRules.maxDurationBackground))
+                        // 外接麦模式关麦就会结束，用前台那个上限（2 分钟），不用后台的 30 秒。
+                        try? await Task.sleep(for: .seconds(viaExternal ? CCVoiceNoteRules.maxDuration
+                                                            : CCVoiceNoteRules.maxDurationBackground))
                         guard !Task.isCancelled else { return }
                         self?.finish()
                     }
