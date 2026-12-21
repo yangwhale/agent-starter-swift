@@ -1,9 +1,8 @@
 // 按住说话时暂停播放、松手继续（`CCPTTAudioRules`）的测试。
 //
-// 要害（耗电案例第 8 项；Chris 12-20 09:19–09:20 取代原来的「按下压低」，12-21 08:20 简化松手）：
-//   这个房间在放（服务端说在放，或本机正放着这个房间的段）才暂停，没在放不动；
-//   按住期间发过暂停 ⇒ 松手就继续，唯一例外是按住期间本机用户手动点了暂停 / 停止 / 跳过；不看停在哪段（12-21 00:18 卡死的教训）；
-//   连按由最后一次松手继续；远程音量 静音 × 时移 × 按住说话 叠加。
+// 要害（耗电案例第 8 项；Chris 12-20 09:20 取代按下压低，12-21 08:57 改成直接复用播放控制按钮）：
+//   这个房间在放（服务端说在放，或本机正放着这个房间的段）⇒ 按下等于点「暂停」、松手等于点「播放」；没在放两头都不点；
+//   唯一例外：按住期间手动点了暂停 / 停止 / 跳过，松手不点播放；远程音量 静音 × 时移 × 按住说话 叠加。
 //
 // 跑法见 Tests/README.md：
 //
@@ -41,154 +40,26 @@ check("⭐ 本机正放着这个房间的段（服务端还没跟上 / 老服务
 check("⭐ 刚点了重播、服务端那版还没回来（本机先放起来了）⇒ 暂停",
       R.shouldPause(V(st: .idle, fid: "old"), localPlayingThisRoom: true))
 
-// MARK: - 松手要不要继续（Chris 12-21 08:20：按住期间发过暂停，松手就继续）
+// MARK: - 松手要不要点播放（Chris 12-21 08:57：按下点过暂停 ⇒ 松手点播放，对称）
 
-check("⭐ 发过暂停、没手动 ⇒ 继续", R.shouldResume(paused: true, manualStop: false))
-check("⭐ 没发过暂停 ⇒ 不继续（本来就没在放）", !R.shouldResume(paused: false, manualStop: false))
-check("⭐ 按住期间手动点了暂停 / 停止 / 跳过 ⇒ 不继续", !R.shouldResume(paused: true, manualStop: true))
-check("没发过暂停 ＋ 手动 ⇒ 不继续", !R.shouldResume(paused: false, manualStop: true))
-check("⭐ 手动暂停挡继续", R.blocksResume(.pause))
-check("⭐ 手动停止挡继续", R.blocksResume(.stop))
-check("⭐ 手动跳过挡继续", R.blocksResume(.skip))
-check("⭐ 继续 / 重播 / ±10 秒 / 一颗键不挡", !R.blocksResume(.other))
+check("⭐ 按下点过暂停、没手动 ⇒ 松手点播放", R.shouldResume(paused: true, manualStop: false))
+check("⭐ 按下没点暂停（没在放）⇒ 松手什么都不点", !R.shouldResume(paused: false, manualStop: false))
+check("⭐ 按住期间手动点了暂停 / 停止 / 跳过 ⇒ 松手不点播放", !R.shouldResume(paused: true, manualStop: true))
+check("没点暂停 ＋ 手动 ⇒ 不点", !R.shouldResume(paused: false, manualStop: true))
+check("手动暂停挡播放", R.blocksResume(.pause))
+check("⭐ 手动停止挡播放（停止后再点播放会从头重播）", R.blocksResume(.stop))
+check("手动跳过挡播放", R.blocksResume(.skip))
+check("继续 / 重播 / ±10 秒 / 一颗键不挡", !R.blocksResume(.other))
 
-// 12-21 00:18 的场景：按下时这段还没真正开始放 / 刚换段 / 停成了「下一段先停住」/ App 以为的状态是旧的 ——
-// 规则只吃「发没发过暂停」和「手动挡没挡」两样，这些情况一律继续。
-func releaseAfter(_ pressedState: V, local: Bool, manual: R.Manual?) -> Bool? {
-    guard R.shouldPause(pressedState, localPlayingThisRoom: local) else { return nil }   // 没停 ⇒ 松手什么都不发
-    return R.shouldResume(paused: true, manualStop: manual.map(R.blocksResume) ?? false)
+// 按下 → 松手，对称：按下在放 ⇒ 点暂停、松手点播放；按下没在放 ⇒ 两头都不点
+func pressRelease(_ v: V, local: Bool) -> (pause: Bool, resume: Bool) {
+    let p = R.shouldPause(v, localPlayingThisRoom: local)
+    return (p, R.shouldResume(paused: p, manualStop: false))
 }
-check("⭐ 12-21 场景：刚重播的旧段在放时按下 ⇒ 停，松手继续",
-      releaseAfter(V(st: .playing, fid: "1a295f04dc4"), local: false, manual: nil) == true)
-check("⭐ 段还没真正开始（服务端还在空闲、本机先放了）⇒ 停，松手继续",
-      releaseAfter(V(st: .idle, fid: "A"), local: true, manual: nil) == true)
-check("⭐ 按住期间换了段（下一段装好停在 0 秒）⇒ 照样继续（规则不看段）",
-      releaseAfter(V(st: .playing, fid: "A"), local: false, manual: nil) == true)
-check("按住期间用户点了重播 ⇒ 照样继续", releaseAfter(V(st: .playing, fid: "A"), local: false, manual: .other) == true)
-check("按住期间用户点了暂停 ⇒ 不继续", releaseAfter(V(st: .playing, fid: "A"), local: false, manual: .pause) == false)
-check("没在放时按下 ⇒ 松手什么都不发", releaseAfter(V(st: .idle, fid: "A"), local: false, manual: nil) == nil)
-
-// 连按：第一次按下发了暂停，第一次松手的收尾还没做完就又按下（不再发暂停），最后一次松手负责继续。
-// 这里用一个最小模型复刻 `CCPTTPause` 的账：有一笔 ⇒ 松手继续；收尾时 pressID 变了 ⇒ 留给下一次松手。
-struct Ledger {
-    var held = false, manual = false, pressID = 0, resumes = 0
-    mutating func press(playing: Bool) {
-        pressID += 1
-        if held { return }                       // 上一笔还挂着：不再发暂停
-        if R.shouldPause(V(st: playing ? .playing : .paused, fid: "A"), localPlayingThisRoom: false) { held = true }
-    }
-    func releaseID() -> Int { pressID }
-    mutating func finishRelease(_ id: Int) {
-        guard held, id == pressID else { return }
-        held = false
-        if R.shouldResume(paused: true, manualStop: manual) { resumes += 1 }
-        manual = false
-    }
-}
-var l = Ledger()
-l.press(playing: true)
-let r1 = l.releaseID()
-l.press(playing: false)                          // 状态已经是停着（我们停的），第二次按下
-l.finishRelease(r1)                              // 第一次松手的收尾：又按下了 ⇒ 不继续
-check("⭐ 连按：第一次松手不继续（又按下了）", l.resumes == 0 && l.held)
-let r2 = l.releaseID()
-l.finishRelease(r2)
-check("⭐ 连按：最后一次松手继续，只发一次", l.resumes == 1 && !l.held)
-var l2 = Ledger()
-l2.press(playing: false)
-l2.finishRelease(l2.releaseID())
-check("没在放时按下松手 ⇒ 一次继续都不发", l2.resumes == 0)
-
-// MARK: - 继续的可靠性：重试、按下取消、欠账与重连补发（Chris 12-21 08:45）
-
-check("⭐ 重试间隔 0.5 / 1 / 2 秒", R.resumeRetryDelays == [0.5, 1, 2])
-check("第一次就收到回执 ⇒ 停", R.nextResumeStep(attempt: 0, acked: true) == .done)
-check("⭐ 第一次没回执 ⇒ 0.5 秒后重试", R.nextResumeStep(attempt: 0, acked: false) == .retry(after: 0.5))
-check("第二次没回执 ⇒ 1 秒后重试", R.nextResumeStep(attempt: 1, acked: false) == .retry(after: 1))
-check("第三次没回执 ⇒ 2 秒后重试", R.nextResumeStep(attempt: 2, acked: false) == .retry(after: 2))
-check("⭐ 第四次还没回执 ⇒ 记欠账", R.nextResumeStep(attempt: 3, acked: false) == .owe)
-check("第四次收到回执 ⇒ 停", R.nextResumeStep(attempt: 3, acked: true) == .done)
-// 整条序列：一直失败 ⇒ 一共发 4 次、睡 0.5+1+2 秒、最后欠账
-do {
-    var attempt = 0, sends = 0, slept = 0.0
-    var last = R.ResumeStep.done
-    loop: while true {
-        sends += 1
-        last = R.nextResumeStep(attempt: attempt, acked: false)
-        switch last {
-        case let .retry(d): slept += d; attempt += 1
-        default: break loop
-        }
-    }
-    check("⭐ 一直失败：发 4 次、共等 3.5 秒、欠账", sends == 4 && slept == 3.5 && last == .owe, "\(sends) \(slept) \(last)")
-}
-check("⭐ 欠着、没按着、没在发 ⇒ 连上就补发", R.replayOwed(owed: true, holding: false, sending: false))
-check("没欠 ⇒ 不补", !R.replayOwed(owed: false, holding: false, sending: false))
-check("⭐ 正按着说话 ⇒ 不补（那次松手会发）", !R.replayOwed(owed: true, holding: true, sending: false))
-check("正在发 ⇒ 不重复补", !R.replayOwed(owed: true, holding: false, sending: true))
-check("⭐ 上次的继续还在重试 / 欠着时按下 ⇒ 照样停（松手由这次发继续）",
-      R.shouldPause(V(st: .paused, fid: "A"), localPlayingThisRoom: false, resumePending: true))
-check("没有欠的、停着时按下 ⇒ 不动", !R.shouldPause(V(st: .paused, fid: "A"), localPlayingThisRoom: false, resumePending: false))
-
-// 最小模型复刻 `CCPTTPause` 的继续账：重试中按下取消、欠账、手动清欠、连上补发。
-struct ResumeModel {
-    var retrying = false, owed = false, holding = false, sentResumes = 0
-    mutating func releaseSendsResume() { retrying = true; sentResumes += 1 }
-    mutating func allAttemptsFailed() { retrying = false; owed = true }
-    mutating func press(serverPaused: Bool) {
-        let pending = retrying || owed
-        retrying = false                      // 取消重试
-        owed = false                          // 欠账交给这次松手
-        holding = R.shouldPause(V(st: serverPaused ? .paused : .playing, fid: "A"), localPlayingThisRoom: false,
-                                resumePending: pending)
-    }
-    mutating func release() { if holding { holding = false; releaseSendsResume() } }
-    mutating func manual(_ m: R.Manual) { if R.blocksResume(m) { owed = false; retrying = false } }
-    mutating func connectionUp() {
-        if R.replayOwed(owed: owed, holding: holding, sending: retrying) { owed = false; releaseSendsResume() }
-    }
-}
-do {
-    var m = ResumeModel()
-    m.releaseSendsResume()
-    m.press(serverPaused: true)               // 重试途中又按下
-    check("⭐ 重试途中按下 ⇒ 重试取消，这次照样停", !m.retrying && m.holding)
-    m.release()
-    check("⭐ 松手 ⇒ 由这次发继续", m.retrying && m.sentResumes == 2)
-}
-do {
-    var m = ResumeModel()
-    m.releaseSendsResume(); m.allAttemptsFailed()
-    check("几次都失败 ⇒ 欠账", m.owed && !m.retrying)
-    m.connectionUp()
-    check("⭐ 重连 ⇒ 补发一次、欠账清掉", !m.owed && m.retrying && m.sentResumes == 2)
-    m.connectionUp()
-    check("补发中再连一次 ⇒ 不重复发", m.sentResumes == 2)
-}
-do {
-    var m = ResumeModel()
-    m.releaseSendsResume(); m.allAttemptsFailed()
-    m.manual(.pause)
-    check("⭐ 欠着时手动点了暂停 ⇒ 欠账清掉", !m.owed)
-    m.connectionUp()
-    check("⭐ 之后重连 ⇒ 不补发", m.sentResumes == 1)
-    var n = ResumeModel()
-    n.releaseSendsResume(); n.allAttemptsFailed(); n.manual(.other)
-    check("欠着时点了重播 / ±10 秒 ⇒ 欠账还在", n.owed)
-    var k = ResumeModel()
-    k.releaseSendsResume(); k.manual(.stop)
-    check("重试途中手动停止 ⇒ 重试停掉", !k.retrying)
-}
-do {
-    var m = ResumeModel()
-    m.releaseSendsResume(); m.allAttemptsFailed()
-    m.press(serverPaused: true)               // 欠着时按下（服务端还卡在暂停）
-    check("⭐ 欠着时按下 ⇒ 照样停、欠账交给这次", m.holding && !m.owed)
-    m.connectionUp()
-    check("按着时连上 ⇒ 不补", m.sentResumes == 1)
-    m.release()
-    check("⭐ 松手 ⇒ 发继续", m.sentResumes == 2)
-}
+check("⭐ 在放时按住说话 ⇒ 点暂停、松手点播放", pressRelease(V(st: .playing, fid: "A"), local: false) == (true, true))
+check("⭐ 本机在放（服务端还没跟上）⇒ 点暂停、松手点播放", pressRelease(V(st: .idle, fid: "A"), local: true) == (true, true))
+check("⭐ 没在放 ⇒ 两头都不点", pressRelease(V(st: .idle, fid: "A"), local: false) == (false, false))
+check("⭐ 已经停着（用户自己停的）⇒ 两头都不点，不替他放起来", pressRelease(V(st: .paused, fid: "A"), local: false) == (false, false))
 
 // MARK: - 按下当场静掉远程音轨：跟静音 / 时移压着叠加，松手按原设置还原（Chris 12-20 09:32）
 
@@ -217,8 +88,6 @@ nonisolated func offMainCallsCompile() {
     _ = CCPTTAudioRules.shouldPause(V(st: .playing, fid: "A"), localPlayingThisRoom: false)
     _ = CCPTTAudioRules.shouldResume(paused: true, manualStop: false)
     _ = CCPTTAudioRules.blocksResume(.pause)
-    _ = CCPTTAudioRules.nextResumeStep(attempt: 0, acked: false)
-    _ = CCPTTAudioRules.replayOwed(owed: true, holding: false, sending: false)
     _ = CCPTTAudioRules.remoteVolume(muted: false, silenced: false, isSpeaker: true, pttSilenced: true)   // 在 Task.detached 里调
 }
 offMainCallsCompile()

@@ -95,7 +95,6 @@ final class CCPlaySyncDriver {
         let took = rooms[name, default: Entry()].link.pushed(data, receivedAt: t1)
         if took == .garbage { CCPTTTrace.mark("播放状态推送 \(name)：看不懂，丢掉（\(data.count) 字节）") }
         adopt(name, took, prev: prev, via: "推送")
-        if case .accepted = took { CCPTTPause.shared.connectionUp(room: name) }   // 欠着按住说话的继续就补发
         if let slot = rooms[name]?.slot { Task { await self.ensureAnnounced(slot) } }
     }
 
@@ -131,7 +130,6 @@ final class CCPlaySyncDriver {
             return false
         }
         adopt(name, tk, prev: prev, via: "拉取")
-        CCPTTPause.shared.connectionUp(room: name)                               // 欠着按住说话的继续就补发
         if rooms[name]?.link.claimAnnounce(me: Self.myIdentity(slot)) == true { reportInventory(slot) }
         return true
     }
