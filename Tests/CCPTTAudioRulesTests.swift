@@ -99,6 +99,97 @@ l2.press(playing: false)
 l2.finishRelease(l2.releaseID())
 check("没在放时按下松手 ⇒ 一次继续都不发", l2.resumes == 0)
 
+// MARK: - 继续的可靠性：重试、按下取消、欠账与重连补发（Chris 12-21 08:45）
+
+check("⭐ 重试间隔 0.5 / 1 / 2 秒", R.resumeRetryDelays == [0.5, 1, 2])
+check("第一次就收到回执 ⇒ 停", R.nextResumeStep(attempt: 0, acked: true) == .done)
+check("⭐ 第一次没回执 ⇒ 0.5 秒后重试", R.nextResumeStep(attempt: 0, acked: false) == .retry(after: 0.5))
+check("第二次没回执 ⇒ 1 秒后重试", R.nextResumeStep(attempt: 1, acked: false) == .retry(after: 1))
+check("第三次没回执 ⇒ 2 秒后重试", R.nextResumeStep(attempt: 2, acked: false) == .retry(after: 2))
+check("⭐ 第四次还没回执 ⇒ 记欠账", R.nextResumeStep(attempt: 3, acked: false) == .owe)
+check("第四次收到回执 ⇒ 停", R.nextResumeStep(attempt: 3, acked: true) == .done)
+// 整条序列：一直失败 ⇒ 一共发 4 次、睡 0.5+1+2 秒、最后欠账
+do {
+    var attempt = 0, sends = 0, slept = 0.0
+    var last = R.ResumeStep.done
+    loop: while true {
+        sends += 1
+        last = R.nextResumeStep(attempt: attempt, acked: false)
+        switch last {
+        case let .retry(d): slept += d; attempt += 1
+        default: break loop
+        }
+    }
+    check("⭐ 一直失败：发 4 次、共等 3.5 秒、欠账", sends == 4 && slept == 3.5 && last == .owe, "\(sends) \(slept) \(last)")
+}
+check("⭐ 欠着、没按着、没在发 ⇒ 连上就补发", R.replayOwed(owed: true, holding: false, sending: false))
+check("没欠 ⇒ 不补", !R.replayOwed(owed: false, holding: false, sending: false))
+check("⭐ 正按着说话 ⇒ 不补（那次松手会发）", !R.replayOwed(owed: true, holding: true, sending: false))
+check("正在发 ⇒ 不重复补", !R.replayOwed(owed: true, holding: false, sending: true))
+check("⭐ 上次的继续还在重试 / 欠着时按下 ⇒ 照样停（松手由这次发继续）",
+      R.shouldPause(V(st: .paused, fid: "A"), localPlayingThisRoom: false, resumePending: true))
+check("没有欠的、停着时按下 ⇒ 不动", !R.shouldPause(V(st: .paused, fid: "A"), localPlayingThisRoom: false, resumePending: false))
+
+// 最小模型复刻 `CCPTTPause` 的继续账：重试中按下取消、欠账、手动清欠、连上补发。
+struct ResumeModel {
+    var retrying = false, owed = false, holding = false, sentResumes = 0
+    mutating func releaseSendsResume() { retrying = true; sentResumes += 1 }
+    mutating func allAttemptsFailed() { retrying = false; owed = true }
+    mutating func press(serverPaused: Bool) {
+        let pending = retrying || owed
+        retrying = false                      // 取消重试
+        owed = false                          // 欠账交给这次松手
+        holding = R.shouldPause(V(st: serverPaused ? .paused : .playing, fid: "A"), localPlayingThisRoom: false,
+                                resumePending: pending)
+    }
+    mutating func release() { if holding { holding = false; releaseSendsResume() } }
+    mutating func manual(_ m: R.Manual) { if R.blocksResume(m) { owed = false; retrying = false } }
+    mutating func connectionUp() {
+        if R.replayOwed(owed: owed, holding: holding, sending: retrying) { owed = false; releaseSendsResume() }
+    }
+}
+do {
+    var m = ResumeModel()
+    m.releaseSendsResume()
+    m.press(serverPaused: true)               // 重试途中又按下
+    check("⭐ 重试途中按下 ⇒ 重试取消，这次照样停", !m.retrying && m.holding)
+    m.release()
+    check("⭐ 松手 ⇒ 由这次发继续", m.retrying && m.sentResumes == 2)
+}
+do {
+    var m = ResumeModel()
+    m.releaseSendsResume(); m.allAttemptsFailed()
+    check("几次都失败 ⇒ 欠账", m.owed && !m.retrying)
+    m.connectionUp()
+    check("⭐ 重连 ⇒ 补发一次、欠账清掉", !m.owed && m.retrying && m.sentResumes == 2)
+    m.connectionUp()
+    check("补发中再连一次 ⇒ 不重复发", m.sentResumes == 2)
+}
+do {
+    var m = ResumeModel()
+    m.releaseSendsResume(); m.allAttemptsFailed()
+    m.manual(.pause)
+    check("⭐ 欠着时手动点了暂停 ⇒ 欠账清掉", !m.owed)
+    m.connectionUp()
+    check("⭐ 之后重连 ⇒ 不补发", m.sentResumes == 1)
+    var n = ResumeModel()
+    n.releaseSendsResume(); n.allAttemptsFailed(); n.manual(.other)
+    check("欠着时点了重播 / ±10 秒 ⇒ 欠账还在", n.owed)
+    var k = ResumeModel()
+    k.releaseSendsResume(); k.manual(.stop)
+    check("重试途中手动停止 ⇒ 重试停掉", !k.retrying)
+}
+do {
+    var m = ResumeModel()
+    m.releaseSendsResume(); m.allAttemptsFailed()
+    m.press(serverPaused: true)               // 欠着时按下（服务端还卡在暂停）
+    check("⭐ 欠着时按下 ⇒ 照样停、欠账交给这次", m.holding && !m.owed)
+    m.connectionUp()
+    check("按着时连上 ⇒ 不补", m.sentResumes == 1)
+    m.release()
+    check("⭐ 松手 ⇒ 发继续", m.sentResumes == 2)
+}
+
 // MARK: - 按下当场静掉远程音轨：跟静音 / 时移压着叠加，松手按原设置还原（Chris 12-20 09:32）
 
 for muted in [false, true] {
@@ -126,6 +217,8 @@ nonisolated func offMainCallsCompile() {
     _ = CCPTTAudioRules.shouldPause(V(st: .playing, fid: "A"), localPlayingThisRoom: false)
     _ = CCPTTAudioRules.shouldResume(paused: true, manualStop: false)
     _ = CCPTTAudioRules.blocksResume(.pause)
+    _ = CCPTTAudioRules.nextResumeStep(attempt: 0, acked: false)
+    _ = CCPTTAudioRules.replayOwed(owed: true, holding: false, sending: false)
     _ = CCPTTAudioRules.remoteVolume(muted: false, silenced: false, isSpeaker: true, pttSilenced: true)   // 在 Task.detached 里调
 }
 offMainCallsCompile()

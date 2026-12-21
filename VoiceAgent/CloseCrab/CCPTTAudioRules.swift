@@ -38,8 +38,10 @@ nonisolated enum CCPTTAudioRules {
     }
 
     /// 按下时要不要发服务端暂停：**这个房间**在放（服务端说在放且没暂停，或本机正放着这个房间的段）。没在放什么都不做。
-    static func shouldPause(_ v: View, localPlayingThisRoom: Bool) -> Bool {
-        v.st == .playing || localPlayingThisRoom
+    /// - Parameter resumePending: 上一次松手的继续还在发 / 重试或欠着 —— 状态可能还停着，也算在放（不然这次按下不停、
+    ///   松手也不发继续，欠的那次就没人还了）。
+    static func shouldPause(_ v: View, localPlayingThisRoom: Bool, resumePending: Bool = false) -> Bool {
+        v.st == .playing || localPlayingThisRoom || resumePending
     }
 
     /// 按住期间本机用户的这一下，要不要让松手**不**继续：只有暂停 / 停止 / 跳过（他明确不想接着听这段）。
@@ -54,4 +56,29 @@ nonisolated enum CCPTTAudioRules {
     /// （服务端 12-20 17:45 起新消息不再自动解除暂停，没了兜底）。服务端的继续本身就是「从当前状态接着放」，
     /// 已经在放时是空操作，没有必要在 App 这边再判一次。连按时由最后一次松手负责继续（`CCPTTPause`）。
     static func shouldResume(paused: Bool, manualStop: Bool) -> Bool { paused && !manualStop }
+
+    // MARK: - 继续的可靠性（Chris 12-21 08:45）
+
+    /// 继续没收到回执（超时 / 报错 / 服务端那张嘴不在）后的重试间隔：0.5、1、2 秒，最多再试 3 次（一共 4 次、约 3.5 秒加 RPC 超时）。
+    /// 暂停不重试：丢了只是按住那几秒没停服务端（本地已静音），不值得。
+    static let resumeRetryDelays: [Double] = [0.5, 1, 2]
+
+    enum ResumeStep: Equatable {
+        /// 收到回执（`ok` 真假都算 —— 服务端答了就是到了），停。
+        case done
+        /// 隔这么多秒再发一次。
+        case retry(after: Double)
+        /// 都失败了（多半断线）：记「欠一次继续」，连上后补发。
+        case owe
+    }
+
+    /// 第 `attempt` 次（从 0 数）发完继续之后下一步。又按下 / 手动点了暂停等在执行层取消，不在这里。
+    static func nextResumeStep(attempt: Int, acked: Bool) -> ResumeStep {
+        if acked { return .done }
+        return attempt < resumeRetryDelays.count ? .retry(after: resumeRetryDelays[attempt]) : .owe
+    }
+
+    /// 连上服务端时要不要补发欠着的继续：欠着、没在按着说话（那次松手会发）、没有正在发的。
+    /// 手动点了暂停 / 停止 / 跳过时欠账已经当场清掉（`blocksResume`），所以这里不用再看手动。
+    static func replayOwed(owed: Bool, holding: Bool, sending: Bool) -> Bool { owed && !holding && !sending }
 }

@@ -39,8 +39,10 @@ final class CCPTTPause {
     }
 
     private var entries: [String: Entry] = [:]
-    /// 正在发继续的房间：这时又按下也算在放（状态还没回到「在放」），新的暂停排在这条继续后面发。
+    /// 正在发继续（含重试）的房间。这时又按下：取消重试、也算在放（状态还没回到「在放」），新的暂停排在它后面发。
     private var resuming: [String: Task<Void, Never>] = [:]
+    /// 欠一次继续：几次都没收到回执（多半断线了）。连上服务端后补发（`connectionUp`）；手动点了暂停 / 停止 / 跳过就清掉。
+    private var owed: Set<String> = []
     /// 每按一次加一：松手的收尾等暂停发完时又按下了，就别继续 —— 连按时由最后一次松手负责继续。
     private var pressID = 0
 
@@ -68,8 +70,12 @@ final class CCPTTPause {
             return
         }
         let v = Self.view(slot)
-        // 刚发出去的继续（上一次松手）还没落定：状态可能还是「停着」，也算在放。
-        guard CCPTTAudioRules.shouldPause(v, localPlayingThisRoom: localHere) || resuming[room] != nil else {
+        // 上一次松手的继续还在发 / 重试，或者还欠着：状态可能还是「停着」，也算在放 —— 这次照样停，松手由这次发继续。
+        let pending = resuming[room] != nil || owed.contains(room)
+        // 正在重试的继续取消：别让它在按住时到服务端把播放放起来（Chris 12-21 08:45）。欠账交给这次松手。
+        resuming[room]?.cancel()
+        owed.remove(room)
+        guard CCPTTAudioRules.shouldPause(v, localPlayingThisRoom: localHere, resumePending: pending) else {
             CCPTTTrace.mark("按住说话：\(room) 没在放，不暂停")
             return
         }
@@ -119,18 +125,52 @@ final class CCPTTPause {
                     continue
                 }
                 CCPTTTrace.mark("按住说话松手：继续 \(r)（cc.playback.resume，不点名）")
-                // 不等回执；记着它只为了：这时又按下，下一条暂停排在它后面发。本地播放器跟着服务端推来的状态走。
-                let t = Task { @MainActor in
-                    let json = await slot.playback.command("resume", payload: [:], refresh: false)
-                    if json == nil { CCPTTTrace.mark("按住说话松手：继续 \(r) 没发成（\(slot.playback.lastError ?? "?")）") }
-                }
-                resuming[r] = t
-                Task { @MainActor in
-                    await t.value
-                    if self.resuming[r] == t { self.resuming[r] = nil }
+                sendResume(slot)
+            }
+        }
+    }
+
+    /// 发不点名的继续，没回执就按 `CCPTTAudioRules.resumeRetryDelays` 重试；都失败记欠账（Chris 12-21 08:45）。
+    /// 记在 `resuming` 里：又按下 / 手动点了暂停等会 `cancel()` 它。继续是幂等的，多发不怕。
+    private func sendResume(_ slot: CCRoomSlot) {
+        let r = slot.name
+        resuming[r]?.cancel()
+        let t = Task { @MainActor in
+            var attempt = 0
+            while !Task.isCancelled {
+                let json = await slot.playback.command("resume", payload: [:], refresh: false)
+                if Task.isCancelled { return }
+                switch CCPTTAudioRules.nextResumeStep(attempt: attempt, acked: json != nil) {
+                case .done:
+                    if attempt > 0 { CCPTTTrace.mark("继续 \(r)：第 \(attempt + 1) 次收到回执") }
+                    return
+                case let .retry(after):
+                    CCPTTTrace.mark("继续 \(r)：没收到回执（\(slot.playback.lastError ?? "?")），\(after) 秒后重试")
+                    try? await Task.sleep(for: .seconds(after))
+                    attempt += 1
+                case .owe:
+                    owed.insert(r)
+                    CCPTTTrace.mark("继续 \(r)：\(attempt + 1) 次都没回执，记欠账，连上后补发")
+                    return
                 }
             }
         }
+        resuming[r] = t
+        Task { @MainActor in
+            await t.value
+            if self.resuming[r] == t { self.resuming[r] = nil }
+        }
+    }
+
+    /// 跟服务端通上了（`CCPlaySyncDriver` 拉到 / 收到状态时调，重连后第一次也走这里）：欠着继续就补发一次。
+    /// 正按着说话（`entries` 有这间）不补 —— 那次松手会发。
+    func connectionUp(room: String) {
+        guard CCPTTAudioRules.replayOwed(owed: owed.contains(room), holding: entries[room] != nil,
+                                         sending: resuming[room] != nil),
+              let slot = slots[room]?.slot else { return }
+        owed.remove(room)
+        CCPTTTrace.mark("继续 \(room)：连上了，补发欠着的那次")
+        sendResume(slot)
     }
 
     /// 本机用户按了播放控制（`CCLocalReplyPlayer.perform`，按住说话自己发的不算）：暂停 / 停止 / 跳过 ⇒ 这个房间松手不继续。
@@ -141,7 +181,11 @@ final class CCPTTPause {
         case .skip: .skip
         default: .other
         }
-        if CCPTTAudioRules.blocksResume(m) { entries[room]?.manualStop = true }
+        guard CCPTTAudioRules.blocksResume(m) else { return }
+        entries[room]?.manualStop = true
+        // 他明确不想接着听：欠账清掉、正在重试的继续也停掉（不然重试到了会把他的暂停顶掉）。
+        owed.remove(room)
+        resuming[room]?.cancel()
     }
 
     /// 不归服务端状态管的声音：本地直接停 / 还。各自记着「是按住说话停的」，没停过的还是空操作。
