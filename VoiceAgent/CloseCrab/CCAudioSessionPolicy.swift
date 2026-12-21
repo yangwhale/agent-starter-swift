@@ -244,6 +244,26 @@ final class CCAudioSessionPolicy {
         log("独占音频 → \(on ? "开（独占）" : "关（共享）")\(auto ? "（外接麦模式自动）" : "")")
     }
 
+    /// 插着外接麦没有（`CCExternalMic` 插 / 拔时调）。独占开着时常驻会话换成 `voiceNoteExternalMic`
+    /// （不带 HFP，耳机只出声、输入走外接麦），拔掉换回 `voiceNoteResident`。立刻生效。
+    func setExternalMic(_ on: Bool) {
+        guard on != externalMic else { return }
+        externalMic = on
+        observer.setExternalMic(on)
+        log("外接麦 → \(on ? "插着：独占会话不带 HFP，耳机只出声" : "拔了：独占会话恢复 HFP（从耳机麦录）")")
+    }
+    /// 界面 / 诊断读。
+    private(set) var externalMic = false
+
+    /// 常驻会话三选一（规则在 `CCInputPickRules.session`，有测试）。
+    nonisolated static func residentConfig(exclusive: Bool, externalMic: Bool) -> AudioSessionConfiguration {
+        switch CCInputPickRules.session(exclusive: exclusive, externalMic: externalMic) {
+        case .resident: voiceNoteResident
+        case .residentExternalMic: voiceNoteExternalMic
+        case .transient: voiceNoteTransient
+        }
+    }
+
     // MARK: - 按住说话：录一段（`CCVoiceNote`）
 
     /// 按住说话能录的会话配置，两份只差一个 `.mixWithOthers`：
@@ -255,6 +275,7 @@ final class CCAudioSessionPolicy {
     ///   不支持的设备退回 HFP）。代价：退回 HFP 时耳机输出降成通话窄带 —— Chris 16:39 认了
     ///   （App 播的主要是 TTS 语音）。
     /// - 输入跟着输出走：`followOutputForInput`（只在不一致时设一次 preferredInput）。
+    ///   插着外接麦时独占改用 `voiceNoteExternalMic`（不带 HFP，耳机只出声），见下面那份的注释。
     /// - `.allowBluetoothA2DP`：不支持 HFP 的纯输出设备照样能放。
     /// - `.defaultToSpeaker`：没戴耳机时 bot 的声音别跑到听筒去。
     /// - `mode: .default`：保留系统自动增益（Chris 16:28：不要 measurement）。客户端不判静音，
@@ -272,6 +293,18 @@ final class CCAudioSessionPolicy {
     }()
     nonisolated static let voiceNoteResident = AudioSessionConfiguration(
         category: .playAndRecord, categoryOptions: recordOptions, mode: .default)
+    /// **外接麦模式**（独占开着、插着外接麦）用的常驻会话：同 `voiceNoteResident`，
+    /// 只是**不带 `.allowBluetoothHFP` / `.bluetoothHighQualityRecording`**（Chris 12-21 17:35：
+    /// 「麦克风只走外接麦这一路，出声还是走耳机」）。
+    ///
+    /// 文档：两个蓝牙选项都带时同一设备 HFP 优先成对接入（入＝出＝耳机）；只带 A2DP 时
+    /// A2DP 设备是「输出，录音走类别该用的输入」。所以去掉 HFP 以后耳机只出声，
+    /// 输入落到外接麦，`setPreferredInput(USB)` 不再拆耳机链路。`.defaultToSpeaker` 只在没别的
+    /// 输出时把声音放到扬声器（没戴耳机照旧外放）。为什么改：见 `CCInputPickRules` 开头 12-21 17:32 那节。
+    nonisolated static let voiceNoteExternalMic = AudioSessionConfiguration(
+        category: .playAndRecord,
+        categoryOptions: [.defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay],
+        mode: .default)
     /// **共享模式（独占音频关）只用手机自己的麦，耳机照常放**（Chris 2026-12-08 16:06）：
     /// 「按一下就走手机麦克风采集，不打断耳机上的播放，飞书语音输入法的问题是它会把播放也抢走」。
     ///
@@ -298,14 +331,23 @@ final class CCAudioSessionPolicy {
         }
     }
 
-    nonisolated static func followOutputForInput(_ session: AVAudioSession = .sharedInstance()) {
+    /// 输入选择的状态机（`CCInputPickRules.Guard`）：推外接麦把耳机拽走过就撤回、记住、不再推。
+    /// 主线程（路由变化）和音频线程（`Observer.apply`）都会调，用锁隔开。
+    nonisolated(unsafe) private static let inputLock = NSLock()
+    nonisolated(unsafe) private static var inputGuard = CCInputPickRules.Guard()
+    /// 上一条「本来想推外接麦但没推」的原因：变了才记，路由变化一多不刷屏。
+    nonisolated(unsafe) private static var lastKeepReason: String?
+
+    /// - Parameter why: 谁叫的（「路由变化 reason=1」「会话配好」），写进日志好还原现场。
+    nonisolated static func followOutputForInput(_ session: AVAudioSession = .sharedInstance(), why: String) {
         guard session.category == .playAndRecord else { return }
-        // 选哪类输入交给纯规则 `CCInputPickRules`（有测试）：插着外接麦一律用它（Chris 12-21），
-        // 否则共享模式（混音）用机身麦、独占模式输入跟着输出走。
+        // 选哪类输入交给纯规则（有测试）：`CCInputPickRules.Guard` 包着 `want` ——
+        // 插着外接麦就推它，但不在 HFP 输出上推、推完把耳机拽走了就撤回（Chris 12-21 17:32）。
         let kind = inputKind
         func output(_ p: AVAudioSession.Port) -> CCInputPickRules.Output {
             switch p {
-            case .bluetoothHFP, .bluetoothA2DP, .bluetoothLE: .bluetooth
+            case .bluetoothHFP: .bluetoothHFP
+            case .bluetoothA2DP, .bluetoothLE: .bluetooth
             case .builtInSpeaker: .speaker
             case .builtInReceiver: .receiver
             case .headphones: .headphones
@@ -315,17 +357,42 @@ final class CCAudioSessionPolicy {
         let route = session.currentRoute
         let inputs = session.availableInputs ?? []
         let shared = session.categoryOptions.contains(.mixWithOthers)
-        guard let k = CCInputPickRules.want(
-            output: route.outputs.first.map { output($0.portType) },
-            current: route.inputs.first.map { kind($0.portType) },
-            available: inputs.map { kind($0.portType) },
-            shared: shared),
-              let want = inputs.first(where: { kind($0.portType) == k }) else { return }
-        do {
-            try session.setPreferredInput(want)
-            CCPTTTrace.mark("输入选择（\(shared ? "共享" : "独占")）：出=\(route.outputs.first?.portType.rawValue ?? "?") → 用 \(want.portName)")
-        } catch {
-            CCPTTTrace.mark("⚠️ 输入选择设不上：\(error.localizedDescription)")
+        let outPort = route.outputs.first.map { CCInputPickRules.Port(output($0.portType), $0.uid) }
+        let outName = route.outputs.first.map { "\($0.portType.rawValue)「\($0.portName)」" } ?? "?"
+        let (decision, keepChanged): (CCInputPickRules.Decision, Bool) = inputLock.withLock {
+            let d = inputGuard.decide(now: ProcessInfo.processInfo.systemUptime,
+                                      output: outPort,
+                                      current: route.inputs.first.map { kind($0.portType) },
+                                      available: inputs.map { kind($0.portType) },
+                                      shared: shared)
+            var changed = false
+            if case let .keep(r) = d {
+                changed = r != nil && r != lastKeepReason
+                lastKeepReason = r
+            } else {
+                lastKeepReason = nil
+            }
+            return (d, changed)
+        }
+        let mode = shared ? "共享" : "独占"
+        switch decision {
+        case let .keep(reason):
+            if keepChanged, let reason { CCPTTTrace.mark("输入选择（\(mode)，\(why)）：不动 —— \(reason)") }
+        case let .set(k):
+            guard let want = inputs.first(where: { kind($0.portType) == k }) else { return }
+            do {
+                try session.setPreferredInput(want)
+                CCPTTTrace.mark("输入选择（\(mode)，\(why)）：出=\(outName) → 首选入设为 \(want.portType.rawValue)「\(want.portName)」")
+            } catch {
+                CCPTTTrace.mark("⚠️ 输入选择设不上（\(why)）：\(error.localizedDescription)")
+            }
+        case let .retract(reason):
+            do {
+                try session.setPreferredInput(nil)
+                CCPTTTrace.mark("⚠️ 输入选择（\(mode)，\(why)）：撤回首选入（\(reason)）。插着外接麦期间这副耳机上不再推外接麦，以用户选的输出为准")
+            } catch {
+                CCPTTTrace.mark("⚠️ 输入选择撤回失败（\(why)）：\(error.localizedDescription)")
+            }
         }
     }
 
@@ -629,10 +696,14 @@ final class CCAudioSessionPolicy {
                 // 耳机拔了 / 蓝牙断了时 iOS 会暂停，我们要接着放。
                 let outs = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue).joined(separator: ",")
                 let ins = AVAudioSession.sharedInstance().currentRoute.inputs.map(\.portType.rawValue).joined(separator: ",")
-                self?.log("路由变化 reason=\(raw) 类别=\(cat) 出=\(outs) 入=\(ins)")
+                let pref = AVAudioSession.sharedInstance().preferredInput.map { "\($0.portType.rawValue)「\($0.portName)」" } ?? "无"
+                let opts = AVAudioSession.sharedInstance().categoryOptions
+                let bt = opts.contains(.allowBluetoothHFP) ? "HFP+A2DP" : opts.contains(.allowBluetoothA2DP) ? "A2DP" : "无蓝牙"
+                self?.log("路由变化 reason=\(raw) 类别=\(cat)(\(bt)) 出=\(outs) 入=\(ins) 首选入=\(pref)")
                 if unplugged { self?.recover(reason: "设备拔掉了") }
                 // 戴上 / 摘下耳机、别的 App（比如输入法）用完把路由还回来时：输入跟着输出重新对齐。
-                CCAudioSessionPolicy.followOutputForInput()
+                // 不会跟用户抢输出：推外接麦把耳机拽走过就撤回、不再推（`CCInputPickRules.Guard`）。
+                CCAudioSessionPolicy.followOutputForInput(why: "路由变化 reason=\(raw)")
                 #if os(iOS)
                     // 外接麦插 / 拔 → 外接麦模式进 / 出（静音键 ＝ 按住说话，见 CCExternalMic）。
                     CCExternalMic.shared.routeChanged()
@@ -773,6 +844,8 @@ final class CCAudioSessionPolicy {
         private var activeKey: String?
         /// 闲置休眠中：引擎闲着时交还会话，不常驻。
         private var idleSuspended = false
+        /// 插着外接麦（`CCExternalMic`）：独占时用 `voiceNoteExternalMic`（不带 HFP）。
+        private var externalMic = false
 
         private let lock = NSLock()
 
@@ -833,6 +906,17 @@ final class CCAudioSessionPolicy {
             apply(isPlayoutEnabled: state.playout, isRecordingEnabled: state.recording)
         }
 
+        /// 外接麦插 / 拔（见外层 `setExternalMic`）。做法同 `setHeadsetControl`。
+        func setExternalMic(_ on: Bool) {
+            lock.lock()
+            guard externalMic != on else { lock.unlock(); return }
+            externalMic = on
+            lastKey = nil
+            let state = last ?? (playout: false, recording: false)
+            lock.unlock()
+            apply(isPlayoutEnabled: state.playout, isRecordingEnabled: state.recording)
+        }
+
         func setHeadsetControl(_ on: Bool) {
             lock.lock()
             headsetControl = on
@@ -850,7 +934,7 @@ final class CCAudioSessionPolicy {
             last = (isPlayoutEnabled, isRecordingEnabled)
             // 去重键带上模式：同一个放音状态、模式变了，也要重设。
             // 前后台**不进**去重键：会话只跟「耳机控制」开关绑定，不跟前后台绑定（Chris 12-07 18:40）。
-            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)-\(idleSuspended)"
+            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)-\(idleSuspended)-\(externalMic)"
             guard key != lastKey else { return }   // 同一个状态别反复 setCategory
             lastKey = key
 
@@ -882,8 +966,7 @@ final class CCAudioSessionPolicy {
                 ? (AudioManager.shared.audioSession.isSpeakerOutputPreferred
                     ? .playAndRecordSpeaker : .playAndRecordReceiver)
                 : (CCPowerTest.current.noVP && !voiceNote) ? AudioSessionConfiguration.playback
-                : headsetControl ? CCAudioSessionPolicy.voiceNoteResident
-                : CCAudioSessionPolicy.voiceNoteTransient
+                : CCAudioSessionPolicy.residentConfig(exclusive: headsetControl, externalMic: externalMic)
 
             do {
                 // 类别 / 模式 / 选项都没变就不再 setCategory —— 运行中的引擎被重设一次类别
@@ -922,8 +1005,10 @@ final class CCAudioSessionPolicy {
                     // 录音期间 iOS 默认压掉触感和系统声音 —— 按住说话变绿那一下就会不震。
                     try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
                 }
-                if config === CCAudioSessionPolicy.voiceNoteResident || config === CCAudioSessionPolicy.voiceNoteTransient {
-                    CCAudioSessionPolicy.followOutputForInput(session)
+                if config === CCAudioSessionPolicy.voiceNoteResident || config === CCAudioSessionPolicy.voiceNoteTransient
+                    || config === CCAudioSessionPolicy.voiceNoteExternalMic
+                {
+                    CCAudioSessionPolicy.followOutputForInput(session, why: "会话配好")
                 }
                 report("\(isRecordingEnabled ? "录音中" : voiceNote ? "按住说话录一段" : "只放音") → \(config.category.rawValue)",
                        capturing: isRecordingEnabled, released: false, config: config)

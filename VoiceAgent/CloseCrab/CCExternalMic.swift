@@ -11,6 +11,8 @@ import Observation
 ///
 /// - 插 / 拔：`CCAudioSessionPolicy` 的路由变化处理调 `routeChanged()`；启动时 `start()` 看一次（开机就插着）。
 ///   判「插着」＝ 当前输入 ＋ 可选输入里有 USB / Lightning 麦或线路输入（同 `CCInputPickRules` 的 `.external`）。
+/// - 插着期间会话不带蓝牙 HFP（`CCAudioSessionPolicy.setExternalMic` → `voiceNoteExternalMic`）：
+///   耳机只走 A2DP 出声，输入只走外接麦（Chris 12-21 17:35）。
 /// - 进模式：「独占音频」没开就替他开（记下原值，持久化，拔掉恢复）；`CCBackgroundMic.setExternal(true)`
 ///   让那台常开引擎前台后台都挂着；闲置休眠让路（`CCIdleSleep.externalMicChanged`）。
 /// - 检测：`CCBackgroundMic` 的 tap 每块喂给 `Monitor`（音频线程，加锁），出「按下 / 松开」跳回主线程。
@@ -97,6 +99,11 @@ final class CCExternalMic {
         }
         let actions = mode.route(externalPresent: present, exclusive: CCAudioSessionPolicy.shared.headsetControl)
         CCStore.externalMicPriorExclusive = mode.priorExclusive
+        // 会话换不带 HFP 的那套（耳机只出声、输入走外接麦，见 `CCInputPickRules` 12-21 17:32）：
+        // 插上时**先**换再开独占 —— 独占一开就直接落到外接麦那套，不先进一次带 HFP 的常驻把耳机拉进通话链路；
+        // 拔掉时**后**换 —— 先恢复独占原值，免得关独占之前多切一次带 HFP 的会话。
+        if present { CCAudioSessionPolicy.shared.setExternalMic(true) }
+        defer { if !present { CCAudioSessionPolicy.shared.setExternalMic(false) } }
         guard !actions.isEmpty else { return }
         CCPTTTrace.mark("外接麦（\(reason)）：\(present ? "插着「\(deviceName)」" : "拔了") → \(actions)")
         for a in actions { perform(a) }
