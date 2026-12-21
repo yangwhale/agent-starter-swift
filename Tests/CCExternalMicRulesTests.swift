@@ -168,10 +168,30 @@ do {
     var sd: UInt64 = 1
     check("麦一直开着（没见过关麦）十秒不按下", run(noise(10, rate: 48000, seed: &sd), rate: 48000, block: 2048).isEmpty)
     var g = R.Gate()
-    _ = run(zeros(R.warmup + R.armHold - 0.01, rate: 48000), rate: 48000, block: 480, gate: &g)
-    check("起步不数 ＋ 关麦不到 armHold 还在等", g.state == .waitingForClose)
+    check("刚开始：等信号", g.state == .waitingForSignal)
+    _ = run(zeros(10, rate: 48000), rate: 48000, block: 480, gate: &g)
+    check("⭐ 只有全零（发射器没开机）十秒：还在等信号，不进待命", g.state == .waitingForSignal)
+    var sd2: UInt64 = 2
+    _ = run(noise(0.09, rate: 48000, seed: &sd2), rate: 48000, block: 480, gate: &g)
+    check("有声不到 openHold：还在等信号", g.state == .waitingForSignal)
+    _ = run(noise(0.02, rate: 48000, seed: &sd2), rate: 48000, block: 480, gate: &g)
+    check("有声够 openHold：算连上，等关麦", g.state == .waitingForClose)
+    _ = run(zeros(R.armHold - 0.01, rate: 48000), rate: 48000, block: 480, gate: &g)
+    check("关麦不到 armHold 还在等关麦", g.state == .waitingForClose)
     _ = run(zeros(0.02, rate: 48000), rate: 48000, block: 480, gate: &g)
-    check("起步过后关麦够 armHold 就进待命", g.state == .armed)
+    check("关麦够 armHold 就进待命", g.state == .armed)
+}
+
+// ⭐ 16:41 那次：接收器先插上、发射器关着（全零），开机那一下底噪进来 ⇒ 不能按下；之后关一次再开才按下
+do {
+    for off in [0.5, 3.0, 30.0] {
+        var sd: UInt64 = 21
+        let boot = zeros(off, rate: 48000) + noise(4, rate: 48000, seed: &sd)
+        var g = R.Gate()
+        check("⭐ 发射器关机 \(off) s 后开机：不按下", run(boot, rate: 48000, block: 2048, gate: &g).isEmpty)
+        let talk = zeros(1.0, rate: 48000) + noise(2, rate: 48000, seed: &sd) + zeros(0.5, rate: 48000)
+        check("  之后关 1 秒再开：按下、松开", run(talk, rate: 48000, block: 2048, gate: &g).map(\.0) == [.press, .release])
+    }
 }
 
 // ⭐ 16:21 那次：麦开着插上，引擎起步先送几百毫秒假全零，紧接着真实底噪 ⇒ 不能按下
@@ -192,10 +212,12 @@ do {
     check("armHold 比 closeHold 长、warmup ≥ 0.5 秒", R.armHold > R.closeHold && R.warmup >= 0.5)
 }
 
-/// 先关一段进待命的检测器（起步不数的那截 ＋ armHold，再留点余量）。
+/// 进待命的检测器：先有声（连上，含起步不数那截），再关够 armHold。
 func armed() -> R.Gate {
     var g = R.Gate()
-    _ = run(zeros(R.warmup + R.armHold + 0.2, rate: 48000), rate: 48000, block: 480, gate: &g)
+    var sd: UInt64 = 99
+    _ = run(noise(R.warmup + 0.3, rate: 48000, seed: &sd), rate: 48000, block: 480, gate: &g)
+    _ = run(zeros(R.armHold + 0.2, rate: 48000), rate: 48000, block: 480, gate: &g)
     return g
 }
 let r48 = 48000.0
@@ -263,7 +285,7 @@ do {
     var g = armed()
     _ = run(noise(0.5, rate: r48, seed: &sd), rate: r48, block: 480, gate: &g)
     check("讲着停检测 → 松开（发出去，跟松手一致）", g.reset() == .release)
-    check("  停完回到「先等关麦」", g.state == .waitingForClose && g.openRun == 0 && g.closeRun == 0)
+    check("  停完回到「等信号」", g.state == .waitingForSignal && g.openRun == 0 && g.closeRun == 0)
     check("  重新检测时麦还开着不按下", run(noise(1, rate: r48, seed: &sd), rate: r48, block: 480, gate: &g).isEmpty)
     var h = armed()
     check("待命时停检测 → 没事件", h.reset() == nil)
@@ -285,8 +307,10 @@ do {
 do {
     // step 直接推（不同块长同样累计）
     var g = R.Gate()
-    _ = g.step(open: false, seconds: R.warmup)
-    check("step：起步那块不数", g.state == .waitingForClose && g.closeRun == 0)
+    _ = g.step(open: true, seconds: R.warmup)
+    check("step：起步那块不数", g.state == .waitingForSignal && g.openRun == 0)
+    _ = g.step(open: true, seconds: R.openHold)
+    check("step：有声够 openHold 算连上", g.state == .waitingForClose)
     _ = g.step(open: false, seconds: R.armHold)
     check("step：一块 armHold 全零进待命", g.state == .armed)
     check("step：一块 100 ms 有声按下", g.step(open: true, seconds: 0.1) == .press)
@@ -298,7 +322,8 @@ do {
     for rate in [11025.0, 22050, 8000] {
         var sd: UInt64 = 19
         var g = R.Gate()
-        let sig = zeros(R.warmup + R.armHold + 0.2, rate: rate) + noise(1, rate: rate, seed: &sd) + zeros(0.5, rate: rate)
+        let sig = noise(R.warmup + 0.3, rate: rate, seed: &sd) + zeros(R.armHold + 0.2, rate: rate)
+            + noise(1, rate: rate, seed: &sd) + zeros(0.5, rate: rate)
         check("\(Int(rate)) Hz 照样一次按下一次松开", run(sig, rate: rate, block: 333, gate: &g).map(\.0) == [.press, .release])
     }
 }
@@ -367,6 +392,9 @@ do {
 typealias V = CCVoiceNoteRules
 check("不在模式里没有外接麦文案", R.idleLabel(modeActive: false, gate: .armed) == nil)
 let lWait = R.idleLabel(modeActive: true, gate: .waitingForClose)
+let lSignal = R.idleLabel(modeActive: true, gate: .waitingForSignal)
+check("等信号：提示等麦克风连上、跟另两档不同", lSignal?.contains("连上") == true && lSignal != lWait
+      && lSignal != R.idleLabel(modeActive: true, gate: .armed))
 let lArmed = R.idleLabel(modeActive: true, gate: .armed)
 check("模式里待命：开麦即说", lArmed?.contains("开麦即说") == true && lArmed?.contains("外接麦") == true)
 check("模式里没见过关麦：提示先关一下", lWait?.contains("先关麦") == true && lWait != lArmed)

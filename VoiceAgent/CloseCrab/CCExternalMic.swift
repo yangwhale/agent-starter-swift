@@ -35,7 +35,7 @@ final class CCExternalMic {
     /// 在外接麦模式里（界面读）。
     private(set) var active = false
     /// 检测器状态（界面读：没见过关麦时写「先关麦，再开即说」）。
-    private(set) var gateState: CCExternalMicRules.GateState = .waitingForClose
+    private(set) var gateState: CCExternalMicRules.GateState = .waitingForSignal
     /// 外接麦的名字（日志 / 诊断）。
     private(set) var deviceName = ""
 
@@ -108,7 +108,7 @@ final class CCExternalMic {
             CCAudioSessionPolicy.shared.setHeadsetControl(on, auto: true)
         case .startCapture:
             active = true
-            gateState = .waitingForClose
+            gateState = .waitingForSignal
             CCPTTTrace.mark("外接麦模式：进（独占音频 \(CCAudioSessionPolicy.shared.headsetControl ? "开" : "关")，常开采集，开麦即说）")
             Self.monitor.setEnabled(true)
             CCBackgroundMic.shared.setExternal(true)
@@ -120,7 +120,7 @@ final class CCExternalMic {
             active = false
             CCPTTTrace.mark("外接麦模式：出")
             // 正在讲 ⇒ 跟松手一样发出去（先松手，再停引擎：文件由 CCVoiceNote 收尾）。
-            if Self.monitor.setEnabled(false) == .release { handle(.release, state: .waitingForClose) }
+            if Self.monitor.setEnabled(false) == .release { handle(.release, state: .waitingForSignal) }
             CCBackgroundMic.shared.setExternal(false)
             CCIdleSleep.shared.externalMicChanged(false)
         }
@@ -129,6 +129,7 @@ final class CCExternalMic {
     /// 检测器出事件（主线程）。
     fileprivate func handle(_ e: CCExternalMicRules.Event?, state: CCExternalMicRules.GateState) {
         if state != gateState {
+            if state == .waitingForClose, gateState == .waitingForSignal { CCPTTTrace.mark("外接麦：有信号了（发射器连上），等先关一次麦") }
             if state == .armed, gateState == .waitingForClose { CCPTTTrace.mark("外接麦：见到关麦，之后开麦即按下") }
             gateState = state
         }
@@ -182,7 +183,7 @@ final class CCExternalMic {
         func restart() {
             let (e, on) = lock.withLock { (gate.reset(), enabled) }
             guard on else { return }
-            Self.post(e, .waitingForClose)
+            Self.post(e, .waitingForSignal)
         }
 
         func feed(_ buffer: AVAudioPCMBuffer) {

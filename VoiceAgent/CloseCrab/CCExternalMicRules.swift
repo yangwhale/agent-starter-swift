@@ -138,7 +138,12 @@ nonisolated enum CCExternalMicRules {
 
     /// 检测器状态。
     enum GateState: Equatable, Sendable {
-        /// 刚开始检测，还没见过连续全零：麦开着也不算按下（见类注释「进模式时麦已经开着」）。
+        /// 刚开始检测，还没见过信号（Chris 12-21 17:27 定的规则）：插上后**第一次有声只算「发射器连上了」**，不算按下。
+        /// 全零在这里不管 —— 发射器没开机、引擎起步的假全零都是全零，跟关麦分不开。
+        /// 典型：无线接收器先插上、发射器关着（全零），开机那一下底噪进来，原来会被当成开麦（16:41）。
+        /// Chris 17:30：接收器没插上时发射器的静音键按不动，所以「开着机但静着音插上」不会发生。
+        case waitingForSignal
+        /// 见过信号了，等第一次关麦：麦开着也不算按下（见类注释「进模式时麦已经开着」）。
         case waitingForClose
         /// 关着麦，等开麦。
         case armed
@@ -148,7 +153,7 @@ nonisolated enum CCExternalMicRules {
 
     /// 零 / 非零状态机。音频线程上用（调用方自己加锁），值类型，测试直接推。
     struct Gate: Equatable, Sendable {
-        private(set) var state: GateState = .waitingForClose
+        private(set) var state: GateState = .waitingForSignal
         /// 开始检测后还要丢掉多少秒不数（见 `warmup`）。
         private(set) var warmupLeft: TimeInterval = CCExternalMicRules.warmup
         /// 连续「有声」累计的秒数（按采样数算）。
@@ -204,6 +209,9 @@ nonisolated enum CCExternalMicRules {
             // 1e-9：0.01 × 10 在浮点里不一定正好到 0.1
             let slack = 1e-9
             switch state {
+            case .waitingForSignal:
+                if openRun + slack >= CCExternalMicRules.openHold { state = .waitingForClose }
+                return nil
             case .waitingForClose:
                 if closeRun + slack >= CCExternalMicRules.armHold { state = .armed }
                 return nil
@@ -219,7 +227,7 @@ nonisolated enum CCExternalMicRules {
         }
 
         /// 停检测（拔掉 / 出模式 / 引擎停了）。正在讲 ⇒ 返回「松开」：**跟松手一样把这段发出去**，不丢。
-        /// 之后回到「等先关一次」—— 重新开始检测时麦若开着，不能直接当按下。
+        /// 之后回到「等信号」—— 重新开始检测（拔插 / 引擎重挂）时第一次有声只算连上，不能直接当按下。
         mutating func reset() -> Event? {
             let wasTalking = state == .talking
             self = Gate()
@@ -232,7 +240,11 @@ nonisolated enum CCExternalMicRules {
     /// 按住说话按钮待机时的文案（外接麦模式时）。nil ＝ 不在模式里，照原来的「按住说话」。
     static func idleLabel(modeActive: Bool, gate: GateState) -> String? {
         guard modeActive else { return nil }
-        return gate == .waitingForClose ? "外接麦：先关麦，再开即说" : "外接麦：开麦即说"
+        switch gate {
+        case .waitingForSignal: return "外接麦：等麦克风连上"
+        case .waitingForClose: return "外接麦：先关麦，再开即说"
+        case .armed, .talking: return "外接麦：开麦即说"
+        }
     }
 
     // 开麦触发的这段在录时的文案在 `CCVoiceNoteRules.externalHeldLabel`（「关麦发送」）——
