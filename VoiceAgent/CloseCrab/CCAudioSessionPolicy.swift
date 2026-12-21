@@ -126,7 +126,10 @@ final class CCAudioSessionPolicy {
         return f
     }()
 
-    func log(_ text: String) {
+    /// `persist`：顺带写进落盘的诊断日志（`CCDiagLog`，标签 `audio`）。`CCPTTTrace` 自己落盘（标签 `ptt`、时间更准），
+    /// 转进这里时传 false，免得同一行写两遍。
+    func log(_ text: String, persist: Bool = true) {
+        if persist { CCDiagLog.shared.write("audio", text) }
         timeline.append("\(Self.stamp.string(from: Date())) \(text)")
         // 40 条：按住说话一次按下就有十来行分步计时（CCPTTTrace），14 条装不下一次完整的。
         if timeline.count > 40 { timeline.removeFirst(timeline.count - 40) }
@@ -529,7 +532,7 @@ final class CCAudioSessionPolicy {
         //
         // ⇒ **判据里引用「某行日志会出现」时，必须当场确认那行真的会打。**
         //    我当时没核，是 tommy 在回报前查了实现才没走成那一步。
-        print("[CCAudioSessionPolicy] 静音模式：\(muteMode)")
+        CCDiagLog.log("CCAudioSessionPolicy", "静音模式：\(muteMode)")
     }
 
     /// 关掉 SDK 的「录音一直预热」（`AudioManager.setRecordingAlwaysPreparedMode`）。
@@ -584,20 +587,20 @@ final class CCAudioSessionPolicy {
             //
             // ⇒ 判据分配是**可以设计的**，不是「这个量恰好在不在日志里」。
             //   一行 print 的成本，换掉一整轮「让人去截图」的往返。
-            print("[CCAudioSessionPolicy] 静音模式：\(muteMode)")
+            CCDiagLog.log("CCAudioSessionPolicy", "静音模式：\(muteMode)")
         } catch {
             // 不致命：只是静音时麦克风仍被占着，退回今天的行为。
             // **但一定要让人看得见** —— 见 `muteMode` 上面那段。
             muteMode = "⚠️ 设置失败，闭麦仍占麦: \(error.localizedDescription)"
-            print("[CCAudioSessionPolicy] 静音模式：\(muteMode)")
+            CCDiagLog.log("CCAudioSessionPolicy", "静音模式：\(muteMode)")
         }
 
         if CCPowerTest.current.noVP {
             do {
                 try manager.setPlatformVoiceProcessingAllowed(false)
-                print("[CCAudioSessionPolicy] 测试参数：已关平台语音处理（-ccPowerNoVP）")
+                CCDiagLog.log("CCAudioSessionPolicy", "测试参数：已关平台语音处理（-ccPowerNoVP）")
             } catch {
-                print("[CCAudioSessionPolicy] ⚠️ 测试参数关语音处理失败: \(error.localizedDescription)")
+                CCDiagLog.log("CCAudioSessionPolicy", "⚠️ 测试参数关语音处理失败: \(error.localizedDescription)")
             }
         }
 

@@ -73,7 +73,7 @@ final class CCChatFeed {
             do {
                 try await room.registerTextStreamHandler(for: "lk.transcription", onNewStream: handler)
             } catch {
-                print("[CCChatFeed] \(roomName) 挂 lk.transcription 失败：\(error.localizedDescription)")
+                CCDiagLog.log("CCChatFeed", "\(roomName) 挂 lk.transcription 失败：\(error.localizedDescription)")
             }
         }
         let d = PacketDelegate(roomName: roomName)
@@ -189,9 +189,18 @@ final class CCChatFeed {
     private func rpc(_ method: String, _ payload: [String: Any], timeout: TimeInterval = 8) async throws -> [String: Any] {
         let data = try JSONSerialization.data(withJSONObject: payload)
         CCPowerCount.rpc(roomName, method)
-        let raw = try await room.localParticipant.performRpc(destinationIdentity: target, method: method,
+        let started = Date()
+        let raw: String
+        do {
+            raw = try await room.localParticipant.performRpc(destinationIdentity: target, method: method,
                                                              payload: String(decoding: data, as: UTF8.self),
                                                              responseTimeout: timeout)
+        } catch {
+            // 诊断日志（12-21）：RPC 失败一律留一行 —— 方法、用时、错误码、此刻房间状态（「判定连着但 RPC 超时」就是这一行）
+            CCDiagLog.shared.write("CCChatFeed", "\(roomName) RPC \(method) 失败 \(Int(Date().timeIntervalSince(started) * 1000))ms"
+                + "（\(CCDiagLog.describe(error))）\(CCDiagLog.roomState(room, bot: target.stringValue))")
+            throw error
+        }
         return (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
     }
 
@@ -223,7 +232,7 @@ final class CCChatFeed {
                 }
                 store.headSeq = max(store.headSeq, head)
                 store.ready = true
-                print("[CCChatFeed] \(roomName) 第一次拉全 \(got) 行（\(reason)）head=\(head)")
+                CCDiagLog.log("CCChatFeed", "\(roomName) 第一次拉全 \(got) 行（\(reason)）head=\(head)")
             } else {
                 var since = store.headSeq
                 var got = 0
@@ -236,12 +245,12 @@ final class CCChatFeed {
                     if d["more"] as? Bool != true || last <= since { break }
                     since = last
                 }
-                if got > 0 { print("[CCChatFeed] \(roomName) 补拉 \(got) 行（\(reason)）") }
+                if got > 0 { CCDiagLog.log("CCChatFeed", "\(roomName) 补拉 \(got) 行（\(reason)）") }
             }
             scheduleSave()
             dumpIfAsked(reason)
         } catch {
-            print("[CCChatFeed] \(roomName) 补拉失败（\(reason)）：\(error.localizedDescription)")
+            CCDiagLog.log("CCChatFeed", "\(roomName) 补拉失败（\(reason)）：\(error.localizedDescription)")
             dumpIfAsked("补拉失败：\(error.localizedDescription)")
         }
         await checkUnconfirmed()
@@ -257,6 +266,8 @@ final class CCChatFeed {
         let cid = UUID().uuidString.lowercased()
         let id = CCAttachRules.lineID(cid: cid)
         store.sendLocal(id: id, text: t, quote: quote)
+        CCDiagLog.shared.write("CCChatFeed", "\(roomName) 打字发送 \(CCDiagLogRules.messageMeta(id: id, text: t, kind: "typed"))"
+            + "\(quote != nil ? " 带引用" : "") \(CCDiagLog.roomState(room, bot: target.stringValue))")
         CCSendFeedback.fire(.typed, .tapped)
         Task { await post(id: id, source: .typed) }
         return true
@@ -265,6 +276,7 @@ final class CCChatFeed {
     /// 发送失败的那条点了重发：同一个 cid 再发（服务端按 cid 幂等）。
     func retry(_ id: String) {
         guard let it = store.item(id), it.send == .failed || it.send == .unconfirmed else { return }
+        CCDiagLog.shared.write("CCChatFeed", "\(roomName) 点了重发 id=\(id)（原状态 \(it.send)）")
         store.setSend(id, .pending)
         Task { await post(id: id, source: .resend) }
     }
@@ -276,11 +288,15 @@ final class CCChatFeed {
         let cid = String(id.dropFirst(4))
         let payload = CCAttachRules.postRequest(cid: cid, text: it.text, atts: (it.atts ?? []).map(\.id),
                                                 quote: it.quote.map { CCQuoteRules.payload($0) })
+        let started = Date()
+        func ms() -> Int { Int(Date().timeIntervalSince(started) * 1000) }
         do {
             let raw = try await room.localParticipant.performRpc(destinationIdentity: target, method: CCAttachRules.postRPC,
                                                                  payload: payload, responseTimeout: 20)
             let d = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
             if d["ok"] as? Bool == true {
+                CCDiagLog.shared.write("CCChatFeed", "\(roomName) cc.post 送达 id=\(id) \(ms())ms oseq=\((d["oseq"] as? NSNumber)?.intValue ?? -1)"
+                    + " state=\(d["state"] as? String ?? "?")（\(source.rawValue)）")
                 let oseq = (d["oseq"] as? NSNumber)?.intValue ?? Int(Date().timeIntervalSince1970 * 1000)
                 store.apply(CCServerLine(id: id, state: d["state"] as? String ?? "received", oseq: oseq,
                                          trev: (d["trev"] as? NSNumber)?.intValue,
@@ -289,13 +305,15 @@ final class CCChatFeed {
                 CCSendFeedback.fire(source, .sent)
             } else {
                 let err = d["error"] as? String ?? "看不懂的回包"
+                CCDiagLog.shared.write("CCChatFeed", "\(roomName) cc.post 被拒 id=\(id) \(ms())ms error=\(err)（\(source.rawValue)）")
                 store.setSend(id, .failed, error: err == "not_ready" ? "bot 还没就绪，点一下重发" : "没发出去（\(err)）")
                 CCSendFeedback.fire(source, .failed)
             }
         } catch {
             // 超时 / 断线：可能到了、只是没等到回执 ⇒ 未确认，连上后核对（§4.7）
             store.setSend(id, .unconfirmed)
-            print("[CCChatFeed] \(roomName) cc.post 没等到回执：\(error.localizedDescription)")
+            CCDiagLog.log("CCChatFeed", "\(roomName) cc.post 没等到回执：\(error.localizedDescription)"
+                + "（id=\(id) \(ms())ms \(CCDiagLog.describe(error)) \(CCDiagLog.roomState(room, bot: target.stringValue))）")
         }
     }
 
@@ -313,8 +331,10 @@ final class CCChatFeed {
             guard id.hasPrefix("cca-"), !inflight.contains(id), let it = store.item(id) else { return false }
             return it.send == .unconfirmed || (it.send == .pending && it.key == nil)
         }
+        if !ids.isEmpty { CCDiagLog.shared.write("CCChatFeed", "\(roomName) 核对 \(ids.count) 条待发 / 未确认的打字") }
         for id in ids {
             guard let d = try? await rpc("cc.line.get", ["id": id]) else { continue }
+            CCDiagLog.shared.write("CCChatFeed", "\(roomName) 核对 id=\(id) → \(d["status"] as? String ?? "?")")
             switch d["status"] as? String {
             case "line":
                 if let row = d["line"] as? [String: Any], let l = CCServerLine.parse(row) {
@@ -378,7 +398,7 @@ final class CCChatFeed {
         case .waitAgain:
             return false
         case .undelivered:
-            print("[CCChatFeed] \(roomName) \(id) 没有送达（服务端 \(d?["status"] as? String ?? "没回")，已过 \(Int(age)) 秒）")
+            CCDiagLog.log("CCChatFeed", "\(roomName) \(id) 没有送达（服务端 \(d?["status"] as? String ?? "没回")，已过 \(Int(age)) 秒）")
             store.setSend(id, .failed, error: CCVoiceDelivery.undeliveredError)
             onVoiceUndelivered?(clipID)
         case .settle:
@@ -387,7 +407,7 @@ final class CCChatFeed {
             store.removeLocal(id)
         case .pauseAsking:
             // 不下结论（界面上本来就不转圈，`CCVoiceSendMark`）；断线重连 / 回前台补拉时（checkUnconfirmed）再问
-            print("[CCChatFeed] \(roomName) \(id) 服务端一直 \(d?["status"] as? String ?? "没回")，先不问了")
+            CCDiagLog.log("CCChatFeed", "\(roomName) \(id) 服务端一直 \(d?["status"] as? String ?? "没回")，先不问了")
             return true
         }
         voiceSentAt[id] = nil

@@ -19,6 +19,8 @@ struct VoiceAgentApp: App {
     private var config: CloseCrabConfig { .shared }
 
     init() {
+        // 诊断日志落盘（`CCDiagLog`，Chris 12-21）：最先起，后面各模块启动时打的行才落得下来。
+        CCDiagBoot.start()
         let rooms = CCRooms()
         self.rooms = rooms
         #if os(iOS) && canImport(ActivityKit)

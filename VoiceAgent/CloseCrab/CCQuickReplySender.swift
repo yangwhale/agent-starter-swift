@@ -52,6 +52,7 @@ final class CCQuickReplySender {
                 repliedAt = nil
             }
             lastError = session.error.map { "没发出去：\($0.localizedDescription)" } ?? "没发出去"
+            CCDiagLog.shared.write("CCQuickReply", "快捷回复没发出去 len=\(text.count)（\(session.error.map { CCDiagLog.describe($0) } ?? "无错误")）")
             return false
         }
         return true

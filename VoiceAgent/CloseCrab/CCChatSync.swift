@@ -93,11 +93,11 @@ final class CCChatSync {
                     responseTimeout: 8
                 )
             } catch {
-                print("[CCChatSync] \(roomName) 补拉失败（\(reason)）：\(error.localizedDescription)")
+                CCDiagLog.log("CCChatSync", "\(roomName) 补拉失败（\(reason)）：\(error.localizedDescription)")
                 break
             }
             guard let page = CCChatSyncRules.parse(reply), page.ok else {
-                print("[CCChatSync] \(roomName) 回包看不懂或服务端没有影子")
+                CCDiagLog.log("CCChatSync", "\(roomName) 回包看不懂或服务端没有影子")
                 break
             }
             // bot 给「我」的行点的表情（第二期）：按 id 记一份（不再按正文开头猜，G2）
@@ -119,6 +119,6 @@ final class CCChatSync {
             if !page.more || page.lastSeq <= since { break }
             since = page.lastSeq
         }
-        if added > 0 { print("[CCChatSync] \(roomName) 补出 \(added) 行（\(reason)）") }
+        if added > 0 { CCDiagLog.log("CCChatSync", "\(roomName) 补出 \(added) 行（\(reason)）") }
     }
 }

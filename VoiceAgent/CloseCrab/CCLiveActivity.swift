@@ -44,7 +44,7 @@
         func log(_ text: String) {
             events.append("\(Self.stamp.string(from: Date())) \(text)")
             if events.count > 24 { events.removeFirst(events.count - 24) }
-            print("[CCLiveActivity] \(text)")
+            CCDiagLog.log("CCLiveActivity", text)
         }
     }
 

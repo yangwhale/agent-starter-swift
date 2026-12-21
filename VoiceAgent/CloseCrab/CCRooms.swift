@@ -432,7 +432,7 @@ final class CCRoomSlot: Identifiable {
                 guard CCReconnectPolicy.watchesForStuck(phase),
                       CCReconnectPolicy.isStuckReconnecting(seconds: Date().timeIntervalSince(since))
                 else { return }
-                print("[CCReconnect] \(self.name) 卡在\(phase == .connecting ? "连接" : "重连") \(Int(Date().timeIntervalSince(since))) 秒，强制重进")
+                CCDiagLog.log("CCReconnect", "\(self.name) 卡在\(phase == .connecting ? "连接" : "重连") \(Int(Date().timeIntervalSince(since))) 秒，强制重进")
                 self.onStuckReconnecting?()
             }
         }
@@ -449,13 +449,24 @@ final class CCRoomSlot: Identifiable {
     /// 这里用一次性的 continuation，谁先到算谁，迟到的那个结果直接丢掉。
     func probeLiveness() async -> CCReconnectPolicy.ProbeOutcome {
         let room = session.room
-        guard room.connectionState == .connected else { return .skipped }
-        let target = Participant.Identity(from: CCVoiceNoteRules.speakerIdentity(room: name))
-        guard room.remoteParticipants[target] != nil else { return .skipped }
+        let botID = CCVoiceNoteRules.speakerIdentity(room: name)
+        // 诊断日志（`CCDiagLog`，12-21）：探没探、为什么没探、结果、用时 —— 「判定连着但其实不通」就看这几行。
+        guard room.connectionState == .connected else {
+            CCDiagLog.shared.write("CCReconnect", "\(name) 探活跳过：连接阶段 \(room.connectionState)")
+            return .skipped
+        }
+        let target = Participant.Identity(from: botID)
+        guard room.remoteParticipants[target] != nil else {
+            CCDiagLog.shared.write("CCReconnect", "\(name) 探活跳过：\(botID) 不在房间")
+            return .skipped
+        }
         let gate = CCProbeGate()
+        let started = Date()
+        CCDiagLog.shared.write("CCReconnect", "\(name) 探活开始 \(CCDiagLog.roomState(room, bot: botID))")
         return await withCheckedContinuation { (cont: CheckedContinuation<CCReconnectPolicy.ProbeOutcome, Never>) in
             Task { @MainActor in
                 let r: CCReconnectPolicy.ProbeOutcome
+                var why = "有回音"
                 do {
                     CCPowerCount.rpc(self.name, CCReconnectPolicy.probeMethod)
                     _ = try await room.localParticipant.performRpc(
@@ -468,14 +479,26 @@ final class CCRoomSlot: Identifiable {
                     r = .alive
                 } catch let e as RpcError {
                     r = CCReconnectPolicy.probeOutcome(rpcErrorCode: e.code)
+                    why = CCDiagLog.describe(e)
                 } catch {
                     r = CCReconnectPolicy.probeOutcome(rpcErrorCode: nil)
+                    why = CCDiagLog.describe(error)
                 }
-                if gate.claim() { cont.resume(returning: r) }
+                let ms = Int(Date().timeIntervalSince(started) * 1000)
+                if gate.claim() {
+                    CCDiagLog.shared.write("CCReconnect", "\(self.name) 探活 → \(r) 用时 \(ms)ms（\(why)）")
+                    cont.resume(returning: r)
+                } else {
+                    CCDiagLog.shared.write("CCReconnect", "\(self.name) 探活迟到的结果（已按硬超时判不通）：\(r) 用时 \(ms)ms（\(why)）")
+                }
             }
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(CCReconnectPolicy.probeHardTimeout))
-                if gate.claim() { cont.resume(returning: .dead) }
+                if gate.claim() {
+                    CCDiagLog.shared.write("CCReconnect", "\(self.name) 探活 → dead（硬超时 \(Int(CCReconnectPolicy.probeHardTimeout)) 秒 RPC 没返回）"
+                        + " \(CCDiagLog.roomState(room, bot: botID))")
+                    cont.resume(returning: .dead)
+                }
             }
         }
     }
@@ -488,6 +511,7 @@ final class CCRoomSlot: Identifiable {
         let c = session.isConnected
         if c != isConnected {
             let lost = isConnected && !c
+            CCDiagLog.shared.write("CCRooms", "\(name) isConnected \(isConnected) → \(c)\(lost ? "（掉线：SDK 已放弃自带重连）" : "")")
             isConnected = c
             if lost { onConnectionLost?() }
         }
@@ -500,7 +524,10 @@ final class CCRoomSlot: Identifiable {
         case .connected: .connected
         case .disconnected, .disconnecting: .disconnected
         }
-        if ph != presencePhase { presencePhase = ph }
+        if ph != presencePhase {
+            CCDiagLog.shared.write("CCRooms", "\(name) 连接阶段 \(presencePhase) → \(ph)")
+            presencePhase = ph
+        }
         trackReconnecting(ph)
         let q: CCPresenceQuality = switch session.room.localParticipant.connectionQuality {
         case .unknown: .unknown
@@ -509,14 +536,24 @@ final class CCRoomSlot: Identifiable {
         case .good: .good
         case .excellent: .excellent
         }
-        if q != presenceQuality { presenceQuality = q }
+        if q != presenceQuality {
+            CCDiagLog.shared.write("CCRooms", "\(name) 网络质量 \(presenceQuality) → \(q)")
+            presenceQuality = q
+        }
         let bp = !botParticipants.isEmpty
-        if bp != botPresent { botPresent = bp }
+        if bp != botPresent {
+            CCDiagLog.shared.write("CCRooms", "\(name) bot \(bp ? "进房" : "全部离开")"
+                + "（\(botParticipants.compactMap { $0.identity?.stringValue }.joined(separator: ","))）")
+            botPresent = bp
+        }
         // bot 那张嘴刚进房间（连上 / 重连 / 服务端重启回来）→ 补拉断线期间的聊天记录。
         if CCChatPipeline.enabled { feed.observe() } else { chatSync.observe() }
 
         let ac = session.agent.isConnected
-        if ac != agentConnected { agentConnected = ac }
+        if ac != agentConnected {
+            CCDiagLog.shared.write("CCRooms", "\(name) 语音助手 \(ac ? "连上" : "断开")")
+            agentConnected = ac
+        }
 
         // 轨道比 id 不比对象：重连会换新对象但内容没变，比对象会误判成「变了」。
         let tracks = session.ccBotAudioTracks
@@ -524,9 +561,15 @@ final class CCRoomSlot: Identifiable {
 
         // Error 没法直接比，比文案 —— 错误条显示的本来也就是这个。
         let e = connectFailure ?? session.error
-        if e?.localizedDescription != connectionError?.localizedDescription { connectionError = e }
+        if e?.localizedDescription != connectionError?.localizedDescription {
+            CCDiagLog.shared.write("CCRooms", "\(name) 连接错误 → \(e.map { CCDiagLog.describe($0) } ?? "清除")")
+            connectionError = e
+        }
         let ae = session.agent.error
-        if ae?.localizedDescription != agentError?.localizedDescription { agentError = ae }
+        if ae?.localizedDescription != agentError?.localizedDescription {
+            CCDiagLog.shared.write("CCRooms", "\(name) 助手错误 → \(ae.map { CCDiagLog.describe($0) } ?? "清除")")
+            agentError = ae
+        }
     }
 
     /// 合并「在出声」来源（见 `isSpeaking` 文档；12-09 10:19 起多一个直播时移），变了才写。
@@ -595,14 +638,22 @@ final class CCRoomSlot: Identifiable {
     /// 「可以开口了」的绿灯看的是引擎真在采集（`CCAudioSessionPolicy.isCapturing`），
     /// 所以慢的那一下不会丢字，只是等得久一点。
     func connectWithoutMic() async {
-        guard !session.isConnected else { return }
+        guard !session.isConnected else {
+            CCDiagLog.shared.write("CCRooms", "\(name) 不连：已经是「连着」（\(session.room.connectionState)）")
+            return
+        }
+        let started = Date()
+        func ms() -> Int { Int(Date().timeIntervalSince(started) * 1000) }
+        CCDiagLog.shared.write("CCRooms", "\(name) 开始连接（取 token → room.connect）")
         do {
             let r = try await CloseCrabTokenSource(room: name).fetch(TokenRequestOptions())
+            CCDiagLog.shared.write("CCRooms", "\(name) 拿到 token（\(ms())ms），连 \(r.serverURL.host() ?? "?")")
             try await session.room.connect(url: r.serverURL.absoluteString, token: r.participantToken)
             connectFailure = nil
+            CCDiagLog.shared.write("CCRooms", "\(name) 连上（共 \(ms())ms）")
         } catch {
             connectFailure = error
-            print("[CCRooms] \(name) 连接失败：\(error.localizedDescription)")
+            CCDiagLog.log("CCRooms", "\(name) 连接失败：\(error.localizedDescription)（\(CCDiagLog.describe(error))，\(ms())ms）")
         }
         scheduleRefresh()
     }
@@ -894,6 +945,7 @@ final class CCRooms {
         guard !plan.toAdd.isEmpty || !plan.toRemove.isEmpty
             || plan.order != slots.map(\.name) || plan.active != activeName
         else { return }      // 没变化就别动，免得白触发一轮界面刷新
+        CCDiagLog.shared.write("CCRooms", "名单：加 \(plan.toAdd) 减 \(plan.toRemove) 顺序 \(plan.order) 当前 \(plan.active)")
 
         // 先补。如果已经有房间连着，新勾的也立刻连上 —— 否则用户勾完要等下次
         // 点连接才生效，中间那段方块是灰的，看着像坏了。
@@ -902,7 +954,7 @@ final class CCRooms {
             let slot = CCRoomSlot(name: name)
             slot.onConnectionLost = { [weak self, weak slot] in
                 guard let self, let slot else { return }
-                print("[CCReconnect] \(slot.name) 断线（SDK 已放弃自带重连）")
+                CCDiagLog.log("CCReconnect", "\(slot.name) 断线（SDK 已放弃自带重连）")
                 self.scheduleReconnect(slot)
             }
             slot.onStuckReconnecting = { [weak self, weak slot] in
@@ -962,6 +1014,7 @@ final class CCRooms {
 
     /// 把所有在线房间都连上。启动页那颗按钮走这里。
     func startAll() async {
+        CCDiagLog.shared.write("CCRooms", "开始：连全部勾选的房间（\(config.onlineRooms)）")
         wantConnected = true
         sync()
         // 并发连，不要一个个排队 —— 六个房间串行连，最后一个要等到天荒地老。
@@ -974,6 +1027,7 @@ final class CCRooms {
 
     func endAll() async {
         // 先撤意图、停掉所有重连循环 —— 否则挂断途中某个循环醒来，又把房间连回去。
+        CCDiagLog.shared.write("CCRooms", "挂断全部（\(slots.map(\.name))）")
         wantConnected = false
         for name in Array(reconnectTasks.keys) { cancelReconnect(name) }
         liveness.removeAll()
@@ -1001,13 +1055,13 @@ final class CCRooms {
             _ = try? await slot.session.room.localParticipant.setMicrophone(enabled: false)
             await slot.session.end()
         }
-        print("[CCRooms] 闲置休眠：\(slots.count) 个房间已断开")
+        CCDiagLog.log("CCRooms", "闲置休眠：\(slots.count) 个房间已断开")
     }
 
     /// 从闲置休眠回来（回前台）：照「开始」那条路把勾选的房间全连上。
     /// bot 那张嘴进房时聊天页自己补拉挂起期间的记录（`CCChatFeed.observe` / `CCChatSync.observe`）。
     func resumeFromIdle() async {
-        print("[CCRooms] 从闲置休眠恢复：重连全部房间")
+        CCDiagLog.log("CCRooms", "从闲置休眠恢复：重连全部房间")
         await startAll()
     }
 
@@ -1034,6 +1088,8 @@ final class CCRooms {
         //    总闸是幂等的，多跑一次不花什么。
         enforceGlobalMic(foreground: true)
         connecting.remove(slot.name)
+        CCDiagLog.shared.write("CCRooms", "\(slot.name) 连接流程结束：\(slot.session.isConnected ? "连着" : "没连上 → 交给重连循环")"
+            + " \(CCDiagLog.roomState(slot.session.room, bot: CCVoiceNoteRules.speakerIdentity(room: slot.name)))")
         // 没连上（网络不通、取 token 失败）：交给重连循环。
         // 如果本来就是重连循环调进来的，那条循环还在，这里的调用会被它挡掉。
         if !slot.session.isConnected { scheduleReconnect(slot) }
@@ -1050,7 +1106,13 @@ final class CCRooms {
         // 必须还在名单里：退掉一个房间时 `sync()` 会异步 `end()` 它，
         // 那一下同样触发「断线」回调 —— 不挡的话，刚退掉的房间会被自己连回来。
         guard wantConnected, reconnectTasks[name] == nil,
-              slots.contains(where: { $0 === slot }) else { return }
+              slots.contains(where: { $0 === slot }) else {
+            // 「决定不重连」的原因（诊断日志，12-21）
+            let why = !wantConnected ? "用户没在连（挂断 / 闲置休眠）"
+                : reconnectTasks[name] != nil ? "已有重连循环在跑" : "房间已不在名单"
+            CCDiagLog.shared.write("CCReconnect", "\(name) 不起新的重连循环：\(why)")
+            return
+        }
         let id = UUID()
         let task = Task { [weak self, weak slot] in
             var attempt = 0
@@ -1059,7 +1121,7 @@ final class CCRooms {
                 if !(immediate && attempt == 0) {
                     let wait = CCReconnectPolicy.delay(attempt: attempt)
                     self.retryStatus[name] = (attempt, Date().addingTimeInterval(wait))
-                    print("[CCReconnect] \(name) \(Int(wait)) 秒后第 \(attempt + 1) 次重连")
+                    CCDiagLog.log("CCReconnect", "\(name) \(Int(wait)) 秒后第 \(attempt + 1) 次重连")
                     try? await Task.sleep(for: .seconds(wait))
                     if Task.isCancelled { break }
                 }
@@ -1068,12 +1130,18 @@ final class CCRooms {
                     wantConnected: self.wantConnected,
                     isConnected: slot.session.isConnected,
                     inFlight: self.connecting.contains(name)
-                ) else { break }
-                await self.connectAwait(slot)
-                if slot.session.isConnected {
-                    print("[CCReconnect] \(name) 第 \(attempt + 1) 次重连成功")
+                ) else {
+                    let why = !self.wantConnected ? "用户没在连"
+                        : slot.session.isConnected ? "已经是「连着」（\(slot.session.room.connectionState)）" : "正在连"
+                    CCDiagLog.shared.write("CCReconnect", "\(name) 重连循环收手（第 \(attempt + 1) 次前）：\(why)")
                     break
                 }
+                await self.connectAwait(slot)
+                if slot.session.isConnected {
+                    CCDiagLog.log("CCReconnect", "\(name) 第 \(attempt + 1) 次重连成功")
+                    break
+                }
+                CCDiagLog.shared.write("CCReconnect", "\(name) 第 \(attempt + 1) 次重连没连上")
                 attempt += 1
             }
             // 只清自己那一格：`kick()` 可能已经换上了新循环。
@@ -1110,9 +1178,14 @@ final class CCRooms {
     /// 而 12-19 bunny 那次房间一直自称连着 —— Chris 回前台两次都没把它踢醒，只能划掉 App。
     /// 现在连着的房间各探一次活，不通的按探活规则强制重进。
     func kick(reason: String) {
-        guard wantConnected else { return }
+        guard wantConnected else {
+            CCDiagLog.shared.write("CCReconnect", "不踢（\(reason)）：用户没在连")
+            return
+        }
+        CCDiagLog.shared.write("CCReconnect", "踢一下（\(reason)）："
+            + slots.map { "\($0.name)=\($0.session.room.connectionState)\(connecting.contains($0.name) ? "/连接中" : "")" }.joined(separator: " "))
         for slot in slots where !slot.session.isConnected && !connecting.contains(slot.name) {
-            print("[CCReconnect] \(slot.name) 立刻重连（\(reason)）")
+            CCDiagLog.log("CCReconnect", "\(slot.name) 立刻重连（\(reason)）")
             cancelReconnect(slot.name)
             scheduleReconnect(slot, immediate: true)
         }
@@ -1124,17 +1197,20 @@ final class CCRooms {
             pathSatisfied = satisfied
             if satisfied { pathSignature = signature }
         }
-        if let reason = CCReconnectPolicy.networkKickReason(
+        let reason = CCReconnectPolicy.networkKickReason(
             wasSatisfied: pathSatisfied, satisfied: satisfied,
             oldSignature: pathSignature, newSignature: signature
-        ) {
-            kick(reason: reason)
+        )
+        if satisfied != pathSatisfied || (satisfied && signature != pathSignature) {
+            CCDiagLog.shared.write("CCReconnect", "网络 \(satisfied ? "通" : "断") 出口=[\(signature)] → \(reason ?? "不踢")")
         }
+        if let reason { kick(reason: reason) }
     }
 
     /// App 前后台切换（`CCRootView` 跟着 scenePhase 调）。只影响探活间隔；
     /// 回前台那一下的「立刻探」走 `kick`。
     func setForeground(_ fg: Bool) {
+        if fg != foreground { CCDiagLog.shared.write("CCRooms", fg ? "App 回到前台（active）" : "App 离开前台（inactive / background）") }
         foreground = fg
     }
 
@@ -1144,8 +1220,11 @@ final class CCRooms {
     /// 这里再补一次 immediate，循环已在就被 `scheduleReconnect` 自己挡掉，不会重复。
     /// `end()` 本身也给个上限：它要是也挂住了，至少把日志留下，等卡住看门狗下一轮再来。
     func forceRejoin(_ slot: CCRoomSlot, reason: String) {
-        guard wantConnected, slots.contains(where: { $0 === slot }) else { return }
-        print("[CCReconnect] \(slot.name) 强制重进（\(reason)）")
+        guard wantConnected, slots.contains(where: { $0 === slot }) else {
+            CCDiagLog.shared.write("CCReconnect", "\(slot.name) 不强制重进（\(reason)）：\(wantConnected ? "房间已不在名单" : "用户没在连")")
+            return
+        }
+        CCDiagLog.log("CCReconnect", "\(slot.name) 强制重进（\(reason)）")
         Task { @MainActor in
             let gate = CCProbeGate()
             let ended: Bool = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
@@ -1158,7 +1237,8 @@ final class CCRooms {
                     if gate.claim() { cont.resume(returning: false) }
                 }
             }
-            if !ended { print("[CCReconnect] \(slot.name) 断开旧会话 \(Int(CCReconnectPolicy.probeHardTimeout)) 秒没返回") }
+            CCDiagLog.shared.write("CCReconnect", "\(slot.name) 旧会话\(ended ? "已断开" : "断开超时")，立刻重连")
+            if !ended { CCDiagLog.log("CCReconnect", "\(slot.name) 断开旧会话 \(Int(CCReconnectPolicy.probeHardTimeout)) 秒没返回") }
             self.scheduleReconnect(slot, immediate: true)
         }
     }
@@ -1183,7 +1263,13 @@ final class CCRooms {
             wantConnected: wantConnected,
             phaseConnected: slot.session.room.connectionState == .connected,
             inFlight: probing.contains(name) || connecting.contains(name)
-        ) else { return }
+        ) else {
+            let why = !wantConnected ? "用户没在连"
+                : probing.contains(name) ? "上一次还在探" : connecting.contains(name) ? "正在连"
+                : "连接阶段 \(slot.session.room.connectionState)（不是 connected，归断线重连 / 卡住看门狗管）"
+            CCDiagLog.shared.write("CCReconnect", "\(name) 不探活（\(reason)）：\(why)")
+            return
+        }
         probing.insert(name)
         Task { @MainActor [weak self, weak slot] in
             defer { self?.probing.remove(name) }
@@ -1192,13 +1278,22 @@ final class CCRooms {
                       self.slots.contains(where: { $0 === slot }) else { return }
                 let outcome = await slot.probeLiveness()
                 var book = self.liveness[name] ?? CCReconnectPolicy.Liveness()
-                let action = book.record(outcome, now: Date())
+                let now = Date()
+                let lastForce = book.lastForceAt
+                let action = book.record(outcome, now: now)
                 self.liveness[name] = book
+                var note = ""
+                if outcome == .dead, action == CCReconnectPolicy.ProbeAction.none, let lastForce {
+                    note = "；不重进：距上次强制重进 \(Int(now.timeIntervalSince(lastForce))) 秒 < \(Int(CCReconnectPolicy.minForceGap)) 秒保护"
+                } else if outcome == .inconclusive {
+                    note = "；说不清（对端忙 / 限流），不算不通"
+                }
+                CCDiagLog.shared.write("CCReconnect", "\(name) 探活记账（\(reason)）：\(outcome) → \(action) 连续不通 \(book.failures)\(note)")
                 switch action {
                 case .none:
                     return
                 case .reprobeSoon:
-                    print("[CCReconnect] \(name) 探活没回音（\(reason)），\(Int(CCReconnectPolicy.probeRetryGap)) 秒后再探")
+                    CCDiagLog.log("CCReconnect", "\(name) 探活没回音（\(reason)），\(Int(CCReconnectPolicy.probeRetryGap)) 秒后再探")
                     try? await Task.sleep(for: .seconds(CCReconnectPolicy.probeRetryGap))
                 case .forceRejoin:
                     self.forceRejoin(slot, reason: "连着但不通：探活连续 \(CCReconnectPolicy.probeFailuresToForce) 次没回音（\(reason)）")
@@ -1217,6 +1312,7 @@ final class CCRooms {
     func activate(_ name: String) {
         guard name != activeName, slots.contains(where: { $0.name == name }) else { return }
         let previous = active
+        CCDiagLog.shared.write("CCRooms", "切房间 \(activeName) → \(name)")
         activeName = name
         config.room = name          // 让抽屉、启动页那些读 config.room 的地方跟上
         // 切到这个房间时顺手探一下活：用户正要用它，卡住的话立刻发现（事件触发，代替高频定时探）。

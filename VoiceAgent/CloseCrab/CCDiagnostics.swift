@@ -343,6 +343,9 @@ struct CCDiagnosticsView: View {
                     Text(verbatim: "每秒采一次。带 ⭐️ 的两行是判断「该不该加深缓冲」的关键：吞字次数高但到得太晚很少 → 是真丢包，加缓冲没用；到得太晚很多 → 包其实到了只是晚了，抬高服务端的最小播放延迟就能救。")
                 }
 
+                // 诊断日志落盘 ＋ 导出（Chris 12-21：App 自以为连着、其实发不出消息，重启后什么都查不到）
+                CCDiagExportSection()
+
                 ForEach(diag.groups) { group in
                     Section {
                         ForEach(group.rows) { row in

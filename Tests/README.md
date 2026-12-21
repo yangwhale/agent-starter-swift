@@ -14,6 +14,7 @@
 | `CCReconnectPolicy.swift`（＋`CCPresence.swift`） | `CCReconnectPolicyTests.swift` | 83 | 断线重连：退避单调、封顶、**不设次数上限**、2×2×2 真值表（用户挂断不连、SDK 自己重连时 app 不插手、已在连时不重复发起）；卡住看门狗也盯 `.connecting`；**连着但不通**（2026-12-19 bunny 71 分钟那次）：RPC 错误码→活着/不通/说不清（1400「方法不认识」＝活着）、探活 2×2×2、不定时探活（只靠回前台/换网/切房间事件触发）、ack＜硬超时、最坏 1 分钟内强制）、记账状态机（两次不通才拆、强制间隔保护、时钟倒退不卡死、一直不通一小时里反复强制且间隔达标）、网络切换（Wi-Fi↔蜂窝）也踢；15 条变异 15 杀 |
 | `CCIdleSleepPolicy.swift`（＋`CCAttentionRules.swift`） | `CCIdleSleepPolicyTests.swift` | 67 | 后台闲置休眠（2026-12-19）：只在后台计时、锁屏两步不挪起点、到点只睡一次、容差与醒晚了；**只有用户动作复位**（逐个 Interaction），bot 回复 / 自动播放 / bot 忙都不复位、**bot 忙一宿照样第 30 分钟睡**；别的设备的时刻（全局联动）取较大者、未来时刻夹到现在、睡了叫不醒；回前台恢复并重新给满；永不 / 改档 / 1 分钟测试档；时钟往回拨；睡眠动作顺序（交还会话最后、先停麦和本地播放）；`cc.attention` 节流 60 秒与属性解析；12 条变异 12 杀 |
 | `CCPowerTest.swift` | `CCPowerTestTests.swift` | 23 | 耗电对照测试启动参数（2026-12-19，只在 Debug 构建生效）：子开关只认总开关 `-ccPowerTest YES`（漏了总开关＝什么都不覆盖、也不冻结）；冻结写只跟总开关、`-ccPowerReport` 不冻；`-ccPowerRooms` 的 all / active / 名单（下架的丢掉、全丢光退回 active、当前房间不在名单挪到第一个、按服务端顺序）；tag 进文件名所以只收 `[A-Za-z0-9_-]`≤40；`current` 能从 nonisolated 读（编译期断言）；编译要加 `-D DEBUG`；4 条变异 4 杀 |
+| `CCDiagLogRules.swift` ＋ `CCDiagLog.swift` | `CCDiagLogTests.swift` | 95 | 诊断日志落盘（Chris 12-21：App 自以为连着、其实发不出消息，重启后什么都查不到）：时间戳带毫秒带时区（HKT / 纽约负偏移 / 加德满都 +05:45、毫秒向下取整不进位、1000 毫秒严格递增）、一条事件永远一行、超长截断按字符、标签清洗；抹凭据（URL 里的 access_token、裸 JWT、Bearer、api_key、带引号的 secret，**先抹后截**——JWT 跨截断线也不漏半截）、消息只记 id / 长度 / 类型；滚动开闭边界、空文件不换、UTC 文件名与同毫秒序号排序、清理从最旧删且最新的永远不删；**写盘器真写临时目录**：批量（没到点不落盘）、定时与攒够字节两种自动落盘、换文件不丢行不乱序、只留最近 N 个、总量封顶、重启续写未满的文件、导出先落盘再从旧到新拼接并清掉上次导出、tail 跨文件、8 线程并发 2000 行不丢且线程内有序、没目录不崩；能从 nonisolated 调（编译期断言）；27 条变异 27 杀（1 条靠数据竞争崩溃杀）＋ 拿掉两处 `nonisolated` 都编译期拦住 |
 | `CCPresence.swift` | `CCPresenceTests.swift` | 52 | 在线小圆点五态：挂断灰不是红、断线想连是红、刚连上质量未知是绿、SDK 重连是黄；非 connected 时不看 bot/质量；读屏文字齐全且互异 |
 | `CCFaceMood.swift`（＋`CCPresence.swift`） | `CCFaceMoodTests.swift` | 311 | 活脸八张脸：没连上不看残值、**连着但 bot 不在＝睡着**、**「在听」压过「等你」**（原固件 listening 压过 needs_you）、「等你」压过「在说话」、静音不画说话、「刚干完」3 秒窗口左闭右开且时间倒退不算；128 行真值表对照参考实现；叮声只认边沿（刚连上第一份不叮、wait 挂着不重复叮、干完必须带总结）、3 秒去重按房间×事件分键 |
 | `CCFaceMotion.swift`（＋`CCFaceMood` `CCPresence` `CCFaceGrokEyes` `CCMetalGlow`） | `CCFaceMotionTests.swift` | 276 | AgentTouch 移植的数逐字对原固件：眨眼 320 ms／闭 134 ms、GCFG 间隔与进场先眨、胶囊干活眨 grok 不眨；扫视 3.8 s；问号 / 省略号点阵逐位对 glcdfont；**空闲满 10 分钟每 2–5 分钟「没人理」4.5 秒**（只插进空闲、叹气算一次换状态）；表情池 V0 进场、绝不连着同一张、needs ≥3 s、180 ms 过渡；grok 弹簧按原固件 30 fps 半隐式欧拉推（第一帧 0.262、过冲 1.6%、第 11 帧贴死）、池子首张进场、眨眼绕质心压扁；**眼白下沿恒为 271＋浮动**；减弱动态时画面不随时间变；小尺寸无心情道具但有头饰；遮罩不透明度层次与「切口＝挖掉」；跟声音柱子共用的阴影参数 |
@@ -254,6 +255,39 @@ App 侧参数在 `VoiceAgent/CloseCrab/CCPowerTest.swift`，每分钟打点在 `
 
 Mac：`xcodebuild … -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build`，然后
 `VoiceAgent.app/Contents/MacOS/VoiceAgent -ccSpike YES -ccSpikeAuto YES -ccSpikeQuit YES` 跑 10 次，结果在 `~/Documents/spike-mac-*.json`。
+
+## 诊断日志：从真机拉下来（`CCDiagLog`，2026-12-21）
+
+App 把连接 / 探活 / 重连 / RPC 失败 / 发送 / 音频会话 / 按住说话 / 锁屏卡片 / 耳机命令这些事件写进本机，
+一行一条：`2026-12-21 19:21:03.123+08:00 [CCReconnect] hulk 探活 → dead（硬超时 10 秒 RPC 没返回）…`。
+不写消息正文（只记 id / 长度 / 类型）、不写 token（`CCDiagLogRules.redact` 兜底抹）。
+
+- 目录：App 容器里的 `Library/Application Support/diag/`，文件 `diag-<UTC 时间>.log`；
+  单文件 1.5 MB 换新、最多留 6 个、总量封顶 10 MB；后台串行队列攒批，2 秒或 32 KB 落一次盘，进后台 / 锁屏 / 被杀前同步落盘
+- 诊断页（「连接诊断」）有「导出日志」（iPhone 弹分享面板，Mac 弹「存储为…」）和「拷贝最近 300 行」
+- bundle id：`com.higcp.closecrab.voice`
+
+**iPhone / iPad**（Mac 上，设备连着、已解锁）：
+
+```bash
+# 先看有哪些文件
+xcrun devicectl device info files --device <UDID> \
+  --domain-type appDataContainer --domain-identifier com.higcp.closecrab.voice \
+  --subdirectory "Library/Application Support/diag"
+# 拉整个目录
+xcrun devicectl device copy from --device <UDID> \
+  --domain-type appDataContainer --domain-identifier com.higcp.closecrab.voice \
+  --source "Library/Application Support/diag" --destination ./diag-iphone
+# 目录拉不下来就按上面列出的文件名一个一个拉：--source "Library/Application Support/diag/diag-….log"
+```
+
+**Mac**（App 开了沙箱，所以在容器里）：
+
+```
+~/Library/Containers/com.higcp.closecrab.voice/Data/Library/Application Support/diag/
+```
+
+Mac 上 App 自己的日志开头那行 `━━━━ 启动 …` 里也写了实际目录（`日志目录=…`），以那一行为准。
 
 ## 写不进这里的部分
 

@@ -23,9 +23,9 @@ enum CCMacMicRelease {
     static func reassertMuteMode() {
         do {
             try AudioManager.shared.set(microphoneMuteMode: .restart)
-            print("[CCMacMicRelease] 静音模式：restart（闭麦真的停录音）")
+            CCDiagLog.log("CCMacMicRelease", "静音模式：restart（闭麦真的停录音）")
         } catch {
-            print("[CCMacMicRelease] ⚠️ 静音模式设置失败，闭麦仍占麦: \(error.localizedDescription)")
+            CCDiagLog.log("CCMacMicRelease", "⚠️ 静音模式设置失败，闭麦仍占麦: \(error.localizedDescription)")
         }
     }
 
@@ -34,9 +34,9 @@ enum CCMacMicRelease {
         guard AudioManager.shared.isRecordingAlwaysPreparedMode else { return }
         do {
             try await AudioManager.shared.setRecordingAlwaysPreparedMode(false)
-            print("[CCMacMicRelease] 关掉录音预热（\(reason)）")
+            CCDiagLog.log("CCMacMicRelease", "关掉录音预热（\(reason)）")
         } catch {
-            print("[CCMacMicRelease] ⚠️ 关录音预热失败（\(reason)）：\(error.localizedDescription)")
+            CCDiagLog.log("CCMacMicRelease", "⚠️ 关录音预热失败（\(reason)）：\(error.localizedDescription)")
         }
     }
 }

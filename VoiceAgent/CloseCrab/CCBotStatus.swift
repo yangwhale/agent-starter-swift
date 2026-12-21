@@ -471,7 +471,7 @@ final class CCBotStatus {
                     responseTimeout: 8
                 )
             } catch {
-                print("[CCBotStatus] \(roomName) 拉步骤详情失败 \(log)#\(n)：\(error.localizedDescription)")
+                CCDiagLog.log("CCBotStatus", "\(roomName) 拉步骤详情失败 \(log)#\(n)：\(error.localizedDescription)")
                 stepDetails.fail(log: log, n: n, "rpc")
                 return
             }
@@ -482,7 +482,7 @@ final class CCBotStatus {
                 stepDetails.finish(log: log, n: n, d)
                 return
             case let .failed(why):
-                print("[CCBotStatus] \(roomName) 步骤详情拉不到 \(log)#\(n)：\(why)")
+                CCDiagLog.log("CCBotStatus", "\(roomName) 步骤详情拉不到 \(log)#\(n)：\(why)")
                 stepDetails.fail(log: log, n: n, why)
                 return
             }
@@ -513,7 +513,7 @@ final class CCBotStatus {
                     responseTimeout: 8
                 )
             } catch {
-                print("[CCBotStatus] \(roomName) 拉步骤失败 \(log)：\(error.localizedDescription)")
+                CCDiagLog.log("CCBotStatus", "\(roomName) 拉步骤失败 \(log)：\(error.localizedDescription)")
                 return
             }
             guard let page = CCTurnSteps.Page.parse(reply), page.ok else {

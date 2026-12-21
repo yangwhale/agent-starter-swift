@@ -40,8 +40,10 @@ nonisolated enum CCPTTTrace {
         let line = since.map { "PTT +\($0)ms \(what)" } ?? "PTT \(what)"
         logger.notice("\(ts, privacy: .public) \(line, privacy: .public)")
         print("[CCPTTTrace] \(ts) \(line)")
+        // 落盘（`CCDiagLog`）：iPhone 和 Mac 都写；转进「音频事件」那张表时不再重复落盘。
+        CCDiagLog.shared.write("ptt", line)
         #if os(iOS) || os(visionOS)
-            Task { @MainActor in CCAudioSessionPolicy.shared.log(line) }
+            Task { @MainActor in CCAudioSessionPolicy.shared.log(line, persist: false) }
         #endif
     }
 }

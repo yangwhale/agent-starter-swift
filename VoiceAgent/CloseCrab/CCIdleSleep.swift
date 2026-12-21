@@ -149,7 +149,7 @@ final class CCIdleSleep {
         reconnectOnWake = rooms?.wantConnected ?? false
         let minutes = choice.rawValue
         CCPTTTrace.mark("闲置 \(minutes) 分钟没互动 → 休眠（醒来\(reconnectOnWake ? "重连" : "不重连，用户本来就挂断了")）")
-        print("[CCIdleSleep] 后台闲置 \(minutes) 分钟 → 休眠")
+        CCDiagLog.log("CCIdleSleep", "后台闲置 \(minutes) 分钟 → 休眠")
         CCPowerMeter.shared.mark("idle_sleep")
         sleeping = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -191,7 +191,7 @@ final class CCIdleSleep {
         sleeping?.cancel()
         sleeping = nil
         CCPTTTrace.mark("回前台 → 从休眠恢复（\(reconnectOnWake ? "重连全部房间" : "不重连")）")
-        print("[CCIdleSleep] 回前台 → 恢复")
+        CCDiagLog.log("CCIdleSleep", "回前台 → 恢复")
         CCPowerMeter.shared.mark("idle_wake")
         // 顺序：先把会话要回来（播放引擎起来时会话得是激活的），再放开轮询、连房间。
         CCAudioSessionPolicy.shared.setIdleSuspended(false)

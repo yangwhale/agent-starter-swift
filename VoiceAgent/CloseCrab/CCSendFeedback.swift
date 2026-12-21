@@ -11,6 +11,8 @@ import Foundation
 @MainActor
 enum CCSendFeedback {
     static func fire(_ source: CCSendFeedbackRules.Source, _ moment: CCSendFeedbackRules.Moment) {
+        // 每一次发送的「按下 / 发出 / 失败」都从这里过（打字、快捷回复、按住说话、重发、手表……），只记来源和结果，不记内容。
+        CCDiagLog.shared.write("send", "\(source.rawValue) → \(moment)")
         let plan = CCSendFeedbackRules.plan(source, moment, appActive: appActive, privateOutput: privateOutput)
         switch plan.haptic {
         case .none: break

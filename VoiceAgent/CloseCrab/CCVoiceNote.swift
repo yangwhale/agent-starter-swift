@@ -517,7 +517,7 @@ final class CCVoiceNote {
             let why = await upload(clip.url, id: clip.id, quote: quote, bundle: clip.bundle)
             resending[clip.id] = nil
             if let why {
-                print("[CCVoiceNote] \(roomName) 补发失败：\(why)")
+                CCDiagLog.log("CCVoiceNote", "\(roomName) 补发失败：\(why)")
                 CCSendFeedback.fire(.resend, .failed)
             } else {
                 clips.markSent(clip.id)
@@ -542,8 +542,15 @@ final class CCVoiceNote {
         // 房间可能还在重连（刚回前台）、bot 可能还没进来：先等一会儿，等不到再明说失败 ——
         // 不在的话字节流发给一个不存在的人，SDK 不一定报错，界面会显示「已发出」而其实没人收。
         let deadline = Date().addingTimeInterval(CCVoiceNoteRules.connectWait)
+        let started = Date()
+        let bytes = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.intValue ?? -1
+        // 诊断日志（12-21）：只记 id、字节数、带没带引用 / 附件，不记内容
+        CCDiagLog.shared.write("CCVoiceNote", "\(roomName) 发语音 id=\(id ?? "-") \(bytes)B\(quote != nil ? " 带引用" : "")"
+            + "\(bundle != nil ? " 带附件" : "") \(CCDiagLog.roomState(session.room, bot: target.stringValue))")
         while !(session.room.connectionState == .connected && session.room.remoteParticipants[target] != nil) {
             if Date() > deadline {
+                CCDiagLog.shared.write("CCVoiceNote", "\(roomName) 发语音 id=\(id ?? "-") 放弃：等了 \(Int(CCVoiceNoteRules.connectWait)) 秒"
+                    + " \(CCDiagLog.roomState(session.room, bot: target.stringValue))")
                 return session.room.connectionState == .connected ? "\(roomName) 不在房间里" : "\(roomName) 没连上"
             }
             CCPTTTrace.mark("等房间连上再发（\(session.room.connectionState)）")
@@ -564,8 +571,11 @@ final class CCVoiceNote {
                 )
             )
             }
+            CCDiagLog.shared.write("CCVoiceNote", "\(roomName) 发语音 id=\(id ?? "-") 字节流发完 \(Int(Date().timeIntervalSince(started) * 1000))ms")
             return nil
         } catch {
+            CCDiagLog.shared.write("CCVoiceNote", "\(roomName) 发语音 id=\(id ?? "-") 失败 \(Int(Date().timeIntervalSince(started) * 1000))ms"
+                + "（\(CCDiagLog.describe(error))）\(CCDiagLog.roomState(session.room, bot: target.stringValue))")
             return error.localizedDescription
         }
     }
@@ -604,7 +614,7 @@ final class CCVoiceNote {
 
     private func fail(_ why: String) {
         CCPTTPause.shared.release()
-        print("[CCVoiceNote] \(roomName) 失败：\(why)")
+        CCDiagLog.log("CCVoiceNote", "\(roomName) 失败：\(why)")
         CCHaptics.pttFailed()
         flash(.failed(why), for: CCVoiceNoteRules.flashFail)
     }

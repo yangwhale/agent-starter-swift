@@ -280,7 +280,10 @@ final class CCAttachSender {
                 _ = try await session.room.localParticipant.sendFile(url, options: options)
             }
         } catch {
+            // 落盘只记 id / 大小 / 类型，不记文件名（隐私）
             print("[CCAttachSender] \(roomName) 上传 \(meta.name) 失败：\(error.localizedDescription)")
+            CCDiagLog.shared.write("CCAttachSender", "\(roomName) 上传 id=\(meta.id) \(meta.size)B \(meta.mime) 失败：\(CCDiagLog.describe(error))"
+                + " \(CCDiagLog.roomState(session.room, bot: target.stringValue))")
             return error.localizedDescription
         }
         // 等 ack：服务端写完盘才回。等不到不算失败（老服务端 / 包丢了），交给 cc.post 裁判。
@@ -358,6 +361,7 @@ final class CCAttachSender {
             if let w = await ensureUploaded(m) {
                 // 服务端等不到会照发语音、在聊天里说明缺了几个；这边也提示一行
                 print("[CCAttachSender] \(roomName) 随语音的附件 \(m.name) 没传上去：\(w)")
+                CCDiagLog.shared.write("CCAttachSender", "\(roomName) 随语音的附件 id=\(m.id) 没传上去：\(w)")
                 showNotice("「\(m.name)」没传上去：\(w)")
                 continue
             }
@@ -468,7 +472,7 @@ final class CCAttachSender {
         case let .failed(why):
             msg.state = .failed
             msg.error = why
-            print("[CCAttachSender] \(roomName) 发送失败：\(why)")
+            CCDiagLog.log("CCAttachSender", "\(roomName) 发送失败：\(why)")
             CCSendFeedback.fire(source, .failed)
         case .reupload:
             return
@@ -583,7 +587,7 @@ extension CCRoomSlot {
         case .none:
             return nil
         case .oldServer:
-            print("[CCVoiceBundle] \(name) 服务端还不认 voiceatts，语音单独发、附件留在输入框")
+            CCDiagLog.log("CCVoiceBundle", "\(name) 服务端还不认 voiceatts，语音单独发、附件留在输入框")
             return nil
         case .notReady:
             attach.showNotice("附件还在处理，这段语音先单独发了")

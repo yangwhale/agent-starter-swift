@@ -95,6 +95,7 @@
             let line = "\(f.string(from: Date())) \(text)"
             events = Array(([line] + events).prefix(4))
             print("[CCNowPlaying] \(line)")
+            CCDiagLog.shared.write("CCNowPlaying", text)
         }
 
         /// 命令该转给谁。**弱引用** —— 房间销毁时这里不该把它吊着。
