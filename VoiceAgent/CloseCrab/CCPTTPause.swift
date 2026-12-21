@@ -14,11 +14,16 @@ import Foundation
 ///
 /// ## 快
 ///
-/// 按下同一帧本地先静（本地播放器 pause、这个房间远程音轨拧 0，Chris 09:32），开麦不等 RPC，服务端暂停异步发。
-/// 松手当场还原音量、撤掉本地「先停着」（Chris 09:36），再等暂停那一下落定（一般早就回来了），按此刻的状态判断要不要继续
-/// （`CCPTTAudioRules.shouldResume`），要继续就异步发、不等回执 —— 按下后 RPC 还没回来就松手也是这个顺序，最后状态一致。
-/// 继续在尾音录完时就发出去（不等上传），赶在这条语音转写完之前到服务端：服务端在「暂停着」时收到新消息会解除暂停、
-/// 丢掉旧段（`discord_voice_sidecar.user_returned`），继续先到就不会走到那一支。
+/// 按下同一帧本地先静（本地播放器 pause、这个房间远程音轨拧 0，Chris 12-20 09:32），开麦不等 RPC，服务端暂停异步发。
+/// 松手当场还原音量、撤掉本地「先停着」（Chris 12-20 09:36），等暂停那一下发完（保证继续排在暂停后面到服务端），
+/// 然后**直接发 `cc.playback.resume`**、不等回执。
+///
+/// ## 松手一定继续（Chris 12-21 08:20）
+///
+/// 这次按住期间发过暂停，松手就继续；唯一例外是按住期间本机用户自己点了暂停 / 停止 / 跳过（`CCPTTAudioRules.shouldResume`）。
+/// 不看 App 此刻以为的状态，也不走 `CCPlaySync.command` 的换算（它在本机以为「已经在放」时什么都不发、以为「空闲」时会变成重播），
+/// 而是原样发不点名的继续：服务端自己决定 —— 停着就接着放、两段之间就取消「下一段先停住」、已经在放就是空操作。
+/// 12-21 00:18 的事故：按住期间发了暂停，松手按「还停在同一段」那套判断判成不继续，继续一次没发，服务端永远「用户暂停中」。
 @MainActor
 final class CCPTTPause {
     static let shared = CCPTTPause()
@@ -26,17 +31,17 @@ final class CCPTTPause {
     private struct Weak { weak var slot: CCRoomSlot? }
     private var slots: [String: Weak] = [:]
 
-    /// 一个房间这次按下的账。`pausing` 发暂停那一下，返回「是我们停的」那一笔（没停 nil）。
+    /// 一个房间这次按住发过暂停的账（有这一笔 ＝ 松手要继续）。`pausing` 是发暂停那一下。
     private struct Entry {
-        var pausing: Task<CCPTTAudioRules.Hold?, Never>
-        /// 期间本机用户自己按过播放控制（`noteManual`）。
-        var manual = false
+        var pausing: Task<Void, Never>
+        /// 按住期间本机用户点过暂停 / 停止 / 跳过（`noteManual`）：松手不继续。
+        var manualStop = false
     }
 
     private var entries: [String: Entry] = [:]
-    /// 正在发继续的房间：这时又按下，等继续回来再判断要不要停（不然看到的是「还停着」，就不停了）。
+    /// 正在发继续的房间：这时又按下也算在放（状态还没回到「在放」），新的暂停排在这条继续后面发。
     private var resuming: [String: Task<Void, Never>] = [:]
-    /// 每按一次加一：松手的收尾等暂停回来时又按下了，就别继续（留给下一次松手）。
+    /// 每按一次加一：松手的收尾等暂停发完时又按下了，就别继续 —— 连按时由最后一次松手负责继续。
     private var pressID = 0
 
     private init() {}
@@ -73,11 +78,9 @@ final class CCPTTPause {
         CCPTTTrace.mark("按住说话：本地先静 \(room)，再发服务端暂停 \(v.fid.isEmpty ? "-" : v.fid)")
         // ② 再发服务端暂停（排在上一次的继续后面，免得两条 RPC 次序反了）
         let prior = resuming[room]
-        let hold = CCPTTAudioRules.hold(for: v)
-        let task = Task<CCPTTAudioRules.Hold?, Never> { @MainActor in
+        let task = Task { @MainActor in
             await prior?.value
             await local.perform(.pause, slot: slot, fid: nil, fromPTT: true)
-            return hold
         }
         entries[room] = Entry(pausing: task)
     }
@@ -105,23 +108,21 @@ final class CCPTTPause {
         let id = pressID
         let rooms = Array(entries.keys)
         Task { @MainActor in
-            // 判断要按暂停落定后的状态：等暂停那一下（一般早就回来了）。
-            for r in rooms { _ = await entries[r]?.pausing.value }
-            guard id == pressID else { return }          // 等的时候又按下了：留给那一次松手
+            // 等暂停那一下发完：继续必须排在它后面到服务端（一般早就回来了）。
+            for r in rooms { await entries[r]?.pausing.value }
+            guard id == pressID else { return }          // 等的时候又按下了：留给最后一次松手
             for r in rooms {
-                guard let e = entries.removeValue(forKey: r) else { continue }
-                let hold = await e.pausing.value
-                guard let slot = slots[r]?.slot else { continue }
-                let v = Self.view(slot)
-                guard CCPTTAudioRules.shouldResume(hold, manual: e.manual, now: v) else {
-                    CCPTTTrace.mark("按住说话松手：\(r) 不继续（\(e.manual ? "期间手动操作过" : "状态已变：\(v.st) \(v.fid)")）")
+                guard let e = entries.removeValue(forKey: r), let slot = slots[r]?.slot else { continue }
+                guard CCPTTAudioRules.shouldResume(paused: true, manualStop: e.manualStop) else {
+                    CCPTTTrace.mark("按住说话松手：\(r) 不继续（按住期间手动点了暂停 / 停止 / 跳过）")
                     CCPlaySyncDriver.shared.reconcile(r)     // 本地照状态对一次
                     continue
                 }
-                CCPTTTrace.mark("按住说话松手：继续 \(r) 的 \(v.fid)")
-                // 异步发，不等回执。记着它只为了：这时又按下，下一条暂停排在它后面发。
+                CCPTTTrace.mark("按住说话松手：继续 \(r)（cc.playback.resume，不点名）")
+                // 不等回执；记着它只为了：这时又按下，下一条暂停排在它后面发。本地播放器跟着服务端推来的状态走。
                 let t = Task { @MainActor in
-                    await CCLocalReplyPlayer.shared.perform(.resume, slot: slot, fid: nil, fromPTT: true)
+                    let json = await slot.playback.command("resume", payload: [:], refresh: false)
+                    if json == nil { CCPTTTrace.mark("按住说话松手：继续 \(r) 没发成（\(slot.playback.lastError ?? "?")）") }
                 }
                 resuming[r] = t
                 Task { @MainActor in
@@ -132,9 +133,15 @@ final class CCPTTPause {
         }
     }
 
-    /// 本机用户按了播放控制（`CCLocalReplyPlayer.perform`，按住说话自己发的不算）：这个房间松手时不自作主张继续。
-    func noteManual(room: String) {
-        entries[room]?.manual = true
+    /// 本机用户按了播放控制（`CCLocalReplyPlayer.perform`，按住说话自己发的不算）：暂停 / 停止 / 跳过 ⇒ 这个房间松手不继续。
+    func noteManual(room: String, _ intent: CCPlaybackRules.Intent) {
+        let m: CCPTTAudioRules.Manual = switch intent {
+        case .pause: .pause
+        case .stop: .stop
+        case .skip: .skip
+        default: .other
+        }
+        if CCPTTAudioRules.blocksResume(m) { entries[room]?.manualStop = true }
     }
 
     /// 不归服务端状态管的声音：本地直接停 / 还。各自记着「是按住说话停的」，没停过的还是空操作。
@@ -154,6 +161,6 @@ final class CCPTTPause {
         case .paused: .paused
         case .idle: .idle
         }
-        return CCPTTAudioRules.View(st: st, fid: s.fid, hold: s.hold, queue: s.queue)
+        return CCPTTAudioRules.View(st: st, fid: s.fid)
     }
 }

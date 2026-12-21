@@ -403,10 +403,10 @@ extension CCLocalReplyPlayer {
     ///
     /// - Parameter refreshFirst: 先拉一次远程进度再判断。一颗键（锁屏时轮询可能停着、本地状态是旧的）必须给 true，
     ///   理由见 `CCNowPlaying.toggle(via:)`；气泡上点的、本地没装着这段时也会自动先拉。
-    /// - Parameter fromPTT: 按住说话自己发的暂停 / 继续（`CCPTTPause`）。其余都是用户按的：记一笔，松手时不自作主张继续。
+    /// - Parameter fromPTT: 按住说话自己发的暂停 / 继续（`CCPTTPause`）。其余都是用户按的：暂停 / 停止 / 跳过记一笔，松手时不继续。
     func perform(_ intent: CCPlaybackRules.Intent, slot: CCRoomSlot, fid: String?, refreshFirst: Bool = false,
                  fromPTT: Bool = false) async {
-        if !fromPTT { CCPTTPause.shared.noteManual(room: slot.name) }
+        if !fromPTT { CCPTTPause.shared.noteManual(room: slot.name, intent) }
         // 服务端支持播放状态（2026-12-15）：每颗键都只改服务端状态，本机跟着状态走（`CCPlaySyncDriver`）——
         // Mac 上点重播，戴着耳机的手机一起响（Chris 11:07）。老服务端才走下面那套本地 / 远程分开判的老路。
         //

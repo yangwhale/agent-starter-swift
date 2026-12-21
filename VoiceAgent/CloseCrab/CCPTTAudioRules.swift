@@ -17,27 +17,17 @@ import Foundation
 /// 服务端的暂停 ＝ 把状态的锚点记在当前位置、钟停（`playstate.pause`），直播段连播放器一起停（不再推流）；
 /// 继续 ＝ 从锚点接着放（`playstate.resume`），不跳段、不重放。
 nonisolated enum CCPTTAudioRules {
-    /// 服务端播放状态里跟这件事有关的几位（`CCPlaySync.State` 的子集；老服务端由远程进度换算）。
+    /// 服务端播放状态里跟「按下要不要停」有关的那一位（`CCPlaySync.State.st`；老服务端由远程进度换算）。
     enum Play: Equatable { case playing, paused, idle }
 
     struct View: Equatable {
         var st: Play
-        /// 当前段（idle 时是刚放完的那段）。
+        /// 当前段（只写日志用）。
         var fid: String
-        /// 暂停按在两段之间：下一段装好先停在 0 秒。
-        var hold: Bool = false
-        /// 排在当前段后面的段。
-        var queue: [String] = []
     }
 
-    /// 按下那一刻记下的「这次是我们停的」。
-    struct Hold: Equatable {
-        /// 按下时在放的段。
-        var fid: String
-        /// 按下时排在它后面的段：暂停 RPC 到服务端时这段刚好放完，服务端会记成「下一段先停住」，
-        /// 松手时停着的就是队列里的下一段 —— 那也是我们停的。
-        var queue: [String]
-    }
+    /// 按住期间本机用户自己按的播放控制。
+    enum Manual: Equatable { case pause, stop, skip, other }
 
     /// 远程音轨该用的音量（`CCRoomSlot.enforceMute`）。三样叠加，任何一样要 0 就是 0：
     /// - `muted`：房间静音（用户设的，松手后照旧是 0）；
@@ -52,24 +42,16 @@ nonisolated enum CCPTTAudioRules {
         v.st == .playing || localPlayingThisRoom
     }
 
-    /// 按下时要记的那一笔（`shouldPause` 为真时）。
-    static func hold(for v: View) -> Hold { Hold(fid: v.fid, queue: v.queue) }
+    /// 按住期间本机用户的这一下，要不要让松手**不**继续：只有暂停 / 停止 / 跳过（他明确不想接着听这段）。
+    /// 继续、重播、±10 秒、一颗键都不算 —— 那些本来就是要放。
+    static func blocksResume(_ m: Manual) -> Bool { m != .other }
 
-    /// 松手时要不要发继续。只有**我们停的、而且停着的还是我们停的那样**才继续：
-    /// - 按下时没停（`hold == nil`）→ 不动；
-    /// - 期间本机用户自己按过播放控制（暂停 / 继续 / 重播 / 跳过 / ±10 秒，`manual`）→ 不动，听他的；
-    /// - 现在停着、停的是按下时那段（或按下时排在后面的段：暂停撞上换段被记成「下一段先停住」）→ 继续；
-    /// - 现在是两段之间「下一段先停住」→ 继续（取消先停住）；
-    /// - 其他（已经在放 ＝ 别的设备按了继续 / 重播 / 跳过；空闲 ＝ 被停止或放完；停在一段不相干的段上）→ 不动。
-    static func shouldResume(_ hold: Hold?, manual: Bool, now: View) -> Bool {
-        guard let hold, !manual else { return false }
-        switch now.st {
-        case .paused:
-            return !now.fid.isEmpty && (now.fid == hold.fid || hold.queue.contains(now.fid))
-        case .idle:
-            return now.hold
-        case .playing:
-            return false
-        }
-    }
+    /// 松手要不要发继续（Chris 12-21 08:20 之后的简化版）：**这次按住期间我们发过暂停，松手就发继续**；
+    /// 唯一例外是按住期间本机用户手动点过暂停 / 停止 / 跳过（`blocksResume`）。
+    ///
+    /// **不看此刻的状态**（停在哪段、换没换段、有没有「下一段先停住」）。原来要求「还停在按下时那段 / 排在后面的段」，
+    /// 12-21 00:18 那次判成不继续、一次继续都没发，服务端从此一直「用户暂停中」，后面 4 段推到 App 都不放
+    /// （服务端 12-20 17:45 起新消息不再自动解除暂停，没了兜底）。服务端的继续本身就是「从当前状态接着放」，
+    /// 已经在放时是空操作，没有必要在 App 这边再判一次。连按时由最后一次松手负责继续（`CCPTTPause`）。
+    static func shouldResume(paused: Bool, manualStop: Bool) -> Bool { paused && !manualStop }
 }

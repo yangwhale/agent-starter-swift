@@ -1,9 +1,9 @@
 // 按住说话时暂停播放、松手继续（`CCPTTAudioRules`）的测试。
 //
-// 要害（耗电案例第 8 项；Chris 12-20 09:19–09:20 取代原来的「按下压低」）：
+// 要害（耗电案例第 8 项；Chris 12-20 09:19–09:20 取代原来的「按下压低」，12-21 08:20 简化松手）：
 //   这个房间在放（服务端说在放，或本机正放着这个房间的段）才暂停，没在放不动；
-//   松手只在「是我们停的、而且停着的还是那样」时继续 —— 期间手动操作过、别的设备按了继续 / 重播 / 跳过 / 停止，都不自作主张；
-//   暂停撞上换段（服务端记成「下一段先停住」）也认得出是我们停的。
+//   按住期间发过暂停 ⇒ 松手就继续，唯一例外是按住期间本机用户手动点了暂停 / 停止 / 跳过；不看停在哪段（12-21 00:18 卡死的教训）；
+//   连按由最后一次松手继续；远程音量 静音 × 时移 × 按住说话 叠加。
 //
 // 跑法见 Tests/README.md：
 //
@@ -32,50 +32,72 @@ typealias V = CCPTTAudioRules.View
 
 // MARK: - 按下要不要停
 
-let playingA = V(st: .playing, fid: "A", queue: ["B", "C"])
-check("⭐ 服务端在放 ⇒ 暂停", R.shouldPause(playingA, localPlayingThisRoom: false))
-check("服务端在放、本机也在放 ⇒ 暂停", R.shouldPause(playingA, localPlayingThisRoom: true))
+check("⭐ 服务端在放 ⇒ 暂停", R.shouldPause(V(st: .playing, fid: "A"), localPlayingThisRoom: false))
+check("服务端在放、本机也在放 ⇒ 暂停", R.shouldPause(V(st: .playing, fid: "A"), localPlayingThisRoom: true))
 check("⭐ 服务端说停着、本机也没放 ⇒ 不动", !R.shouldPause(V(st: .paused, fid: "A"), localPlayingThisRoom: false))
 check("⭐ 空闲、本机没放 ⇒ 不动（没在放什么都不做）", !R.shouldPause(V(st: .idle, fid: "A"), localPlayingThisRoom: false))
-check("空闲但两段之间先停住、本机没放 ⇒ 不动", !R.shouldPause(V(st: .idle, fid: "A", hold: true), localPlayingThisRoom: false))
 check("⭐ 本机正放着这个房间的段（服务端还没跟上 / 老服务端）⇒ 暂停",
       R.shouldPause(V(st: .idle, fid: "A"), localPlayingThisRoom: true))
-check("记下的那笔 ＝ 按下时的当前段 ＋ 排在后面的段", R.hold(for: playingA) == R.Hold(fid: "A", queue: ["B", "C"]))
+check("⭐ 刚点了重播、服务端那版还没回来（本机先放起来了）⇒ 暂停",
+      R.shouldPause(V(st: .idle, fid: "old"), localPlayingThisRoom: true))
 
-// MARK: - 松手要不要继续
+// MARK: - 松手要不要继续（Chris 12-21 08:20：按住期间发过暂停，松手就继续）
 
-let h = R.hold(for: playingA)
-check("⭐ 我们停的、还停在那段 ⇒ 继续", R.shouldResume(h, manual: false, now: V(st: .paused, fid: "A")))
-check("⭐ 按下时没停（没在放）⇒ 不继续", !R.shouldResume(nil, manual: false, now: V(st: .paused, fid: "A")))
-check("没停 ＋ 现在在放 ⇒ 不继续", !R.shouldResume(nil, manual: false, now: V(st: .playing, fid: "A")))
-check("⭐ 期间本机手动按过 ⇒ 不继续（就算还停在那段）", !R.shouldResume(h, manual: true, now: V(st: .paused, fid: "A")))
-check("期间手动按过 ＋ 两段之间先停住 ⇒ 不继续", !R.shouldResume(h, manual: true, now: V(st: .idle, fid: "A", hold: true)))
-check("⭐ 已经在放（别的设备按了继续）⇒ 不继续", !R.shouldResume(h, manual: false, now: V(st: .playing, fid: "A")))
-check("⭐ 在放别的段（别的设备跳过 / 重播）⇒ 不继续", !R.shouldResume(h, manual: false, now: V(st: .playing, fid: "B")))
-check("⭐ 空闲（被停止 / 放完）⇒ 不继续", !R.shouldResume(h, manual: false, now: V(st: .idle, fid: "A")))
-check("⭐ 暂停撞上换段：两段之间先停住 ⇒ 继续（取消先停住）",
-      R.shouldResume(h, manual: false, now: V(st: .idle, fid: "A", hold: true)))
-check("⭐ 暂停撞上换段：下一段装好停在 0 秒 ⇒ 继续", R.shouldResume(h, manual: false, now: V(st: .paused, fid: "B")))
-check("排得更后的段停着 ⇒ 也是我们停的那串，继续", R.shouldResume(h, manual: false, now: V(st: .paused, fid: "C")))
-check("⭐ 停在一段不相干的段上（别的设备重播了旧段再停）⇒ 不继续",
-      !R.shouldResume(h, manual: false, now: V(st: .paused, fid: "Z")))
-check("停着但 fid 空 ⇒ 不继续", !R.shouldResume(R.Hold(fid: "", queue: []), manual: false, now: V(st: .paused, fid: "")))
-let localOnly = R.hold(for: V(st: .idle, fid: "A"))
-check("本机在放、服务端空闲时停的：服务端停成「先停住」⇒ 继续",
-      R.shouldResume(localOnly, manual: false, now: V(st: .idle, fid: "A", hold: true)))
+check("⭐ 发过暂停、没手动 ⇒ 继续", R.shouldResume(paused: true, manualStop: false))
+check("⭐ 没发过暂停 ⇒ 不继续（本来就没在放）", !R.shouldResume(paused: false, manualStop: false))
+check("⭐ 按住期间手动点了暂停 / 停止 / 跳过 ⇒ 不继续", !R.shouldResume(paused: true, manualStop: true))
+check("没发过暂停 ＋ 手动 ⇒ 不继续", !R.shouldResume(paused: false, manualStop: true))
+check("⭐ 手动暂停挡继续", R.blocksResume(.pause))
+check("⭐ 手动停止挡继续", R.blocksResume(.stop))
+check("⭐ 手动跳过挡继续", R.blocksResume(.skip))
+check("⭐ 继续 / 重播 / ±10 秒 / 一颗键不挡", !R.blocksResume(.other))
 
-// 全表：继续 ⇔ 没手动 且 （停在 A/B/C 之一 或 空闲且先停住）
-for manual in [false, true] {
-    for st in [R.Play.playing, .paused, .idle] {
-        for fid in ["A", "B", "Z", ""] {
-            for hold in [false, true] {
-                let got = R.shouldResume(h, manual: manual, now: V(st: st, fid: fid, hold: hold))
-                let want = !manual && ((st == .paused && ["A", "B", "C"].contains(fid)) || (st == .idle && hold))
-                check("全表 manual=\(manual) \(st) \(fid) hold=\(hold)", got == want, "得 \(got) 应 \(want)")
-            }
-        }
+// 12-21 00:18 的场景：按下时这段还没真正开始放 / 刚换段 / 停成了「下一段先停住」/ App 以为的状态是旧的 ——
+// 规则只吃「发没发过暂停」和「手动挡没挡」两样，这些情况一律继续。
+func releaseAfter(_ pressedState: V, local: Bool, manual: R.Manual?) -> Bool? {
+    guard R.shouldPause(pressedState, localPlayingThisRoom: local) else { return nil }   // 没停 ⇒ 松手什么都不发
+    return R.shouldResume(paused: true, manualStop: manual.map(R.blocksResume) ?? false)
+}
+check("⭐ 12-21 场景：刚重播的旧段在放时按下 ⇒ 停，松手继续",
+      releaseAfter(V(st: .playing, fid: "1a295f04dc4"), local: false, manual: nil) == true)
+check("⭐ 段还没真正开始（服务端还在空闲、本机先放了）⇒ 停，松手继续",
+      releaseAfter(V(st: .idle, fid: "A"), local: true, manual: nil) == true)
+check("⭐ 按住期间换了段（下一段装好停在 0 秒）⇒ 照样继续（规则不看段）",
+      releaseAfter(V(st: .playing, fid: "A"), local: false, manual: nil) == true)
+check("按住期间用户点了重播 ⇒ 照样继续", releaseAfter(V(st: .playing, fid: "A"), local: false, manual: .other) == true)
+check("按住期间用户点了暂停 ⇒ 不继续", releaseAfter(V(st: .playing, fid: "A"), local: false, manual: .pause) == false)
+check("没在放时按下 ⇒ 松手什么都不发", releaseAfter(V(st: .idle, fid: "A"), local: false, manual: nil) == nil)
+
+// 连按：第一次按下发了暂停，第一次松手的收尾还没做完就又按下（不再发暂停），最后一次松手负责继续。
+// 这里用一个最小模型复刻 `CCPTTPause` 的账：有一笔 ⇒ 松手继续；收尾时 pressID 变了 ⇒ 留给下一次松手。
+struct Ledger {
+    var held = false, manual = false, pressID = 0, resumes = 0
+    mutating func press(playing: Bool) {
+        pressID += 1
+        if held { return }                       // 上一笔还挂着：不再发暂停
+        if R.shouldPause(V(st: playing ? .playing : .paused, fid: "A"), localPlayingThisRoom: false) { held = true }
+    }
+    func releaseID() -> Int { pressID }
+    mutating func finishRelease(_ id: Int) {
+        guard held, id == pressID else { return }
+        held = false
+        if R.shouldResume(paused: true, manualStop: manual) { resumes += 1 }
+        manual = false
     }
 }
+var l = Ledger()
+l.press(playing: true)
+let r1 = l.releaseID()
+l.press(playing: false)                          // 状态已经是停着（我们停的），第二次按下
+l.finishRelease(r1)                              // 第一次松手的收尾：又按下了 ⇒ 不继续
+check("⭐ 连按：第一次松手不继续（又按下了）", l.resumes == 0 && l.held)
+let r2 = l.releaseID()
+l.finishRelease(r2)
+check("⭐ 连按：最后一次松手继续，只发一次", l.resumes == 1 && !l.held)
+var l2 = Ledger()
+l2.press(playing: false)
+l2.finishRelease(l2.releaseID())
+check("没在放时按下松手 ⇒ 一次继续都不发", l2.resumes == 0)
 
 // MARK: - 按下当场静掉远程音轨：跟静音 / 时移压着叠加，松手按原设置还原（Chris 12-20 09:32）
 
@@ -102,8 +124,8 @@ check("松手还原：时移压着的 bot 那张嘴仍是 0", R.remoteVolume(mut
 
 nonisolated func offMainCallsCompile() {
     _ = CCPTTAudioRules.shouldPause(V(st: .playing, fid: "A"), localPlayingThisRoom: false)
-    _ = CCPTTAudioRules.hold(for: V(st: .playing, fid: "A"))
-    _ = CCPTTAudioRules.shouldResume(nil, manual: false, now: V(st: .idle, fid: ""))
+    _ = CCPTTAudioRules.shouldResume(paused: true, manualStop: false)
+    _ = CCPTTAudioRules.blocksResume(.pause)
     _ = CCPTTAudioRules.remoteVolume(muted: false, silenced: false, isSpeaker: true, pttSilenced: true)   // 在 Task.detached 里调
 }
 offMainCallsCompile()
