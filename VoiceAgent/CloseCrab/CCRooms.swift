@@ -128,6 +128,13 @@ final class CCRoomSlot: Identifiable {
                 try? await Task.sleep(for: .milliseconds(300))
                 await CCAudioSessionPolicy.shared.dropAlwaysPrepared(reason: "新建房间 \(name)")
             }
+        #elseif os(macOS)
+            // Mac 同样要做，原来漏了 —— 橙色麦克风常亮的根因（见 `CCMacMicRelease`）。
+            CCMacMicRelease.reassertMuteMode()
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(300))
+                await CCMacMicRelease.dropAlwaysPrepared(reason: "新建房间 \(name)")
+            }
         #endif
         audioOptions = AudioOptions(localMedia: localMedia)
         micPolicy = CCMicPolicy(session: session)
@@ -1018,6 +1025,8 @@ final class CCRooms {
         await slot.micPolicy.enforceMutedAfterConnect()
         #if os(iOS) || os(visionOS)
             await CCAudioSessionPolicy.shared.dropAlwaysPrepared(reason: "连上 \(slot.name)")
+        #elseif os(macOS)
+            await CCMacMicRelease.dropAlwaysPrepared(reason: "连上 \(slot.name)")
         #endif
         // ⭐ 再过一次总闸。**上面那句只按住了这一个房间** ——
         //    而 SDK 在每条 session 连上时都会开一次麦（`Session.swift:287`），
