@@ -1413,24 +1413,70 @@ struct CCChatRowView: View {
     private var content: some View {
         if item.isNotice {
             noticeLine
+        } else if item.side == .mine, item.hasAtts, let ref = item.voiceRef {
+            voiceWithAtts(ref)
         } else if item.hasAtts {
             attachLine
         } else if item.side == .bot {
             agentBubble
         } else if let ref = item.voiceRef {
-            if let clip = slot.voiceNote.clips.clips.first(where: { $0.id == ref }) {
-                voiceBubble(clip)
-            } else {
-                VStack(alignment: .trailing, spacing: .grid) {
-                    CCRemoteVoiceBubble(slot: slot, ref: ref, text: CCHistoryAudioRules.transcript(item.text),
-                                        avatarGap: Self.avatarGap, textSize: bodySize, maxContent: bubbleLimit,
-                                        mine: mine, quote: quoteAction(CCQuoteRules.make(line: line, botName: CCBotName.display(slot.name)))) { myAvatar }
-                    quoteBlock(item.quote).padding(.trailing, Self.avatarSide + Self.avatarGap)
-                    botReactions.padding(.trailing, Self.avatarSide + Self.avatarGap)
-                }
-            }
+            voiceLine(ref, text: CCHistoryAudioRules.transcript(item.text))
         } else {
             userBubble
+        }
+    }
+
+    /// 按住说话那一行：本机录的画原声气泡，别的设备 / 补拉来的画远端语音气泡（点了用 `cc.audio` 取）。
+    @ViewBuilder
+    private func voiceLine(_ ref: String, text: String) -> some View {
+        if let clip = slot.voiceNote.clips.clips.first(where: { $0.id == ref }) {
+            voiceBubble(clip)
+        } else {
+            VStack(alignment: .trailing, spacing: .grid) {
+                CCRemoteVoiceBubble(slot: slot, ref: ref, text: text,
+                                    avatarGap: Self.avatarGap, textSize: bodySize, maxContent: bubbleLimit,
+                                    mine: mine, quote: quoteAction(CCQuoteRules.make(line: line, botName: CCBotName.display(slot.name)))) { myAvatar }
+                quoteBlock(item.quote).padding(.trailing, Self.avatarSide + Self.avatarGap)
+                botReactions.padding(.trailing, Self.avatarSide + Self.avatarGap)
+            }
+        }
+    }
+
+    /// 按住说话带着输入框附件发的那一条（12-21，Chris：「把图和语音一块发出去」）：**一行**里语音气泡在上、
+    /// 缩略图（和输入框里打的字）紧贴在下，右边对齐气泡（让出头像那一列），跟打字配图那条同一套附件画法。
+    /// 本机那条的字从语音那段的 `bundle` 取；别的设备 / 补拉来的只有兜底正文（「[图片] 名 转写」），去掉标签当转写画。
+    private func voiceWithAtts(_ ref: String) -> some View {
+        let d = CCAttachRules.display(text: "", atts: item.atts)
+        let local = slot.voiceNote.clips.clips.first { $0.id == ref }
+        let typed = local?.bundle?.text ?? ""
+        let remoteText = CCHistoryAudioRules.transcript(CCAttachRules.stripLabels(item.text, atts: item.atts ?? []))
+        let l = line
+        let s = slot
+        let canQuote = item.send != .failed
+        return VStack(alignment: .trailing, spacing: 2 * .grid) {
+            voiceLine(ref, text: remoteText)
+            VStack(alignment: .trailing, spacing: 2 * .grid) {
+                CCAttachPieces(slot: slot, pieces: d.pieces, mine: true, wide: wide, maxWidth: bubbleLimit)
+                    .environment(\.ccQuoteAttachment, canQuote ? { (meta: CCAttachMeta) in
+                        s.quote = CCQuoteRules.make(att: meta, lineID: l.id, agent: l.agent, botName: s.name)
+                    } : nil)
+                if !typed.isEmpty {
+                    CCMaxWidth(max: bubbleLimit) {
+                        CCBubbleText(text: typed,
+                                     style: .init(size: bodySize, lineSpacing: bodyLineSpacing,
+                                                  color: CCChatLook.onMine, markdown: false),
+                                     copyAll: CCCopyRules.text(typed), quote: nil)
+                    }
+                    .padding(.horizontal, CCChatType.bubblePadH)
+                    .padding(.vertical, CCChatType.bubblePadV)
+                    .ccBubble(mine, tailLeft: false)
+                    .ccSelectableBubble(copy: CCCopyRules.text(typed), quote: nil)
+                }
+            }
+            .padding(.trailing, Self.avatarSide + Self.avatarGap)
+            .padding(.leading, 12 * .grid)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text(verbatim: "这段语音带的 \(item.atts?.count ?? 0) 个附件"))
         }
     }
 

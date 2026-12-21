@@ -92,6 +92,9 @@ final class CCVoiceNote {
     @ObservationIgnored var quoteSource: (() -> CCQuoteRef?)?
     /// 带引用的那段发出去了（引用条收起）。
     @ObservationIgnored var onQuoteSent: ((CCQuoteRef) -> Void)?
+    /// 松手发送时取「输入框里的附件和字要不要一起带」（12-21，`CCRoomSlot.takeVoiceBundle`）：
+    /// 要带就把托盘整组拿走（输入框清掉）并返回；nil ＝ 跟原来一样单独发。只在录音判为可发之后调。
+    @ObservationIgnored var bundleSource: (() -> CCVoiceBundleRules.Bundle?)?
     /// 发出去的原声，聊天框里回放（Chris 12-07 17:30）。
     let clips: CCVoiceClips
     @ObservationIgnored private var recorder: AVAudioRecorder?
@@ -474,13 +477,16 @@ final class CCVoiceNote {
         // 带引用（R6）：attribute `cc.quote` 跟着字节流头走；本机语音气泡下的引用块、重发都从 `CCQuoteBook` 取。
         let quote = quoteSource?()
         if let quote { CCQuoteBook.shared.note(room: roomName, lineID: "ccv-\(clipID)", quote: quote) }
-        let why = await upload(url, id: clipID, quote: quote)
+        // 输入框里的附件和字（Chris 12-21 13:08）：跟这段合成一条。附件照旧各自上传，这里只带引用。
+        let bundle = bundleSource?()
+        if let bundle { CCPTTTrace.mark("带上输入框的 \(bundle.atts.count) 个附件\(bundle.text.isEmpty ? "" : "和字")") }
+        let why = await upload(url, id: clipID, quote: quote, bundle: bundle)
         if why == nil, let quote { onQuoteSent?(quote) }
         CCPTTTrace.mark("字节流：\(why == nil ? "发完" : "失败 \(why!)")")
         // 这期间用户可能已经又按下开始了下一段：结果只震一下 / 记日志，不去改按钮。
         let stillShowing = phase == .sending
         // 原声留一份给聊天框回放（发没发出去都留）；挪走之后就不用删了。
-        if clips.add(from: url, duration: duration, sent: why == nil, id: clipID) != nil {
+        if clips.add(from: url, duration: duration, sent: why == nil, id: clipID, bundle: bundle) != nil {
             fileURL = nil
         } else {
             discardFile()
@@ -503,7 +509,7 @@ final class CCVoiceNote {
         resending[clip.id] = Date()
         Task {
             let quote = CCQuoteBook.shared.quote(room: roomName, lineID: "ccv-\(clip.id)")
-            let why = await upload(clip.url, id: clip.id, quote: quote)
+            let why = await upload(clip.url, id: clip.id, quote: quote, bundle: clip.bundle)
             resending[clip.id] = nil
             if let why {
                 print("[CCVoiceNote] \(roomName) 补发失败：\(why)")
@@ -519,7 +525,9 @@ final class CCVoiceNote {
     /// 把一段录好的 m4a 发给这个房间的 bot。成功返回 nil，失败返回原因。**不碰 `phase`、不删文件。**
     ///
     /// 手机说话条（`send`）和手表录的那段（`CCWatchLink` 收到 `transferFile` 后）共用这一个出口。
-    func upload(_ url: URL, id: String? = nil, quote: CCQuoteRef? = nil) async -> String? {
+    /// `bundle`：随这段一起的输入框附件和字（attributes `cc.atts` / `cc.text`，只在服务端有 `voiceatts` 时才会给）。
+    func upload(_ url: URL, id: String? = nil, quote: CCQuoteRef? = nil,
+                bundle: CCVoiceBundleRules.Bundle? = nil) async -> String? {
         if uitestDropOnce {
             uitestDropOnce = false
             print("[CCVoiceNote] 界面回归：这一段假装发出、其实不发")
@@ -542,7 +550,8 @@ final class CCVoiceNote {
                 url,
                 options: StreamByteOptions(
                     topic: CCVoiceNoteRules.topic,
-                    attributes: quote.map { [CCQuoteRules.voiceAttr: CCQuoteRules.voiceAttribute($0)] } ?? [:],
+                    attributes: (quote.map { [CCQuoteRules.voiceAttr: CCQuoteRules.voiceAttribute($0)] } ?? [:])
+                        .merging(CCVoiceBundleRules.attributes(bundle)) { a, _ in a },
                     destinationIdentities: [target],
                     id: id,
                     mimeType: CCVoiceNoteRules.mimeType,

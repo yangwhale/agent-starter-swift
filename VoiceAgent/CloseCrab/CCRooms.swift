@@ -38,6 +38,9 @@ final class CCRoomSlot: Identifiable {
     /// 输入框上挂着的引用（App「引用」第一期，2026-12-15，`docs/quote-design.md` §2）。**跟着会话走**：
     /// 一个槽位一条，切出去再切回来还在，不会带到别的会话；再点别的「引用」就替换；App 重启不保留（第一期只在内存里）。
     var quote: CCQuoteRef?
+    /// 输入框里打的字（手机 `ChatInputView` / Mac `CCMacComposer` 出现时挂上）。按住说话松手要把它
+    /// 和托盘一起带走（12-21，`takeVoiceBundle`）；字本身是界面的 `@State`，这里只挂读 / 清的两个口子。
+    @ObservationIgnored var draft: CCDraftBridge?
     /// 「跳到原消息」的请求：引用条 / 气泡下的引用块点了写它，聊天页（`ChatView`）滚过去后清掉。
     var quoteJump: CCQuoteRef?
 
@@ -154,7 +157,8 @@ final class CCRoomSlot: Identifiable {
             // 拿到那一行才算送达；15 秒还是没有 ⇒「没有送达」，亮重发键（同一个 clip id）＋「删除」。
             voiceNote.clips.onAdded = { [weak f = feed] clip in
                 let id = "ccv-\(clip.id)"
-                f?.store.sendLocal(id: id, text: clip.transcript?.text ?? "", voiceRef: clip.id,
+                // 随这段一起带走的输入框附件（12-21）：同一行带 atts，气泡上方画缩略图（`ChatView` 语音 ＋ 附件那一支）
+                f?.store.sendLocal(id: id, text: clip.transcript?.text ?? "", atts: clip.bundle?.atts, voiceRef: clip.id,
                                    now: clip.date.timeIntervalSince1970)
                 if clip.sent { f?.confirmVoice(id) } else { f?.store.setSend(id, .failed, error: "没发出去") }
             }
@@ -199,6 +203,8 @@ final class CCRoomSlot: Identifiable {
         voiceNote.onQuoteSent = { [weak self] q in
             if self?.quote == q { self?.quote = nil }
         }
+        // 按住说话带上输入框里的附件和字（Chris 12-21 13:08）：松手那一刻看托盘，服务端认就整组随语音走。
+        voiceNote.bundleSource = { [weak self] in self?.takeVoiceBundle() }
         CCPlaySyncDriver.shared.register(slot: self)
         // 附件的收（cc.file 字节流 → 缓存，附件第一期）；发在上面的 `attach`（顺带收 cc.file.ack 和 cc.line.atts）。
         // 同样一个 Room 只挂一次。

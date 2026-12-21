@@ -22,6 +22,9 @@ final class CCVoiceClips {
         /// 服务端转写回来的结果（`cc.voice.transcript`）。还没回来是 nil。
         /// 存成录音旁边一个同 id 的 `.json`，跨重启读回来（Chris 12-07：重装后气泡里全空了）。
         var transcript: CCVoiceNoteRules.Transcript?
+        /// 跟这段一起发的输入框附件和字（`CCVoiceBundleRules`，12-21）。补发时原样再带；
+        /// 存成旁边一个 `<id>.bundle.json`，跨重启读回来。没带是 nil。
+        var bundle: CCVoiceBundleRules.Bundle? = nil
     }
 
     private(set) var clips: [Clip] = []
@@ -50,7 +53,8 @@ final class CCVoiceClips {
 
     /// 收下一段刚录好的（把文件挪进来），返回 clip id。`duration` 传 nil 就从文件里读（手表那段）。
     @discardableResult
-    func add(from file: URL, duration: TimeInterval?, sent: Bool, id: String = UUID().uuidString) -> String? {
+    func add(from file: URL, duration: TimeInterval?, sent: Bool, id: String = UUID().uuidString,
+             bundle: CCVoiceBundleRules.Bundle? = nil) -> String? {
         let duration = duration ?? ((try? AVAudioPlayer(contentsOf: file))?.duration ?? 0)
         let date = Date()
         // 文件名带时间戳和时长，跨重启能读回来
@@ -64,7 +68,11 @@ final class CCVoiceClips {
         }
         let t = early.removeValue(forKey: id)
         if let t { saveTranscript(t) }
-        clips.append(Clip(id: id, date: date, duration: duration, url: dest, sent: sent, transcript: t))
+        if let bundle, let data = CCVoiceBundleRules.encode(bundle) {
+            let bdest = bundleURL(id)
+            Self.io.async { try? data.write(to: bdest, options: .atomic) }
+        }
+        clips.append(Clip(id: id, date: date, duration: duration, url: dest, sent: sent, transcript: t, bundle: bundle))
         if let c = clips.last { onAdded?(c) }
         prune()
         return id
@@ -156,6 +164,12 @@ final class CCVoiceClips {
     }
 
     private func transcriptURL(_ id: String) -> URL { dir.appendingPathComponent("\(id).json") }
+    private func bundleURL(_ id: String) -> URL { dir.appendingPathComponent("\(id).bundle.json") }
+
+    private func loadBundle(_ id: String) -> CCVoiceBundleRules.Bundle? {
+        guard let data = try? Data(contentsOf: bundleURL(id)) else { return nil }
+        return CCVoiceBundleRules.decode(data)
+    }
 
     private func saveTranscript(_ t: CCVoiceNoteRules.Transcript) {
         let obj: [String: String] = ["id": t.id, "status": t.status.rawValue, "text": t.text]
@@ -175,6 +189,7 @@ final class CCVoiceClips {
         for c in clips.prefix(clips.count - keep) {
             try? FileManager.default.removeItem(at: c.url)
             try? FileManager.default.removeItem(at: transcriptURL(c.id))
+            try? FileManager.default.removeItem(at: bundleURL(c.id))
         }
         clips.removeFirst(clips.count - keep)
     }
@@ -187,7 +202,7 @@ final class CCVoiceClips {
             guard parts.count == 4, let ms = Double(parts[0]), let dms = Double(parts[1]) else { continue }
             out.append(Clip(id: String(parts[3]), date: Date(timeIntervalSince1970: ms / 1000),
                             duration: dms / 1000, url: f, sent: parts[2] == "1",
-                            transcript: loadTranscript(String(parts[3]))))
+                            transcript: loadTranscript(String(parts[3])), bundle: loadBundle(String(parts[3]))))
         }
         clips = out.sorted { $0.date < $1.date }
         prune()

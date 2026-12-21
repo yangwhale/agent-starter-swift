@@ -341,6 +341,34 @@ final class CCAttachSender {
         return true
     }
 
+    /// 按住说话松手：托盘整组随语音那段走（`CCVoiceBundleRules`，Chris 12-21 13:08）。托盘清空、返回那几个的元数据；
+    /// 托盘空 / 还有在压缩的 ⇒ nil（不动托盘）。不走 `cc.post`：服务端从 `cc.voice` 的 `cc.atts` 认出它们、等到齐。
+    /// 这里只在后台把每个附件**确保传上去**（在传的等、失败过的重传），传完原件挪进缓存（同 `cc.post` 发出去以后）。
+    func takeForVoice() -> [CCAttachMeta]? {
+        guard canSend else { return nil }
+        let items = tray
+        tray = []
+        let metas = items.map(\.meta)
+        Task { await settleForVoice(metas) }
+        return metas
+    }
+
+    private func settleForVoice(_ metas: [CCAttachMeta]) async {
+        for m in metas {
+            if let w = await ensureUploaded(m) {
+                // 服务端等不到会照发语音、在聊天里说明缺了几个；这边也提示一行
+                print("[CCAttachSender] \(roomName) 随语音的附件 \(m.name) 没传上去：\(w)")
+                showNotice("「\(m.name)」没传上去：\(w)")
+                continue
+            }
+            uploads[m.id] = nil
+            if let f = CCFileStore.firstFile(in: outboxDir(m.id)) {
+                CCFileStore.shared.adopt(room: roomName, id: m.id, thumb: nil, original: f, move: true)
+            }
+            try? FileManager.default.removeItem(at: outboxDir(m.id))
+        }
+    }
+
     /// 气泡旁红色感叹号：整条重发（同一个 cid，服务端按 cid 去重 ⇒ 幂等）。
     func retry(_ cid: String) {
         guard var msg = messages[cid], msg.state == .failed else { return }
@@ -527,6 +555,43 @@ final class CCAttachSender {
                 m.error = "App 重启，没发完"
             }
             messages[m.cid] = m
+        }
+    }
+}
+
+/// 输入框里那段字的读 / 清口子（字是界面的 `@State`，槽位拿不到）。界面出现时挂上、消失时摘掉。
+struct CCDraftBridge {
+    let get: () -> String
+    let clear: () -> Void
+}
+
+// MARK: - 槽位上的「按住说话带上输入框」（12-21）
+
+extension CCRoomSlot {
+    /// bot 那张嘴的 `cc.caps` 里有没有 `voiceatts`。没有 ⇒ 老服务端不认 `cc.atts`，语音单独发、托盘留着。每次现读。
+    var serverSupportsVoiceAtts: Bool {
+        let id = Participant.Identity(from: CCVoiceNoteRules.speakerIdentity(room: name))
+        return CCVoiceBundleRules.supports(capsRaw: session.room.remoteParticipants[id]?.attributes[CCQuoteRules.capsAttr])
+    }
+
+    /// 松手发语音时调（`CCVoiceNote.bundleSource`）：托盘有附件且服务端认 ⇒ 托盘整组拿走、输入框的字一起带走并清空，
+    /// 返回要随语音带的那几样；否则 nil，跟原来一样（托盘和字都留在输入框里）。
+    func takeVoiceBundle() -> CCVoiceBundleRules.Bundle? {
+        let text = draft?.get() ?? ""
+        switch CCVoiceBundleRules.decide(trayStates: attach.tray.map(\.state), text: text,
+                                         serverSupports: serverSupportsVoiceAtts) {
+        case .none:
+            return nil
+        case .oldServer:
+            print("[CCVoiceBundle] \(name) 服务端还不认 voiceatts，语音单独发、附件留在输入框")
+            return nil
+        case .notReady:
+            attach.showNotice("附件还在处理，这段语音先单独发了")
+            return nil
+        case let .bundle(includeText):
+            guard let atts = attach.takeForVoice() else { return nil }
+            if includeText { draft?.clear() }
+            return CCVoiceBundleRules.Bundle(atts: atts, text: includeText ? CCVoiceBundleRules.trimmed(text) : "")
         }
     }
 }

@@ -141,6 +141,11 @@ struct ChatInputView: View {
                     .presentationDetents([.height(CCPlusPanel.height)])
             }
             .modifier(CCAttachPickers(sender: slot.attach, pick: $attachPick))
+            // 按住说话松手时，托盘随语音走的话输入框里的字也一起带走（12-21，`CCRoomSlot.takeVoiceBundle`）
+            .onAppear {
+                let b = $messageText
+                slot.draft = CCDraftBridge(get: { b.wrappedValue }, clear: { b.wrappedValue = "" })
+            }
             .sheet(isPresented: $emojiPresented, onDismiss: {
                 if resumeTyping { setTyping(true) }
             }) {

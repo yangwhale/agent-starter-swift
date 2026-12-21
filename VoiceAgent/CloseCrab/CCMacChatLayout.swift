@@ -555,6 +555,16 @@ struct CCMacComposer: View {
     }
 
     var body: some View {
+        composerBody
+            // 按住 🎤 说话松手时，托盘随语音走的话框里的字也一起带走（12-21，`CCRoomSlot.takeVoiceBundle`）
+            .onAppear {
+                let b = $text
+                slot.draft = CCDraftBridge(get: { b.wrappedValue }, clear: { b.wrappedValue = "" })
+            }
+    }
+
+    @ViewBuilder
+    private var composerBody: some View {
         VStack(spacing: 0) {
             // 选了 / 粘贴了 / 拖进来的附件：输入框上方一排缩略图（`CCAttachTray`）。发送用右下角那颗「发送」。
             CCAttachTray(sender: slot.attach)
