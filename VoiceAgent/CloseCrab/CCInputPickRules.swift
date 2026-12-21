@@ -15,8 +15,8 @@ import Foundation
 ///
 /// 外接麦不影响播放：它不是蓝牙，不会把耳机从 A2DP 拽到通话模式，
 /// 所以共享模式「别抢耳机播放」的初衷不受影响。
-enum CCInputPickRules {
-    enum Kind: Equatable, Sendable {
+nonisolated enum CCInputPickRules {
+    nonisolated enum Kind: Equatable, Sendable {
         /// 机身麦
         case builtIn
         /// 有线耳机上的麦（3.5 mm / 转接头耳机）
@@ -28,7 +28,7 @@ enum CCInputPickRules {
         case other
     }
 
-    enum Output: Equatable, Sendable {
+    nonisolated enum Output: Equatable, Sendable {
         case bluetooth, speaker, receiver, headphones, other
     }
 
