@@ -82,6 +82,25 @@ check("⭐ 松手还原：没静音的房间回 1", R.remoteVolume(muted: false,
 check("⭐ 松手还原：静音的房间仍是 0", R.remoteVolume(muted: true, silenced: false, isSpeaker: true, pttSilenced: false) == 0)
 check("松手还原：时移压着的 bot 那张嘴仍是 0", R.remoteVolume(muted: false, silenced: true, isSpeaker: true, pttSilenced: false) == 0)
 
+// MARK: - 本机放本地文件（接管 live 段 / 本地在放）时 bot 那张嘴必须是 0，重播 / 播放 / 按住说话前后都成立（12-21 13:28）
+
+do {
+    // 一串事件后各算一次目标：silenced ＝ 本机接管中（重播 / 播放本机有文件时）
+    let speaker = { (silenced: Bool, ptt: Bool) in
+        R.remoteVolume(muted: false, silenced: silenced, isSpeaker: true, pttSilenced: ptt)
+    }
+    check("⭐ 本机放本地文件 ⇒ bot 那张嘴 0", speaker(true, false) == 0)
+    check("⭐ 本机放本地文件 ＋ 按住说话按下 ⇒ 0", speaker(true, true) == 0)
+    check("⭐ 本机放本地文件 ＋ 按住说话松手（ptt 撤掉）⇒ 仍 0，不还成 1", speaker(true, false) == 0)
+    check("⭐ 重播 / 播放（接管开着）⇒ 0", speaker(true, false) == 0)
+    check("接管撤掉（放完 / 交还直播流）⇒ 回 1", speaker(false, false) == 1)
+    check("别人的音轨不受接管影响",
+          R.remoteVolume(muted: false, silenced: true, isSpeaker: false, pttSilenced: false) == 1)
+    // 「最后一次赢」：同一条轨按事件顺序算出的最后一个目标就是该有的音量（执行层当场写，不在后台任务里乱序落地）
+    let events: [(Bool, Bool)] = [(false, true), (false, false), (true, false)]   // 按下、松手、点重播接管
+    check("⭐ 按下 → 松手 → 点重播接管：最后的目标是 0", events.map { speaker($0.0, $0.1) }.last == 0)
+}
+
 // MARK: - nonisolated 编译期断言：规则非主线程也能调（见 Tests/README.md「nonisolated」一节）
 
 nonisolated func offMainCallsCompile() {

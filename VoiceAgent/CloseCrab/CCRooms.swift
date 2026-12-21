@@ -733,17 +733,21 @@ final class CCRoomSlot: Identifiable {
         let muted = isMuted
         let silenced = speakerSilenced
         let ptt = pttSilenced
+        // 本地先静音 —— 瞬时，不受网络影响，而且**这一步才是真正静音的**。
+        // 本地在放回复（`speakerDucked`）/ 本机接管 live 段（`liveSuppressed`）时 bot 那张嘴是 0，但**不**走下面那步 ——
+        // 不干预服务器推不推（Chris 12-09）。按住说话时整个房间临时拧到 0（`pttSilenced`），跟静音叠加。
+        //
+        // ⚠️ 音量**当场在这里设**，不放进下面的 Task.detached（12-21 13:28 查重播双声时改）：原来音量和 `set(enabled:)`
+        // 一起在 detached 任务里、逐条 await 网络，几次连着的 enforceMute（按住说话按下 / 松手、接管开 / 关）各起一个任务，
+        // 谁先落地不保证 —— 旧目标（1）可能晚于新目标（0）写进去，bot 那张嘴就跟本地文件一起响。当场设，最后一次一定赢。
+        for (_, track, isSpeaker) in pending {
+            track.volume = CCPTTAudioRules.remoteVolume(muted: muted, silenced: silenced,
+                                                        isSpeaker: isSpeaker, pttSilenced: ptt)
+        }
+        let pubs = pending.map(\.0)
         Task.detached {
-            for (pub, track, isSpeaker) in pending {
-                // 本地先静音 —— 瞬时，不受网络影响，而且**这一步才是真正静音的**。
-                // 本地在放回复（`speakerDucked`）时 bot 那张嘴也是 0，但**不**走下面那步 ——
-                // 不干预服务器推不推（Chris 12-09）。
-                // 按住说话时整个房间临时拧到 0（`pttSilenced`），跟静音叠加。
-                track.volume = CCPTTAudioRules.remoteVolume(muted: muted, silenced: silenced,
-                                                            isSpeaker: isSpeaker, pttSilenced: ptt)
-                // 再让服务端别发了（省一整套解码）。失败不致命：音量已经是 0。
-                try? await pub.set(enabled: !muted)
-            }
+            // 再让服务端别发了（省一整套解码）。失败不致命：音量已经是 0。
+            for pub in pubs { try? await pub.set(enabled: !muted) }
         }
     }
 }
