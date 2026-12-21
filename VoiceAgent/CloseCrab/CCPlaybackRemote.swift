@@ -56,7 +56,7 @@ final class CCPlaybackRemote {
     /// 当前这段的 id。重播用得上，但一般不用自己传（不传就是重播当前段）。
     private(set) var fid = ""
     /// 服务端队列里排在当前段后面还没轮到的段数（2026-12-14 22:49 起 `progress` 带；老服务端没有 ＝ 0）。
-    /// 气泡上「跳过本段」据此置灰（`CCPlaybackRules.skipButton`）。
+    /// 12-14 ~ 12-21 气泡上「跳过本段」据此置灰；12-21 13:49 起最后一段也能跳（`CCPlaybackRules.skipButton`），只剩诊断用。
     private(set) var queued = 0
 
     /// **播完了，但还能再听一遍。**

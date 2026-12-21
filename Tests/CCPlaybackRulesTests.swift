@@ -15,7 +15,8 @@
 //   ⑧ 不变量（全组合）：暂停绝不让任何东西开始出声；只有一个声源时暂停之后一定安静；继续绝不停掉在出声的那段
 //   ⑨ 重播 / 停止 / 切到本地 / 当前段的认法 / 比例换算
 //   ⑩ Chris 12-14 22:49 拍板：暂停 ＝ 整个队列停（不跳下一段）；继续接着往下；跳过本段 ＝ 这段结束、下一段立刻播，
-//      暂停着按 ＝ 跳过＋继续；耳机「下一曲」＝ 跳过；气泡 ⏭ 只画在当前段、后面没段时灰掉
+//      暂停着按 ＝ 跳过＋继续；耳机「下一曲」＝ 跳过；气泡 ⏭ 只画在当前段
+//   ⑪ Chris 12-21 13:49：⏭ 哪一段都能按，最后一段 ＝ 直接播完、结束播放（不重播、不跳到别处）
 //
 // 跑法见 Tests/README.md：
 //
@@ -119,7 +120,7 @@ struct World {
                 serverQueue.removeFirst()
                 remoteActive = true; remotePaused = false; remoteFid = next; remotePos = 0
             } else {
-                remoteActive = false
+                remoteActive = false; remotePaused = false     // 最后一段：服务端回空闲（12-21 13:49）
             }
         case .holdNext:
             hold = true
@@ -551,11 +552,44 @@ do {
     check("⑩ 跳过不折进切换（切换途中按的跳过照常排队）", R.fold(.skip, wantPaused: true) == nil)
 }
 
+// MARK: - ⑪ 最后一段也能跳（Chris 12-21 13:49）
+
+do {
+    // 最后一段在放（后面没排着的）：⏭ 能按，按了 ＝ 直接播完、结束播放 —— 不重播、不跳到别处。
+    for paused in [false, true] {
+        var w = liveF()
+        w.files = ["F"]
+        if paused { w.press(.pause, "F") }
+        let tag = paused ? "暂停着" : "在放"
+        check("⑪ 最后一段\(tag)：⏭ 画、能按", R.skipButton(w.snapshot, "F") == (true, true))
+        let a = w.press(.skip, "F")
+        check("⑪ 最后一段\(tag)：发跳过（不发重播）", a.contains(.remoteSkip("F"))
+              && !a.contains { if case .remoteReplay = $0 { return true }; return false }, "\(a)")
+        check("⑪ 最后一段\(tag)：按完安静、服务端空了、本地也没装着", w.silent && !w.remoteActive && w.localFid == nil
+              && !w.remotePaused, "\(w)")
+        check("⑪ 最后一段\(tag)：⏭ 不再画（没有当前段）", R.skipButton(w.snapshot, "F") == (false, false))
+    }
+    // 轮到 App 本地播的最后一段。
+    var w = World()
+    w.files = ["F"]; w.localFid = "F"; w.localPlaying = true; w.turnFid = "F"
+    check("⑪ 本地播的最后一段：⏭ 能按", R.skipButton(w.snapshot, "F") == (true, true))
+    let a = w.press(.skip, "F")
+    check("⑪ 本地播的最后一段：停本地、跳服务端、之后安静", a == [.clearHold, .localStop, .remoteSkip("F")]
+          && w.silent && w.turnFid == nil && w.localFid == nil, "\(a) \(w)")
+    // 一颗键（耳机「下一曲」/ 锁屏 ⏭）在最后一段上：同样结束。
+    var k = liveF()
+    check("⑪ 一颗键在最后一段：跳当前段、结束", k.press(.skip, nil) == [.clearHold, .remoteSkip("F")] && k.silent && !k.remoteActive)
+}
+
 do {
     // 气泡上的 ⏭
     let live = R.Snapshot(remoteActive: true, remoteFid: "F", queued: 2)
     check("⏭ 当前直播段、后面有段：画、能按", R.skipButton(live, "F") == (true, true))
-    check("⏭ 当前直播段、后面没段：画、灰", R.skipButton(R.Snapshot(remoteActive: true, remoteFid: "F"), "F") == (true, false))
+    check("⏭ 当前直播段、后面没段：画、也能按（12-21 13:49）", R.skipButton(R.Snapshot(remoteActive: true, remoteFid: "F"), "F") == (true, true))
+    check("⏭ 最后一段暂停着：画、能按", R.skipButton(R.Snapshot(remoteActive: true, remotePaused: true, remoteFid: "F"), "F") == (true, true))
+    check("⏭ 最后一段轮到 App 本地播：画、能按", R.skipButton(R.Snapshot(localFid: "F", localPlaying: true, turnFid: "F"), "F") == (true, true))
+    check("⏭ 能不能按跟后面排几段无关", (0...5).allSatisfy { n in
+        R.skipButton(R.Snapshot(remoteActive: true, remoteFid: "F", queued: n), "F") == (true, true) })
     check("⏭ 暂停着也画（暂停着按 ＝ 跳过＋继续）",
           R.skipButton(R.Snapshot(remoteActive: true, remotePaused: true, remoteFid: "F", queued: 1), "F") == (true, true))
     check("⏭ 轮到 App 本地播的段：画", R.skipButton(R.Snapshot(localFid: "F", turnFid: "F", queued: 1), "F") == (true, true))

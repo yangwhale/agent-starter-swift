@@ -35,7 +35,7 @@ import Foundation
 ///   两段之间按的暂停（`holdNext`）也告诉服务端（不点名的 `cc.playback.pause`）：下一段装好先停在 0 秒。
 /// - **继续** ＝ 从停住的位置接着放，队列按顺序往下。
 /// - **跳过本段**（`skip`，气泡上 ⏭、耳机「下一曲」/ AirPods 双击）＝ 这段结束（按钮回到「播放」，可重播），
-///   下一段立刻开播；暂停着按 ＝ 跳过＋继续。
+///   下一段立刻开播；暂停着按 ＝ 跳过＋继续。后面没段时 ＝ 这段直接播完、结束播放（12-21 13:49 起按钮不再置灰）。
 /// - 用户发了新消息而暂停着 ⇒ 服务端解除暂停、丢掉旧的排队段（`cc.reply.turn skip`）、发 `cc.reply.stop`
 ///   让这边停掉停着的本地段，对新消息的回答立刻播 —— App 这边不用自己判。
 /// - 原来「一按暂停就跳到下一段」（09-16 起）不要了，不留开关（Chris 22:49 第 5 条）。
@@ -70,6 +70,7 @@ nonisolated enum CCPlaybackRules {
         /// 服务端说轮到 App 本地播的那段（`CCReplyQueue` 正在放的）。
         var turnFid: String?
         /// 服务端队列里排在当前段后面、还没轮到的段数（`cc.playback.progress` 的 `queued`；老服务端没有 ＝ 0）。
+        /// 只作诊断记录：12-21 起「跳过本段」不再据此置灰（`skipButton`）。
         var queued = 0
 
         init(localFid: String? = nil, localPlaying: Bool = false, remoteActive: Bool = false,
@@ -149,11 +150,13 @@ nonisolated enum CCPlaybackRules {
         return s.remoteFid.isEmpty ? nil : s.remoteFid
     }
 
-    /// 气泡上「跳过本段」那颗：只画在**当前段**上（服务端在推它、或者轮到 App 本地播它）；
-    /// 后面没有排着的段时画成灰的（按了也只是结束这段）。返回 (画不画, 能不能按)。
+    /// 气泡上「跳过本段」那颗：只画在**当前段**上（服务端在推它、或者轮到 App 本地播它），画了就能按。
+    /// **后面没有排着的段也能按**（Chris 12-21 13:49：「哪一条都可以点，最后一条就等于直接播完，直接让它结束播放」）——
+    /// 服务端把这段结束、状态回空闲（不重播、不跳到别处），结果照常经 `cc.playback.state` 同步到各端。
+    /// 12-14 22:49 ~ 12-21 是按 `queued > 0` 置灰的。返回 (画不画, 能不能按)。
     static func skipButton(_ s: Snapshot, _ fid: String?) -> (show: Bool, enabled: Bool) {
         guard let fid, serverTracks(s, fid) else { return (false, false) }
-        return (true, s.queued > 0)
+        return (true, true)
     }
 
     /// 秒数换成服务端 seek 的比例。总长未知退回 ±15%。

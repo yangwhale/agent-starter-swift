@@ -1010,7 +1010,7 @@ private struct CCReplyControls: View {
                                             radius: Self.cacheFrameRadius, reduceMotion: reduceMotion))
                     controlButton("goforward.10", "前进") { Task { await local.perform(.seek(10), slot: s, fid: fid) } }
                         .disabled(!canSeek)
-                    // 跳过本段（Chris 12-14 22:49）：只画在当前段上，后面没排着的段时灰掉（`CCPlaybackRules.skipButton`）。
+                    // 跳过本段（Chris 12-14 22:49）：只画在当前段上；最后一段也能按 ＝ 直接播完、结束播放（12-21 13:49，`CCPlaybackRules.skipButton`）。
                     let skip = CCPlaybackRules.skipButton(local.snapshot(s), fid)
                     if skip.show {
                         controlButton("forward.end.fill", "跳过本段") { Task { await local.perform(.skip, slot: s, fid: fid) } }
