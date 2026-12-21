@@ -44,7 +44,6 @@ import SwiftUI
     enum CCSettingsRoute: Hashable {
         case connection
         case backdrop
-        case voiceProcessing
 
         @ViewBuilder
         var page: some View {
@@ -56,10 +55,6 @@ import SwiftUI
             case .backdrop:
                 CCBackdropPicker()
                     .navigationTitle(Text(verbatim: "背景"))
-                    .navigationBarTitleDisplayMode(.inline)
-            case .voiceProcessing:
-                Form { CCVoiceProcessingPicker() }
-                    .navigationTitle(Text(verbatim: "回声消除"))
                     .navigationBarTitleDisplayMode(.inline)
             }
         }
@@ -432,17 +427,9 @@ struct CCAdvancedSection: View {
 
     var body: some View {
         Section {
-            #if os(macOS)
-                CCVoiceProcessingPicker()
-            #else
-                NavigationLink(value: CCSettingsRoute.voiceProcessing) {
-                    LabeledContent {
-                        Text(verbatim: config.voiceProcessing.ccShortLabel)
-                    } label: {
-                        Text(verbatim: "回声消除")
-                    }
-                }
-            #endif
+            // 「回声消除」三档开关 12-21 10:26 从设置页拿掉（Chris）：它只作用于 LiveKit 实时麦克风轨，
+            // 只有已归档的「语音常开」用得到；按住说话走 AVAudioRecorder 不受它管，且按下即暂停播放、没有回声可消。
+            // 配置值 `CloseCrabConfig.voiceProcessing` 保留（沿用已存的选择 / 默认值），哪天捡回语音常开再把开关放出来。
 
             // 诊断盘的主入口仍在房间页工具栏（iPhone / iPad）和 ⌘⌥D（Mac）：
             // 「它不是设置，是仪表」，真出问题时要一点就到。这里只是多一个入口。
@@ -469,48 +456,6 @@ struct CCAdvancedSection: View {
             CCDiagnosticsView()
         }
         #endif
-    }
-}
-
-/// 回声消除三档。**默认软件那档**：bot 的声音从扬声器出来又被麦克风收回去，
-/// 实测 WebRTC 这套消得更干净；但它跑在 CPU 上、只在说话时启动，「一开口手机就热」多半是它。
-/// 系统那档走专用芯片最省电；自动那档你不知道此刻用的是哪套，排查回声时别用它。
-/// 改完立刻对所有房间生效，不用重连（经 `onVoiceProcessingChanged` 扇出去）。
-///
-/// ⚠️ 它只作用在 LiveKit 实时麦克风轨上；按住说话 2026-12-07 起走 `AVAudioRecorder`，不受它管。
-struct CCVoiceProcessingPicker: View {
-    @Bindable private var config = CloseCrabConfig.shared
-
-    var body: some View {
-        Picker(selection: $config.voiceProcessing) {
-            row(.software, "软件（默认）", "回声消得最干净，费电")
-            row(.platform, "系统", "最省电，回声可能多一点")
-            row(.automatic, "自动", "系统优先，不行再用软件")
-        } label: {
-            Text(verbatim: "回声消除")
-        }
-        .pickerStyle(.inline)
-    }
-
-    private func row(_ mode: VoiceProcessingMode, _ title: String, _ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: title)
-            Text(verbatim: detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .tag(mode)
-    }
-}
-
-extension VoiceProcessingMode {
-    /// 首页那一行右侧显示的短名。
-    var ccShortLabel: String {
-        switch self {
-        case .software: "软件"
-        case .platform: "系统"
-        case .automatic: "自动"
-        }
     }
 }
 
