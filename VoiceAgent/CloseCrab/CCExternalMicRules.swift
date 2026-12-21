@@ -35,6 +35,15 @@ nonisolated enum CCExternalMicRules {
     static let openHold: TimeInterval = 0.1
     /// 连续全零多久算关麦（秒）。
     static let closeHold: TimeInterval = 0.3
+    /// 刚开始检测（插上 / 引擎重挂）时，要**更长**的连续全零才算「见过关麦」（秒）。
+    ///
+    /// Chris 12-21 16:21：麦开着插上，还没关麦就开录了，第一次关麦把没准备好的那段发了出去。
+    /// 推断原因：引擎刚起 / 路由切换重挂时，输入头一小段送的是全零缓冲（设备还没出数），
+    /// 凑够 300 ms 就被当成「关过麦」，紧接着真实底噪进来 ⇒ 按下。
+    /// 所以等关麦这一步改成：先丢掉 `warmup` 那一截不数，再要求连续全零够 `armHold`。
+    static let armHold: TimeInterval = 0.8
+    /// 每次开始检测后先丢掉不数的时长（秒）：引擎 / 设备起步那几百毫秒的假全零。
+    static let warmup: TimeInterval = 1.0
     /// 判零 / 非零的小块长度（秒）。块内任何一个采样超过容差 ⇒ 这一块算「有声」。
     static let chunk: TimeInterval = 0.01
     /// 「零」的容差，按 int16 刻度：|x| ≤ 2 算零（041.wav 开麦底噪每 10 ms 峰值最小 5）。
@@ -140,6 +149,8 @@ nonisolated enum CCExternalMicRules {
     /// 零 / 非零状态机。音频线程上用（调用方自己加锁），值类型，测试直接推。
     struct Gate: Equatable, Sendable {
         private(set) var state: GateState = .waitingForClose
+        /// 开始检测后还要丢掉多少秒不数（见 `warmup`）。
+        private(set) var warmupLeft: TimeInterval = CCExternalMicRules.warmup
         /// 连续「有声」累计的秒数（按采样数算）。
         private(set) var openRun: TimeInterval = 0
         /// 连续全零累计的秒数。
@@ -178,6 +189,11 @@ nonisolated enum CCExternalMicRules {
 
         /// 判好的一小块：有声没有、多长。
         mutating func step(open: Bool, seconds: TimeInterval) -> Event? {
+            // 起步那一截不数：假全零不能算关过麦（只在等关麦时才可能处在这段，reset 后才重置）。
+            if warmupLeft > 1e-9 {
+                warmupLeft -= seconds
+                return nil
+            }
             if open {
                 openRun += seconds
                 closeRun = 0
@@ -189,7 +205,7 @@ nonisolated enum CCExternalMicRules {
             let slack = 1e-9
             switch state {
             case .waitingForClose:
-                if closeRun + slack >= CCExternalMicRules.closeHold { state = .armed }
+                if closeRun + slack >= CCExternalMicRules.armHold { state = .armed }
                 return nil
             case .armed:
                 guard openRun + slack >= CCExternalMicRules.openHold else { return nil }

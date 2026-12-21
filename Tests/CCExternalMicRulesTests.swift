@@ -168,16 +168,34 @@ do {
     var sd: UInt64 = 1
     check("麦一直开着（没见过关麦）十秒不按下", run(noise(10, rate: 48000, seed: &sd), rate: 48000, block: 2048).isEmpty)
     var g = R.Gate()
-    _ = run(zeros(0.29, rate: 48000), rate: 48000, block: 480, gate: &g)
-    check("关麦不到 closeHold 还在等", g.state == .waitingForClose)
+    _ = run(zeros(R.warmup + R.armHold - 0.01, rate: 48000), rate: 48000, block: 480, gate: &g)
+    check("起步不数 ＋ 关麦不到 armHold 还在等", g.state == .waitingForClose)
     _ = run(zeros(0.02, rate: 48000), rate: 48000, block: 480, gate: &g)
-    check("关麦够 closeHold 就进待命", g.state == .armed)
+    check("起步过后关麦够 armHold 就进待命", g.state == .armed)
 }
 
-/// 先关 0.5 秒进待命的检测器。
+// ⭐ 16:21 那次：麦开着插上，引擎起步先送几百毫秒假全零，紧接着真实底噪 ⇒ 不能按下
+do {
+    for fake in [0.1, 0.3, 0.5, 0.9] {
+        var sd: UInt64 = 11
+        let sig = zeros(fake, rate: 48000) + noise(5, rate: 48000, seed: &sd)
+        check("⭐ 起步假全零 \(fake) s 再接底噪：不按下", run(sig, rate: 48000, block: 2048).isEmpty)
+    }
+    // 起步后真关麦够久：照常待命、开麦按下
+    var sd: UInt64 = 12
+    let sig = noise(2, rate: 48000, seed: &sd) + zeros(1.0, rate: 48000) + noise(0.5, rate: 48000, seed: &sd)
+    check("开着插上 → 关 1 秒 → 开：按下一次", run(sig, rate: 48000, block: 2048).map(\.0) == [.press])
+    // 起步阶段关麦不到 armHold（只关了 0.5 秒就开）：不按下，等下一次关够
+    var sd2: UInt64 = 13
+    let sig2 = noise(1.5, rate: 48000, seed: &sd2) + zeros(0.5, rate: 48000) + noise(1, rate: 48000, seed: &sd2)
+    check("起步后只关 0.5 秒就开：不按下（还在等关麦）", run(sig2, rate: 48000, block: 2048).isEmpty)
+    check("armHold 比 closeHold 长、warmup ≥ 0.5 秒", R.armHold > R.closeHold && R.warmup >= 0.5)
+}
+
+/// 先关一段进待命的检测器（起步不数的那截 ＋ armHold，再留点余量）。
 func armed() -> R.Gate {
     var g = R.Gate()
-    _ = run(zeros(0.5, rate: 48000), rate: 48000, block: 480, gate: &g)
+    _ = run(zeros(R.warmup + R.armHold + 0.2, rate: 48000), rate: 48000, block: 480, gate: &g)
     return g
 }
 let r48 = 48000.0
@@ -267,8 +285,10 @@ do {
 do {
     // step 直接推（不同块长同样累计）
     var g = R.Gate()
-    _ = g.step(open: false, seconds: 0.3)
-    check("step：一块 300 ms 全零进待命", g.state == .armed)
+    _ = g.step(open: false, seconds: R.warmup)
+    check("step：起步那块不数", g.state == .waitingForClose && g.closeRun == 0)
+    _ = g.step(open: false, seconds: R.armHold)
+    check("step：一块 armHold 全零进待命", g.state == .armed)
     check("step：一块 100 ms 有声按下", g.step(open: true, seconds: 0.1) == .press)
     check("step：有声复位关麦累计", g.closeRun == 0)
     check("step：一块 300 ms 全零松开", g.step(open: false, seconds: 0.3) == .release)
@@ -278,7 +298,7 @@ do {
     for rate in [11025.0, 22050, 8000] {
         var sd: UInt64 = 19
         var g = R.Gate()
-        let sig = zeros(0.5, rate: rate) + noise(1, rate: rate, seed: &sd) + zeros(0.5, rate: rate)
+        let sig = zeros(R.warmup + R.armHold + 0.2, rate: rate) + noise(1, rate: rate, seed: &sd) + zeros(0.5, rate: rate)
         check("\(Int(rate)) Hz 照样一次按下一次松开", run(sig, rate: rate, block: 333, gate: &g).map(\.0) == [.press, .release])
     }
 }
