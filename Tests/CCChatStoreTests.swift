@@ -161,6 +161,31 @@ do {
     check("真正待发的仍在尾段", s.ids.last == "cca-p")
 }
 
+// ⑩b 没发出去 / 已取消的本机行：按自己的时间归位，后来的消息排在它下面（Chris 12-21 22:05）
+do {
+    for bad in [CCChatItem.Send.failed, .cancelled] {
+        let s = CCChatStore()
+        s.apply(bot("ccr-1", "a", o: 1_000))
+        s.sendLocal(id: "cca-x", text: "没发出去", now: 2.0)
+        s.setSend("cca-x", bad, error: "没发出去（not_ready）")
+        check("\(bad)：进已确认段（有排序键）", s.item("cca-x")?.key != nil)
+        check("\(bad)：状态保留（重发键还在）", s.item("cca-x")?.send == bad)
+        s.apply(bot("ccr-2", "b", o: 9_000))
+        check("⭐ \(bad)：后来的 bot 回复排在它下面", s.ids == ["ccr-1", "cca-x", "ccr-2"], "\(s.ids)")
+        s.sendLocal(id: "cca-y", text: "新的待发", now: 10.0)
+        check("\(bad)：新的待发仍在尾段", s.ids.last == "cca-y")
+        // 点重发成功：服务端那一行按 id 合并，位置不变
+        s.setSend("cca-x", .pending)
+        s.apply(CCServerLine(id: "cca-x", side: .mine, text: "没发出去", state: "done", oseq: 12_000, trev: 1, ts: 12))
+        check("\(bad)：重发成功后位置不变", Array(s.ids.prefix(3)) == ["ccr-1", "cca-x", "ccr-2"], "\(s.ids)")
+    }
+    // 待发中、还没失败的不动
+    let s = CCChatStore()
+    s.sendLocal(id: "cca-p", text: "待发")
+    s.setSend("cca-p", .unconfirmed)
+    check("未确认的仍在待发尾段", s.item("cca-p")?.key == nil)
+}
+
 // ⑪ 只删本机：删掉后补拉再带回来也不上屏；删除表随快照往返
 do {
     let s = CCChatStore()
@@ -242,11 +267,11 @@ do {
     s.apply(CCServerLine(id: "ccr-1", side: .bot, text: "前面一条", oseq: 100, trev: 100, ts: 0.1))
     s.sendLocal(id: "ccv-A", text: "", voiceRef: "A", now: 1.0)
     s.setSend("ccv-A", .failed, error: D.undeliveredError)
-    check("没有送达：失败、留在待发尾段", s.item("ccv-A")?.send == .failed && s.item("ccv-A")?.key == nil
-          && s.ids.last == "ccv-A")
+    check("没有送达：失败、按自己的时间归位（12-21 起不再钉在待发尾段）", s.item("ccv-A")?.send == .failed
+          && s.item("ccv-A")?.key != nil && s.item("ccv-A")?.oseq == nil && s.ids == ["ccr-1", "ccv-A"])
     s.apply(CCServerLine(id: "ccv-A", side: .mine, text: "帮我看下天气", state: "submitted", oseq: 200, trev: 200, ts: 0.2))
     check("服务端有这行 ⇒ 已发出、错误清掉", s.item("ccv-A")?.send == .sent && s.item("ccv-A")?.error == nil)
-    check("拿到序号、进已确认段", s.item("ccv-A")?.key == 200 && s.ids == ["ccr-1", "ccv-A"])
+    check("拿到序号、位置不变", s.item("ccv-A")?.oseq == 200 && s.ids == ["ccr-1", "ccv-A"])
     // 排队中的语音：服务端推 queued ⇒ 语音行也是排队中（气泡出小时钟）
     s.sendLocal(id: "ccv-B", text: "", voiceRef: "B", now: 1.1)
     s.apply(CCServerLine(id: "ccv-B", side: .mine, text: "第二段", state: "queued", oseq: 300, trev: 300, ts: 0.3))

@@ -223,7 +223,22 @@ final class CCChatStore {
         let before = it.belowBubbleLines
         it.send = s
         it.error = error
+        // 没发出去 / 已取消的本机行一时拿不到服务端编号：先按它自己的时间归进已确认段（只给排序键、不给 oseq），
+        // 不然它一直留在待发尾段、钉在最底下，后来的消息都排到它上面（Chris 12-21 22:05）。
+        // oseq 仍空着：之后服务端其实有这一行（慢到 / 点重发成功）时照常按「第一次见到服务端版本」合并状态，位置不变。
+        var moved = false
+        if s == .failed || s == .cancelled, it.key == nil {
+            it.key = max(Int(it.ts * 1000), maxKey + 1)
+            moved = true
+        }
         items[id] = it
+        if moved {
+            let old = ids.firstIndex(of: id)!
+            ids.remove(at: old)
+            let pos = firstPendingIndex(excluding: nil)
+            ids.insert(id, at: pos)
+            if pos != old { emit([.reload]); return }
+        }
         // 气泡底下那几行（已取消 · 重发 · 删除 / 没有送达 · 删除 / 失败原因）多出来或没了 ⇒ 要重量行高
         // （原来一律报 height:false，iOS 列表不重量，新出来的那行被格子裁掉、点不到 —— Chris 12-17 15:57）
         emit([.update(id: id, height: it.belowBubbleLines != before)])
