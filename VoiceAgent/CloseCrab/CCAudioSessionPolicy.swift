@@ -277,42 +277,45 @@ final class CCAudioSessionPolicy {
         categoryOptions: [.defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay, .mixWithOthers],
         mode: .default)
 
-    /// 让输入跟着输出走：输出在蓝牙耳机上就用那个耳机的麦，输出在机身（外放 / 听筒）就用机身麦。
+    /// 让输入跟着输出走：插着外接麦（USB / Lightning / 线路输入）一律用它（Chris 12-21）；
+    /// 否则输出在蓝牙耳机上就用那个耳机的麦，输出在机身（外放 / 听筒）就用机身麦。
     /// 已经一致就什么都不做 —— 设一次 preferredInput 就是一次路由变化。线程安全（只碰会话单例）。
     nonisolated static func followOutputForInput(_ session: AVAudioSession = .sharedInstance()) {
         guard session.category == .playAndRecord else { return }
-        // 共享模式（混音）一律用机身麦，见 `voiceNoteTransient`。
-        if session.categoryOptions.contains(.mixWithOthers) {
-            let inPort = session.currentRoute.inputs.first?.portType
-            guard inPort != .builtInMic,
-                  let mic = (session.availableInputs ?? []).first(where: { $0.portType == .builtInMic }) else { return }
-            do {
-                try session.setPreferredInput(mic)
-                CCPTTTrace.mark("共享模式：输入用机身麦（耳机继续放）")
-            } catch {
-                CCPTTTrace.mark("⚠️ 共享模式设机身麦失败：\(error.localizedDescription)")
+        // 选哪类输入交给纯规则 `CCInputPickRules`（有测试）：插着外接麦一律用它（Chris 12-21），
+        // 否则共享模式（混音）用机身麦、独占模式输入跟着输出走。
+        func kind(_ p: AVAudioSession.Port) -> CCInputPickRules.Kind {
+            switch p {
+            case .builtInMic: .builtIn
+            case .headsetMic: .wiredHeadset
+            case .usbAudio, .lineIn: .external
+            case .bluetoothHFP: .bluetooth
+            default: .other
             }
-            return
+        }
+        func output(_ p: AVAudioSession.Port) -> CCInputPickRules.Output {
+            switch p {
+            case .bluetoothHFP, .bluetoothA2DP, .bluetoothLE: .bluetooth
+            case .builtInSpeaker: .speaker
+            case .builtInReceiver: .receiver
+            case .headphones: .headphones
+            default: .other
+            }
         }
         let route = session.currentRoute
-        let btOut: Set<AVAudioSession.Port> = [.bluetoothHFP, .bluetoothA2DP, .bluetoothLE]
-        let outPort = route.outputs.first?.portType
-        let inPort = route.inputs.first?.portType
         let inputs = session.availableInputs ?? []
-        var want: AVAudioSessionPortDescription?
-        if let o = outPort, btOut.contains(o) {
-            if inPort != .bluetoothHFP { want = inputs.first { $0.portType == .bluetoothHFP } }
-        } else if outPort == .builtInSpeaker || outPort == .builtInReceiver {
-            if inPort != .builtInMic { want = inputs.first { $0.portType == .builtInMic } }
-        } else if outPort == .headphones {
-            if inPort != .headsetMic { want = inputs.first { $0.portType == .headsetMic } }
-        }
-        guard let want else { return }
+        let shared = session.categoryOptions.contains(.mixWithOthers)
+        guard let k = CCInputPickRules.want(
+            output: route.outputs.first.map { output($0.portType) },
+            current: route.inputs.first.map { kind($0.portType) },
+            available: inputs.map { kind($0.portType) },
+            shared: shared),
+              let want = inputs.first(where: { kind($0.portType) == k }) else { return }
         do {
             try session.setPreferredInput(want)
-            CCPTTTrace.mark("输入跟输出：\(outPort?.rawValue ?? "?") → 用 \(want.portName)")
+            CCPTTTrace.mark("输入选择（\(shared ? "共享" : "独占")）：出=\(route.outputs.first?.portType.rawValue ?? "?") → 用 \(want.portName)")
         } catch {
-            CCPTTTrace.mark("⚠️ 输入跟输出设不上：\(error.localizedDescription)")
+            CCPTTTrace.mark("⚠️ 输入选择设不上：\(error.localizedDescription)")
         }
     }
 
