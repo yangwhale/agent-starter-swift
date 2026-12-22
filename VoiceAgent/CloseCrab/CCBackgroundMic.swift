@@ -48,10 +48,14 @@ final class CCBackgroundMic {
     private var wanted = false
     /// 外接麦模式：不分前后台一直挂着（`CCExternalMic`）。
     private(set) var external = false
-    /// 场景要它挂着，或外接麦模式要它挂着。
-    private var shouldRun: Bool { wanted || external }
-    /// 外接麦模式且引擎真在跑：按住说话（任何来源）从这台引擎写。
-    var capturesForExternal: Bool { external && isRunning }
+    /// 耳机静音手势模式（`CCHeadsetMute`）：只戴 AirPods、独占开着，同样不分前后台一直挂着。
+    private(set) var headset = false
+    /// 不分前后台一直挂着的两种模式之一开着。
+    private var always: Bool { external || headset }
+    /// 场景要它挂着，或外接麦 / 耳机模式要它挂着。
+    private var shouldRun: Bool { wanted || always }
+    /// 外接麦 / 耳机模式且引擎真在跑：按住说话（任何来源）从这台引擎写。
+    var capturesForExternal: Bool { always && isRunning }
     private var observers: [NSObjectProtocol] = []
 
     private init() {
@@ -94,7 +98,7 @@ final class CCBackgroundMic {
     func scene(from old: Bool, toActive: Bool, toInactive: Bool) {
         if toActive {
             wanted = false
-            if external {
+            if always {
                 // 外接麦模式不跟场景走；后台没起来的（插上时在锁屏）趁回前台补起。
                 if !isRunning { restart(reason: "回前台，外接麦模式补起") }
             } else if writer.isCapturing { stopWhenIdle = true } else { stop() }
@@ -121,7 +125,19 @@ final class CCBackgroundMic {
         CCPTTTrace.mark("后台挂麦：外接麦模式\(on ? "开" : "关")")
         if on {
             if !isRunning { restart(reason: "外接麦模式") }
-        } else if !wanted {
+        } else if !wanted, !headset {
+            if writer.isCapturing { stopWhenIdle = true } else { stop() }
+        }
+    }
+
+    /// 耳机静音手势模式进 / 出（`CCHeadsetMute`）。同 `setExternal`，两种模式互不踩。
+    func setHeadset(_ on: Bool) {
+        guard on != headset else { return }
+        headset = on
+        CCPTTTrace.mark("后台挂麦：耳机模式\(on ? "开" : "关")")
+        if on {
+            if !isRunning { restart(reason: "耳机模式") }
+        } else if !wanted, !external {
             if writer.isCapturing { stopWhenIdle = true } else { stop() }
         }
     }
@@ -131,7 +147,7 @@ final class CCBackgroundMic {
     func exclusiveChanged(_ on: Bool) {
         guard !on, wanted else { return }
         wanted = false
-        guard !external else { return }
+        guard !always else { return }
         if writer.isCapturing { stopWhenIdle = true } else { stop() }
     }
 

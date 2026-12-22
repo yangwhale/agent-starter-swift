@@ -166,6 +166,9 @@ final class CCVoiceNote {
         // 这个房间在放的话先暂停（服务端状态，所有设备一起停；不归服务端管的本地声音本地停），松手继续（`CCPTTPause`）。
         // 只记账 ＋ 异步发 RPC，不挡开麦。
         CCPTTPause.shared.press(room: roomName)
+        #if os(iOS)
+            CCHeadsetMute.shared.recordingWillStart()      // 耳机模式下平时是静音的：先解除，不然录到的是空的
+        #endif
         // 手指一接触：同一帧变绿 ＋ 震（Chris 17:17 / 17:45），不等录音机起来。
         CCHaptics.pttLive()
         flashTask?.cancel()
@@ -460,6 +463,9 @@ final class CCVoiceNote {
 
     private func releaseSession() {
         CCPTTPause.shared.release()      // 没录成（会话没就绪就松手 / 录音机起不来）也要继续
+        #if os(iOS)
+            CCHeadsetMute.shared.recordingDidEnd()         // 耳机模式：回到静音，下一次捏才是「开始说」
+        #endif
         #if os(iOS) || os(visionOS)
             if holdsSession {
                 holdsSession = false
@@ -546,13 +552,13 @@ final class CCVoiceNote {
         let bytes = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.intValue ?? -1
         // 外接麦模式开着 ⇒ 带 `cc.extmic=1`，服务端转写出文字就先念一句即时应答（Chris 12-22）。Mac 没这个模式，永远不带。
         #if os(iOS)
-        let extMic = CCExternalMic.shared.active
+        let extMic = CCExternalMic.shared.active || CCHeadsetMute.shared.active      // 都是锁屏、手里没屏幕：都要即时应答
         #else
         let extMic = false
         #endif
         // 诊断日志（12-21）：只记 id、字节数、带没带引用 / 附件，不记内容
         CCDiagLog.shared.write("CCVoiceNote", "\(roomName) 发语音 id=\(id ?? "-") \(bytes)B\(quote != nil ? " 带引用" : "")"
-            + "\(bundle != nil ? " 带附件" : "")\(extMic ? " 外接麦" : "") \(CCDiagLog.roomState(session.room, bot: target.stringValue))")
+            + "\(bundle != nil ? " 带附件" : "")\(extMic ? " 外接麦 / 耳机模式" : "") \(CCDiagLog.roomState(session.room, bot: target.stringValue))")
         while !(session.room.connectionState == .connected && session.room.remoteParticipants[target] != nil) {
             if Date() > deadline {
                 CCDiagLog.shared.write("CCVoiceNote", "\(roomName) 发语音 id=\(id ?? "-") 放弃：等了 \(Int(CCVoiceNoteRules.connectWait)) 秒"

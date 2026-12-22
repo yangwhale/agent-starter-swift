@@ -310,6 +310,9 @@ private struct CCShell: View {
             // 外接麦开麦 ＝ 按下当前房间的按住说话（同耳机按键那条，见 CCExternalMic）
             CCExternalMic.shared.attach(active.isConnected ? active.voiceNote : nil,
                                         micOn: { slot.localMedia.isMicrophoneEnabled })
+            // 只戴 AirPods：耳机静音手势 ＝ 按住说话（见 CCHeadsetMute）
+            CCHeadsetMute.shared.attach(active.isConnected ? active.voiceNote : nil,
+                                        micOn: { slot.localMedia.isMicrophoneEnabled })
         }
         #endif
         #if os(macOS)

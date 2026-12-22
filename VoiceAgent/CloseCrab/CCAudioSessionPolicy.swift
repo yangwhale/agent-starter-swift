@@ -244,6 +244,7 @@ final class CCAudioSessionPolicy {
             CCNowPlaying.shared.setSystemControls(on)
             // 关了：后台挂麦（场景那份）也不该再挂着 —— 外接麦拔掉、独占恢复成关的时候走到这里。
             CCBackgroundMic.shared.exclusiveChanged(on)
+            CCHeadsetMute.shared.evaluate("独占\(on ? "开" : "关")")
         #endif
         log("独占音频 → \(on ? "开（独占）" : "关（共享）")\(auto ? "（外接麦模式自动）" : "")")
     }
@@ -711,6 +712,7 @@ final class CCAudioSessionPolicy {
                 #if os(iOS)
                     // 外接麦插 / 拔 → 外接麦模式进 / 出（静音键 ＝ 按住说话，见 CCExternalMic）。
                     CCExternalMic.shared.routeChanged()
+                    CCHeadsetMute.shared.evaluate("路由变化 reason=\(raw)")
                 #endif
             }
         }
@@ -721,7 +723,12 @@ final class CCAudioSessionPolicy {
             // **兜底。** 上面三条哪条漏了，回前台这一下也能救回来 ——
             // 而「我去点开」正是 Chris 发现哑掉的那个时刻。
             CCPTTTrace.mark("didBecomeActive")
-            Task { @MainActor in self?.recover(reason: "回前台自检") }
+            Task { @MainActor in
+                self?.recover(reason: "回前台自检")
+                #if os(iOS)
+                    CCHeadsetMute.shared.evaluate("回前台")
+                #endif
+            }
         }
         nc.addObserver(forName: UIApplication.willEnterForegroundNotification,
                        object: nil, queue: .main) { _ in

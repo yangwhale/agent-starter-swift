@@ -56,7 +56,7 @@ struct CCTalkBar: View {
             return CCVoiceNoteRules.look(phase: note.phase, micAlwaysOn: isAlwaysOn,
                                          micHeld: mic.isHolding, cancelArmed: note.cancelArmed,
                                          botName: CCBotName.display(slot.name),
-                                         externalIdle: ext.idleLabel, externalHeld: ext.holds(note))
+                                         externalIdle: ext.idleLabel ?? CCHeadsetMute.shared.idleLabel, externalHeld: ext.holds(note))
         #else
             return CCVoiceNoteRules.look(phase: note.phase, micAlwaysOn: isAlwaysOn,
                                          micHeld: mic.isHolding, cancelArmed: note.cancelArmed,

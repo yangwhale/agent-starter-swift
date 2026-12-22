@@ -406,6 +406,7 @@
         /// 收不到的话，`CCVoiceNote` 最长 120 秒也会自己停（兜底）。
         private func headset(_ press: CCVoiceNoteRules.HeadsetPress, via name: String) -> MPRemoteCommandHandlerStatus {
             CCIdleSleep.shared.touch(.remoteCommand)     // 锁屏卡片 / 耳机上的操作 ＝ 用户在关注
+            if press == .single, CCHeadsetMute.shared.swallowsRemoteSingle() { return .success }
             let talking = voiceNote?.phase.isHeld ?? false
             let action = CCVoiceNoteRules.headsetAction(press, talking: talking)
             CCPTTTrace.mark("遥控命令 \(name)（\(press)）→ \(action)")
