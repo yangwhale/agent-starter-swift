@@ -1,7 +1,6 @@
 import Foundation
 
 // 独立运行：cat VoiceAgent/CloseCrab/HeadGestureDetector.swift Tests/HeadGestureDetectorTests.swift | xcrun swift -
-// （本测试只用纯逻辑部分，不依赖 CoreMotion / UIKit）
 
 private var passed = 0
 private var failed = 0
@@ -15,145 +14,318 @@ private func check(_ cond: Bool, _ msg: String, line: Int = #line) {
     }
 }
 
-/// 生成一段正弦半波往返轨迹（约 25 Hz，每帧 0.04s）。
-private func makeSwing(
-    axis: HeadGestureKind,
-    startTime: TimeInterval,
+private func deg(_ d: Double) -> Double { d * .pi / 180.0 }
+
+private func feed(_ c: inout HeadGestureClassifier, _ samples: [HeadGestureSample]) -> (events: [HeadGestureEvent], rejections: [HeadGestureRejection]) {
+    var evs: [HeadGestureEvent] = []
+    var rejs: [HeadGestureRejection] = []
+    for s in samples {
+        let r = c.process(s)
+        evs.append(contentsOf: r.events)
+        rejs.append(contentsOf: r.rejections)
+    }
+    return (evs, rejs)
+}
+
+/// 生成 50Hz 静止基线初始化帧。
+private func prime(_ c: inout HeadGestureClassifier, at t0: Double = 0.0, pitch: Double = -0.5, yaw: Double = 2.8, roll: Double = 0.0) {
+    for i in 0 ..< 5 {
+        _ = c.process(HeadGestureSample(timestamp: t0 + Double(i) * 0.02, pitch: pitch, yaw: yaw, roll: roll, rotX: 0, rotY: 0, rotZ: 0))
+    }
+}
+
+/// 生成一次低头再回位的点头轨迹（50Hz）。
+private func makeNod(
+    startTime: Double,
     duration: Double,
     amplitude: Double,
-    otherAxisAmplitude: Double = 0.0,
-    steps: Int = 16
+    basePitch: Double = -0.5,
+    baseYaw: Double = 2.8,
+    yawCoupling: Double = 0.0,
+    returnEndRatio: Double = 0.1
 ) -> [HeadGestureSample] {
     var out: [HeadGestureSample] = []
-    let dt = duration / Double(steps)
+    let steps = max(8, Int((duration / 0.02).rounded()))
     for i in 0 ... steps {
-        let t = startTime + Double(i) * dt
-        let u = Double(i) / Double(steps) // 0 -> 1
-        // 完整往返：angle(u) = A * sin(pi * u), rate(u) = A * (pi / duration) * cos(pi * u)
-        // u=0 -> angle=0, rate=+peak; u=0.5 -> angle=A, rate=0; u=1.0 -> angle=0, rate=-peak
-        // 再补两帧静止让回摆 settle
-        let angle = amplitude * sin(.pi * u)
-        let rate = amplitude * (.pi / duration) * cos(.pi * u)
-        let otherAngle = otherAxisAmplitude * sin(.pi * u)
-        let otherRate = otherAxisAmplitude * (.pi / duration) * cos(.pi * u)
-        if axis == .nod {
-            out.append(HeadGestureSample(
-                timestamp: t, pitch: angle, yaw: otherAngle, rotX: rate, rotY: 0, rotZ: otherRate
-            ))
+        let u = Double(i) / Double(steps)
+        let t = startTime + u * duration
+        // 低头：负向 sin 半波，末尾停在 returnEndRatio * amplitude
+        let shape: Double
+        let dShape: Double
+        if u <= 0.5 {
+            shape = -amplitude * sin(.pi * u)
+            dShape = -amplitude * (.pi / duration) * cos(.pi * u)
         } else {
-            out.append(HeadGestureSample(
-                timestamp: t, pitch: otherAngle, yaw: angle, rotX: otherRate, rotY: 0, rotZ: rate
-            ))
+            let v = (u - 0.5) * 2.0 // 0 -> 1
+            let span = amplitude * (1.0 - returnEndRatio)
+            shape = -amplitude + span * (0.5 - 0.5 * cos(.pi * v))
+            dShape = span * 0.5 * .pi * sin(.pi * v) / (duration * 0.5)
         }
+        let dy = yawCoupling * sin(.pi * u)
+        let rz = yawCoupling * (.pi / duration) * cos(.pi * u)
+        out.append(HeadGestureSample(
+            timestamp: t, pitch: basePitch + shape, yaw: baseYaw + dy, roll: 0,
+            rotX: dShape, rotY: 0, rotZ: rz
+        ))
     }
-    // 末尾补 2 帧回稳（角速度归零）
-    let tEnd = startTime + duration
-    out.append(HeadGestureSample(timestamp: tEnd + 0.04, pitch: 0, yaw: 0, rotX: 0, rotY: 0, rotZ: 0))
-    out.append(HeadGestureSample(timestamp: tEnd + 0.08, pitch: 0, yaw: 0, rotX: 0, rotY: 0, rotZ: 0))
     return out
 }
 
-private func feed(_ c: inout HeadGestureClassifier, _ samples: [HeadGestureSample]) -> [HeadGestureEvent] {
-    samples.compactMap { c.process($0) }
-}
-
-// 1. 标准点头识别：0.40s，摆幅 0.35 rad（峰值角速度 ~2.75 rad/s）
-do {
-    var c = HeadGestureClassifier()
-    let events = feed(&c, makeSwing(axis: .nod, startTime: 1.0, duration: 0.40, amplitude: 0.35))
-    check(events.count == 1, "标准点头应识别 1 次，实际 \(events.count)")
-    check(events.first?.kind == .nod, "类型应为 nod")
-    check((events.first?.peakRateRadPerSec ?? 0) >= 2.5, "峰值角速度应 >= 2.5 rad/s")
-    check((events.first?.durationMs ?? 0) >= 300 && (events.first?.durationMs ?? 0) <= 500, "时长应在 300..500ms")
-}
-
-// 2. 标准摇头识别：0.40s，摆幅 0.42 rad（峰值角速度 ~3.30 rad/s）
-do {
-    var c = HeadGestureClassifier()
-    let events = feed(&c, makeSwing(axis: .shake, startTime: 1.0, duration: 0.40, amplitude: 0.42))
-    check(events.count == 1, "标准摇头应识别 1 次，实际 \(events.count)")
-    check(events.first?.kind == .shake, "类型应为 shake")
-    check((events.first?.peakRateRadPerSec ?? 0) >= 3.0, "摇头峰值应 >= 3.0 rad/s")
-}
-
-// 3. 单程转头不回转：不应误报
-do {
-    var c = HeadGestureClassifier()
-    var samples: [HeadGestureSample] = []
-    for i in 0 ... 20 {
-        let t = 1.0 + Double(i) * 0.04
-        let u = min(1.0, Double(i) / 8.0)
-        let yaw = 0.5 * sin(0.5 * .pi * u)
-        let rotZ = i < 8 ? 3.2 * cos(0.5 * .pi * u) : 0.0
-        samples.append(HeadGestureSample(timestamp: t, pitch: 0, yaw: yaw, rotX: 0, rotY: 0, rotZ: rotZ))
+/// 生成摇头轨迹：halfCycles = 2 表示扭头看一眼再回（仅 1 次反向）；halfCycles = 3 表示左→右→左（2 次反向）。
+private func makeShake(
+    startTime: Double,
+    duration: Double,
+    amplitude: Double,
+    halfCycles: Int,
+    basePitch: Double = -0.5,
+    baseYaw: Double = 2.8,
+    pitchCoupling: Double = 0.0,
+    settleSec: Double = 0.20
+) -> [HeadGestureSample] {
+    var out: [HeadGestureSample] = []
+    let steps = max(12, Int((duration / 0.02).rounded()))
+    let omega = Double(halfCycles) * .pi / duration
+    for i in 0 ... steps {
+        let t = startTime + Double(i) * (duration / Double(steps))
+        let dt = t - startTime
+        let dy = amplitude * sin(omega * dt)
+        let rz = amplitude * omega * cos(omega * dt)
+        let dp = pitchCoupling * sin(omega * dt)
+        let rx = pitchCoupling * omega * cos(omega * dt)
+        out.append(HeadGestureSample(
+            timestamp: t, pitch: basePitch + dp, yaw: baseYaw + dy, roll: 0,
+            rotX: rx, rotY: 0, rotZ: rz
+        ))
     }
-    let events = feed(&c, samples)
-    check(events.isEmpty, "单程转头不回转不应触发，实际 \(events)")
+    let settleSteps = Int((settleSec / 0.02).rounded())
+    let tEnd = startTime + duration
+    for i in 1 ... settleSteps {
+        out.append(HeadGestureSample(
+            timestamp: tEnd + Double(i) * 0.02, pitch: basePitch, yaw: baseYaw, roll: 0,
+            rotX: 0, rotY: 0, rotZ: 0
+        ))
+    }
+    return out
 }
 
-// 4. 慢低头看手机再抬头（1.6s 超出 maxGestureDurationSec=0.85s）：不应误报
+// 1. 常规点头 + 45% 回位完成（允许回到 35% 即触发）
 do {
     var c = HeadGestureClassifier()
-    let events = feed(&c, makeSwing(axis: .nod, startTime: 1.0, duration: 1.60, amplitude: 0.60, steps: 40))
-    check(events.isEmpty, "慢低头再抬头不应误报，实际 \(events)")
+    prime(&c)
+    let r = feed(&c, makeNod(startTime: 1.0, duration: 0.50, amplitude: 0.35, returnEndRatio: 0.35))
+    check(r.events.count == 1 && r.events[0].kind == .nod, "常规点头回到 35% 应识别 1 次，实际 \(r.events)")
+    check(r.events.first?.detail == "常规", "常规点头应标 常规")
 }
 
-// 5. 说话轻晃（幅度和角速度低于保守阈值）：1 分钟模拟 0 误报
+// 2. 慢点头兜底（在 1.32s 回到 45%，落在 1.2..1.5s）应触发，超过 1.5s 未回位应记超时被拒
 do {
     var c = HeadGestureClassifier()
+    prime(&c)
+    // 总轨迹 1.75s，在约 1.32s 处回到 45% → 触发慢点头兜底
+    let ok = feed(&c, makeNod(startTime: 1.0, duration: 1.75, amplitude: 0.90, returnEndRatio: 0.1))
+    check(ok.events.count == 1 && ok.events[0].kind == .nod, "慢点头兜底应识别，实际 \(ok.events) / \(ok.rejections)")
+    check(ok.events.first?.detail == "慢点头兜底", "慢点头应标 慢点头兜底，实际 \(ok.events.first?.detail ?? "nil")")
+
+    var c2 = HeadGestureClassifier()
+    prime(&c2)
+    // 总轨迹 2.40s，到 1.5s 时仍未回到 45% → 超时被拒
+    let bad = feed(&c2, makeNod(startTime: 1.0, duration: 2.40, amplitude: 0.90, returnEndRatio: 0.1))
+    check(bad.events.isEmpty, "2.40s 超时不应触发")
+    check(bad.rejections.contains { $0.candidate == .nod && $0.reason == .timeout }, "超时应记录被拒原因=超时")
+}
+
+// 3. 摇头：至少 2 次反向才触发；扭头看一眼再回（半波：+→- 仅 1 次反向）被拒「反向次数不够」
+do {
+    var c = HeadGestureClassifier()
+    prime(&c)
+    let oneGlance = feed(&c, makeShake(startTime: 1.0, duration: 0.45, amplitude: 0.45, halfCycles: 1))
+    check(oneGlance.events.isEmpty, "扭头看一眼再回（仅 1 次反向）不应触发摇头，实际 \(oneGlance.events)")
+    check(oneGlance.rejections.contains { $0.candidate == .shake && $0.reason == .insufficientReversals },
+          "单次扭头应记被拒原因=反向次数不够，实际 \(oneGlance.rejections)")
+
+    var c2 = HeadGestureClassifier()
+    prime(&c2)
+    let realShake = feed(&c2, makeShake(startTime: 1.0, duration: 0.55, amplitude: 0.40, halfCycles: 2))
+    check(realShake.events.count == 1 && realShake.events[0].kind == .shake, "左→右→左（2 次反向）应识别摇头，实际 \(realShake.events) / \(realShake.rejections)")
+    check((realShake.events.first?.reversals ?? 0) >= 2, "反向次数应 >= 2")
+}
+
+// 4. 0.9s 内连续摇头合并成一次
+do {
+    var c = HeadGestureClassifier()
+    prime(&c)
+    let first = feed(&c, makeShake(startTime: 1.0, duration: 0.55, amplitude: 0.40, halfCycles: 2, settleSec: 0.22))
+    check(first.events.count == 1, "第一次摇头应触发，实际 \(first.events) / \(first.rejections)")
+    let t1 = first.events.first?.timestamp ?? 1.7
+    // 触发后 0.25s（仍在 0.9s 合并窗内）继续摇头：应被合并吞掉，不拆成第二次
+    let cont = feed(&c, makeShake(startTime: t1 + 0.25, duration: 0.45, amplitude: 0.40, halfCycles: 2, settleSec: 0.20))
+    check(cont.events.isEmpty, "0.9s 内连续摇头应合并成一次，实际 \(cont.events)")
+}
+
+// 5. 主轴优势比 1.25（幅度比 1.4 放行，1.05 拒为「主轴优势不够」）
+do {
+    var c = HeadGestureClassifier()
+    prime(&c)
+    let pass = feed(&c, makeShake(startTime: 1.0, duration: 0.60, amplitude: 0.42, halfCycles: 3, pitchCoupling: 0.30))
+    check(pass.events.count == 1 && pass.events[0].kind == .shake, "幅度比 1.40 >= 1.25 应放行，实际 \(pass.events) / \(pass.rejections)")
+
+    var c2 = HeadGestureClassifier()
+    prime(&c2)
+    let rej = feed(&c2, makeShake(startTime: 1.0, duration: 0.60, amplitude: 0.42, halfCycles: 3, pitchCoupling: 0.40))
+    check(rej.events.isEmpty, "幅度比 1.05 < 1.25 不应触发")
+    check(rej.rejections.contains { $0.candidate == .shake && $0.reason == .lowDominance },
+          "幅度比不足应记被拒原因=主轴优势不够，实际 \(rej.rejections)")
+}
+
+// 6. 冷却 0.5s + 静止 0.3s 后才重新武装
+do {
+    var c = HeadGestureClassifier()
+    prime(&c)
+    let e1 = feed(&c, makeNod(startTime: 1.0, duration: 0.40, amplitude: 0.35))
+    check(e1.events.count == 1, "第 1 次点头应触发")
+    let t1 = e1.events[0].timestamp
+
+    // 冷却期内（+0.20s）：被拒「冷却中」
+    let inCooldown = feed(&c, makeNod(startTime: t1 + 0.05, duration: 0.30, amplitude: 0.35))
+    check(inCooldown.events.isEmpty, "冷却期内不应触发")
+    check(inCooldown.rejections.contains { $0.reason == .cooldown }, "冷却期内应记 冷却中，实际 \(inCooldown.rejections)")
+
+    // 过冷却期（+0.55s），但期间一直在微晃（rotX=0.20 >= 0.10），未静止满 0.3s → 被拒「未静止」
+    var jitter: [HeadGestureSample] = []
+    for i in 1 ... 30 {
+        let t = t1 + 0.40 + Double(i) * 0.02
+        jitter.append(HeadGestureSample(timestamp: t, pitch: -0.5, yaw: 2.8, roll: 0, rotX: 0.20, rotY: 0, rotZ: 0))
+    }
+    _ = feed(&c, jitter)
+    let notStill = feed(&c, makeNod(startTime: t1 + 1.05, duration: 0.40, amplitude: 0.35))
+    check(notStill.events.isEmpty, "未静止满 0.3s 不应重新武装触发")
+    check(notStill.rejections.contains { $0.reason == .notStill }, "未静止应记 未静止，实际 \(notStill.rejections)")
+
+    // 静止满 0.36s（rotX=0.02, rotZ=0.02）后再点头 → 重新武装成功触发
+    var still: [HeadGestureSample] = []
+    for i in 1 ... 20 {
+        let t = t1 + 1.50 + Double(i) * 0.02
+        still.append(HeadGestureSample(timestamp: t, pitch: -0.5, yaw: 2.8, roll: 0, rotX: 0.02, rotY: 0, rotZ: 0.02))
+    }
+    _ = feed(&c, still)
+    let armedAgain = feed(&c, makeNod(startTime: t1 + 2.00, duration: 0.40, amplitude: 0.35))
+    check(armedAgain.events.count == 1 && armedAgain.events[0].kind == .nod, "静止满 0.3s 后应重新武装成功，实际 \(armedAgain.events) / \(armedAgain.rejections)")
+}
+
+// 7. 野值丢弃（|Δpitch| > 60° 或 |Δyaw| > 90°）
+do {
+    var c = HeadGestureClassifier()
+    prime(&c, pitch: 0.0, yaw: 0.0)
+    let r = c.process(HeadGestureSample(timestamp: 1.0, pitch: deg(65), yaw: 0, roll: 0, rotX: 3.0, rotY: 0, rotZ: 0))
+    check(r.events.isEmpty, "pitch > 60° 野值不应触发")
+    check(r.rejections.contains { $0.reason == .outlier }, "pitch > 60° 应记 野值")
+
+    let r2 = c.process(HeadGestureSample(timestamp: 2.0, pitch: 0, yaw: deg(95), roll: 0, rotX: 0, rotY: 0, rotZ: 3.0))
+    check(r2.events.isEmpty, "yaw > 90° 野值不应触发")
+    check(r2.rejections.contains { $0.reason == .outlier }, "yaw > 90° 应记 野值")
+}
+
+// 8. 左右歪头 tiltLeft / tiltRight（>=20° 保持 >=350ms + 10° 迟滞退出 + 副轴 <12°）
+do {
+    var c = HeadGestureClassifier()
+    prime(&c, pitch: 0, yaw: 0, roll: 0)
+    var samples: [HeadGestureSample] = []
+    // 左歪 24° 持续 0.44s（22 帧）
+    for i in 0 ... 22 {
+        samples.append(HeadGestureSample(timestamp: 1.0 + Double(i) * 0.02, pitch: deg(3), yaw: deg(2), roll: -deg(24), rotX: 0, rotY: -1.0, rotZ: 0))
+    }
+    // 仍在 15°（高于 10° 退出迟滞）再保持 0.44s：不应重复触发
+    for i in 1 ... 22 {
+        samples.append(HeadGestureSample(timestamp: 1.44 + Double(i) * 0.02, pitch: 0, yaw: 0, roll: -deg(22), rotX: 0, rotY: 0, rotZ: 0))
+    }
+    let r = feed(&c, samples)
+    check(r.events.count == 1 && r.events[0].kind == .tiltLeft, "左歪 24° 保持 440ms 应仅触发 1 次 tiltLeft（迟滞防连发），实际 \(r.events)")
+
+    // 回正到 5° 并静止 0.9s 后右歪 25° 保持 0.44s → 触发 tiltRight
+    var s2: [HeadGestureSample] = []
+    for i in 0 ..< 45 {
+        s2.append(HeadGestureSample(timestamp: 2.0 + Double(i) * 0.02, pitch: 0, yaw: 0, roll: deg(4), rotX: 0, rotY: 0, rotZ: 0))
+    }
+    for i in 0 ... 22 {
+        s2.append(HeadGestureSample(timestamp: 3.0 + Double(i) * 0.02, pitch: deg(2), yaw: deg(2), roll: deg(25), rotX: 0, rotY: 1.0, rotZ: 0))
+    }
+    let r2 = feed(&c, s2)
+    check(r2.events.count == 1 && r2.events[0].kind == .tiltRight, "回正并重武装后右歪应触发 tiltRight，实际 \(r2.events) / \(r2.rejections)")
+
+    // 歪头期间 yaw 偏 15° (>12°) → 作废记 主轴优势不够
+    var c3 = HeadGestureClassifier()
+    prime(&c3, pitch: 0, yaw: 0, roll: 0)
+    var s3: [HeadGestureSample] = []
+    for i in 0 ... 10 {
+        s3.append(HeadGestureSample(timestamp: 1.0 + Double(i) * 0.02, pitch: 0, yaw: deg(15), roll: deg(24), rotX: 0, rotY: 1.0, rotZ: 0))
+    }
+    let r3 = feed(&c3, s3)
+    check(r3.events.isEmpty && r3.rejections.contains { $0.candidate == .tiltRight && $0.reason == .lowDominance },
+          "歪头带 15° yaw 应被拒为 主轴优势不够，实际 \(r3.rejections)")
+}
+
+// 9. 抬下巴再放回 chinUp（抬起 >=15° 停留 0.25-1.8s，0.8s 内回落至 45% 以内，yaw<=11° roll<=15°）
+do {
+    var c = HeadGestureClassifier()
+    prime(&c, pitch: 0, yaw: 0, roll: 0)
+    var samples: [HeadGestureSample] = []
+    // 抬起到 +20° 并保持 0.50s
+    for i in 0 ... 25 {
+        samples.append(HeadGestureSample(timestamp: 1.0 + Double(i) * 0.02, pitch: deg(20), yaw: deg(3), roll: deg(2), rotX: 0.5, rotY: 0, rotZ: 0))
+    }
+    // 0.30s 内平滑放回 5°（<= 20° * 45% = 9°）
+    for i in 1 ... 15 {
+        let p = deg(20) * (1.0 - Double(i) / 15.0)
+        samples.append(HeadGestureSample(timestamp: 1.50 + Double(i) * 0.02, pitch: p, yaw: deg(2), roll: deg(2), rotX: -1.0, rotY: 0, rotZ: 0))
+    }
+    let r = feed(&c, samples)
+    check(r.events.count == 1 && r.events[0].kind == .chinUp, "抬下巴 20° 停 0.5s 后 0.3s 放回应触发 chinUp，实际 \(r.events) / \(r.rejections)")
+
+    // 抬下巴期间 yaw 偏 14° (>11°) → 作废
+    var c2 = HeadGestureClassifier()
+    prime(&c2, pitch: 0, yaw: 0, roll: 0)
+    var s2: [HeadGestureSample] = []
+    for i in 0 ... 10 {
+        s2.append(HeadGestureSample(timestamp: 1.0 + Double(i) * 0.02, pitch: deg(19), yaw: deg(14), roll: 0, rotX: 0.4, rotY: 0, rotZ: 0))
+    }
+    let r2 = feed(&c2, s2)
+    check(r2.events.isEmpty && r2.rejections.contains { $0.candidate == .chinUp && $0.reason == .lowDominance },
+          "抬下巴带 14° yaw 应被拒为 主轴优势不够，实际 \(r2.rejections)")
+}
+
+// 10. 60 秒正常说话轻晃：0 误报
+do {
+    var c = HeadGestureClassifier()
+    prime(&c, pitch: 0, yaw: 0, roll: 0)
     var events: [HeadGestureEvent] = []
-    for i in 0 ..< 1500 { // 60s @ 25Hz
-        let t = Double(i) * 0.04
-        let pitch = 0.09 * sin(2.5 * t)
-        let rotX = 0.09 * 2.5 * cos(2.5 * t) // 峰值 0.225 rad/s
-        let yaw = 0.12 * sin(1.9 * t)
-        let rotZ = 0.12 * 1.9 * cos(1.9 * t) // 峰值 0.228 rad/s
-        if let e = c.process(HeadGestureSample(timestamp: t, pitch: pitch, yaw: yaw, rotX: rotX, rotY: 0, rotZ: rotZ)) {
-            events.append(e)
+    for i in 0 ..< 3000 { // 60s @ 50Hz
+        let t = 1.0 + Double(i) * 0.02
+        let pitch = deg(4.5) * sin(2.3 * t)
+        let rotX = deg(4.5) * 2.3 * cos(2.3 * t)
+        let yaw = deg(6.0) * sin(1.7 * t)
+        let rotZ = deg(6.0) * 1.7 * cos(1.7 * t)
+        let roll = deg(5.0) * sin(1.1 * t)
+        let rotY = deg(5.0) * 1.1 * cos(1.1 * t)
+        let r = c.process(HeadGestureSample(timestamp: t, pitch: pitch, yaw: yaw, roll: roll, rotX: rotX, rotY: rotY, rotZ: rotZ))
+        events.append(contentsOf: r.events)
+    }
+    check(events.isEmpty, "60 秒正常说话晃动应 0 误报，实际 \(events.count): \(events)")
+}
+
+// 11. 10 秒 timestamp 采样率核对（50Hz = 20ms 中位 dt）
+do {
+    var audit = HeadGestureRateAudit(intervalSec: 10.0)
+    var reports: [HeadGestureRateAudit.Report] = []
+    for i in 0 ... 505 {
+        let t = 100.0 + Double(i) * 0.02 + (i == 200 ? 0.005 : 0.0)
+        if let rep = audit.record(timestamp: t) {
+            reports.append(rep)
         }
     }
-    check(events.isEmpty, "60 秒说话轻晃不应误报，实际 \(events.count)")
-}
-
-// 6. 极短瞬态冲击（碰耳机，0.06s）：不应误报
-do {
-    var c = HeadGestureClassifier()
-    let events = feed(&c, makeSwing(axis: .nod, startTime: 1.0, duration: 0.06, amplitude: 0.25, steps: 4))
-    check(events.isEmpty, "极短瞬态毛刺不应误报，实际 \(events)")
-}
-
-// 7. 斜向双轴同时大幅晃动（不满足主轴优势比 1.6）：不应误报
-do {
-    var c = HeadGestureClassifier()
-    let events = feed(&c, makeSwing(axis: .nod, startTime: 1.0, duration: 0.40, amplitude: 0.40, otherAxisAmplitude: 0.35))
-    check(events.isEmpty, "双轴等幅斜向晃动不应误报，实际 \(events)")
-}
-
-// 8. 冷却期（0.90s）内连续两次点头只报 1 次；过冷却期后再点能再次识别
-do {
-    var c = HeadGestureClassifier()
-    let e1 = feed(&c, makeSwing(axis: .nod, startTime: 1.0, duration: 0.36, amplitude: 0.35))
-    let e2 = feed(&c, makeSwing(axis: .nod, startTime: 1.6, duration: 0.36, amplitude: 0.35)) // 在冷却期内
-    let e3 = feed(&c, makeSwing(axis: .nod, startTime: 3.0, duration: 0.36, amplitude: 0.35)) // 过冷却期
-    check(e1.count == 1, "第 1 次点头应触发")
-    check(e2.isEmpty, "冷却期内第 2 次点头不应重复触发，实际 \(e2)")
-    check(e3.count == 1, "冷却期后第 3 次点头应触发")
-}
-
-// 9. 后台采样窗口统计（有样本与零样本）
-do {
-    var w = HeadGestureTelemetryWindow(stateLabel: "普通后台", locked: true, startWall: 100.0)
-    let empty = w.snapshot(wallNow: 110.0)
-    check(empty.sampleCount == 0 && empty.hz == 0 && empty.maxGapMs == 0, "零样本统计应全为 0")
-
-    w.reset(stateLabel: "语音常开(耳机静音模式)", locked: true, startWall: 200.0)
-    for i in 0 ..< 250 {
-        w.recordSample(wallNow: 200.0 + Double(i) * 0.04)
-    }
-    let s = w.snapshot(wallNow: 210.0)
-    check(s.sampleCount == 250, "样本数应为 250，实际 \(s.sampleCount)")
-    check(abs(s.hz - 25.0) < 0.1, "采样率应约 25Hz，实际 \(s.hz)")
-    check(s.maxGapMs == 40, "最大间隔应为 40ms，实际 \(s.maxGapMs)")
+    check(reports.count == 1, "10.1s 应产出 1 份采样率核对报告，实际 \(reports.count)")
+    check(abs((reports.first?.hz ?? 0) - 50.0) < 0.5, "50Hz 采样推算应约 50Hz，实际 \(reports.first?.hz ?? 0)")
+    check(abs((reports.first?.medianDtMs ?? 0) - 20.0) < 0.5, "50Hz 中位 dt 应约 20ms，实际 \(reports.first?.medianDtMs ?? 0)")
+    check((reports.first?.maxDtMs ?? 0) >= 24.5, "最大 dt 应反映 25ms 抖动，实际 \(reports.first?.maxDtMs ?? 0)")
 }
 
 print("HeadGestureDetectorTests: \(passed) passed, \(failed) failed")
