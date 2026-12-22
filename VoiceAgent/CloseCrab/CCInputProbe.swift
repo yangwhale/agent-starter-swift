@@ -135,7 +135,7 @@ final class CCInputProbe {
 
         // 音频路由：入 / 出 / 全部可选输入，全量。`CCAudioSessionPolicy` 那条路由日志只记 portType，这里补全。
         on(AVAudioSession.routeChangeNotification) { [weak self] n in
-            let raw = (n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).map(Int.init) ?? -1
+            let raw = (n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).map { Int($0) } ?? -1
             self?.logRoute(CCInputLogRules.routeReason(raw))
             if raw == 1 || raw == 2 { self?.listDevices("路由 \(CCInputLogRules.routeReason(raw))") }
         }
