@@ -959,7 +959,8 @@ private struct CCReplyControls: View {
         // 老服务端才用下面那套本地 / 远程分开看的老判断。
         let synced = CCPlaySyncDriver.shared.synced(s.name)
         let b = CCPlaySync.bubble(CCPlaySync.RemoteView(active: p.isActive, paused: p.isPaused, fid: p.fid,
-                                                        played: p.played, total: p.total, queued: p.queued),
+                                                        played: p.played, total: p.total, queued: p.queued,
+                                                        shelved: p.shelved),
                                   fid: fid, latest: latest)
         let isLocal = !synced && local.isLoaded(room: s.name, fid: fid)
         let isCurrent = fid != nil ? (fid == p.fid) : latest
@@ -971,6 +972,8 @@ private struct CCReplyControls: View {
         // Mac：平时压淡到 0.3，鼠标移到这条回复上、或者正在放的就是这条（本地装着 / 远程在放）才全亮。
         // 微信气泡里没有这种常驻按钮，每条回复底下一排四颗深色图标是并排看最抢眼的一处（2026-12-12）。
         // 不整个藏掉：藏了每个气泡底下留一截空白，而且第一次用的人不知道那里有东西。
+        // 搁置着（2026-12-22：手动暂停着又发了新消息，这段让路）：写「停在 0:23」，播放键从那儿接着放。
+        let shelvedAt = synced ? b.shelvedAt : nil
         let dim = Self.dimsWhenIdle && !(hovering || isLocal || remoteLive)
         // 文字先到、声音还在服务端排队（2026-12-14 起服务端收下就发文字，见 `CCReplyMeta`）：
         // 先画「待播」占位，轮到它（服务端在放的换成它）或整段音频到了再换成四颗按钮。
@@ -1000,7 +1003,7 @@ private struct CCReplyControls: View {
                     Group {
                         if audible {
                             controlButton("pause.fill", "暂停") { Task { await local.perform(.pause, slot: s, fid: fid) } }
-                        } else if isLocal || remoteLive {
+                        } else if isLocal || remoteLive || shelvedAt != nil {
                             controlButton("play.fill", "继续") { Task { await local.perform(.resume, slot: s, fid: fid) } }
                         } else {
                             controlButton("play.fill", "播放") { Task { await local.perform(.resume, slot: s, fid: fid) } }
@@ -1018,6 +1021,11 @@ private struct CCReplyControls: View {
                     }
                     // 重播放在前进后面：后退 · 播放 · 前进 三颗一组，播放夹在中间（Chris 2026-12-10）
                     controlButton("arrow.counterclockwise", "重播", last: true) { Task { await local.perform(.replay, slot: s, fid: fid) } }
+                }
+                if let shelvedAt {
+                    Text(verbatim: CCPlaySync.shelfLabel(shelvedAt))
+                        .font(.system(size: 12))
+                        .monospacedDigit()
                 }
                 // 服务端重播不了、`cc.audio` 也取不到（历史回复，服务端重播缓存 7 天）：如实写出来（12-10）。
                 // 服务端说这段**根本没合成出来**（12-16）：写「语音没生成」，旁边给「重新生成」 —— 点了让服务端

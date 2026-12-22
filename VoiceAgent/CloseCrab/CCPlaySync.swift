@@ -72,8 +72,18 @@ nonisolated enum CCPlaySync {
         var hold: Bool
         var queue: [String]
         var queued: Int
+        /// 这次暂停是谁造成的：`ptt` ＝ 按住说话自动停的，`manual` ＝ 用户自己按的；没停着 / 老服务端是空（2026-12-22）。
+        var pauseBy = ""
+        /// 「搁置」的段 → 停在第几秒：手动暂停着又来了新消息，那段让路但不丢，点它的「继续」从原位置接着放（2026-12-22）。
+        var shelved: [String: Double] = [:]
 
         var isLocal: Bool { mode == "local" }
+
+        /// `f` 是搁置着的段（此刻不在放 / 停着）⇒ 停在第几秒。
+        func shelvedAt(_ f: String?) -> Double? {
+            guard let f, f != fid || st == .idle else { return nil }
+            return shelved[f]
+        }
     }
 
     static func parse(_ data: Data) -> State? {
@@ -89,7 +99,9 @@ nonisolated enum CCPlaySync {
                      seq: (o["seq"] as? NSNumber)?.intValue ?? 0, st: st, pos: num("pos") ?? 0,
                      at: num("at") ?? 0, dur: num("dur"), mode: o["mode"] as? String ?? "",
                      hold: (o["hold"] as? Bool) == true, queue: o["q"] as? [String] ?? [],
-                     queued: (o["queued"] as? NSNumber)?.intValue ?? 0)
+                     queued: (o["queued"] as? NSNumber)?.intValue ?? 0,
+                     pauseBy: o["pause_by"] as? String ?? "",
+                     shelved: (o["shelved"] as? [String: Any] ?? [:]).compactMapValues { ($0 as? NSNumber)?.doubleValue })
     }
 
     /// 只收新的：版本号更大才算（两台设备同时操作，以服务端收到的先后为准 —— 后改的版本号大）。
@@ -213,9 +225,11 @@ nonisolated enum CCPlaySync {
         return abs(position(a, serverNow: serverNow) - position(b, serverNow: serverNow)) > jumpThreshold
     }
 
-    /// 这段开始放的那一版（`PlayState.start`：位置锚在 0）。
+    /// 这段开始放的那一版（`PlayState.start`：位置锚在 0；接着放搁置的段时锚在停的位置，2026-12-22）。
     static func isSegmentStart(from a: State?, to b: State) -> Bool {
-        guard b.st != .idle, !b.fid.isEmpty, b.pos <= 0.05 else { return false }
+        guard b.st != .idle, !b.fid.isEmpty else { return false }
+        if let a, a.shelved[b.fid] != nil, b.shelved[b.fid] == nil { return true }
+        guard b.pos <= 0.05 else { return false }
         guard let a else { return true }
         return a.fid != b.fid || a.seq != b.seq
     }
@@ -269,6 +283,17 @@ nonisolated enum CCPlaySync {
             guard s.st == .playing, f == nil || f == s.fid else { return nil }
             p.st = .paused
         case let .resume(f):
+            if let f, let at = s.shelvedAt(f) {
+                // 接着放搁置的段：跟重播别的段一样换过去，只是从停的位置起。
+                if f != s.fid { p.dur = nil; p.mode = "" }
+                p.fid = f
+                p.seq = -1
+                p.st = .playing
+                p.pos = at
+                p.hold = false
+                p.shelved[f] = nil
+                return p
+            }
             guard s.st == .paused, f == nil || f == s.fid else { return nil }
             p.st = .playing
             p.hold = false
@@ -287,6 +312,7 @@ nonisolated enum CCPlaySync {
             p.st = .playing
             p.pos = 0
             p.hold = false
+            p.shelved[f] = nil
         case let .skip(f):
             guard s.st != .idle, f == nil || f == s.fid else { return nil }
             p.st = .idle
@@ -357,6 +383,29 @@ nonisolated enum CCPlaySync {
         case seek(Double)
     }
 
+    /// 按住说话自动发的暂停 / 继续带的入参 `reason`（服务端 `playstate.PTT`，2026-12-22）。不带 ＝ 用户手动按的。
+    static let reasonPTT = "ptt"
+
+    /// 按住说话（`CCPTTPause`）的按下 / 松手换算成哪条命令。跟用户按键的差别：松手只负责把「停着的」放开，
+    /// 按住期间已经停掉 / 放完了就什么都不做，不会变成从头重播。
+    ///
+    /// ⚠️ 状态里写着「手动停的」也照发：服务端先广播「停了」、紧接着才补记「按住说话停的」，中间那一包看着像手动 ——
+    /// 本机据此不发的话松手就一直停着。该不该放由服务端裁决（手动停着它回 `ok:false`）。
+    static func pttCommand(_ intent: CCPlaybackRules.Intent, _ s: State) -> Command? {
+        guard case .resume = intent else { return command(intent, fid: nil, s) }
+        switch s.st {
+        case .paused: return .resume(s.fid.isEmpty ? nil : s.fid)
+        case .playing: return nil
+        case .idle: return s.hold ? .resume(nil) : nil
+        }
+    }
+
+    /// 松手时本机要不要先动：状态写着手动停的（别的设备按了暂停）就等服务端裁决，免得先响一下又停。
+    static func pttMayActEarly(_ c: Command, _ s: State) -> Bool {
+        if case .resume = c { return s.pauseBy != "manual" }
+        return true
+    }
+
     /// 用户对 `fid`（nil ＝ 一颗键不点名：耳机、锁屏、手表、实时活动）做了 `intent`：发哪个 RPC。没事可做 nil。
     static func command(_ intent: CCPlaybackRules.Intent, fid: String?, _ s: State) -> Command? {
         let cur = s.fid.isEmpty ? nil : s.fid
@@ -367,19 +416,25 @@ nonisolated enum CCPlaySync {
             case .paused: return .resume(cur)
             case .idle:
                 if s.hold { return .resume(nil) }
-                if let f = fid ?? cur { return .replay(f) }
-                return nil
+                guard let f = fid ?? cur else { return nil }
+                return s.shelvedAt(f) != nil ? .resume(f) : .replay(f)      // 搁置的段：从停的位置接着放
             }
         case .pause:
-            return s.st == .playing ? .pause(cur) : (s.st == .paused ? nil : .pause(nil))
+            switch s.st {
+            case .playing: return .pause(cur)
+            // 按住说话自动停着时用户明确按了暂停：发出去，服务端把这次暂停改记成手动（2026-12-22）
+            case .paused: return s.pauseBy == reasonPTT ? .pause(cur) : nil
+            case .idle: return .pause(nil)
+            }
         case .resume:
+            if let f = fid, s.shelvedAt(f) != nil { return .resume(f) }         // 搁置的段：从停的位置接着放（2026-12-22）
             if let f = fid, f != s.fid || s.st == .idle { return .replay(f) }   // 点的是别的段（或放完了）：从头放它
             switch s.st {
             case .paused: return .resume(cur)
             case .playing: return nil
             case .idle:
                 if s.hold { return .resume(nil) }
-                return cur.map { .replay($0) }
+                return cur.map { s.shelvedAt($0) != nil ? .resume($0) : .replay($0) }
             }
         case .replay:
             return (fid ?? cur).map { .replay($0) }
@@ -393,8 +448,14 @@ nonisolated enum CCPlaySync {
         }
     }
 
-    /// RPC 方法名（不带 `cc.playback.` 前缀）和入参。
-    static func rpc(_ c: Command) -> (method: String, payload: [String: Any]) {
+    /// RPC 方法名（不带 `cc.playback.` 前缀）和入参。`ptt` ＝ 按住说话自动发的：暂停 / 继续带 `reason:"ptt"`。
+    static func rpc(_ c: Command, ptt: Bool = false) -> (method: String, payload: [String: Any]) {
+        var r = plainRPC(c)
+        if ptt, r.method == "pause" || r.method == "resume" { r.payload["reason"] = reasonPTT }
+        return r
+    }
+
+    private static func plainRPC(_ c: Command) -> (method: String, payload: [String: Any]) {
         switch c {
         case let .pause(f): ("pause", f.map { ["fid": $0] } ?? [:])
         case let .resume(f): ("resume", f.map { ["fid": $0] } ?? [:])
@@ -415,11 +476,13 @@ nonisolated enum CCPlaySync {
         var played: Double
         var total: Double?
         var queued: Int
+        /// 搁置的段 → 停在第几秒（`State.shelved`）。
+        var shelved: [String: Double] = [:]
     }
 
     static func remoteView(_ s: State, serverNow: Double) -> RemoteView {
         RemoteView(active: s.st != .idle && !s.fid.isEmpty, paused: s.st == .paused, fid: s.fid,
-                   played: position(s, serverNow: serverNow), total: s.dur, queued: s.queued)
+                   played: position(s, serverNow: serverNow), total: s.dur, queued: s.queued, shelved: s.shelved)
     }
 
     /// 气泡那一行（播放 / 暂停图标、进度、±10 秒能不能按）。**跟服务端状态走时只从状态算**（2026-12-15 13:27）：
@@ -432,13 +495,22 @@ nonisolated enum CCPlaySync {
         var canSeek: Bool
         var played: Double
         var total: Double?
+        /// 这条搁置着、停在第几秒：画「继续」＋「停在 0:23」。nil ＝ 没搁置。
+        var shelvedAt: Double?
+    }
+
+    /// 「停在 0:23」（跟服务端 `playstate.shelf_label` 同一个写法）。
+    static func shelfLabel(_ pos: Double) -> String {
+        let t = max(0, Int(pos))
+        return "停在 \(t / 60):" + (t % 60 < 10 ? "0" : "") + "\(t % 60)"
     }
 
     /// `fid` ＝ 这条气泡是哪段（nil ＝ 认不出的老记录，只有 `latest` 那条算当前段）。
     static func bubble(_ v: RemoteView, fid: String?, latest: Bool) -> Bubble {
         let current = v.active && (fid.map { $0 == v.fid } ?? latest)
         return Bubble(current: current, audible: current && !v.paused, canSeek: current,
-                      played: current ? v.played : 0, total: current ? v.total : nil)
+                      played: current ? v.played : 0, total: current ? v.total : nil,
+                      shelvedAt: current ? nil : fid.flatMap { v.shelved[$0] })
     }
 
     // MARK: - 收推送
@@ -492,7 +564,7 @@ nonisolated enum CCPlaySync {
     static func fallbackState(_ v: RemoteView) -> State {
         let st: Status = v.active ? (v.paused ? .paused : .playing) : .idle
         return State(ver: 0, now: 0, fid: v.fid, seq: 0, st: st, pos: v.played, at: 0, dur: v.total, mode: "",
-                     hold: false, queue: [], queued: v.queued)
+                     hold: false, queue: [], queued: v.queued, shelved: v.shelved)
     }
 
     // MARK: - 一个房间的收发账（`CCPlaySyncDriver` 每个房间一份，纯逻辑；两台设备的对称性测试直接用它）

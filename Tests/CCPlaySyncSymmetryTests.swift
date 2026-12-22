@@ -71,6 +71,8 @@ final class Server {
     var dur: Double?
     var mode = ""
     var hold = false
+    var pauseBy = ""
+    var shelved: [String: Double] = [:]
     var durations: [String: Double] = [:]
     /// 认服务端状态的 App（拉过状态 / 报到时带 sync）、各自报过有哪些文件。重启就没了。
     var sync: Set<String> = []
@@ -108,7 +110,17 @@ final class Server {
 
     func snap() -> [String: Any] {
         ["v": 1, "ver": ver, "now": wall, "fid": fid, "seq": seq, "st": st, "pos": pos, "at": at,
-         "dur": dur.map { $0 as Any } ?? NSNull(), "mode": mode, "hold": hold, "q": [String](), "queued": 0]
+         "dur": dur.map { $0 as Any } ?? NSNull(), "mode": mode, "hold": hold, "q": [String](), "queued": 0,
+         "pause_by": st == "paused" || hold ? (pauseBy.isEmpty ? "manual" : pauseBy) : "", "shelved": shelved]
+    }
+
+    /// 来了新用户消息（`discord_voice_sidecar.user_returned`，2026-12-22）：手动停着 ⇒ 搁置让路；按住说话停着 ⇒ 不动。
+    func userMessage() {
+        guard st == "paused", pauseBy != "ptt" else { return }
+        shelved[fid] = position()
+        commit()
+        at = wall; st = "idle"
+        commit()
     }
 
     /// 状态变了：版本号涨、广播（`livekit_out.publish_play_state`：reliable 数据包，topic `cc.playback.state`，发的人是 `<房间>-speaker`）。
@@ -139,14 +151,27 @@ final class Server {
                 commit()
                 return true
             }
+            shelved[f] = nil
             fid = f; seq += 1; st = "playing"; pos = 0; at = wall; dur = d; mode = chooseMode(f); hold = false
             commit()
             return true
         case "pause":
-            if st == "playing" { pos = position(); at = wall; st = "paused"; commit() }
-            else if st == "idle", !hold { hold = true; commit() }
+            let ptt = p["reason"] as? String == "ptt"
+            let was = st == "paused" || hold ? (pauseBy.isEmpty ? "manual" : pauseBy) : ""
+            if st == "playing" { pos = position(); at = wall; st = "paused"; pauseBy = ""; commit() }
+            else if st == "idle", !hold { hold = true; pauseBy = ""; commit() }
+            let by = ptt && was != "manual" ? "ptt" : "manual"
+            if pauseBy != by { pauseBy = by; commit() }      // 服务端是停了以后才补记来源：两包
             return true
         case "resume":
+            if p["reason"] as? String == "ptt", !(st == "paused" || hold) || pauseBy != "ptt" { return false }
+            if let f = p["fid"] as? String, let at0 = shelved[f], f != fid || st == "idle" {
+                guard let d = durations[f] else { return false }
+                shelved[f] = nil
+                fid = f; seq += 1; st = "playing"; pos = at0; at = wall; dur = d; mode = chooseMode(f); hold = false
+                commit()
+                return true
+            }
             if st == "paused" { at = wall; st = "playing"; commit() }
             else if st == "idle", hold { hold = false; commit() }
             return true
@@ -304,7 +329,7 @@ final class Device {
     }
 
     // 按键（`CCLocalReplyPlayer.perform` → `CCPlaySyncDriver.perform`）
-    func press(_ intent: CCPlaybackRules.Intent, _ fid: String? = nil) {
+    func press(_ intent: CCPlaybackRules.Intent, _ fid: String? = nil, ptt: Bool = false) {
         var synced = link.synced
         if !synced { synced = pull() }
         guard S.route(synced: synced, legacy: link.route(now: localNow) == .legacy) == .state else {
@@ -312,13 +337,16 @@ final class Device {
             return
         }
         let s = effective ?? S.fallbackState(remoteViewFromProgress())
-        guard let cmd = S.command(intent, fid: fid, s) else { return }
-        let (m, p) = S.rpc(cmd)
+        guard let cmd = ptt ? S.pttCommand(intent, s) : S.command(intent, fid: fid, s) else { return }
+        let (m, p) = S.rpc(cmd, ptt: ptt)
+        var switching = false
+        if case .replay = cmd { switching = true }
+        if case let .resume(f?) = cmd, s.shelvedAt(f) != nil { switching = true }
         let before = link.state?.ver
         let base = before ?? 0
         let pressedAt = localNow
         var early = false
-        if let t = S.target(cmd, s), !muted, files.contains(t), let q = S.predict(cmd, s, serverNow: serverNow) {
+        if !ptt || S.pttMayActEarly(cmd, s), let t = S.target(cmd, s), !muted, files.contains(t), let q = S.predict(cmd, s, serverNow: serverNow) {
             if q.st != .idle { takeover.claim(t) }
             pendingPress = S.Pending(predicted: q, baseVer: base, pressedAt: pressedAt)
             skewFid = nil; skewSec = 0
@@ -328,7 +356,7 @@ final class Device {
         }
         let r = server.rpc(m, p, who: name)
         if early, pendingPress?.pressedAt == pressedAt {
-            if r == false, !{ if case .replay = cmd { true } else { false } }() {
+            if r == false, !switching {
                 pendingPress = nil
                 reconcile()
             } else {
@@ -856,6 +884,60 @@ do {
     check("Link：同一次连接不重复报", !l.claimAnnounce(me: "id1"))
     l.speakerJoined()
     check("Link：bot 重新进房间 ⇒ 再报一次", l.claimAnnounce(me: "id1"))
+}
+
+// 两种暂停分开（2026-12-22）：手动停着来新消息 → 旧段搁置、新回复放、点旧气泡从原位置继续；按住说话停着 → 不动。
+for files in [true, false] {
+    let tag = files ? "两台都有文件" : "只有 Mac 有文件"
+    let srv = Server()
+    srv.durations = ["A": 60, "D": 10]
+    let a = Device("iPhone", ios, srv), b = Device("Mac", mac, srv)
+    srv.devices = [a, b]
+    b.files = ["A", "D"]
+    if files { a.files = ["A", "D"] }
+    a.pull(); b.pull()
+
+    srv.startSegment("A", synthesizing: false)
+    wall += 23000
+    b.press(.pause, "A")
+    check("\(tag)：手动暂停停在 23 秒", srv.st == "paused" && srv.pauseBy == "manual" && abs(srv.position() - 23) < 0.6)
+    let stopped = srv.position()
+    srv.userMessage()
+    srv.startSegment("D", synthesizing: false)
+    for d in [a, b] {
+        check("\(tag)：\(d.name) 跟到新回复 D", d.effective?.fid == "D" && d.effective?.st == .playing)
+        let v = S.bubble(S.remoteView(d.effective!, serverNow: d.serverNow), fid: "A", latest: false)
+        check("\(tag)：\(d.name) A 的气泡写停在哪", abs((v.shelvedAt ?? -1) - stopped) < 0.01 && !v.current)
+        check("\(tag)：\(d.name) 本地没再装着 A", d.lfid != "A")
+    }
+    wall += 11000
+    srv.tick()
+    check("\(tag)：D 放完不自动回到 A", srv.st == "idle" && srv.fid == "D")
+    b.press(.resume, "A")
+    for d in [a, b] {
+        check("\(tag)：点 A 继续，\(d.name) 从原位置接着放", d.effective?.fid == "A" && d.effective?.st == .playing
+            && abs(S.position(d.effective!, serverNow: d.serverNow) - stopped) < 0.6)
+    }
+    check("\(tag)：Mac 本地放 A、位置对", b.lfid == "A" && b.lplaying && abs(b.lpos - stopped) < 0.6, "\(b.lpos)")
+    check("\(tag)：iPhone \(files ? "放本地" : "听流")", (a.lfid == "A") == files)
+    check("\(tag)：不再搁置", srv.shelved.isEmpty)
+
+    // 按住说话停着：新消息不动，松手接着放
+    wall += 2000
+    a.press(.pause, ptt: true)
+    check("\(tag)：记成 ptt", srv.st == "paused" && srv.pauseBy == "ptt")
+    srv.userMessage()
+    check("\(tag)：按住说话停着来新消息不动", srv.st == "paused" && srv.fid == "A" && srv.shelved.isEmpty)
+    a.press(.resume, ptt: true)
+    check("\(tag)：松手接着放", srv.st == "playing" && srv.fid == "A")
+
+    // iPhone 按住说话停着，Mac 按了暂停 ⇒ 松手不把它放起来
+    a.press(.pause, ptt: true)
+    b.press(.pause, "A")
+    check("\(tag)：别的设备按暂停 → 改成手动", srv.pauseBy == "manual")
+    a.press(.resume, ptt: true)
+    check("\(tag)：松手不顶掉 Mac 的暂停", srv.st == "paused")
+    for d in [a, b] { check("\(tag)：\(d.name) 还停着", d.effective?.st == .paused && !d.lplaying) }
 }
 
 print("CCPlaySyncSymmetry: \(passed) 通过, \(failed) 失败")

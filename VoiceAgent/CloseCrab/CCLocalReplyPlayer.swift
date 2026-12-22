@@ -423,7 +423,7 @@ extension CCLocalReplyPlayer {
         var synced = driver.synced(slot.name)
         if !synced { synced = await driver.pull(slot) }      // 还没收到过状态：先拉一次
         if CCPlaySync.route(synced: synced, legacy: driver.isLegacy(slot.name)) == .state {
-            await driver.perform(intent, slot: slot, fid: fid, refreshFirst: refreshFirst)
+            await driver.perform(intent, slot: slot, fid: fid, refreshFirst: refreshFirst, fromPTT: fromPTT)
             return
         }
         var intent = intent

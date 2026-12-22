@@ -58,6 +58,8 @@ final class CCPlaybackRemote {
     /// 服务端队列里排在当前段后面还没轮到的段数（2026-12-14 22:49 起 `progress` 带；老服务端没有 ＝ 0）。
     /// 12-14 ~ 12-21 气泡上「跳过本段」据此置灰；12-21 13:49 起最后一段也能跳（`CCPlaybackRules.skipButton`），只剩诊断用。
     private(set) var queued = 0
+    /// 搁置的段 → 停在第几秒（服务端 `cc.playback.state` 的 `shelved`，2026-12-22）。老服务端没有，一直是空。
+    private(set) var shelved: [String: Double] = [:]
 
     /// **播完了，但还能再听一遍。**
     ///
@@ -207,6 +209,7 @@ final class CCPlaybackRemote {
         if abs(played - v.played) > 0.05 { played = v.played }
         if total != v.total { total = v.total }
         if queued != v.queued { queued = v.queued }
+        if shelved != v.shelved { shelved = v.shelved }
         reachable = true
         #if os(iOS)
             CCNowPlaying.shared.publish(from: self)

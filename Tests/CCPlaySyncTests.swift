@@ -397,5 +397,57 @@ do {
                    serverNow: now + 2600) == .ours(skew: 3))
 }
 
+// ⑧ 两种暂停分开、搁置的段（2026-12-22，Chris 14:08–14:12）。字段照服务端 `PlayState._snap` 抄。
+do {
+    let raw = #"{"v":1,"ver":9,"now":1000,"fid":"D","seq":8,"st":"playing","pos":0,"at":1000,"dur":12.0,"mode":"live","hold":false,"q":[],"queued":0,"pause_by":"","shelved":{"A":23.4}}"#
+    let d = S.parse(Data(raw.utf8))!
+    check("解析 shelved / pause_by", d.shelved == ["A": 23.4] && d.pauseBy == "")
+    let old = S.parse(Data(sample.utf8))!
+    check("老服务端没有这两个键：空", old.shelved.isEmpty && old.pauseBy.isEmpty)
+
+    check("搁置的气泡点播放 → 从原位置继续", S.command(.resume, fid: "A", d) == .resume("A"))
+    check("搁置的气泡点重播 → 从头", S.command(.replay, fid: "A", d) == .replay("A"))
+    check("别的旧气泡点播放 → 照旧从头", S.command(.resume, fid: "B", d) == .replay("B"))
+    var idle = state("A", st: .idle)
+    idle.shelved = ["A": 23.4]
+    check("刚搁置、新回复还没到，一颗键 → 从原位置继续", S.command(.toggle, fid: nil, idle) == .resume("A"))
+    check("同上，不点名的继续", S.command(.resume, fid: nil, idle) == .resume("A"))
+    var doneD = d
+    doneD.st = .idle
+    check("新回复放完，一颗键 → 重播新回复，不回到搁置的段", S.command(.toggle, fid: nil, doneD) == .replay("D"))
+
+    let q = S.predict(.resume("A"), d, serverNow: 5000)
+    check("本机先动：换到 A、从 23.4 秒起、不再搁置", q?.fid == "A" && q?.st == .playing && q?.pos == 23.4
+        && q?.shelved.isEmpty == true && q?.dur == nil)
+    check("本机先动重播 A：从 0、不再搁置", S.predict(.replay("A"), d, serverNow: 5000)?.pos == 0
+        && S.predict(.replay("A"), d, serverNow: 5000)?.shelved.isEmpty == true)
+    var back = d
+    back.fid = "A"; back.seq = 9; back.pos = 23.4; back.shelved = [:]
+    check("从中间接着放也算这段开始（有文件的设备放本地）", S.isSegmentStart(from: d, to: back))
+    check("不是搁置过来的、位置在中间：照旧不算开始", !S.isSegmentStart(from: old, to: back))
+
+    let v = S.remoteView(d, serverNow: 1000)
+    let b = S.bubble(v, fid: "A", latest: false)
+    check("气泡：不是当前段、写停在哪", !b.current && !b.audible && b.shelvedAt == 23.4 && S.shelfLabel(23.4) == "停在 0:23")
+    check("气泡：别的段没有", S.bubble(v, fid: "D", latest: true).shelvedAt == nil && S.bubble(v, fid: "B", latest: false).shelvedAt == nil)
+    check("停在 12:05", S.shelfLabel(725.9) == "停在 12:05")
+
+    var ptt = state("A", st: .paused)
+    ptt.pauseBy = "ptt"
+    check("按住说话停着时明确按暂停 → 发出去改成手动", S.command(.pause, fid: nil, ptt) == .pause("A"))
+    ptt.pauseBy = "manual"
+    check("已经手动停着再按暂停：不动", S.command(.pause, fid: nil, ptt) == nil)
+    check("松手：看着像手动也照发，由服务端裁决", S.pttCommand(.resume, ptt) == .resume("A"))
+    check("松手：看着像手动时本机不先动", !S.pttMayActEarly(.resume("A"), ptt))
+    ptt.pauseBy = "ptt"
+    check("松手：按住说话停的，本机先动", S.pttMayActEarly(.resume("A"), ptt))
+    check("松手时已经放完 / 被停掉：不从头重播", S.pttCommand(.resume, state("A", st: .idle)) == nil)
+    check("按下：跟按暂停一样", S.pttCommand(.pause, state("A")) == .pause("A"))
+    let p1 = S.rpc(.pause("A"), ptt: true), p2 = S.rpc(.resume(nil), ptt: true)
+    check("按住说话的暂停 / 继续带 reason=ptt", p1.payload["reason"] as? String == "ptt" && p1.payload["fid"] as? String == "A"
+        && p2.payload["reason"] as? String == "ptt")
+    check("手动的不带", S.rpc(.pause("A")).payload["reason"] == nil)
+}
+
 print("CCPlaySync: \(passed) 通过, \(failed) 失败")
 if failed > 0 { exit(1) }
