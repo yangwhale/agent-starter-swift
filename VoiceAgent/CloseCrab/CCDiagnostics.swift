@@ -346,6 +346,11 @@ struct CCDiagnosticsView: View {
                 // 诊断日志落盘 ＋ 导出（Chris 12-21：App 自以为连着、其实发不出消息，重启后什么都查不到）
                 CCDiagExportSection()
 
+                #if os(iOS)
+                // 外设输入（Chris 12-22，WorkBuddy 小键盘）：最近 30 条按键 / 遥控 / 音量 / 路由事件，边按边看。
+                CCInputSection()
+                #endif
+
                 ForEach(diag.groups) { group in
                     Section {
                         ForEach(group.rows) { row in

@@ -232,7 +232,7 @@
             let c = MPRemoteCommandCenter.shared()
             for cmd in [c.togglePlayPauseCommand, c.playCommand, c.pauseCommand,
                         c.stopCommand, c.nextTrackCommand, c.previousTrackCommand,
-                        c.skipForwardCommand, c.skipBackwardCommand] {
+                        c.skipForwardCommand, c.skipBackwardCommand] + Self.observeOnlyCommands(c).map({ $0.0 }) {
                 cmd.isEnabled = on
             }
             if !on { clear() }
@@ -261,7 +261,8 @@
             //    一律按捏一下解释，不照字面执行。
             center.togglePlayPauseCommand.isEnabled = true
             center.togglePlayPauseCommand.addTarget { [weak self] _ in
-                self?.headset(.single, via: "toggle") ?? .noActionableNowPlayingItem
+                CCInputProbe.shared.remote("toggle", handled: true)
+                return self?.headset(.single, via: "toggle") ?? .noActionableNowPlayingItem
             }
 
             // 锁屏卡片和控制中心上那两颗，是分开的 play / pause。
@@ -286,15 +287,18 @@
             //    但按下去做的事一定是对的 —— **动作对比图标对重要**。
             center.playCommand.isEnabled = true
             center.playCommand.addTarget { [weak self] _ in
-                self?.headset(.single, via: "play") ?? .noActionableNowPlayingItem
+                CCInputProbe.shared.remote("play", handled: true)
+                return self?.headset(.single, via: "play") ?? .noActionableNowPlayingItem
             }
             center.pauseCommand.isEnabled = true
             center.pauseCommand.addTarget { [weak self] _ in
-                self?.headset(.single, via: "pause") ?? .noActionableNowPlayingItem
+                CCInputProbe.shared.remote("pause", handled: true)
+                return self?.headset(.single, via: "pause") ?? .noActionableNowPlayingItem
             }
             center.stopCommand.isEnabled = true
             center.stopCommand.addTarget { [weak self] _ in
-                self?.route("stop", .stop) ?? .noActionableNowPlayingItem
+                CCInputProbe.shared.remote("stop", handled: true)
+                return self?.route("stop", .stop) ?? .noActionableNowPlayingItem
             }
 
             // 前后拖。系统给的是**秒数**，而服务端收的是**比例** ——
@@ -305,6 +309,8 @@
                 command.preferredIntervals = [15]
                 command.isEnabled = true
                 command.addTarget { [weak self] event in
+                    CCInputProbe.shared.remote(sign > 0 ? "skipForward" : "skipBackward", handled: true,
+                                               detail: "interval=\((event as? MPSkipIntervalCommandEvent)?.interval ?? -1)s")
                     guard let self, let remote = target else {
                         return .noActionableNowPlayingItem
                     }
@@ -342,14 +348,43 @@
             //    映射在 `CCVoiceNoteRules.headsetAction(.double)`。上面「重播」那段是 09-24 的历史。
             center.nextTrackCommand.isEnabled = true
             center.nextTrackCommand.addTarget { [weak self] _ in
-                self?.headset(.double, via: "next") ?? .noActionableNowPlayingItem
+                CCInputProbe.shared.remote("next", handled: true)
+                return self?.headset(.double, via: "next") ?? .noActionableNowPlayingItem
             }
 
             // 三击（上一首）＝ 重播（2026-12-07 17:56 起打开；双击原来的重播挪到这里）。
             center.previousTrackCommand.isEnabled = true
             center.previousTrackCommand.addTarget { [weak self] _ in
-                self?.headset(.triple, via: "previous") ?? .noActionableNowPlayingItem
+                CCInputProbe.shared.remote("previous", handled: true)
+                return self?.headset(.triple, via: "previous") ?? .noActionableNowPlayingItem
             }
+
+            // 外设输入日志（Chris 12-22，WorkBuddy 小键盘）：原来没处理的几条命令也挂上，**只记一行、回 commandFailed**，
+            // 不做任何动作 —— 媒体键里的快进 / 快退（Consumer 0xB3 / 0xB4）系统会发成 seekForward / seekBackward。
+            // 开关关着时 `setSystemControls(false)` 一并 disable（列表里有它们），不会把那张空白卡片招回来。
+            for (command, name) in Self.observeOnlyCommands(center) {
+                command.isEnabled = true
+                command.addTarget { event in
+                    CCInputProbe.shared.remote(name, handled: false, detail: Self.eventDetail(event))
+                    return .commandFailed
+                }
+            }
+        }
+
+        /// 只为外设输入日志挂的命令（没有原有处理，收到只记一行、回 commandFailed）。
+        private static func observeOnlyCommands(_ c: MPRemoteCommandCenter) -> [(MPRemoteCommand, String)] {
+            [(c.seekForwardCommand as MPRemoteCommand, "seekForward"),
+             (c.seekBackwardCommand as MPRemoteCommand, "seekBackward"),
+             (c.changePlaybackPositionCommand as MPRemoteCommand, "changePlaybackPosition"),
+             (c.changePlaybackRateCommand as MPRemoteCommand, "changePlaybackRate")]
+        }
+
+        /// 命令事件里能带的数（拖到哪、倍速、快进开始 / 结束）。
+        private static func eventDetail(_ e: MPRemoteCommandEvent) -> String {
+            if let s = e as? MPSeekCommandEvent { return "type=\(s.type == .beginSeeking ? "begin" : "end")" }
+            if let p = e as? MPChangePlaybackPositionCommandEvent { return "pos=\(String(format: "%.1f", p.positionTime))s" }
+            if let r = e as? MPChangePlaybackRateCommandEvent { return "rate=\(r.playbackRate)" }
+            return ""
         }
 
         // MARK: -

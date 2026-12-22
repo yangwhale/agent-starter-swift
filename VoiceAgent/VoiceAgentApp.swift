@@ -62,6 +62,8 @@ struct VoiceAgentApp: App {
         #if os(iOS)
         // 外接麦静音键 ＝ 按住说话（`CCExternalMic`）：开机就插着的话这里进模式；之后跟着路由变化走。
         CCExternalMic.shared.start()
+        // 外设输入事件日志（Chris 12-22，WorkBuddy 小键盘）：键盘码 / 媒体键 / 音量 / 路由 / 配件只记不动，见 CCInputProbe。
+        CCInputProbe.shared.start()
         #endif
     }
 

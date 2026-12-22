@@ -202,7 +202,8 @@ final class CCAudioSessionPolicy {
     /// ⇒ 一般化：**加一个「无条件恢复」之前，先列出它会覆盖掉哪些正常状态。**
     /// 「无条件」是为了不依赖猜出来的判据（那个理由现在依然成立），
     /// 但它的代价是**它也不区分「坏了」和「本来就该是这样」**。
-    private var isReleased = false
+    /// 外设输入日志（`CCInputProbe.sessionSummary`）只读它，所以是 `private(set)`。
+    private(set) var isReleased = false
 
     /// 「独占音频」开着没有（`CCStore.headsetControl` 的运行时镜像）。界面读这个。
     /// 用户看到的名字 12-07 18:51 起叫「独占音频」（原来叫「耳机控制」）；代码里的名字没改。
