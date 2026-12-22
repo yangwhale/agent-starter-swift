@@ -253,6 +253,9 @@ final class CCBotStatus {
         lastLineRaw = nil
         // 断线时这一轮的「干完」边沿收不到了，总结行就不写 —— 编一个时长出来比没有更糟。
         busySince = nil
+        #if os(iOS)
+            HeadGestureDetector.shared.botOrAudioStateChanged()
+        #endif
     }
 
     // MARK: - 解析
@@ -290,6 +293,9 @@ final class CCBotStatus {
             if ev == .finished { finishedAt = Date() }
             onFaceEvent?(ev)
         }
+        #if os(iOS)
+            HeadGestureDetector.shared.botOrAudioStateChanged()
+        #endif
     }
 
     /// `cc.status` 原文 → `line`。解不出来**保持上一份**并留一声（理由同 `ingest`）。

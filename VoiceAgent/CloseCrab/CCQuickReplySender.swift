@@ -39,6 +39,9 @@ final class CCQuickReplySender {
     /// 不能等网络往返；没发出去再撤回并记下原因。
     @discardableResult
     func send(_ text: String) async -> Bool {
+        #if os(iOS)
+            HeadGestureDetector.shared.userActed(room: feed?.roomName, reason: "点击快捷回复")
+        #endif
         let at = Date()
         repliedText = text
         repliedAt = at
@@ -56,5 +59,44 @@ final class CCQuickReplySender {
             return false
         }
         return true
+    }
+
+    /// AirPods 头部手势回答：走 LiveKit 文本流 `lk.chat` 并附加 `cc.gesture` / `cc.optl` 属性，
+    /// 服务端照常交给 bot，同时按中间提示档念「好，<短标签>」（CloseCrab `e9a38ae`）。
+    @discardableResult
+    func sendGesture(_ text: String, gesture: String, label: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let at = Date()
+        repliedText = trimmed
+        repliedAt = at
+        lastError = nil
+
+        let sid = UUID().uuidString.lowercased()
+        var attrs: [String: String] = [HeadGestureConfig.gestureAttr: gesture]
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanLabel.isEmpty {
+            attrs[HeadGestureConfig.labelAttr] = cleanLabel
+        }
+        let options = StreamTextOptions(
+            topic: HeadGestureConfig.chatTopic,
+            attributes: attrs,
+            id: sid
+        )
+        do {
+            _ = try await session.room.localParticipant.sendText(trimmed, options: options)
+            if CCChatPipeline.enabled, let feed {
+                feed.recordGestureSent(id: "cca-\(sid)", text: trimmed)
+            }
+            return true
+        } catch {
+            if repliedAt == at {
+                repliedText = nil
+                repliedAt = nil
+            }
+            lastError = "没发出去：\(error.localizedDescription)"
+            CCDiagLog.shared.write("CCQuickReply", "手势快捷回复没发出去 gesture=\(gesture) len=\(trimmed.count)（\(CCDiagLog.describe(error))）")
+            return false
+        }
     }
 }

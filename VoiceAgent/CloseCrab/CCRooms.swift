@@ -595,6 +595,9 @@ final class CCRoomSlot: Identifiable {
             // 只在 true → false 那一下写 —— 每帧写会让读它的视图白白重算。
             if isSpeaking && !sp { speechEndedAt = Date() }
             isSpeaking = sp
+            #if os(iOS)
+                HeadGestureDetector.shared.botOrAudioStateChanged()
+            #endif
         }
         updateSpeakingShown()
     }

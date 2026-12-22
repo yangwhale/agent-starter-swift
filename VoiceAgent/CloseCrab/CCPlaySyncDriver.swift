@@ -168,6 +168,9 @@ final class CCPlaySyncDriver {
         }
         reconcile(name)
         startTicker()
+        #if os(iOS)
+            HeadGestureDetector.shared.botOrAudioStateChanged()
+        #endif
     }
 
     /// 本机先动的那一下，拿服务端这一版 `s` 对一下：对上了收下（记早动的那一截），RPC 回来了却对不上以服务端为准。

@@ -91,9 +91,19 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     /// 抬下巴离开保持区进入回落态的比例（回落到峰值 75% 以下）。
     var chinUpLeaveHoldRatio: Double = 0.75
 
+    // MARK: 头部手势回答（第三项：仅 nod / shake 触发）
+    /// 武装窗口时长（秒）：语音播完（或无语音时收到 wait）后 10 秒内有效。
+    var answerWindowSec: Double = 10.0
+    /// 收到 wait 时若暂未播语音而先武装，在该宽限内该房间开始播语音则切回等待播完再重算 10 秒。
+    var answerVoiceLateStartGraceSec: Double = 2.0
+
     // MARK: 诊断与采样率核对
     /// 后台 / 锁屏采样心跳与 timestamp 采样率核对周期（秒）。
     var heartbeatIntervalSec: Double = 10.0
+
+    static let chatTopic = "lk.chat"
+    static let gestureAttr = "cc.gesture"
+    static let labelAttr = "cc.optl"
 
     static let round2 = HeadGestureConfig()
 }
@@ -1044,6 +1054,229 @@ nonisolated struct HeadGestureClassifier: Sendable {
     }
 }
 
+/// 头部手势回答武装所需的单个房间快照（纯 Foundation，离线可测）。
+nonisolated struct HeadGestureAnswerRoomState: Sendable, Equatable {
+    let room: String
+    let isActiveRoom: Bool
+    let connected: Bool
+    let botOn: Bool
+    let wait: String
+    let opts: [String]
+    let optl: [String]
+    let logID: String?
+    let voicePlaying: Bool
+    let holdingToTalk: Bool
+}
+
+/// 头部手势回答武装状态机（纯逻辑，零 CoreMotion / LiveKit 依赖）。
+///
+/// 规则：
+/// - 武装条件：`wait` 非空且有效 `opts` >= 2 个；
+/// - 窗口 10 秒：若该房间正在播语音，从语音播完开始算；没在播语音（静音/纯文字）则从收到 wait 开始算；
+/// - 窗口内只认 `nod`（发 `opts[0]` + `optl[0]`）与 `shake`（发 `opts[1]` + `optl[1]`），歪头/抬下巴绝不触发；
+/// - 发一次立即解除武装；10 秒到 / 用户点按钮・打字・按住说话 / wait 清掉 / 新一轮开始，任一发生即解除。
+nonisolated struct HeadGestureAnswerArmer: Sendable {
+    struct Target: Sendable, Equatable {
+        let room: String
+        let waitKey: String
+        let wait: String
+        let opts: [String]
+        let optl: [String]
+        let logID: String?
+    }
+
+    enum Phase: Sendable, Equatable {
+        case idle
+        case waitingVoiceEnd(Target)
+        case armed(Target, armedAt: TimeInterval, expiresAt: TimeInterval, startedWithoutVoice: Bool)
+    }
+
+    enum Action: Sendable, Equatable {
+        case log(String)
+        case send(room: String, gesture: HeadGestureKind, text: String, label: String)
+    }
+
+    let config: HeadGestureConfig
+    private(set) var phase: Phase = .idle
+    private var consumedKeys: [String] = []
+    private let maxConsumedKeys = 64
+
+    init(config: HeadGestureConfig = .round2) {
+        self.config = config
+    }
+
+    var nextExpiry: TimeInterval? {
+        if case let .armed(_, _, exp, _) = phase { return exp }
+        return nil
+    }
+
+    mutating func reconcile(rooms: [HeadGestureAnswerRoomState], now: TimeInterval) -> [Action] {
+        var actions: [Action] = []
+
+        // 1. 先检查当前已待武装 / 已武装的目标是否仍有效
+        switch phase {
+        case .idle:
+            break
+
+        case let .waitingVoiceEnd(target):
+            if let reason = invalidationReason(target: target, rooms: rooms) {
+                let isReplaced = (reason == "新问题到来")
+                disarm(target: target, reason: reason, consume: !isReplaced, actions: &actions)
+            } else if let st = rooms.first(where: { $0.room == target.room }), !st.voicePlaying {
+                let exp = now + config.answerWindowSec
+                phase = .armed(target, armedAt: now, expiresAt: exp, startedWithoutVoice: false)
+                actions.append(.log(
+                    "武装开始：房间=\(target.room) 来源=语音播完 窗口=\(Self.fmt(config.answerWindowSec))s "
+                    + "nod=「\(target.optl[0])」 shake=「\(target.optl[1])」"
+                ))
+            }
+
+        case let .armed(target, armedAt, expiresAt, startedWithoutVoice):
+            if let reason = invalidationReason(target: target, rooms: rooms) {
+                let isReplaced = (reason == "新问题到来")
+                disarm(target: target, reason: reason, consume: !isReplaced, actions: &actions)
+            } else if let st = rooms.first(where: { $0.room == target.room }),
+                      startedWithoutVoice,
+                      st.voicePlaying,
+                      now - armedAt <= config.answerVoiceLateStartGraceSec {
+                // wait 比语音早到一点点：切回等语音播完再给满 10 秒
+                phase = .waitingVoiceEnd(target)
+                actions.append(.log("待武装（语音开播，改为播完后算 10s）：房间=\(target.room)"))
+            } else if now >= expiresAt {
+                disarm(target: target, reason: "10秒超时", consume: true, actions: &actions)
+            }
+        }
+
+        // 2. 若当前空闲，寻找可武装的房间（优先正在播语音的，其次当前激活房间）
+        if case .idle = phase {
+            let candidates: [(HeadGestureAnswerRoomState, Target)] = rooms.compactMap { st in
+                guard st.connected, !st.holdingToTalk, let target = Self.makeTarget(from: st) else { return nil }
+                guard !consumedKeys.contains(target.waitKey) else { return nil }
+                return (st, target)
+            }
+            let picked = candidates.first(where: { $0.0.voicePlaying })
+                ?? candidates.first(where: { $0.0.isActiveRoom })
+                ?? candidates.first
+            if let (st, target) = picked {
+                if st.voicePlaying {
+                    phase = .waitingVoiceEnd(target)
+                    actions.append(.log(
+                        "待武装（等待语音播完）：房间=\(target.room) "
+                        + "nod=「\(target.optl[0])」 shake=「\(target.optl[1])」"
+                    ))
+                } else {
+                    let exp = now + config.answerWindowSec
+                    phase = .armed(target, armedAt: now, expiresAt: exp, startedWithoutVoice: true)
+                    actions.append(.log(
+                        "武装开始：房间=\(target.room) 来源=无语音立即开始 窗口=\(Self.fmt(config.answerWindowSec))s "
+                        + "nod=「\(target.optl[0])」 shake=「\(target.optl[1])」"
+                    ))
+                }
+            }
+        }
+
+        return actions
+    }
+
+    mutating func handleGesture(_ kind: HeadGestureKind, now: TimeInterval) -> [Action] {
+        // 只允许 nod / shake 触发回答；歪头、抬下巴仍只打日志
+        guard kind == .nod || kind == .shake else { return [] }
+        guard case let .armed(target, _, expiresAt, _) = phase else { return [] }
+
+        var actions: [Action] = []
+        if now > expiresAt {
+            disarm(target: target, reason: "10秒超时", consume: true, actions: &actions)
+            return actions
+        }
+
+        let idx = (kind == .nod) ? 0 : 1
+        let text = target.opts[idx]
+        let label = target.optl[idx]
+        actions.append(.log(
+            "头部手势回答触发：房间=\(target.room) gesture=\(kind.rawValue) "
+            + "label=「\(label)」 text=「\(text)」"
+        ))
+        disarm(target: target, reason: "已通过手势回答(\(kind.rawValue))", consume: true, actions: &actions)
+        actions.append(.send(room: target.room, gesture: kind, text: text, label: label))
+        return actions
+    }
+
+    mutating func disarmForUserAction(room: String?, reason: String) -> [Action] {
+        let target: Target? = switch phase {
+        case .idle: nil
+        case let .waitingVoiceEnd(t): t
+        case let .armed(t, _, _, _): t
+        }
+        guard let target else { return [] }
+        if let room, room != target.room { return [] }
+        var actions: [Action] = []
+        disarm(target: target, reason: "用户操作(\(reason))", consume: true, actions: &actions)
+        return actions
+    }
+
+    private func invalidationReason(target: Target, rooms: [HeadGestureAnswerRoomState]) -> String? {
+        guard let st = rooms.first(where: { $0.room == target.room }), st.connected else {
+            return "房间断开"
+        }
+        if st.holdingToTalk {
+            return "用户按住说话"
+        }
+        if let newLog = st.logID, let oldLog = target.logID, !newLog.isEmpty, !oldLog.isEmpty, newLog != oldLog {
+            return "新一轮开始"
+        }
+        let w = st.wait.trimmingCharacters(in: .whitespacesAndNewlines)
+        if w.isEmpty {
+            return st.botOn ? "新一轮开始" : "wait已清除"
+        }
+        guard let nextTarget = Self.makeTarget(from: st) else {
+            return "选项不足2个"
+        }
+        if nextTarget.waitKey != target.waitKey {
+            return "新问题到来"
+        }
+        return nil
+    }
+
+    private mutating func disarm(target: Target, reason: String, consume: Bool, actions: inout [Action]) {
+        phase = .idle
+        if consume {
+            rememberConsumed(target.waitKey)
+        }
+        actions.append(.log("武装结束：房间=\(target.room) 原因=\(reason)"))
+    }
+
+    private mutating func rememberConsumed(_ key: String) {
+        if !consumedKeys.contains(key) {
+            consumedKeys.append(key)
+            if consumedKeys.count > maxConsumedKeys {
+                consumedKeys.removeFirst(consumedKeys.count - maxConsumedKeys)
+            }
+        }
+    }
+
+    static func makeTarget(from st: HeadGestureAnswerRoomState) -> Target? {
+        let w = st.wait.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !w.isEmpty else { return nil }
+        var cleanOpts: [String] = []
+        var cleanOptl: [String] = []
+        for (i, rawOpt) in st.opts.enumerated() {
+            let opt = rawOpt.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !opt.isEmpty, !cleanOpts.contains(opt) else { continue }
+            let rawLabel = st.optl.indices.contains(i)
+                ? st.optl[i].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            cleanOpts.append(opt)
+            cleanOptl.append(rawLabel.isEmpty ? opt : rawLabel)
+        }
+        guard cleanOpts.count >= 2 else { return nil }
+        let key = "\(st.room)|\(w)|\(cleanOpts[0])|\(cleanOpts[1])|\(st.logID ?? "")"
+        return Target(room: st.room, waitKey: key, wait: w, opts: cleanOpts, optl: cleanOptl, logID: st.logID)
+    }
+
+    private static func fmt(_ v: Double) -> String {
+        String(format: "%.1f", v)
+    }
+}
+
 /// 后台 / 锁屏采样连续性统计窗口（纯逻辑）。
 nonisolated struct HeadGestureTelemetryWindow: Sendable, Equatable {
     struct Summary: Sendable, Equatable {
@@ -1142,6 +1375,8 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
     @MainActor private weak var rooms: CCRooms?
     @MainActor private var observers: [NSObjectProtocol] = []
     @MainActor private var contextTimer: Timer?
+    @MainActor private var armer = HeadGestureAnswerArmer(config: .round2)
+    @MainActor private var armExpiryTask: Task<Void, Never>?
     private var delegateProxy: DelegateProxy?
 
     private init() {
@@ -1208,10 +1443,106 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
         let t = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refreshContext(reason: nil)
+                self?.reconcileAnswerArmer()
             }
         }
         t.tolerance = 0.25
         contextTimer = t
+    }
+
+    // MARK: - 头部手势回答（武装 / 解除 / 发送）
+
+    /// bot 状态（wait/opts/on）或房间语音播报状态变化时调用（前后台/锁屏事件驱动）。
+    @MainActor
+    func botOrAudioStateChanged() {
+        guard started else { return }
+        reconcileAnswerArmer()
+    }
+
+    /// 用户点了快捷回复、打字发送、或按住说话时立即解除武装。
+    @MainActor
+    func userActed(room: String?, reason: String) {
+        guard started else { return }
+        let actions = armer.disarmForUserAction(room: room, reason: reason)
+        executeAnswerActions(actions)
+        scheduleArmExpiry()
+    }
+
+    @MainActor
+    private func reconcileAnswerArmer() {
+        guard let rooms else { return }
+        let activeName = rooms.active?.name
+        let states: [HeadGestureAnswerRoomState] = rooms.slots.map { slot in
+            let snap = slot.botStatus.snap
+            let local = CCLocalReplyPlayer.shared
+            let syncedPlaying = CCPlaySyncDriver.shared.effective(slot.name)?.st == .playing
+            let localPlaying = (local.room == slot.name && local.isPlaying)
+            let remotePlaying = slot.playback.isActive && !slot.playback.isPaused
+            let voicePlaying = !slot.isMuted && (
+                slot.isSpeaking || localPlaying || syncedPlaying || remotePlaying
+            )
+            return HeadGestureAnswerRoomState(
+                room: slot.name,
+                isActiveRoom: slot.name == activeName,
+                connected: slot.session.isConnected,
+                botOn: snap?.on ?? false,
+                wait: snap?.wait ?? "",
+                opts: snap?.opts ?? [],
+                optl: snap?.optl ?? [],
+                logID: snap?.log,
+                voicePlaying: voicePlaying,
+                holdingToTalk: slot.isHoldingToTalk
+            )
+        }
+        let actions = armer.reconcile(rooms: states, now: Date().timeIntervalSinceReferenceDate)
+        executeAnswerActions(actions)
+        scheduleArmExpiry()
+    }
+
+    @MainActor
+    private func handleDetectedGestureOnMain(_ kind: HeadGestureKind) {
+        guard started else { return }
+        // 触发前先刷新一次武装状态，防止锁屏后台 Timer 未跑而误用过期窗口或未感知到播完
+        reconcileAnswerArmer()
+        let actions = armer.handleGesture(kind, now: Date().timeIntervalSinceReferenceDate)
+        executeAnswerActions(actions)
+        scheduleArmExpiry()
+    }
+
+    @MainActor
+    private func executeAnswerActions(_ actions: [HeadGestureAnswerArmer.Action]) {
+        for action in actions {
+            switch action {
+            case let .log(msg):
+                log(msg)
+            case let .send(roomName, gesture, text, label):
+                guard let slot = rooms?.slots.first(where: { $0.name == roomName }) else {
+                    log("⚠️ 头部手势回答发送失败：找不到房间 \(roomName)")
+                    continue
+                }
+                Task { @MainActor [weak self] in
+                    let ok = await slot.quickReply.sendGesture(text, gesture: gesture.rawValue, label: label)
+                    self?.log(
+                        "头部手势回答发送\(ok ? "成功" : "失败")：房间=\(roomName) "
+                        + "gesture=\(gesture.rawValue) label=「\(label)」"
+                        + (ok ? "" : " err=\(slot.quickReply.lastError ?? "未知")")
+                    )
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func scheduleArmExpiry() {
+        armExpiryTask?.cancel()
+        armExpiryTask = nil
+        guard let exp = armer.nextExpiry else { return }
+        let waitSec = max(0.05, exp - Date().timeIntervalSinceReferenceDate + 0.05)
+        armExpiryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(waitSec))
+            guard !Task.isCancelled else { return }
+            self?.reconcileAnswerArmer()
+        }
     }
 
     @MainActor
@@ -1443,6 +1774,12 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
                 + "(\(event.detail)) "
                 + "状态=\(ctx.audioState) 后台=\(ctx.inBackground ? "是" : "否") 锁屏=\(ctx.screenLocked ? "是" : "否")"
             )
+            if event.kind == .nod || event.kind == .shake {
+                let kind = event.kind
+                Task { @MainActor [weak self] in
+                    self?.handleDetectedGestureOnMain(kind)
+                }
+            }
         }
         for rej in step.rejections {
             log(

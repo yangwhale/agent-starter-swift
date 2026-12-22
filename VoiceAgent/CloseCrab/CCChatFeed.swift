@@ -261,6 +261,9 @@ final class CCChatFeed {
     /// 打字发送（回车 / 发送键里**同步**调，S10）：本机起 cid、上屏、再调 `cc.post`。空 / 太长 ⇒ false。
     @discardableResult
     func send(text: String, quote: CCQuoteRef?) -> Bool {
+        #if os(iOS)
+            HeadGestureDetector.shared.userActed(room: roomName, reason: "打字发送")
+        #endif
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, t.count <= 2000 else { return false }
         let cid = UUID().uuidString.lowercased()
@@ -271,6 +274,13 @@ final class CCChatFeed {
         CCSendFeedback.fire(.typed, .tapped)
         Task { await post(id: id, source: .typed) }
         return true
+    }
+
+    /// 头部手势通过 `lk.chat` 发出后同步上屏，使用与服务端影子行相同的 `cca-<stream_id>` 避免重复。
+    func recordGestureSent(id: String, text: String) {
+        store.sendLocal(id: id, text: text, quote: nil)
+        store.setSend(id, .sent)
+        CCDiagLog.shared.write("CCChatFeed", "\(roomName) 手势回答已发 \(CCDiagLogRules.messageMeta(id: id, text: text, kind: "gesture"))")
     }
 
     /// 发送失败的那条点了重发：同一个 cid 再发（服务端按 cid 幂等）。

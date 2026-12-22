@@ -328,5 +328,131 @@ do {
     check((reports.first?.maxDtMs ?? 0) >= 24.5, "最大 dt 应反映 25ms 抖动，实际 \(reports.first?.maxDtMs ?? 0)")
 }
 
+// 12. 头部手势回答：语音播完后开始 10s 武装，nod 发 opts[0] + optl[0]，发一次立即解除（绝不发二次）
+do {
+    var armer = HeadGestureAnswerArmer()
+    let playing = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "要继续部署吗？", opts: ["好的，继续部署", "先等等别部署"], optl: ["继续部署", "先等等"],
+        logID: "log-1", voicePlaying: true, holdingToTalk: false
+    )
+    let a1 = armer.reconcile(rooms: [playing], now: 100.0)
+    if case .waitingVoiceEnd = armer.phase {
+        check(true, "语音播放中应进入等待播完")
+    } else {
+        check(false, "语音播放中应进入 waitingVoiceEnd，实际 \(armer.phase)")
+    }
+    // 播语音期间点头不触发
+    let midNod = armer.handleGesture(.nod, now: 103.0)
+    check(midNod.isEmpty, "语音未播完前点头不应触发发送，实际 \(midNod)")
+    check(!a1.isEmpty, "待武装应输出日志")
+
+    // 语音在 t=108.0 播完 → 立刻武装到 118.0
+    let doneVoice = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "要继续部署吗？", opts: ["好的，继续部署", "先等等别部署"], optl: ["继续部署", "先等等"],
+        logID: "log-1", voicePlaying: false, holdingToTalk: false
+    )
+    _ = armer.reconcile(rooms: [doneVoice], now: 108.0)
+    check(armer.nextExpiry == 118.0, "播完后 10 秒窗口应到 118.0，实际 \(String(describing: armer.nextExpiry))")
+
+    // 歪头、抬下巴在武装窗口内也绝不触发
+    check(armer.handleGesture(.tiltLeft, now: 110.0).isEmpty, "tiltLeft 不应触发回答")
+    check(armer.handleGesture(.tiltRight, now: 110.5).isEmpty, "tiltRight 不应触发回答")
+    check(armer.handleGesture(.chinUp, now: 111.0).isEmpty, "chinUp 不应触发回答")
+
+    // 点头触发 opts[0] / optl[0]，并立刻解除武装
+    let fire = armer.handleGesture(.nod, now: 112.0)
+    check(fire.contains(.send(room: "jarvis", gesture: .nod, text: "好的，继续部署", label: "继续部署")),
+          "nod 应发 opts[0] 和 optl[0]，实际 \(fire)")
+    check(armer.phase == .idle, "发完一次应立即解除武装")
+
+    // 再次点头不会发第二次；同一 wait 也不再重新武装
+    check(armer.handleGesture(.nod, now: 113.0).isEmpty, "解除武装后再点头不应发送")
+    _ = armer.reconcile(rooms: [doneVoice], now: 113.5)
+    check(armer.phase == .idle, "同一个 wait 已回答后不应重新武装")
+}
+
+// 13. 头部手势回答：无语音立即武装 10s，shake 发 opts[1] + optl[1]；超时 10s 自动解除
+do {
+    var armer = HeadGestureAnswerArmer()
+    let silent = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "要合并 PR 吗？", opts: ["合并", "暂不合并"], optl: ["合并", "不合并"],
+        logID: "log-2", voicePlaying: false, holdingToTalk: false
+    )
+    _ = armer.reconcile(rooms: [silent], now: 200.0)
+    check(armer.nextExpiry == 210.0, "无语音时应从收到 wait 立即算 10 秒")
+    let fire = armer.handleGesture(.shake, now: 205.0)
+    check(fire.contains(.send(room: "jarvis", gesture: .shake, text: "暂不合并", label: "不合并")),
+          "shake 应发 opts[1] 和 optl[1]，实际 \(fire)")
+    check(armer.phase == .idle, "shake 发送后应立即解除武装")
+
+    // 新问题超时 10s 解除，超时后点头不发
+    let silent2 = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "继续下一项吗？", opts: ["继续", "暂停"], optl: ["继续", "暂停"],
+        logID: "log-3", voicePlaying: false, holdingToTalk: false
+    )
+    _ = armer.reconcile(rooms: [silent2], now: 300.0)
+    let lateNod = armer.handleGesture(.nod, now: 310.1)
+    check(!lateNod.contains(where: { if case .send = $0 { return true }; return false }), "10 秒超时后点头不应发送")
+    check(armer.phase == .idle, "超时后应解除武装")
+}
+
+// 14. 头部手势回答：用户操作 / wait 清掉 / 新一轮开始 / opts 不足 2 个均解除或不武装
+do {
+    // opts 只有 1 个：不武装
+    var armer = HeadGestureAnswerArmer()
+    let oneOpt = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "确认？", opts: ["确认"], optl: ["确认"],
+        logID: "log-4", voicePlaying: false, holdingToTalk: false
+    )
+    _ = armer.reconcile(rooms: [oneOpt], now: 400.0)
+    check(armer.phase == .idle, "opts < 2 不应武装")
+
+    // 用户点击/打字/按住说话 → 解除
+    let twoOpts = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "选哪个？", opts: ["方案A", "方案B"], optl: ["A", "B"],
+        logID: "log-5", voicePlaying: false, holdingToTalk: false
+    )
+    _ = armer.reconcile(rooms: [twoOpts], now: 410.0)
+    check(armer.nextExpiry == 420.0, "应进入武装")
+    let userDisarm = armer.disarmForUserAction(room: "jarvis", reason: "打字发送")
+    check(armer.phase == .idle && !userDisarm.isEmpty, "用户打字应立刻解除武装")
+
+    // wait 清掉 → 解除
+    let twoOpts2 = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "要重启吗？", opts: ["重启", "先不"], optl: ["重启", "先不"],
+        logID: "log-6", voicePlaying: false, holdingToTalk: false
+    )
+    _ = armer.reconcile(rooms: [twoOpts2], now: 430.0)
+    let cleared = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "", opts: [], optl: [],
+        logID: "log-6", voicePlaying: false, holdingToTalk: false
+    )
+    _ = armer.reconcile(rooms: [cleared], now: 432.0)
+    check(armer.phase == .idle, "wait 清掉应立刻解除武装")
+
+    // 新一轮开始（logID 变化）→ 解除
+    let twoOpts3 = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "发飞书吗？", opts: ["发", "不发"], optl: ["发", "不发"],
+        logID: "log-7", voicePlaying: false, holdingToTalk: false
+    )
+    _ = armer.reconcile(rooms: [twoOpts3], now: 440.0)
+    let newRound = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: true,
+        wait: "", opts: [], optl: [],
+        logID: "log-8", voicePlaying: false, holdingToTalk: false
+    )
+    _ = armer.reconcile(rooms: [newRound], now: 442.0)
+    check(armer.phase == .idle, "新一轮开始应立刻解除武装")
+}
+
 print("HeadGestureDetectorTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

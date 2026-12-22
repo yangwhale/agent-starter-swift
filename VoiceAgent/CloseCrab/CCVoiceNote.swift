@@ -168,6 +168,7 @@ final class CCVoiceNote {
         CCPTTPause.shared.press(room: roomName)
         #if os(iOS)
             CCHeadsetMute.shared.recordingWillStart()      // 耳机模式下平时是静音的：先解除，不然录到的是空的
+            HeadGestureDetector.shared.userActed(room: roomName, reason: "按住说话")
         #endif
         // 手指一接触：同一帧变绿 ＋ 震（Chris 17:17 / 17:45），不等录音机起来。
         CCHaptics.pttLive()
