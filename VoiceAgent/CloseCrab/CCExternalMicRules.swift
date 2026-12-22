@@ -62,6 +62,17 @@ nonisolated enum CCExternalMicRules {
     /// 接线在 `CCIdleSleep.evaluate`（`CCIdleSleepPolicy.Clock.setKeepAwake`）。
     static func blocksIdleSleep(modeActive: Bool) -> Bool { modeActive }
 
+    /// 外接麦模式开着时 `cc.voice` 字节流 attributes 多带的键（Chris 12-22 12:00 / 12:03：锁屏只拿麦克风时，
+    /// 发一句话希望马上有个响应）。服务端（`channels/livekit.py` 的 `_VOICE_EXTMIC_ATTR`）见到 `cc.extmic=1`、
+    /// 转写出文字就立刻念一句 Zello 式即时应答（「Copy that，马上整！」这类，不用模型、中间提示那一档）。
+    /// 老服务端不认这个键，忽略。Mac 没有外接麦模式，永远不带。
+    static let voiceAttr = "cc.extmic"
+
+    /// 发 `cc.voice` 时要合进 attributes 的那部分：模式开着 ⇒ `["cc.extmic": "1"]`，否则空（跟原来一样）。
+    static func voiceAttributes(modeActive: Bool) -> [String: String] {
+        modeActive ? [voiceAttr: "1"] : [:]
+    }
+
     // MARK: - 模式：插 / 拔
 
     /// 外接麦模式。主线程上用（路由变化 / 用户切独占音频开关）。

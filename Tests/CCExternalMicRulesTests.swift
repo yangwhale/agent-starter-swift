@@ -41,6 +41,11 @@ check("没有输入 → 没插", !R.externalPresent([]))
 check("闲置休眠：模式开着不睡", R.blocksIdleSleep(modeActive: true))
 check("闲置休眠：模式关着照常", !R.blocksIdleSleep(modeActive: false))
 
+// 即时应答（Chris 12-22）：外接麦模式开着时 cc.voice 带 cc.extmic=1，服务端转写出文字就先念一句
+check("⭐ 键名跟服务端 _VOICE_EXTMIC_ATTR 逐字一致", R.voiceAttr == "cc.extmic")
+check("模式开着 ⇒ 带 cc.extmic=1", R.voiceAttributes(modeActive: true) == ["cc.extmic": "1"])
+check("模式关着 ⇒ 什么都不多带（跟原来一样）", R.voiceAttributes(modeActive: false).isEmpty)
+
 // MARK: - 模式：插 / 拔、记住并恢复独占设置
 
 do {

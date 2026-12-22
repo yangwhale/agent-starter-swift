@@ -544,9 +544,15 @@ final class CCVoiceNote {
         let deadline = Date().addingTimeInterval(CCVoiceNoteRules.connectWait)
         let started = Date()
         let bytes = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.intValue ?? -1
+        // 外接麦模式开着 ⇒ 带 `cc.extmic=1`，服务端转写出文字就先念一句即时应答（Chris 12-22）。Mac 没这个模式，永远不带。
+        #if os(iOS)
+        let extMic = CCExternalMic.shared.active
+        #else
+        let extMic = false
+        #endif
         // 诊断日志（12-21）：只记 id、字节数、带没带引用 / 附件，不记内容
         CCDiagLog.shared.write("CCVoiceNote", "\(roomName) 发语音 id=\(id ?? "-") \(bytes)B\(quote != nil ? " 带引用" : "")"
-            + "\(bundle != nil ? " 带附件" : "") \(CCDiagLog.roomState(session.room, bot: target.stringValue))")
+            + "\(bundle != nil ? " 带附件" : "")\(extMic ? " 外接麦" : "") \(CCDiagLog.roomState(session.room, bot: target.stringValue))")
         while !(session.room.connectionState == .connected && session.room.remoteParticipants[target] != nil) {
             if Date() > deadline {
                 CCDiagLog.shared.write("CCVoiceNote", "\(roomName) 发语音 id=\(id ?? "-") 放弃：等了 \(Int(CCVoiceNoteRules.connectWait)) 秒"
@@ -563,7 +569,8 @@ final class CCVoiceNote {
                 options: StreamByteOptions(
                     topic: CCVoiceNoteRules.topic,
                     attributes: (quote.map { [CCQuoteRules.voiceAttr: CCQuoteRules.voiceAttribute($0)] } ?? [:])
-                        .merging(CCVoiceBundleRules.attributes(bundle)) { a, _ in a },
+                        .merging(CCVoiceBundleRules.attributes(bundle)) { a, _ in a }
+                        .merging(CCExternalMicRules.voiceAttributes(modeActive: extMic)) { a, _ in a },
                     destinationIdentities: [target],
                     id: id,
                     mimeType: CCVoiceNoteRules.mimeType,
