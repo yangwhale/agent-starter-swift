@@ -336,8 +336,9 @@ nonisolated struct HeadGestureClassifier: Sendable {
     private var armed: Bool = true
     private var stillSince: TimeInterval?
 
-    // 野值 / 门控被拒节流（防止连续 50Hz 刷屏）
+    // 野值 / 被拒日志节流（防止姿势偏移时 50Hz 刷屏）
     private var lastOutlierLogTime: TimeInterval = -.infinity
+    private var lastRejectLogTimes: [String: TimeInterval] = [:]
 
     init(config: HeadGestureConfig = .round2) {
         self.config = config
@@ -355,6 +356,16 @@ nonisolated struct HeadGestureClassifier: Sendable {
         armed = true
         stillSince = nil
         lastOutlierLogTime = -.infinity
+        lastRejectLogTimes.removeAll()
+    }
+
+    private mutating func emitRejection(_ rej: HeadGestureRejection, out: inout HeadGestureStepOutput) {
+        let key = "\(rej.candidate.rawValue)|\(rej.reason.rawValue)"
+        if let prev = lastRejectLogTimes[key], rej.timestamp - prev < 0.8 {
+            return
+        }
+        lastRejectLogTimes[key] = rej.timestamp
+        out.rejections.append(rej)
     }
 
     mutating func process(_ s: HeadGestureSample) -> HeadGestureStepOutput {
@@ -791,6 +802,16 @@ nonisolated struct HeadGestureClassifier: Sendable {
         switch tiltState {
         case .idle:
             guard absDr >= config.tiltEnterRad else { return }
+            // 进入前若副轴已超限：记一次节流被拒但不进 holding，避免冻结基线并 50Hz 震荡刷屏
+            if otherAmp >= config.tiltMaxOtherAngleRad {
+                let kind: HeadGestureKind = dr < 0 ? .tiltLeft : .tiltRight
+                emitRejection(HeadGestureRejection(
+                    candidate: kind, reason: .lowDominance, timestamp: t,
+                    peakRateRadPerSec: absRy, amplitudeRad: absDr,
+                    durationMs: 0, dominanceRatio: absDr / max(otherAmp, 1e-4), reversals: 0
+                ), out: &out)
+                return
+            }
             let dir: Double = dr < 0 ? -1 : 1
             tiltState = .holding(
                 dir: dir,
@@ -892,6 +913,15 @@ nonisolated struct HeadGestureClassifier: Sendable {
         case .idle:
             // 相对慢跟随基线向上抬起 >= 15°（+Δpitch）
             guard dp >= config.chinUpEnterRad else { return }
+            if absDy > config.chinUpMaxYawRad || absDr > config.chinUpMaxRollRad {
+                let other = max(absDy, absDr)
+                emitRejection(HeadGestureRejection(
+                    candidate: .chinUp, reason: .lowDominance, timestamp: t,
+                    peakRateRadPerSec: absRx, amplitudeRad: dp,
+                    durationMs: 0, dominanceRatio: dp / max(other, 1e-4), reversals: 0
+                ), out: &out)
+                return
+            }
             chinUpState = .holding(
                 startTime: t,
                 peakPitch: dp,
