@@ -168,7 +168,9 @@ final class CCVoiceNote {
         CCPTTPause.shared.press(room: roomName)
         #if os(iOS)
             CCHeadsetMute.shared.recordingWillStart()      // 耳机模式下平时是静音的：先解除，不然录到的是空的
-            HeadGestureDetector.shared.userActed(room: roomName, reason: "按住说话")
+            // 按住说话期间先由 holdingToTalk 暂停手势武装（不消费）；真正发出语音后再消费，
+            // 避免摘戴耳机触发假性 play→startTalking→录音机起不来 时把未答问题永久消掉。
+            HeadGestureDetector.shared.botOrAudioStateChanged()
         #endif
         // 手指一接触：同一帧变绿 ＋ 震（Chris 17:17 / 17:45），不等录音机起来。
         CCHaptics.pttLive()
@@ -586,6 +588,9 @@ final class CCVoiceNote {
             )
             }
             CCDiagLog.shared.write("CCVoiceNote", "\(roomName) 发语音 id=\(id ?? "-") 字节流发完 \(Int(Date().timeIntervalSince(started) * 1000))ms")
+            #if os(iOS)
+                HeadGestureDetector.shared.userActed(room: roomName, reason: "发出语音")
+            #endif
             return nil
         } catch {
             CCDiagLog.shared.write("CCVoiceNote", "\(roomName) 发语音 id=\(id ?? "-") 失败 \(Int(Date().timeIntervalSince(started) * 1000))ms"

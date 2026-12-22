@@ -18,8 +18,8 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     // MARK: 点头 nod
     /// 点头峰值角速度下限（rad/s）。
     var nodRateThreshold: Double = 1.6
-    /// 点头最小角度幅度（rad，约 10.3°）。
-    var nodMinAmplitudeRad: Double = 0.18
+    /// 点头最小角度幅度（rad，0.14 rad ≈ 8.0°；实测快利落点头常在 0.14–0.17 rad，保持 peak>=1.60 与优势比>=1.25 防误报）。
+    var nodMinAmplitudeRad: Double = 0.14
     /// 点头常规时长上限（秒）。
     var nodMaxDurationSec: Double = 1.2
     /// 慢点头兜底时长上限（秒）。
@@ -44,6 +44,9 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var shakeMergeWindowSec: Double = 0.90
     /// 两次反向之间的最短时间间隔（秒），过滤高频抖动。
     var minReversalGapSec: Double = 0.06
+    /// 摇头反向计数角速度比例（0.45 × 2.0 = 0.90 rad/s）：回中减速段比首摆稍缓，
+    /// 单独放宽反向计数门槛可减少真摇头只数到 rev=1 的漏检，同时保持峰值 >= 2.0 与 rev >= 2 防扭头误报。
+    var shakeReversalRateRatio: Double = 0.45
     /// 判定摇头收尾的静止/减速角速度比例。
     var shakeEndRateRatio: Double = 0.35
     /// 摇头最后一次反向后等待确认不再继续摇晃的收尾静默窗口（秒）。
@@ -453,16 +456,12 @@ nonisolated struct HeadGestureClassifier: Sendable {
             return out
         }
 
-        // chinUp 处于 holding/returning 时不要被 nod 抢走
+        // 纯日志 chinUp 不再抢占或清空 nodTrack，避免吞掉点头前半程导致 nod 幅度不足漏检
         let chinUpBusy: Bool = switch chinUpState {
         case .idle: false
         case .holding, .returning: true
         }
-        if !chinUpBusy {
-            stepNod(t: t, pitch: s.pitch, yaw: s.yaw, roll: s.roll, rotX: s.rotX, out: &out)
-        } else {
-            nodTrack = nil
-        }
+        stepNod(t: t, pitch: s.pitch, yaw: s.yaw, roll: s.roll, rotX: s.rotX, out: &out)
 
         // 6. 所有活动手势空闲时更新基线；静止满 1s 后加快收敛避免换姿势后长期偏移
         let anyActive = nodTrack != nil || shakeTrack != nil || {
@@ -533,10 +532,12 @@ nonisolated struct HeadGestureClassifier: Sendable {
             }
             if case .holding = tiltState { tiltState = .idle }
         } else {
-            // 纯日志的 tilt / chinUp 不锁死 nod / shake 的冷却与静止重武装
+            // 纯日志的 tilt / chinUp 不锁死 nod / shake 的冷却与静止重武装；
+            // 但 chinUp 确认完成时清掉其回落段带起的 nodTrack，避免残留 startPitch 污染紧随其后的真 nod
             lastAuxTriggerTime = event.timestamp
             if event.kind == .chinUp {
                 chinUpState = .idle
+                nodTrack = nil
             }
         }
     }
@@ -727,8 +728,9 @@ nonisolated struct HeadGestureClassifier: Sendable {
         tr.maxYawNeg = max(tr.maxYawNeg, -dy)
         tr.maxPitchAmp = max(tr.maxPitchAmp, absDp)
 
-        // 统计有效反向次数（反方向角速度达到候选线且距上次反向 >= minReversalGapSec）
-        if -tr.lastDir * rotZ >= candRate, t - tr.lastReversalTime >= config.minReversalGapSec {
+        // 统计有效反向次数（反方向角速度达到反向门槛且距上次反向 >= minReversalGapSec）
+        let reversalRate = config.shakeRateThreshold * config.shakeReversalRateRatio
+        if -tr.lastDir * rotZ >= reversalRate, t - tr.lastReversalTime >= config.minReversalGapSec {
             tr.reversals += 1
             tr.lastDir = -tr.lastDir
             tr.lastReversalTime = t
@@ -1206,7 +1208,7 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
 
         case let .waitingVoiceEnd(target):
             if let reason = invalidationReason(target: target, rooms: rooms) {
-                let keepForRetry = (reason == "新问题到来" || reason == "房间断开")
+                let keepForRetry = (reason == "新问题到来" || reason == "房间断开" || reason == "用户按住说话")
                 disarm(target: target, reason: reason, consume: !keepForRetry, actions: &actions)
             } else if let st = rooms.first(where: { $0.room == target.room }), !st.voicePlaying {
                 if headphoneConnected {
@@ -1225,7 +1227,7 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
 
         case let .armed(target, armedAt, expiresAt, startedWithoutVoice):
             if let reason = invalidationReason(target: target, rooms: rooms) {
-                let keepForRetry = (reason == "新问题到来" || reason == "房间断开")
+                let keepForRetry = (reason == "新问题到来" || reason == "房间断开" || reason == "用户按住说话")
                 disarm(target: target, reason: reason, consume: !keepForRetry, actions: &actions)
             } else if !headphoneConnected {
                 // 耳机断开：暂停武装但不消费，重戴时若同一问题仍在等待则自动继续武装
@@ -1297,17 +1299,28 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
         return actions
     }
 
-    mutating func disarmForUserAction(room: String?, reason: String) -> [Action] {
+    mutating func disarmForUserAction(
+        room: String?,
+        reason: String,
+        fallbackWaitKey: String? = nil
+    ) -> [Action] {
         let target: Target? = switch phase {
         case .idle: nil
         case let .waitingVoiceEnd(t): t
         case let .armed(t, _, _, _): t
         }
-        guard let target else { return [] }
-        if let room, room != target.room { return [] }
-        var actions: [Action] = []
-        disarm(target: target, reason: "用户操作(\(reason))", consume: true, actions: &actions)
-        return actions
+        if let target {
+            if let room, room != target.room { return [] }
+            var actions: [Action] = []
+            disarm(target: target, reason: "用户操作(\(reason))", consume: true, actions: &actions)
+            return actions
+        }
+        // 按住说话期间已先暂停到 idle：若真正发出语音，仍消费该房当前 waitKey 防重武装
+        if let key = fallbackWaitKey, !key.isEmpty {
+            rememberConsumed(key)
+            return [.log("武装消费：房间=\(room ?? "-") 原因=用户操作(\(reason))")]
+        }
+        return []
     }
 
     private func invalidationReason(target: Target, rooms: [HeadGestureAnswerRoomState]) -> String? {
@@ -1564,11 +1577,28 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
         reconcileAnswerArmer()
     }
 
-    /// 用户点了快捷回复、打字发送、或按住说话时立即解除武装。
+    /// 用户点了快捷回复、打字发送、或真正发出语音时立即解除并消费武装。
     @MainActor
     func userActed(room: String?, reason: String) {
         guard started else { return }
-        let actions = armer.disarmForUserAction(room: room, reason: reason)
+        var fallbackKey: String?
+        if let room, let slot = rooms?.slots.first(where: { $0.name == room }) {
+            let snap = slot.botStatus.snap
+            let st = HeadGestureAnswerRoomState(
+                room: slot.name,
+                isActiveRoom: rooms?.active?.name == slot.name,
+                connected: slot.session.isConnected,
+                botOn: snap?.on ?? false,
+                wait: snap?.wait ?? "",
+                opts: snap?.opts ?? [],
+                optl: snap?.optl ?? [],
+                logID: snap?.log,
+                voicePlaying: false,
+                holdingToTalk: slot.isHoldingToTalk
+            )
+            fallbackKey = HeadGestureAnswerArmer.makeTarget(from: st)?.waitKey
+        }
+        let actions = armer.disarmForUserAction(room: room, reason: reason, fallbackWaitKey: fallbackKey)
         executeAnswerActions(actions)
         scheduleArmExpiry()
     }

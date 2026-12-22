@@ -419,7 +419,7 @@ do {
     _ = armer.reconcile(rooms: [twoOpts], now: 411.0)
     check(armer.phase == .idle, "用户打字消费后同一问题不应再武装")
 
-    // 按住说话 → 解除且消费
+    // 按住说话期间暂停武装（不消费）：若失败/取消未发语音则恢复武装；真正发出语音后才消费
     let twoOptsPtt = HeadGestureAnswerRoomState(
         room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
         wait: "继续吗？", opts: ["继续", "算了"], optl: ["继续", "算了"],
@@ -432,9 +432,16 @@ do {
         logID: "log-5b", voicePlaying: false, holdingToTalk: true
     )
     _ = armer.reconcile(rooms: [holding], now: 421.0)
-    check(armer.phase == .idle, "按住说话应立刻解除武装")
+    check(armer.phase == .idle, "按住说话期间应立刻暂停武装")
+    // 假性/取消按住说话（未发出语音）→ 松手后自动恢复武装（修复 07:34:41 摘戴耳机触发假性 play）
+    _ = armer.reconcile(rooms: [twoOptsPtt], now: 423.0)
+    check(armer.isArmed, "按住说话失败/取消未发语音时应自动恢复武装")
+    // 真正发出语音 → 消费不再重武装
+    _ = armer.reconcile(rooms: [holding], now: 424.0)
+    let fk = HeadGestureAnswerArmer.makeTarget(from: twoOptsPtt)?.waitKey
+    _ = armer.disarmForUserAction(room: "jarvis", reason: "发出语音", fallbackWaitKey: fk)
     _ = armer.reconcile(rooms: [twoOptsPtt], now: 425.0)
-    check(armer.phase == .idle, "按住说话解除后不应重武装同一问题")
+    check(armer.phase == .idle, "真正发出语音消费后不应重武装同一问题")
 
     // wait 清掉 → 解除
     let twoOpts2 = HeadGestureAnswerRoomState(
@@ -567,6 +574,34 @@ do {
     let continuousShake = feed(&c, makeShake(startTime: 1.0, duration: 1.60, amplitude: 0.70, halfCycles: 5, basePitch: 0, baseYaw: 0, settleSec: 0.0))
     check(continuousShake.events.count == 1 && continuousShake.events[0].kind == .shake,
           "连续 4+ 次反向大力摇头应立刻识别 1 次 shake（且后续由 0.9s 合并窗吞掉），实际 \(continuousShake.events) / \(continuousShake.rejections)")
+}
+
+// 19. 利落小幅点头（amp=0.15 rad, peak>=1.6 rad/s）第一下即认出；回中稍缓的摇头（尾段 1.0 rad/s）也数够 rev=2
+do {
+    var c = HeadGestureClassifier()
+    prime(&c, pitch: 0, yaw: 0, roll: 0)
+    let crispNod = feed(&c, makeNod(startTime: 1.0, duration: 0.24, amplitude: 0.15, basePitch: 0, baseYaw: 0))
+    check(crispNod.events.count == 1 && crispNod.events[0].kind == .nod,
+          "利落小幅点头(0.15rad)应第一下识别，实际 \(crispNod.events) / \(crispNod.rejections)")
+
+    // 衰减摇头：首摆 +2.5rad/s、反摆 -2.2rad/s、回中摆 +1.05rad/s（落在 0.90..1.20 区间）
+    var c2 = HeadGestureClassifier()
+    prime(&c2, pitch: 0, yaw: 0, roll: 0)
+    var s: [HeadGestureSample] = []
+    var y = 0.0
+    for i in 0 ... 45 {
+        let t = 1.0 + Double(i) * 0.02
+        let rz: Double
+        if i < 10 { rz = 2.5 * sin(.pi * Double(i) / 10.0) }
+        else if i < 22 { rz = -2.2 * sin(.pi * Double(i - 10) / 12.0) }
+        else if i < 32 { rz = 1.05 * sin(.pi * Double(i - 22) / 10.0) }
+        else { rz = 0.0 }
+        y += rz * 0.02
+        s.append(HeadGestureSample(timestamp: t, pitch: 0, yaw: y, roll: 0, rotX: 0, rotY: 0, rotZ: rz))
+    }
+    let decelShake = feed(&c2, s)
+    check(decelShake.events.count == 1 && decelShake.events[0].kind == .shake,
+          "回中略缓的摇头(尾段 1.05 rad/s)应数够 2 次反向并第一下识别，实际 \(decelShake.events) / \(decelShake.rejections)")
 }
 
 print("HeadGestureDetectorTests: \(passed) passed, \(failed) failed")
