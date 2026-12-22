@@ -84,7 +84,15 @@ final class CCQuickReplySender {
             id: sid
         )
         do {
-            _ = try await session.room.localParticipant.sendText(trimmed, options: options)
+            let sentInfo = try await session.room.localParticipant.sendText(trimmed, options: options)
+            let attrSummary = sentInfo.attributes
+                .sorted { $0.key < $1.key }
+                .map { "\($0.key)=\($0.value)" }
+                .joined(separator: ",")
+            CCDiagLog.shared.write(
+                "CCQuickReply",
+                "手势回答发出 topic=\(sentInfo.topic) id=\(sentInfo.id) attrs=[\(attrSummary)] len=\(trimmed.count)"
+            )
             if CCChatPipeline.enabled, let feed {
                 feed.recordGestureSent(id: "cca-\(sid)", text: trimmed)
             }

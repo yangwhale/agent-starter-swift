@@ -99,11 +99,13 @@ private func makeShake(
     }
     let settleSteps = Int((settleSec / 0.02).rounded())
     let tEnd = startTime + duration
-    for i in 1 ... settleSteps {
-        out.append(HeadGestureSample(
-            timestamp: tEnd + Double(i) * 0.02, pitch: basePitch, yaw: baseYaw, roll: 0,
-            rotX: 0, rotY: 0, rotZ: 0
-        ))
+    if settleSteps > 0 {
+        for i in 1 ... settleSteps {
+            out.append(HeadGestureSample(
+                timestamp: tEnd + Double(i) * 0.02, pitch: basePitch, yaw: baseYaw, roll: 0,
+                rotX: 0, rotY: 0, rotZ: 0
+            ))
+        }
     }
     return out
 }
@@ -452,6 +454,102 @@ do {
     )
     _ = armer.reconcile(rooms: [newRound], now: 442.0)
     check(armer.phase == .idle, "新一轮开始应立刻解除武装")
+}
+
+// 15. 耳机未连时不空耗 10s 窗口；后续戴上耳机若同一问题仍在等待则立即武装 10s
+do {
+    var armer = HeadGestureAnswerArmer()
+    let playing = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "明天视觉塔先做哪个？", opts: ["先讲第六节", "先改讲义"], optl: ["讲第六节", "改讲义"],
+        logID: "log-9", voicePlaying: true, holdingToTalk: false
+    )
+    let idleWait = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "明天视觉塔先做哪个？", opts: ["先讲第六节", "先改讲义"], optl: ["讲第六节", "改讲义"],
+        logID: "log-9", voicePlaying: false, holdingToTalk: false
+    )
+    _ = armer.reconcile(rooms: [playing], headphoneConnected: true, now: 500.0)
+    // 语音播完前摘下耳机 → 播完时不空耗窗口
+    _ = armer.reconcile(rooms: [idleWait], headphoneConnected: false, now: 510.0)
+    check(armer.phase == .idle, "耳机未连时播完不应空耗窗口，实际 \(armer.phase)")
+
+    // 3 小时后重新戴上耳机，同一问题仍在 waiting → 立刻武装 10s 并响应 nod
+    _ = armer.reconcile(rooms: [idleWait], headphoneConnected: true, now: 10510.0)
+    check(armer.nextExpiry == 10520.0, "耳机重连后同一未答问题应立即武装 10s，实际 \(String(describing: armer.nextExpiry))")
+    let fire = armer.handleGesture(.nod, now: 10513.0)
+    check(fire.contains(.send(room: "jarvis", gesture: .nod, text: "先讲第六节", label: "讲第六节")),
+          "重连武装后点头应发 opts[0]，实际 \(fire)")
+}
+
+// 16. 换姿势/转身 >95° 不锁死基线、不刷静止被拒，且原地 nod 不被静态偏角误杀为「主轴优势不够」
+do {
+    var c = HeadGestureClassifier()
+    prime(&c, pitch: -0.45, yaw: 0.0, roll: 0.0)
+    // 1.5s 内平滑抬头 25° + 转身 105°
+    var turn: [HeadGestureSample] = []
+    for i in 1 ... 75 {
+        let u = Double(i) / 75.0
+        let t = 0.2 + Double(i) * 0.02
+        turn.append(HeadGestureSample(
+            timestamp: t,
+            pitch: -0.45 + deg(25) * u,
+            yaw: deg(105) * u,
+            roll: 0,
+            rotX: deg(25) / 1.5,
+            rotY: 0,
+            rotZ: deg(105) / 1.5
+        ))
+    }
+    let turnRes = feed(&c, turn)
+    check(!turnRes.rejections.contains { $0.reason == .outlier }, "平滑转身 105° 不应误判为野值")
+
+    // 静止 1.2s，不应刷 shake 反向次数不够
+    var calm: [HeadGestureSample] = []
+    for i in 1 ... 60 {
+        calm.append(HeadGestureSample(
+            timestamp: 1.7 + Double(i) * 0.02,
+            pitch: -0.45 + deg(25), yaw: deg(105), roll: 0,
+            rotX: 0, rotY: 0, rotZ: 0
+        ))
+    }
+    let calmRes = feed(&c, calm)
+    check(!calmRes.rejections.contains { $0.timestamp >= 2.0 && $0.candidate == .shake && $0.reason == .insufficientReversals },
+          "静止偏角不应刷 shake 反向次数不够，实际 \(calmRes.rejections)")
+
+    // 在新姿势下做一次 nod：应直接识别，不被旧基线 yaw 偏角误杀
+    let nodRes = feed(&c, makeNod(startTime: 3.0, duration: 0.45, amplitude: 0.35, basePitch: -0.45 + deg(25), baseYaw: deg(105)))
+    check(nodRes.events.count == 1 && nodRes.events[0].kind == .nod,
+          "转身 105° 后新姿势点头应正常识别，实际 \(nodRes.events) / \(nodRes.rejections)")
+}
+
+// 17. 纯日志 chinUp 不锁死随后的 nod（修复 01:49:49 实测问题）
+do {
+    var c = HeadGestureClassifier()
+    prime(&c, pitch: 0, yaw: 0, roll: 0)
+    var seq: [HeadGestureSample] = []
+    for i in 0 ... 16 {
+        seq.append(HeadGestureSample(timestamp: 1.0 + Double(i) * 0.02, pitch: deg(20), yaw: 0, roll: 0, rotX: 0.5, rotY: 0, rotZ: 0))
+    }
+    for i in 1 ... 8 {
+        let p = deg(20) * (1.0 - Double(i) / 8.0)
+        seq.append(HeadGestureSample(timestamp: 1.32 + Double(i) * 0.02, pitch: p, yaw: 0, roll: 0, rotX: -1.0, rotY: 0, rotZ: 0))
+    }
+    let r1 = feed(&c, seq)
+    check(r1.events.contains { $0.kind == .chinUp }, "应先识别 chinUp，实际 \(r1.events)")
+    // 0.12s 后立刻做一次 nod：不应被 chinUp 的冷却锁死
+    let r2 = feed(&c, makeNod(startTime: 1.60, duration: 0.40, amplitude: 0.35, basePitch: 0, baseYaw: 0))
+    check(r2.events.count == 1 && r2.events[0].kind == .nod,
+          "chinUp 后 0.12s 的 nod 不应被冷却/未静止拦掉，实际 \(r2.events) / \(r2.rejections)")
+}
+
+// 18. 连续猛烈摇头（4 次反向、持续 1.6s）应提前/正常识别，不再因未停稳拖到超时作废（复现 01:53:21）
+do {
+    var c = HeadGestureClassifier()
+    prime(&c, pitch: 0, yaw: 0, roll: 0)
+    let continuousShake = feed(&c, makeShake(startTime: 1.0, duration: 1.60, amplitude: 0.70, halfCycles: 5, basePitch: 0, baseYaw: 0, settleSec: 0.0))
+    check(continuousShake.events.count == 1 && continuousShake.events[0].kind == .shake,
+          "连续 4+ 次反向大力摇头应立刻识别 1 次 shake（且后续由 0.9s 合并窗吞掉），实际 \(continuousShake.events) / \(continuousShake.rejections)")
 }
 
 print("HeadGestureDetectorTests: \(passed) passed, \(failed) failed")

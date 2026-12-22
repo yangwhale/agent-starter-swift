@@ -36,8 +36,8 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var shakeMinAmplitudeRad: Double = 0.25
     /// 摇头至少需要的反向次数（2 = 左→右→左 或 右→左→右，排除扭头看一眼再回来）。
     var shakeMinReversals: Int = 2
-    /// 摇头总时长上限（秒）。
-    var shakeMaxDurationSec: Double = 1.5
+    /// 摇头总时长上限（秒）：略放宽到 1.8s，避免连续多来回摇头被 1.5s 误杀。
+    var shakeMaxDurationSec: Double = 1.8
     /// 摇头最短总时长（秒）。
     var shakeMinDurationSec: Double = 0.16
     /// 0.9s 内的连续摇头合并成一次。
@@ -282,6 +282,9 @@ nonisolated struct HeadGestureClassifier: Sendable {
 
     private struct NodTrack: Sendable {
         var startTime: TimeInterval
+        var startPitch: Double
+        var startYaw: Double
+        var startRoll: Double
         var peakRate: Double
         var peakPitchAmp: Double
         var peakPitchSign: Double // +1 or -1
@@ -293,6 +296,8 @@ nonisolated struct HeadGestureClassifier: Sendable {
 
     private struct ShakeTrack: Sendable {
         var startTime: TimeInterval
+        var startPitch: Double
+        var startYaw: Double
         var lastDir: Double
         var lastReversalTime: TimeInterval
         var reversals: Int
@@ -324,14 +329,16 @@ nonisolated struct HeadGestureClassifier: Sendable {
     }
 
     private var baseline: Baseline?
+    private var lastSample: HeadGestureSample?
     private var nodTrack: NodTrack?
     private var shakeTrack: ShakeTrack?
     private var tiltState: TiltState = .idle
     private var chinUpState: ChinUpState = .idle
 
-    // 冷却与静止重武装
+    // 冷却与静止重武装（nod/shake 与纯日志的 tilt/chinUp 各自独立，避免 chinUp 误触锁死点头/摇头）
     private var lastTriggerTime: TimeInterval = -.infinity
     private var lastTriggerKind: HeadGestureKind?
+    private var lastAuxTriggerTime: TimeInterval = -.infinity
     private var lastShakeMergeUntil: TimeInterval = -.infinity
     private var armed: Bool = true
     private var stillSince: TimeInterval?
@@ -346,12 +353,14 @@ nonisolated struct HeadGestureClassifier: Sendable {
 
     mutating func reset() {
         baseline = nil
+        lastSample = nil
         nodTrack = nil
         shakeTrack = nil
         tiltState = .idle
         chinUpState = .idle
         lastTriggerTime = -.infinity
         lastTriggerKind = nil
+        lastAuxTriggerTime = -.infinity
         lastShakeMergeUntil = -.infinity
         armed = true
         stillSince = nil
@@ -381,21 +390,22 @@ nonisolated struct HeadGestureClassifier: Sendable {
         // 1. 首帧初始化慢跟随基线
         guard let base = baseline else {
             baseline = Baseline(pitch: s.pitch, yaw: s.yaw, roll: s.roll)
+            lastSample = s
             return out
         }
 
-        let dp = Self.wrapAngle(s.pitch - base.pitch)
-        let dy = Self.wrapAngle(s.yaw - base.yaw)
-        let dr = Self.wrapAngle(s.roll - base.roll)
-
-        // 2. 野值过滤：pitch 超 60° 或 yaw 超 90° 丢弃
-        if abs(dp) > config.outlierMaxPitchRad || abs(dy) > config.outlierMaxYawRad {
+        // 2. 野值过滤：单帧角度跳变（pitch 超 60° / yaw 超 90°）或极端角速度（>15 rad/s）丢弃。
+        //    不拿相对慢基线的绝对偏角判野值，避免正常转身 >90° 被误杀并锁死基线。
+        let stepDp = lastSample.map { Self.wrapAngle(s.pitch - $0.pitch) } ?? 0
+        let stepDy = lastSample.map { Self.wrapAngle(s.yaw - $0.yaw) } ?? 0
+        let extremeRate = max(abs(s.rotX), max(abs(s.rotY), abs(s.rotZ))) > 15.0
+        if abs(stepDp) > config.outlierMaxPitchRad || abs(stepDy) > config.outlierMaxYawRad || extremeRate {
             if t - lastOutlierLogTime >= 0.5 {
                 lastOutlierLogTime = t
-                let cand: HeadGestureKind = abs(dy) > config.outlierMaxYawRad ? .shake : .nod
-                let amp = cand == .shake ? abs(dy) : abs(dp)
+                let cand: HeadGestureKind = abs(stepDy) > config.outlierMaxYawRad ? .shake : .nod
+                let amp = cand == .shake ? abs(stepDy) : abs(stepDp)
                 let rate = cand == .shake ? abs(s.rotZ) : abs(s.rotX)
-                let other = cand == .shake ? max(abs(dp), 1e-4) : max(abs(dy), 1e-4)
+                let other = cand == .shake ? max(abs(stepDp), 1e-4) : max(abs(stepDy), 1e-4)
                 out.rejections.append(HeadGestureRejection(
                     candidate: cand,
                     reason: .outlier,
@@ -409,14 +419,18 @@ nonisolated struct HeadGestureClassifier: Sendable {
             }
             return out
         }
+        lastSample = s
+
+        let dp = Self.wrapAngle(s.pitch - base.pitch)
+        let dy = Self.wrapAngle(s.yaw - base.yaw)
+        let dr = Self.wrapAngle(s.roll - base.roll)
 
         // 3. 更新静止重武装状态（冷却过期后，连续静止满 0.3s 才重新武装）
         updateArming(t: t, rotX: s.rotX, rotZ: s.rotZ)
 
         // 4. 0.9s 内的连续摇头合并窗口：若仍在摇晃则延长合并窗、直接吞掉避免拆成两次
         if lastTriggerKind == .shake, t <= lastShakeMergeUntil {
-            if abs(s.rotZ) >= config.shakeRateThreshold * config.candidateLogRatio ||
-               abs(dy) >= config.shakeMinAmplitudeRad * config.candidateLogRatio {
+            if abs(s.rotZ) >= config.shakeRateThreshold * config.candidateLogRatio {
                 // 持续摇头中，把静止起点清空并继续吸收（不突破最晚合并窗）
                 stillSince = nil
                 return out
@@ -434,7 +448,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
             return out
         }
 
-        stepShake(t: t, dp: dp, dy: dy, rotZ: s.rotZ, out: &out)
+        stepShake(t: t, pitch: s.pitch, yaw: s.yaw, rotZ: s.rotZ, out: &out)
         if !out.events.isEmpty {
             return out
         }
@@ -445,18 +459,19 @@ nonisolated struct HeadGestureClassifier: Sendable {
         case .holding, .returning: true
         }
         if !chinUpBusy {
-            stepNod(t: t, dp: dp, dy: dy, dr: dr, rotX: s.rotX, out: &out)
+            stepNod(t: t, pitch: s.pitch, yaw: s.yaw, roll: s.roll, rotX: s.rotX, out: &out)
         } else {
             nodTrack = nil
         }
 
-        // 6. 仅在所有活动手势空闲时缓慢更新基线（α = 0.01）
+        // 6. 所有活动手势空闲时更新基线；静止满 1s 后加快收敛避免换姿势后长期偏移
         let anyActive = nodTrack != nil || shakeTrack != nil || {
             if case .idle = tiltState { return false }
             return true
         }() || chinUpBusy
         if !anyActive {
-            let a = config.baselineAlpha
+            let calmLong = stillSince.map { t - $0 >= 1.0 } ?? false
+            let a = calmLong ? max(config.baselineAlpha, 0.05) : config.baselineAlpha
             baseline = Baseline(
                 pitch: Self.wrapAngle(base.pitch + a * dp),
                 yaw: Self.wrapAngle(base.yaw + a * dy),
@@ -483,32 +498,46 @@ nonisolated struct HeadGestureClassifier: Sendable {
     }
 
     /// 检查当前是否允许触发；不允许则返回具体被拒原因（冷却中 / 未静止）。
-    private func gateRejectReason(at t: TimeInterval) -> HeadGestureRejectReason? {
-        if t - lastTriggerTime < config.cooldownSec {
-            return .cooldown
+    private func gateRejectReason(at t: TimeInterval, isPrimary: Bool = true) -> HeadGestureRejectReason? {
+        if isPrimary {
+            if t - lastTriggerTime < config.cooldownSec {
+                return .cooldown
+            }
+            if !armed {
+                return .notStill
+            }
+            return nil
+        } else {
+            if t - lastAuxTriggerTime < config.cooldownSec {
+                return .cooldown
+            }
+            return nil
         }
-        if !armed {
-            return .notStill
-        }
-        return nil
     }
 
     private mutating func commitTrigger(_ event: HeadGestureEvent, out: inout HeadGestureStepOutput) {
         out.events.append(event)
-        lastTriggerTime = event.timestamp
-        lastTriggerKind = event.kind
-        armed = false
-        stillSince = nil
-        nodTrack = nil
-        shakeTrack = nil
-        chinUpState = .idle
-        if event.kind == .shake {
-            lastShakeMergeUntil = event.timestamp + config.shakeMergeWindowSec
-        } else {
-            lastShakeMergeUntil = -.infinity
-        }
-        if event.kind != .tiltLeft, event.kind != .tiltRight {
+        let isPrimary = (event.kind == .nod || event.kind == .shake)
+        if isPrimary {
+            lastTriggerTime = event.timestamp
+            lastTriggerKind = event.kind
+            armed = false
+            stillSince = nil
+            nodTrack = nil
+            shakeTrack = nil
+            chinUpState = .idle
+            if event.kind == .shake {
+                lastShakeMergeUntil = event.timestamp + config.shakeMergeWindowSec
+            } else {
+                lastShakeMergeUntil = -.infinity
+            }
             if case .holding = tiltState { tiltState = .idle }
+        } else {
+            // 纯日志的 tilt / chinUp 不锁死 nod / shake 的冷却与静止重武装
+            lastAuxTriggerTime = event.timestamp
+            if event.kind == .chinUp {
+                chinUpState = .idle
+            }
         }
     }
 
@@ -516,37 +545,44 @@ nonisolated struct HeadGestureClassifier: Sendable {
 
     private mutating func stepNod(
         t: TimeInterval,
-        dp: Double,
-        dy: Double,
-        dr: Double,
+        pitch: Double,
+        yaw: Double,
+        roll: Double,
         rotX: Double,
         out: inout HeadGestureStepOutput
     ) {
-        let absDp = abs(dp)
-        let absDy = abs(dy)
-        let absDr = abs(dr)
         let absRx = abs(rotX)
 
         let startAmp = config.nodMinAmplitudeRad * config.candidateLogRatio
         let startRate = config.nodRateThreshold * config.candidateLogRatio
 
         if nodTrack == nil {
-            guard absDp >= startAmp || absRx >= startRate else { return }
-            let sign: Double = dp != 0 ? (dp > 0 ? 1 : -1) : (rotX >= 0 ? 1 : -1)
+            // 必须由角速度触发入栈，严禁凭静态偏角入栈锁死基线
+            guard absRx >= startRate else { return }
+            let sign: Double = rotX >= 0 ? 1 : -1
             nodTrack = NodTrack(
                 startTime: t,
+                startPitch: pitch,
+                startYaw: yaw,
+                startRoll: roll,
                 peakRate: absRx,
-                peakPitchAmp: absDp,
+                peakPitchAmp: 0,
                 peakPitchSign: sign,
-                maxYawAmp: absDy,
-                maxRollAmp: absDr,
+                maxYawAmp: 0,
+                maxRollAmp: 0,
                 sawPeak: false,
-                lastRateSign: rotX >= 0 ? 1 : -1
+                lastRateSign: sign
             )
             return
         }
 
         var tr = nodTrack!
+        let dp = Self.wrapAngle(pitch - tr.startPitch)
+        let dy = Self.wrapAngle(yaw - tr.startYaw)
+        let dr = Self.wrapAngle(roll - tr.startRoll)
+        let absDp = abs(dp)
+        let absDy = abs(dy)
+        let absDr = abs(dr)
         let elapsed = t - tr.startTime
         if elapsed < 0 {
             nodTrack = nil
@@ -646,36 +682,40 @@ nonisolated struct HeadGestureClassifier: Sendable {
 
     private mutating func stepShake(
         t: TimeInterval,
-        dp: Double,
-        dy: Double,
+        pitch: Double,
+        yaw: Double,
         rotZ: Double,
         out: inout HeadGestureStepOutput
     ) {
-        let absDp = abs(dp)
-        let absDy = abs(dy)
         let absRz = abs(rotZ)
 
         let candAmp = config.shakeMinAmplitudeRad * config.candidateLogRatio
         let candRate = config.shakeRateThreshold * config.candidateLogRatio
 
         if shakeTrack == nil {
-            guard absRz >= candRate || absDy >= candAmp else { return }
-            let dir: Double = rotZ != 0 ? (rotZ > 0 ? 1 : -1) : (dy >= 0 ? 1 : -1)
+            // 必须由角速度触发入栈，严禁凭静态 yaw 偏角入栈锁死基线
+            guard absRz >= candRate else { return }
+            let dir: Double = rotZ >= 0 ? 1 : -1
             shakeTrack = ShakeTrack(
                 startTime: t,
+                startPitch: pitch,
+                startYaw: yaw,
                 lastDir: dir,
                 lastReversalTime: t,
                 reversals: 0,
                 peakRate: absRz,
-                maxYawPos: max(0, dy),
-                maxYawNeg: max(0, -dy),
-                maxPitchAmp: absDp,
+                maxYawPos: 0,
+                maxYawNeg: 0,
+                maxPitchAmp: 0,
                 settleSince: nil
             )
             return
         }
 
         var tr = shakeTrack!
+        let dp = Self.wrapAngle(pitch - tr.startPitch)
+        let dy = Self.wrapAngle(yaw - tr.startYaw)
+        let absDp = abs(dp)
         let elapsed = t - tr.startTime
         if elapsed < 0 {
             shakeTrack = nil
@@ -709,9 +749,15 @@ nonisolated struct HeadGestureClassifier: Sendable {
 
         let settled = (tr.settleSince.map { t - $0 >= config.shakeSettleHoldSec } ?? false)
         let timedOut = elapsed > config.shakeMaxDurationSec
+        let earlyValid = tr.reversals >= config.shakeMinReversals + 1
+            && elapsed >= config.shakeMinDurationSec
+            && shakeAmp >= config.shakeMinAmplitudeRad
+            && tr.peakRate >= config.shakeRateThreshold
+            && ratio >= config.axisDominanceRatio
 
-        // 若已经达到 >= 2 次反向并回稳，或者超时收尾，结算本次候选
-        if (tr.reversals >= config.shakeMinReversals && settled) || (settled && elapsed >= 0.25) || timedOut {
+        // 若已经达到 >= 3 次反向且各项达标（不必等完全停稳，防连续摇头拖到超时），
+        // 或 >= 2 次反向并回稳，或超时收尾，结算本次候选
+        if earlyValid || (tr.reversals >= config.shakeMinReversals && settled) || (settled && elapsed >= 0.25) || timedOut {
             shakeTrack = nil
             let durMs = Int((elapsed * 1000).rounded())
             guard shakeAmp >= candAmp || tr.peakRate >= candRate else { return }
@@ -740,7 +786,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
                 ))
                 return
             }
-            if elapsed < config.shakeMinDurationSec || elapsed > config.shakeMaxDurationSec {
+            if elapsed < config.shakeMinDurationSec {
                 out.rejections.append(HeadGestureRejection(
                     candidate: .shake, reason: .timeout, timestamp: t,
                     peakRateRadPerSec: tr.peakRate, amplitudeRad: shakeAmp,
@@ -857,7 +903,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
 
             // 保持满 350ms 且仍 >= 20° → 触发并进入 latched（迟滞退出）
             if elapsed >= config.tiltHoldMinSec, dr * dir >= config.tiltEnterRad {
-                if let gate = gateRejectReason(at: t) {
+                if let gate = gateRejectReason(at: t, isPrimary: false) {
                     tiltState = .latched(dir: dir)
                     out.rejections.append(HeadGestureRejection(
                         candidate: kind, reason: gate, timestamp: t,
@@ -1060,7 +1106,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
         out: inout HeadGestureStepOutput
     ) {
         let durMs = Int((max(0, totalDuration) * 1000).rounded())
-        if let gate = gateRejectReason(at: t) {
+        if let gate = gateRejectReason(at: t, isPrimary: false) {
             out.rejections.append(HeadGestureRejection(
                 candidate: .chinUp, reason: gate, timestamp: t,
                 peakRateRadPerSec: peakRate, amplitudeRad: peakPitch,
@@ -1140,7 +1186,11 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
         return nil
     }
 
-    mutating func reconcile(rooms: [HeadGestureAnswerRoomState], now: TimeInterval) -> [Action] {
+    mutating func reconcile(
+        rooms: [HeadGestureAnswerRoomState],
+        headphoneConnected: Bool = true,
+        now: TimeInterval
+    ) -> [Action] {
         var actions: [Action] = []
 
         // 1. 先检查当前已待武装 / 已武装的目标是否仍有效
@@ -1153,18 +1203,26 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
                 let isReplaced = (reason == "新问题到来")
                 disarm(target: target, reason: reason, consume: !isReplaced, actions: &actions)
             } else if let st = rooms.first(where: { $0.room == target.room }), !st.voicePlaying {
-                let exp = now + config.answerWindowSec
-                phase = .armed(target, armedAt: now, expiresAt: exp, startedWithoutVoice: false)
-                actions.append(.log(
-                    "武装开始：房间=\(target.room) 来源=语音播完 窗口=\(Self.fmt(config.answerWindowSec))s "
-                    + "nod=「\(target.optl[0])」 shake=「\(target.optl[1])」"
-                ))
+                if headphoneConnected {
+                    let exp = now + config.answerWindowSec
+                    phase = .armed(target, armedAt: now, expiresAt: exp, startedWithoutVoice: false)
+                    actions.append(.log(
+                        "武装开始：房间=\(target.room) 来源=语音播完 窗口=\(Self.fmt(config.answerWindowSec))s "
+                        + "nod=「\(target.optl[0])」 shake=「\(target.optl[1])」"
+                    ))
+                } else {
+                    // 耳机此时没连，绝不空耗 10s 窗口；回到 idle 且不 consume，待耳机连上再给满 10s
+                    disarm(target: target, reason: "语音播完但耳机未连（暂不耗窗）", consume: false, actions: &actions)
+                }
             }
 
         case let .armed(target, armedAt, expiresAt, startedWithoutVoice):
             if let reason = invalidationReason(target: target, rooms: rooms) {
                 let isReplaced = (reason == "新问题到来")
                 disarm(target: target, reason: reason, consume: !isReplaced, actions: &actions)
+            } else if !headphoneConnected {
+                // 武装期间摘下耳机：解除但不 consume，重新戴上时若该问题仍在等待则重新武装 10s
+                disarm(target: target, reason: "耳机已断开（保留待答）", consume: false, actions: &actions)
             } else if let st = rooms.first(where: { $0.room == target.room }),
                       startedWithoutVoice,
                       st.voicePlaying,
@@ -1177,8 +1235,8 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
             }
         }
 
-        // 2. 若当前空闲，寻找可武装的房间（优先正在播语音的，其次当前激活房间）
-        if case .idle = phase {
+        // 2. 若当前空闲，寻找可武装的房间（耳机未连时不空耗 10s 窗口）
+        if case .idle = phase, headphoneConnected {
             let candidates: [(HeadGestureAnswerRoomState, Target)] = rooms.compactMap { st in
                 guard st.connected, !st.holdingToTalk, let target = Self.makeTarget(from: st) else { return nil }
                 guard !consumedKeys.contains(target.waitKey) else { return nil }
@@ -1399,9 +1457,12 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
     private var heartbeatWindow: HeadGestureTelemetryWindow?
     private var loggedFirstFrame = false
     private var loggedErrorOnce = false
+    private var hasDisconnectedOnce = false
+    private var lastRateRecoveryWall: TimeInterval = -.infinity
 
     // ⬇︎ 以下只在 MainActor 上读写。
     @MainActor private var started = false
+    @MainActor private var headphoneConnected = false
     @MainActor private weak var rooms: CCRooms?
     @MainActor private var observers: [NSObjectProtocol] = []
     @MainActor private var contextTimer: Timer?
@@ -1524,9 +1585,22 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
                 holdingToTalk: slot.isHoldingToTalk
             )
         }
-        let actions = armer.reconcile(rooms: states, now: Date().timeIntervalSinceReferenceDate)
+        let actions = armer.reconcile(
+            rooms: states,
+            headphoneConnected: headphoneConnected,
+            now: Date().timeIntervalSinceReferenceDate
+        )
         executeAnswerActions(actions)
         scheduleArmExpiry()
+    }
+
+    @MainActor
+    private func updateHeadphoneConnectedOnMain(_ connected: Bool) {
+        guard started else { return }
+        if headphoneConnected != connected {
+            headphoneConnected = connected
+            reconcileAnswerArmer()
+        }
     }
 
     @MainActor
@@ -1684,13 +1758,16 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
 
     // MARK: - CoreMotion 订阅与处理
 
-    nonisolated private func beginMotionUpdates(reason: String) {
+    nonisolated private func beginMotionUpdates(reason: String, forceRestart: Bool = false) {
         motionQueue.addOperation { [weak self] in
             guard let self else { return }
             let avail = self.motionManager.isDeviceMotionAvailable
             guard avail else {
                 self.log("不启动监听（\(reason)）：isDeviceMotionAvailable=false")
                 return
+            }
+            if forceRestart, self.motionManager.isDeviceMotionActive {
+                self.motionManager.stopDeviceMotionUpdates()
             }
             guard !self.motionManager.isDeviceMotionActive else { return }
             self.log("开始监听耳机姿态（\(reason)）：isDeviceMotionAvailable=\(avail)")
@@ -1716,21 +1793,35 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
         let route = AVAudioSession.sharedInstance().currentRoute
         let outNames = route.outputs.map(\.portName).joined(separator: ",")
         log("耳机运动传感器已连接：isDeviceMotionAvailable=\(avail) active=\(active) 输出=[\(outNames)]")
-        motionQueue.addOperation { [weak self] in
-            self?.classifier.reset()
-            self?.rateAudit.reset()
-            self?.loggedFirstFrame = false
+        Task { @MainActor [weak self] in
+            self?.updateHeadphoneConnectedOnMain(true)
         }
-        beginMotionUpdates(reason: "耳机连接")
+        motionQueue.addOperation { [weak self] in
+            guard let self else { return }
+            self.classifier.reset()
+            self.rateAudit.reset()
+            self.loggedFirstFrame = false
+            let needRestart = self.hasDisconnectedOnce && self.motionManager.isDeviceMotionActive
+            if needRestart {
+                self.beginMotionUpdates(reason: "耳机重连重置50Hz", forceRestart: true)
+            } else {
+                self.beginMotionUpdates(reason: "耳机连接")
+            }
+        }
     }
 
     nonisolated private func handleDisconnected() {
         let avail = motionManager.isDeviceMotionAvailable
         log("耳机运动传感器已断开：isDeviceMotionAvailable=\(avail)")
+        Task { @MainActor [weak self] in
+            self?.updateHeadphoneConnectedOnMain(false)
+        }
         motionQueue.addOperation { [weak self] in
-            self?.classifier.reset()
-            self?.rateAudit.reset()
-            self?.loggedFirstFrame = false
+            guard let self else { return }
+            self.hasDisconnectedOnce = true
+            self.classifier.reset()
+            self.rateAudit.reset()
+            self.loggedFirstFrame = false
         }
     }
 
@@ -1749,6 +1840,9 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
 
         if !loggedFirstFrame {
             loggedFirstFrame = true
+            Task { @MainActor [weak self] in
+                self?.updateHeadphoneConnectedOnMain(true)
+            }
             log(
                 "首帧到达：pitch=\(fmt(sample.pitch)) yaw=\(fmt(sample.yaw)) roll=\(fmt(sample.roll)) "
                 + "rot=(\(fmt(sample.rotX)),\(fmt(sample.rotY)),\(fmt(sample.rotZ))) "
@@ -1756,7 +1850,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
             )
         }
 
-        // 每 10 秒按 CMDeviceMotion.timestamp 核对真实采样率与 dt 分布
+        // 每 10 秒按 CMDeviceMotion.timestamp 核对真实采样率与 dt 分布；若掉到 <20Hz 自动重启恢复 50Hz
         if let report = rateAudit.record(timestamp: sample.timestamp) {
             log(
                 "采样率核对：窗口=\(fmt(report.windowSec))s 帧数=\(report.frameCount) "
@@ -1764,6 +1858,12 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
                 + "dt中位=\(String(format: "%.1f", report.medianDtMs))ms "
                 + "dt最大=\(String(format: "%.1f", report.maxDtMs))ms"
             )
+            if report.hz < 20.0, report.frameCount >= 10, wallNow - lastRateRecoveryWall >= 30.0 {
+                lastRateRecoveryWall = wallNow
+                log("⚠️ 采样率掉到 \(String(format: "%.1f", report.hz))Hz (<20Hz)，重启耳机运动订阅以恢复 50Hz")
+                rateAudit.reset()
+                beginMotionUpdates(reason: "低采样率自愈", forceRestart: true)
+            }
         }
 
         if ctx.inBackground || ctx.screenLocked {
