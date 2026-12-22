@@ -1457,6 +1457,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
     }()
     private let contextLock = NSLock()
     private var context = RuntimeContext()
+    private var restartingMotion = false
 
     // ⬇︎ 以下只在 `motionQueue` 上读写。
     private var classifier: HeadGestureClassifier
@@ -1465,7 +1466,6 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
     private var heartbeatWindow: HeadGestureTelemetryWindow?
     private var loggedFirstFrame = false
     private var loggedErrorOnce = false
-    private var hasDisconnectedOnce = false
     private var lastRateRecoveryWall: TimeInterval = -.infinity
 
     // ⬇︎ 以下只在 MainActor 上读写。
@@ -1541,8 +1541,14 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
 
         let t = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.refreshContext(reason: nil)
-                self?.reconcileAnswerArmer()
+                guard let self else { return }
+                self.refreshContext(reason: nil)
+                if self.motionManager.isDeviceMotionAvailable,
+                   !self.motionManager.isDeviceMotionActive,
+                   !self.readRestartingMotion() {
+                    self.beginMotionUpdates(reason: "定时自检补起")
+                }
+                self.reconcileAnswerArmer()
             }
         }
         t.tolerance = 0.25
@@ -1766,7 +1772,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
 
     // MARK: - CoreMotion 订阅与处理
 
-    nonisolated private func beginMotionUpdates(reason: String, forceRestart: Bool = false) {
+    nonisolated private func beginMotionUpdates(reason: String) {
         motionQueue.addOperation { [weak self] in
             guard let self else { return }
             let avail = self.motionManager.isDeviceMotionAvailable
@@ -1774,23 +1780,52 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
                 self.log("不启动监听（\(reason)）：isDeviceMotionAvailable=false")
                 return
             }
-            if forceRestart, self.motionManager.isDeviceMotionActive {
+            guard !self.motionManager.isDeviceMotionActive else { return }
+            self.startMotionUpdatesLocked(reason: reason)
+        }
+    }
+
+    /// 仅在 `motionQueue` 上调用：实际注册 CoreMotion 回调。
+    nonisolated private func startMotionUpdatesLocked(reason: String) {
+        let avail = motionManager.isDeviceMotionAvailable
+        guard avail else { return }
+        log("开始监听耳机姿态（\(reason)）：isDeviceMotionAvailable=\(avail)")
+        motionManager.startDeviceMotionUpdates(to: motionQueue) { [weak self] motion, error in
+            guard let self else { return }
+            if let error {
+                if !self.loggedErrorOnce {
+                    self.loggedErrorOnce = true
+                    self.log("⚠️ 运动数据回调报错：\(error.localizedDescription)")
+                }
+                return
+            }
+            guard let motion else { return }
+            self.loggedErrorOnce = false
+            self.handleMotion(motion)
+        }
+    }
+
+    /// 低采样率（<20Hz）自愈重启：先 stop，等 CoreMotion 异步拆完（0.35s）再 start，
+    /// 且重启期间忽略 stop 引发的假性 DidDisconnect，绝不在 handleConnected 里调用。
+    nonisolated private func restartMotionUpdatesAfterLowRate(reason: String) {
+        guard !readRestartingMotion() else { return }
+        writeRestartingMotion(true)
+        motionQueue.addOperation { [weak self] in
+            guard let self else { return }
+            if self.motionManager.isDeviceMotionActive {
                 self.motionManager.stopDeviceMotionUpdates()
             }
-            guard !self.motionManager.isDeviceMotionActive else { return }
-            self.log("开始监听耳机姿态（\(reason)）：isDeviceMotionAvailable=\(avail)")
-            self.motionManager.startDeviceMotionUpdates(to: self.motionQueue) { [weak self] motion, error in
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 guard let self else { return }
-                if let error {
-                    if !self.loggedErrorOnce {
-                        self.loggedErrorOnce = true
-                        self.log("⚠️ 运动数据回调报错：\(error.localizedDescription)")
+                self.motionQueue.addOperation { [weak self] in
+                    guard let self else { return }
+                    self.writeRestartingMotion(false)
+                    self.rateAudit.reset()
+                    self.loggedFirstFrame = false
+                    if !self.motionManager.isDeviceMotionActive {
+                        self.startMotionUpdatesLocked(reason: reason)
                     }
-                    return
                 }
-                guard let motion else { return }
-                self.loggedErrorOnce = false
-                self.handleMotion(motion)
             }
         }
     }
@@ -1809,24 +1844,24 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
             self.classifier.reset()
             self.rateAudit.reset()
             self.loggedFirstFrame = false
-            let needRestart = self.hasDisconnectedOnce && self.motionManager.isDeviceMotionActive
-            if needRestart {
-                self.beginMotionUpdates(reason: "耳机重连重置50Hz", forceRestart: true)
-            } else {
-                self.beginMotionUpdates(reason: "耳机连接")
+            if !self.motionManager.isDeviceMotionActive {
+                self.startMotionUpdatesLocked(reason: "耳机连接")
             }
         }
     }
 
     nonisolated private func handleDisconnected() {
         let avail = motionManager.isDeviceMotionAvailable
+        if readRestartingMotion() {
+            log("耳机运动传感器断开（低采样率重启中，保留武装状态）：isDeviceMotionAvailable=\(avail)")
+            return
+        }
         log("耳机运动传感器已断开：isDeviceMotionAvailable=\(avail)")
         Task { @MainActor [weak self] in
             self?.updateHeadphoneConnectedOnMain(false)
         }
         motionQueue.addOperation { [weak self] in
             guard let self else { return }
-            self.hasDisconnectedOnce = true
             self.classifier.reset()
             self.rateAudit.reset()
             self.loggedFirstFrame = false
@@ -1868,9 +1903,9 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
             )
             if report.hz < 20.0, report.frameCount >= 10, wallNow - lastRateRecoveryWall >= 30.0 {
                 lastRateRecoveryWall = wallNow
-                log("⚠️ 采样率掉到 \(String(format: "%.1f", report.hz))Hz (<20Hz)，重启耳机运动订阅以恢复 50Hz")
+                log("⚠️ 采样率掉到 \(String(format: "%.1f", report.hz))Hz (<20Hz)，延迟重启耳机运动订阅以恢复 50Hz")
                 rateAudit.reset()
-                beginMotionUpdates(reason: "低采样率自愈", forceRestart: true)
+                restartMotionUpdatesAfterLowRate(reason: "低采样率自愈")
             }
         }
 
@@ -1946,6 +1981,18 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
         let prev = context
         context = next
         return prev
+    }
+
+    nonisolated private func readRestartingMotion() -> Bool {
+        contextLock.lock()
+        defer { contextLock.unlock() }
+        return restartingMotion
+    }
+
+    nonisolated private func writeRestartingMotion(_ value: Bool) {
+        contextLock.lock()
+        defer { contextLock.unlock() }
+        restartingMotion = value
     }
 
     nonisolated private func log(_ s: String) {
