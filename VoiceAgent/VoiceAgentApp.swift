@@ -66,6 +66,8 @@ struct VoiceAgentApp: App {
         CCHeadsetMute.shared.start()
         // 外设输入事件日志（Chris 12-22，WorkBuddy 小键盘）：键盘码 / 媒体键 / 音量 / 路由 / 配件只记不动，见 CCInputProbe。
         CCInputProbe.shared.start()
+        // AirPods 点头 / 摇头识别原型（Chris 12-22 21:17）：只打 [CCHeadGesture] 诊断日志，不触发任何动作。
+        HeadGestureDetector.shared.start(rooms: rooms)
         #endif
     }
 
