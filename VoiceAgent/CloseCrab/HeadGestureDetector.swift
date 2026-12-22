@@ -490,7 +490,13 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
             + "锁屏=\(next.screenLocked ? "是" : "否") 音频=\(next.audioState) "
             + "motionAvail=\(avail) motionActive=\(active)"
         )
+        syncTelemetryWindow(prev: prev, next: next, now: now)
+    }
 
+    // ⚠️ 必须保持 nonisolated：在 @MainActor 方法里写给非主线程 OperationQueue / ObjC 回调的闭包，
+    //    Swift 6 (-default-isolation=MainActor) 会隐式插 _swift_task_checkIsolatedSwift，
+    //    回调落到 cc.headgesture.motion 队列时直接 dispatch_assert_queue_fail (SIGTRAP) 闪退。
+    nonisolated private func syncTelemetryWindow(prev: RuntimeContext, next: RuntimeContext, now: TimeInterval) {
         motionQueue.addOperation { [weak self] in
             guard let self else { return }
             let wasBgOrLocked = prev.inBackground || prev.screenLocked
@@ -539,31 +545,33 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
 
     // MARK: - CoreMotion 订阅与处理
 
-    @MainActor
-    private func beginMotionUpdates(reason: String) {
-        let avail = motionManager.isDeviceMotionAvailable
-        guard avail else {
-            log("不启动监听（\(reason)）：isDeviceMotionAvailable=false")
-            return
-        }
-        guard !motionManager.isDeviceMotionActive else { return }
-        log("开始监听耳机姿态（\(reason)）：isDeviceMotionAvailable=\(avail)")
-        motionManager.startDeviceMotionUpdates(to: motionQueue) { [weak self] motion, error in
+    nonisolated private func beginMotionUpdates(reason: String) {
+        motionQueue.addOperation { [weak self] in
             guard let self else { return }
-            if let error {
-                if !self.loggedErrorOnce {
-                    self.loggedErrorOnce = true
-                    self.log("⚠️ 运动数据回调报错：\(error.localizedDescription)")
-                }
+            let avail = self.motionManager.isDeviceMotionAvailable
+            guard avail else {
+                self.log("不启动监听（\(reason)）：isDeviceMotionAvailable=false")
                 return
             }
-            guard let motion else { return }
-            self.loggedErrorOnce = false
-            self.handleMotion(motion)
+            guard !self.motionManager.isDeviceMotionActive else { return }
+            self.log("开始监听耳机姿态（\(reason)）：isDeviceMotionAvailable=\(avail)")
+            self.motionManager.startDeviceMotionUpdates(to: self.motionQueue) { [weak self] motion, error in
+                guard let self else { return }
+                if let error {
+                    if !self.loggedErrorOnce {
+                        self.loggedErrorOnce = true
+                        self.log("⚠️ 运动数据回调报错：\(error.localizedDescription)")
+                    }
+                    return
+                }
+                guard let motion else { return }
+                self.loggedErrorOnce = false
+                self.handleMotion(motion)
+            }
         }
     }
 
-    private func handleConnected() {
+    nonisolated private func handleConnected() {
         let avail = motionManager.isDeviceMotionAvailable
         let active = motionManager.isDeviceMotionActive
         let route = AVAudioSession.sharedInstance().currentRoute
@@ -573,9 +581,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
             self?.classifier.reset()
             self?.loggedFirstFrame = false
         }
-        Task { @MainActor [weak self] in
-            self?.beginMotionUpdates(reason: "耳机连接")
-        }
+        beginMotionUpdates(reason: "耳机连接")
     }
 
     private func handleDisconnected() {
