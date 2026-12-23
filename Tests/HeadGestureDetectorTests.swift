@@ -740,22 +740,28 @@ do {
           "轻幅一次半点头(下-上-下, 0.07rad)应立刻触发 nod，实际 \(rHalf.events) / \(rHalf.rejections)")
     check((rHalf.events.first?.reversals ?? 0) >= 2, "一次半点头反向次数应 >= 2")
 
-    // 略带停顿的两下轻点（0.07rad，间隔 0.35s <= 1.2s）也能轻松触发
+    // 停顿超过 0.22s 的「下-上，停一下(0.35s)，再下」不得触发（中间停顿清零重来）
     var c3 = HeadGestureClassifier()
     prime(&c3, pitch: 0, yaw: 0, roll: 0)
-    let p1 = feed(&c3, makeNod(startTime: 1.0, duration: 0.22, amplitude: 0.07, basePitch: 0, baseYaw: 0))
-    check(p1.events.isEmpty, "第 1 下轻点不触发")
-    let p2 = feed(&c3, makeNod(startTime: 1.55, duration: 0.22, amplitude: 0.07, basePitch: 0, baseYaw: 0))
-    check(p2.events.count == 1 && p2.events[0].kind == .nod,
-          "间隔 0.33s 两下 0.07rad 轻点应触发 nod，实际 \(p2.events) / \(p2.rejections)")
+    var pausedNod = makeNod(startTime: 1.0, duration: 0.22, amplitude: 0.12, basePitch: 0, baseYaw: 0)
+    for i in 1 ... 18 { // 0.36s 静止停顿（> 0.22s）
+        pausedNod.append(HeadGestureSample(timestamp: 1.22 + Double(i) * 0.02, pitch: 0, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0))
+    }
+    // 停顿后再低一下头（仅单段）
+    for i in 1 ... 10 {
+        let u = Double(i) / 10.0
+        pausedNod.append(HeadGestureSample(timestamp: 1.58 + Double(i) * 0.02, pitch: -0.12 * sin(0.5 * .pi * u), yaw: 0, roll: 0, rotX: -0.12 * (0.5 * .pi / 0.20) * cos(0.5 * .pi * u), rotY: 0, rotZ: 0))
+    }
+    let rPausedNod = feed(&c3, pausedNod)
+    check(rPausedNod.events.isEmpty, "下-上后停顿 0.36s 再下不应触发 nod，实际 \(rPausedNod.events)")
 }
 
-// 25. 重复模式：一次半轻幅摇头（左-右-左，3 段 / 2 次反向，amp=0.14 rad）立刻触发 shake；单次扭头看一眼（1 次反向）不触发
+// 25. 重复模式：连续一次半轻幅摇头（左-右-左，0.14rad）立刻触发；「左-右，停 0.36s，再左」与慢速转脖子均不触发
 do {
     var c1 = HeadGestureClassifier()
     prime(&c1, pitch: 0, yaw: 0, roll: 0)
     var glance = makeShake(startTime: 1.0, duration: 0.40, amplitude: 0.30, halfCycles: 1, basePitch: 0, baseYaw: 0, settleSec: 0)
-    for i in 1 ... 70 {
+    for i in 1 ... 25 { // 0.50s 停顿（> 0.22s）
         glance.append(HeadGestureSample(timestamp: 1.40 + Double(i) * 0.02, pitch: 0, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0))
     }
     let rGlance = feed(&c1, glance)
@@ -765,10 +771,31 @@ do {
 
     var c2 = HeadGestureClassifier()
     prime(&c2, pitch: 0, yaw: 0, roll: 0)
-    // 轻幅左-右-左（halfCycles=2 → 2 次反向，幅度 0.14 rad ≈ 8°，peak≈1.25 rad/s）→ 立刻触发 shake
+    // 连续轻幅左-右-左（halfCycles=2 → 2 次反向，幅度 0.14 rad ≈ 8°，peak≈1.25 rad/s）→ 立刻触发 shake
     let gentleShake = feed(&c2, makeShake(startTime: 1.0, duration: 0.70, amplitude: 0.14, halfCycles: 2, basePitch: 0, baseYaw: 0, settleSec: 0.10))
     check(gentleShake.events.count == 1 && gentleShake.events[0].kind == .shake,
-          "轻幅一次半摇头(左-右-左, 0.14rad)应立刻触发 shake，实际 \(gentleShake.events) / \(gentleShake.rejections)")
+          "连续轻幅一次半摇头(左-右-左, 0.14rad)应立刻触发 shake，实际 \(gentleShake.events) / \(gentleShake.rejections)")
+
+    // 「左-右，停顿 0.36s，再左」不得凑成一次半摇头
+    var c3 = HeadGestureClassifier()
+    prime(&c3, pitch: 0, yaw: 0, roll: 0)
+    var pausedShake = makeShake(startTime: 1.0, duration: 0.40, amplitude: 0.30, halfCycles: 1, basePitch: 0, baseYaw: 0, settleSec: 0)
+    for i in 1 ... 18 { // 0.36s 停顿（> 0.22s）
+        pausedShake.append(HeadGestureSample(timestamp: 1.40 + Double(i) * 0.02, pitch: 0, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0))
+    }
+    // 停顿后再往左转一下
+    for i in 1 ... 12 {
+        let u = Double(i) / 12.0
+        pausedShake.append(HeadGestureSample(timestamp: 1.76 + Double(i) * 0.02, pitch: 0, yaw: 0.28 * sin(0.5 * .pi * u), roll: 0, rotX: 0, rotY: 0, rotZ: 0.28 * (0.5 * .pi / 0.24) * cos(0.5 * .pi * u)))
+    }
+    let rPausedShake = feed(&c3, pausedShake)
+    check(rPausedShake.events.isEmpty, "左-右后停顿 0.36s 再左不应触发 shake，实际 \(rPausedShake.events)")
+
+    // 慢速活动脖子（1.9s 慢悠悠左-右-左，峰值仅 0.65 rad/s < 0.85 且总时长 > 1.2s）不得触发
+    var c4 = HeadGestureClassifier()
+    prime(&c4, pitch: 0, yaw: 0, roll: 0)
+    let slowNeck = feed(&c4, makeShake(startTime: 1.0, duration: 1.90, amplitude: 0.20, halfCycles: 2, basePitch: 0, baseYaw: 0, settleSec: 0.20))
+    check(slowNeck.events.isEmpty, "慢速活动脖子(1.9s, peak=0.66rad/s)不应触发 shake，实际 \(slowNeck.events)")
 }
 
 // 26. 重复模式防串类：摇头带入 pitch 耦合时，按累计位移选主轴大的 shake，绝不误认成 nod；60s 正常说话轻晃 0 误报
