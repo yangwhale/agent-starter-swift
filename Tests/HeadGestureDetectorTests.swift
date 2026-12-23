@@ -705,76 +705,94 @@ do {
           "摇头开头带 pitch 耦合应识别为 shake 而非抢跑成 nod，实际 \(res.events) / \(res.rejections)")
 }
 
-// 24. 默认双次模式：单次轻点头不触发（记 single_nod），间隔 <=1.2s 连点两次轻点头只在第 2 下触发
+// 24. 默认重复/一次半模式：单次点头不触发（记 single_nod），轻幅下-上-下（3 段 / 2 次反向，amp=0.07rad，无需回中位）立刻触发 nod
 do {
     var c = HeadGestureClassifier() // 默认 requireDoubleGesture = true
-    check(c.config.requireDoubleGesture == true, "默认应开启双次手势模式")
+    check(c.config.requireDoubleGesture == true, "默认应开启重复手势模式")
     prime(&c, pitch: 0, yaw: 0, roll: 0)
 
-    let first = feed(&c, makeNod(startTime: 1.0, duration: 0.22, amplitude: 0.10, basePitch: 0, baseYaw: 0))
-    check(first.events.isEmpty, "双次模式下单次点头不应触发，实际 \(first.events)")
-    check(first.rejections.contains { $0.candidate == .nod && $0.reason == .singleNod },
-          "单次点头应记录 single_nod 候选日志，实际 \(first.rejections)")
+    // 单次点头（0 -> down -> 0，仅 1 次反向），随后静止超 1.2s → 不触发，记 single_nod
+    var single = makeNod(startTime: 1.0, duration: 0.25, amplitude: 0.10, basePitch: 0, baseYaw: 0)
+    for i in 1 ... 70 {
+        single.append(HeadGestureSample(timestamp: 1.25 + Double(i) * 0.02, pitch: 0, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0))
+    }
+    let rSingle = feed(&c, single)
+    check(rSingle.events.isEmpty, "重复模式下单次点头不应触发，实际 \(rSingle.events)")
+    check(rSingle.rejections.contains { $0.candidate == .nod && $0.reason == .singleNod },
+          "单次点头应记录 single_nod 候选日志，实际 \(rSingle.rejections)")
 
-    // 间隔 0.35s（<= 1.2s）再来一次小幅点头 → 第 2 下立刻触发 nod
-    let second = feed(&c, makeNod(startTime: 1.57, duration: 0.22, amplitude: 0.10, basePitch: 0, baseYaw: 0))
-    check(second.events.count == 1 && second.events[0].kind == .nod,
-          "间隔 0.35s 连续两次轻点头应在第 2 下触发 nod，实际 \(second.events) / \(second.rejections)")
-    check(second.events.first?.reversals == 2, "双点头 reversals 应为 2")
+    // 一次半轻幅点头（下-上-下，3 段 / 2 次反向，幅度仅 0.07 rad ≈ 4°，peak≈1.0 rad/s）→ 立刻触发 1 次 nod
+    var c2 = HeadGestureClassifier()
+    prime(&c2, pitch: 0, yaw: 0, roll: 0)
+    var oneHalfNod: [HeadGestureSample] = []
+    let dur = 0.56
+    let steps = 28
+    let omega = 2.5 * .pi / dur
+    for i in 0 ... steps {
+        let t = 1.0 + Double(i) * 0.02
+        let dt = t - 1.0
+        let dp = -0.07 * sin(omega * dt)
+        let rx = -0.07 * omega * cos(omega * dt)
+        oneHalfNod.append(HeadGestureSample(timestamp: t, pitch: dp, yaw: 0, roll: 0, rotX: rx, rotY: 0, rotZ: 0))
+    }
+    let rHalf = feed(&c2, oneHalfNod)
+    check(rHalf.events.count == 1 && rHalf.events[0].kind == .nod,
+          "轻幅一次半点头(下-上-下, 0.07rad)应立刻触发 nod，实际 \(rHalf.events) / \(rHalf.rejections)")
+    check((rHalf.events.first?.reversals ?? 0) >= 2, "一次半点头反向次数应 >= 2")
+
+    // 略带停顿的两下轻点（0.07rad，间隔 0.35s <= 1.2s）也能轻松触发
+    var c3 = HeadGestureClassifier()
+    prime(&c3, pitch: 0, yaw: 0, roll: 0)
+    let p1 = feed(&c3, makeNod(startTime: 1.0, duration: 0.22, amplitude: 0.07, basePitch: 0, baseYaw: 0))
+    check(p1.events.isEmpty, "第 1 下轻点不触发")
+    let p2 = feed(&c3, makeNod(startTime: 1.55, duration: 0.22, amplitude: 0.07, basePitch: 0, baseYaw: 0))
+    check(p2.events.count == 1 && p2.events[0].kind == .nod,
+          "间隔 0.33s 两下 0.07rad 轻点应触发 nod，实际 \(p2.events) / \(p2.rejections)")
 }
 
-// 25. 双次模式：两次点头间隔 > 1.2s 不应合并触发
-do {
-    var c = HeadGestureClassifier()
-    prime(&c, pitch: 0, yaw: 0, roll: 0)
-    let n1 = feed(&c, makeNod(startTime: 1.0, duration: 0.25, amplitude: 0.18, basePitch: 0, baseYaw: 0))
-    check(n1.events.isEmpty && n1.rejections.contains { $0.reason == .singleNod }, "第 1 下仅记 single_nod")
-    // 间隔 1.50s（> 1.2s）后再点一次 → 仍仅记 single_nod，不触发
-    let n2 = feed(&c, makeNod(startTime: 2.75, duration: 0.25, amplitude: 0.18, basePitch: 0, baseYaw: 0))
-    check(n2.events.isEmpty && n2.rejections.contains { $0.reason == .singleNod },
-          "间隔 1.50s > 1.2s 不应触发双点头，实际 \(n2.events) / \(n2.rejections)")
-}
-
-// 26. 双次模式：单次摇头（rev=2）不触发仅记 single_shake；连续 >=4 次反向或两段合计 >=4 次反向（总时长 <=2.0s）触发 shake
+// 25. 重复模式：一次半轻幅摇头（左-右-左，3 段 / 2 次反向，amp=0.14 rad）立刻触发 shake；单次扭头看一眼（1 次反向）不触发
 do {
     var c1 = HeadGestureClassifier()
     prime(&c1, pitch: 0, yaw: 0, roll: 0)
-    let single = feed(&c1, makeShake(startTime: 1.0, duration: 0.50, amplitude: 0.35, halfCycles: 2, basePitch: 0, baseYaw: 0))
-    check(single.events.isEmpty, "双次模式下单次摇头(rev=2)不应触发，实际 \(single.events)")
-    check(single.rejections.contains { $0.candidate == .shake && $0.reason == .singleShake },
-          "单次摇头应记 single_shake 候选日志，实际 \(single.rejections)")
+    var glance = makeShake(startTime: 1.0, duration: 0.40, amplitude: 0.30, halfCycles: 1, basePitch: 0, baseYaw: 0, settleSec: 0)
+    for i in 1 ... 70 {
+        glance.append(HeadGestureSample(timestamp: 1.40 + Double(i) * 0.02, pitch: 0, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0))
+    }
+    let rGlance = feed(&c1, glance)
+    check(rGlance.events.isEmpty, "扭头看一眼再回(仅 1 次反向)不应触发 shake，实际 \(rGlance.events)")
+    check(rGlance.rejections.contains { $0.candidate == .shake && $0.reason == .singleShake },
+          "单次扭头应记 single_shake，实际 \(rGlance.rejections)")
 
-    // 连续左右来回两次（halfCycles=5 → rev>=4，总时长 1.1s <= 2.0s）→ 立刻触发 1 次 shake
     var c2 = HeadGestureClassifier()
     prime(&c2, pitch: 0, yaw: 0, roll: 0)
-    let dbl = feed(&c2, makeShake(startTime: 1.0, duration: 1.10, amplitude: 0.35, halfCycles: 5, basePitch: 0, baseYaw: 0))
-    check(dbl.events.count == 1 && dbl.events[0].kind == .shake,
-          "连续左右两次(rev>=4, <=2.0s)应触发 shake，实际 \(dbl.events) / \(dbl.rejections)")
-    check((dbl.events.first?.reversals ?? 0) >= 4, "双摇头反向次数应 >= 4")
-
-    // 两段各自 2 次反向、总时长 <=2.0s 也能合成双摇头
-    var c3 = HeadGestureClassifier()
-    prime(&c3, pitch: 0, yaw: 0, roll: 0)
-    let p1 = feed(&c3, makeShake(startTime: 1.0, duration: 0.45, amplitude: 0.35, halfCycles: 2, basePitch: 0, baseYaw: 0, settleSec: 0.16))
-    check(p1.events.isEmpty && p1.rejections.contains { $0.reason == .singleShake }, "第 1 段单次摇头仅记 single_shake")
-    let p2 = feed(&c3, makeShake(startTime: 1.70, duration: 0.45, amplitude: 0.35, halfCycles: 2, basePitch: 0, baseYaw: 0, settleSec: 0.16))
-    check(p2.events.count == 1 && p2.events[0].kind == .shake,
-          "2.0s 内两段单次摇头应合成触发 shake，实际 \(p2.events) / \(p2.rejections)")
+    // 轻幅左-右-左（halfCycles=2 → 2 次反向，幅度 0.14 rad ≈ 8°，peak≈1.25 rad/s）→ 立刻触发 shake
+    let gentleShake = feed(&c2, makeShake(startTime: 1.0, duration: 0.70, amplitude: 0.14, halfCycles: 2, basePitch: 0, baseYaw: 0, settleSec: 0.10))
+    check(gentleShake.events.count == 1 && gentleShake.events[0].kind == .shake,
+          "轻幅一次半摇头(左-右-左, 0.14rad)应立刻触发 shake，实际 \(gentleShake.events) / \(gentleShake.rejections)")
 }
 
-// 27. 双次模式防串类：先有一次 pitch 晃动，中间夹了摇头 yaw，再有一次 pitch 晃动，绝不能凑成双点头
+// 26. 重复模式防串类：摇头带入 pitch 耦合时，按累计位移选主轴大的 shake，绝不误认成 nod；60s 正常说话轻晃 0 误报
 do {
     var c = HeadGestureClassifier()
     prime(&c, pitch: 0, yaw: 0, roll: 0)
-    let p1 = feed(&c, makeNod(startTime: 1.0, duration: 0.22, amplitude: 0.12, basePitch: 0, baseYaw: 0))
-    check(p1.events.isEmpty && p1.rejections.contains { $0.reason == .singleNod }, "先记一次 single_nod")
-    // 中间做一次小幅 yaw 摇晃（足以清空 pendingFirstNod）
-    let midYaw = feed(&c, makeShake(startTime: 1.35, duration: 0.40, amplitude: 0.25, halfCycles: 2, basePitch: 0, baseYaw: 0, settleSec: 0.14))
-    check(midYaw.events.isEmpty, "单次摇头不触发")
-    // 紧接着再有一次 pitch 晃动（距 p1 仅 0.8s <= 1.2s）：因中间被 yaw 清空，不得凑成双点头
-    let p2 = feed(&c, makeNod(startTime: 1.95, duration: 0.22, amplitude: 0.12, basePitch: 0, baseYaw: 0))
-    check(p2.events.isEmpty && p2.rejections.contains { $0.reason == .singleNod },
-          "中间夹了摇头 yaw 后，前后两次 pitch 不得凑成双点头，实际 \(p2.events) / \(p2.rejections)")
+    // 摇头（yaw amp=0.28 rad）同时耦合 0.11 rad 同频 pitch 晃动（cumYaw / cumPitch ≈ 2.55）
+    let coupled = feed(&c, makeShake(startTime: 1.0, duration: 0.70, amplitude: 0.28, halfCycles: 3, basePitch: 0, baseYaw: 0, pitchCoupling: 0.11, settleSec: 0.10))
+    check(coupled.events.count == 1 && coupled.events[0].kind == .shake,
+          "摇头夹带 0.11rad pitch 耦合应识别为 shake 而非 nod，实际 \(coupled.events) / \(coupled.rejections)")
+
+    // 60 秒正常说话晃动在重复模式下 0 误报
+    var cSpeak = HeadGestureClassifier()
+    prime(&cSpeak, pitch: 0, yaw: 0, roll: 0)
+    var evs: [HeadGestureEvent] = []
+    for i in 0 ..< 3000 {
+        let t = 1.0 + Double(i) * 0.02
+        let pitch = deg(4.5) * sin(2.3 * t)
+        let rotX = deg(4.5) * 2.3 * cos(2.3 * t)
+        let yaw = deg(6.0) * sin(1.7 * t)
+        let rotZ = deg(6.0) * 1.7 * cos(1.7 * t)
+        evs.append(contentsOf: cSpeak.process(HeadGestureSample(timestamp: t, pitch: pitch, yaw: yaw, roll: 0, rotX: rotX, rotY: 0, rotZ: rotZ)).events)
+    }
+    check(evs.isEmpty, "重复模式下 60 秒正常说话轻晃应 0 误报，实际 \(evs)")
 }
 
 print("HeadGestureDetectorTests: \(passed) passed, \(failed) failed")
