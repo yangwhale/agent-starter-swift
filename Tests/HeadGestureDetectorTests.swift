@@ -116,7 +116,7 @@ do {
     prime(&c)
     let r = feed(&c, makeNod(startTime: 1.0, duration: 0.50, amplitude: 0.35, returnEndRatio: 0.35))
     check(r.events.count == 1 && r.events[0].kind == .nod, "常规点头回到 35% 应识别 1 次，实际 \(r.events)")
-    check(r.events.first?.detail == "常规", "常规点头应标 常规")
+    check(r.events.first?.detail.hasPrefix("常规") == true, "常规点头应标 常规")
 }
 
 // 2. 慢点头兜底（在约 1.06s 回到 45%，落在 0.95..1.20s）应触发，超过 1.20s 未回位应记超时被拒
@@ -126,7 +126,7 @@ do {
     // 总轨迹 1.40s，在约 1.06s 处回到 45% → 触发慢点头兜底
     let ok = feed(&c, makeNod(startTime: 1.0, duration: 1.40, amplitude: 0.70, returnEndRatio: 0.1))
     check(ok.events.count == 1 && ok.events[0].kind == .nod, "慢点头兜底应识别，实际 \(ok.events) / \(ok.rejections)")
-    check(ok.events.first?.detail == "慢点头兜底", "慢点头应标 慢点头兜底，实际 \(ok.events.first?.detail ?? "nil")")
+    check(ok.events.first?.detail.hasPrefix("慢点头兜底") == true, "慢点头应标 慢点头兜底，实际 \(ok.events.first?.detail ?? "nil")")
 
     var c2 = HeadGestureClassifier()
     prime(&c2)
@@ -672,6 +672,37 @@ do {
         let hasSignal = n.dropFirst(44).contains { $0 != 0 } && s.dropFirst(44).contains { $0 != 0 }
         check(hasSignal, "提示音 PCM 不能全静音")
     }
+}
+
+// 23. 摇头开头带出小幅 pitch 耦合时，nod 不得抢跑吞掉正在进行的 shake；纯轻点头仍第一下即认
+do {
+    var c = HeadGestureClassifier()
+    prime(&c, pitch: 0, yaw: 0, roll: 0)
+    // 构造 0.65s 的摇头，前 0.22s 同时耦合了一个 0.12rad/1.5rad/s 的快速 pitch 抖动
+    var samples: [HeadGestureSample] = []
+    let dur = 0.66
+    let steps = 33
+    let omega = 3.0 * .pi / dur
+    for i in 0 ... steps {
+        let t = 1.0 + Double(i) * 0.02
+        let dt = t - 1.0
+        let yaw = 0.30 * sin(omega * dt)
+        let rz = 0.30 * omega * cos(omega * dt)
+        var pitch = 0.0
+        var rx = 0.0
+        if dt <= 0.22 {
+            let u = dt / 0.22
+            pitch = -0.12 * sin(.pi * u)
+            rx = -0.12 * (.pi / 0.22) * cos(.pi * u)
+        }
+        samples.append(HeadGestureSample(timestamp: t, pitch: pitch, yaw: yaw, roll: 0, rotX: rx, rotY: 0, rotZ: rz))
+    }
+    for i in 1 ... 10 {
+        samples.append(HeadGestureSample(timestamp: 1.66 + Double(i) * 0.02, pitch: 0, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0))
+    }
+    let res = feed(&c, samples)
+    check(res.events.count == 1 && res.events[0].kind == .shake,
+          "摇头开头带 pitch 耦合应识别为 shake 而非抢跑成 nod，实际 \(res.events) / \(res.rejections)")
 }
 
 print("HeadGestureDetectorTests: \(passed) passed, \(failed) failed")

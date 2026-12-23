@@ -286,6 +286,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
         var startYaw: Double
         var startRoll: Double
         var peakRate: Double
+        var peakYawRate: Double
         var peakPitchAmp: Double
         var peakPitchSign: Double // +1 or -1
         var maxYawAmp: Double
@@ -458,7 +459,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
         case .idle: false
         case .holding, .returning: true
         }
-        stepNod(t: t, pitch: s.pitch, yaw: s.yaw, roll: s.roll, rotX: s.rotX, out: &out)
+        stepNod(t: t, pitch: s.pitch, yaw: s.yaw, roll: s.roll, rotX: s.rotX, rotZ: s.rotZ, out: &out)
 
         // 6. 所有活动手势空闲时更新基线；静止满 1s 后加快收敛避免换姿势后长期偏移
         let anyActive = nodTrack != nil || shakeTrack != nil || {
@@ -550,9 +551,11 @@ nonisolated struct HeadGestureClassifier: Sendable {
         yaw: Double,
         roll: Double,
         rotX: Double,
+        rotZ: Double,
         out: inout HeadGestureStepOutput
     ) {
         let absRx = abs(rotX)
+        let absRz = abs(rotZ)
 
         let startAmp = config.nodMinAmplitudeRad * config.candidateLogRatio
         let startRate = config.nodRateThreshold * config.candidateLogRatio
@@ -567,6 +570,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
                 startYaw: yaw,
                 startRoll: roll,
                 peakRate: absRx,
+                peakYawRate: absRz,
                 peakPitchAmp: 0,
                 peakPitchSign: sign,
                 maxYawAmp: 0,
@@ -591,6 +595,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
         }
 
         tr.peakRate = max(tr.peakRate, absRx)
+        tr.peakYawRate = max(tr.peakYawRate, absRz)
         if absDp > tr.peakPitchAmp {
             tr.peakPitchAmp = absDp
             tr.peakPitchSign = dp >= 0 ? 1 : -1
@@ -644,7 +649,16 @@ nonisolated struct HeadGestureClassifier: Sendable {
                 ))
                 return
             }
-            if ratio < config.axisDominanceRatio {
+            // 防摇头开头抢跑成点头：角速度相位领先角度，若同时已有明显 yaw 角速度或正在进行摇头跟踪，让位给 shake
+            let shakeInProgress: Bool = {
+                guard let st = shakeTrack else { return false }
+                let sAmp = max(max(st.maxYawPos, st.maxYawNeg), (st.maxYawPos + st.maxYawNeg) * 0.5)
+                return st.reversals >= 1
+                    || st.peakRate >= config.shakeRateThreshold * 0.75
+                    || sAmp >= config.shakeMinAmplitudeRad * 0.60
+            }()
+            let yawRateCompeting = tr.peakYawRate >= 0.80 && tr.peakRate < tr.peakYawRate * 1.15
+            if ratio < config.axisDominanceRatio || shakeInProgress || yawRateCompeting {
                 out.rejections.append(HeadGestureRejection(
                     candidate: .nod, reason: .lowDominance, timestamp: t,
                     peakRateRadPerSec: tr.peakRate, amplitudeRad: tr.peakPitchAmp,
@@ -653,11 +667,12 @@ nonisolated struct HeadGestureClassifier: Sendable {
                 return
             }
             let slowTag = elapsed > config.nodMaxDurationSec ? "慢点头兜底" : "常规"
+            let axisTag = String(format: "%@ yawAmp=%.2f peakRz=%.2f", slowTag, tr.maxYawAmp, tr.peakYawRate)
             commitTrigger(HeadGestureEvent(
                 kind: .nod, timestamp: t,
                 peakRateRadPerSec: tr.peakRate, durationMs: durMs,
                 amplitudeRad: tr.peakPitchAmp, dominanceRatio: ratio,
-                reversals: 1, detail: slowTag
+                reversals: 1, detail: axisTag
             ), out: &out)
             return
         }
