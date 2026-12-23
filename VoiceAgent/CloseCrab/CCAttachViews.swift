@@ -23,7 +23,7 @@ import UniformTypeIdentifiers
 
 /// 托盘 / ＋ 面板里选的那几种来源。
 enum CCAttachPick: Equatable {
-    case photos, camera, files
+    case photos, camera, files, location
 }
 
 extension Image {
@@ -713,12 +713,14 @@ private struct CCZoomableImage: View {
 struct CCAttachPickers: ViewModifier {
     let sender: CCAttachSender
     @Binding var pick: CCAttachPick?
+    var onSendLocation: (String) -> Void
     @State private var photoItems: [PhotosPickerItem] = []
 
     /// 显式写出来：有 `private` 的存储属性时，自动生成的逐成员构造器只在本文件可见。
-    init(sender: CCAttachSender, pick: Binding<CCAttachPick?>) {
+    init(sender: CCAttachSender, pick: Binding<CCAttachPick?>, onSendLocation: @escaping (String) -> Void = { _ in }) {
         self.sender = sender
         _pick = pick
+        self.onSendLocation = onSendLocation
     }
 
     private func binding(_ p: CCAttachPick) -> Binding<Bool> {
@@ -759,6 +761,11 @@ struct CCAttachPickers: ViewModifier {
                     if let d = img.jpegData(compressionQuality: 0.95) { sender.addImages([d], prefix: "Camera") }
                 }, onDone: { pick = nil })
                     .ignoresSafeArea()
+            }
+        #endif
+        #if os(iOS) || os(macOS)
+            .sheet(isPresented: binding(.location)) {
+                CCLocationShareSheet(onSend: onSendLocation)
             }
         #endif
     }

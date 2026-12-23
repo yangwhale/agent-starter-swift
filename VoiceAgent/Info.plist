@@ -7,6 +7,10 @@
 	<!-- 锁屏 / 灵动岛实时活动（扩展 CloseCrabActivity）。Apple 要求宿主 app 声明这一条
 	     才允许开实时活动；漏了的话锁屏上什么都不出（不是崩溃，也不一定有日志）。
 	     macOS / visionOS 上这个键无效。 -->
+	<key>NSLocationUsageDescription</key>
+	<string>用于告诉助手你大概在哪、用哪个时区</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>用于告诉助手你大概在哪、用哪个时区</string>
 	<key>NSMotionUsageDescription</key>
 	<string>用耳机头部动作识别点头摇头</string>
 	<key>NSSupportsLiveActivities</key>

@@ -140,7 +140,7 @@ struct ChatInputView: View {
                 CCPlusPanel(onPick: { pendingPick = $0 })
                     .presentationDetents([.height(CCPlusPanel.height)])
             }
-            .modifier(CCAttachPickers(sender: slot.attach, pick: $attachPick))
+            .modifier(CCAttachPickers(sender: slot.attach, pick: $attachPick, onSendLocation: { sendLocationMessage($0) }))
             // 按住说话松手时，托盘随语音走的话输入框里的字也一起带走（12-21，`CCRoomSlot.takeVoiceBundle`）
             .onAppear {
                 let b = $messageText
@@ -355,6 +355,18 @@ struct ChatInputView: View {
         setTyping(false)
         // 按下轻震、发出去响「咻」（Chris 2026-12-14：发送要有反馈）。
         await CCSendFeedback.send(.typed) { await slot.session.send(text: text) != nil }
+    }
+
+    /// 发送已确认的位置文字消息，沿用现有文字发送链路。
+    private func sendLocationMessage(_ message: String) {
+        if CCChatPipeline.enabled {
+            #if os(iOS)
+                CCChatListRegistry.controller(slot.name)?.willSendMine()
+            #endif
+            _ = slot.feed.send(text: message, quote: nil)
+            return
+        }
+        Task { await CCSendFeedback.send(.typed) { await slot.session.send(text: message) != nil } }
     }
 
     /// 托盘整组 ＋ 输入框里的字（当说明）发出去。还在压缩 / 说明太长就不发、不清字（原因写在托盘上方）。

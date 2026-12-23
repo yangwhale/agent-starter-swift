@@ -508,6 +508,7 @@ final class CCRoomSlot: Identifiable {
     /// 这个「只有变了才写」是整件事的关键：`@Observable` 在赋值时通知，
     /// 无脑赋值等于每次都通知，属性级追踪就白做了。
     private func refresh() {
+        let wasLocReady = isConnected && botPresent
         let c = session.isConnected
         if c != isConnected {
             let lost = isConnected && !c
@@ -545,6 +546,12 @@ final class CCRoomSlot: Identifiable {
             CCDiagLog.shared.write("CCRooms", "\(name) bot \(bp ? "进房" : "全部离开")"
                 + "（\(botParticipants.compactMap { $0.identity?.stringValue }.joined(separator: ","))）")
             botPresent = bp
+        }
+        let nowLocReady = isConnected && botPresent
+        if nowLocReady != wasLocReady {
+            #if os(iOS) || os(macOS)
+                CCLocationManager.shared.roomConnectionChanged(room: name, ready: nowLocReady)
+            #endif
         }
         // bot 那张嘴刚进房间（连上 / 重连 / 服务端重启回来）→ 补拉断线期间的聊天记录。
         if CCChatPipeline.enabled { feed.observe() } else { chatSync.observe() }

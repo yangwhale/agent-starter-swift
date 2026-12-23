@@ -609,6 +609,18 @@ struct CCMacComposer: View {
                 .accessibilityLabel(Text(verbatim: "发送文件"))
 
                 Button {
+                    attachPick = .location
+                } label: {
+                    Image(systemName: "location")
+                        .font(.system(size: 16, weight: .regular))
+                        .foregroundStyle(CCMacLook.icon)
+                        .ccHitArea(CCHitRules.Composer.layout, hover: true)
+                }
+                .buttonStyle(.plain)
+                .help(Text(verbatim: "发送当前位置"))
+                .accessibilityLabel(Text(verbatim: "发送位置"))
+
+                Button {
                     guard let editor = emojiTarget.editor, let window = editor.window,
                           window.makeFirstResponder(editor) else { return }
                     NSApp.orderFrontCharacterPalette(nil)
@@ -659,7 +671,15 @@ struct CCMacComposer: View {
             if text.isEmpty, slot.quote != nil { slot.quote = nil }
         }
         .ccAnimation(.easeOut(duration: 0.15), value: slot.quote)
-        .modifier(CCAttachPickers(sender: slot.attach, pick: $attachPick))
+        .modifier(CCAttachPickers(sender: slot.attach, pick: $attachPick, onSendLocation: { sendLocationMessage($0) }))
+    }
+
+    private func sendLocationMessage(_ message: String) {
+        if CCChatPipeline.enabled {
+            _ = slot.feed.send(text: message, quote: nil)
+            return
+        }
+        Task { await CCSendFeedback.send(.typed) { await slot.session.send(text: message) != nil } }
     }
 
     private func send() {

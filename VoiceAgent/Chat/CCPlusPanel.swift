@@ -54,6 +54,10 @@ struct CCPlusPanel: View {
                 onPick(.files)
                 dismiss()
             }
+            item("发送位置", "location.fill") {
+                onPick(.location)
+                dismiss()
+            }
             // 剪贴板里有图（截图、别的 App 里拷的图）才出这一格。`hasImages` 不触发系统的「允许粘贴」询问，
             // 真去读 `images` 时才问 —— 那是用户自己点的，问一下合理。
             if UIPasteboard.general.hasImages {
