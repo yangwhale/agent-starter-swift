@@ -192,26 +192,26 @@ do {
     check(inCooldown.events.isEmpty, "冷却期内不应触发")
     check(inCooldown.rejections.contains { $0.reason == .cooldown }, "冷却期内应记 冷却中，实际 \(inCooldown.rejections)")
 
-    // 过冷却期（+0.55s），但期间一直在微晃（rotX=0.20 >= 0.10），未静止满 0.3s → 被拒「未静止」
+    // 过冷却期（+0.55s），但期间一直在大幅晃动（rotX=0.65 >= 0.45 相对静止阈值），未静止满 0.3s → 被拒「未静止」
     var jitter: [HeadGestureSample] = []
     for i in 1 ... 30 {
         let t = t1 + 0.40 + Double(i) * 0.02
-        jitter.append(HeadGestureSample(timestamp: t, pitch: -0.5, yaw: 2.8, roll: 0, rotX: 0.20, rotY: 0, rotZ: 0))
+        jitter.append(HeadGestureSample(timestamp: t, pitch: -0.5, yaw: 2.8, roll: 0, rotX: 0.65, rotY: 0, rotZ: 0))
     }
     _ = feed(&c, jitter)
     let notStill = feed(&c, makeNod(startTime: t1 + 1.05, duration: 0.40, amplitude: 0.35))
     check(notStill.events.isEmpty, "未静止满 0.3s 不应重新武装触发")
     check(notStill.rejections.contains { $0.reason == .notStill }, "未静止应记 未静止，实际 \(notStill.rejections)")
 
-    // 静止满 0.36s（rotX=0.02, rotZ=0.02）后再点头 → 重新武装成功触发
+    // 自然微晃/静止满 0.36s（rotX=0.22 < 0.45, rotZ=0.25 < 0.56）后再点头 → 相对静止重武装成功触发
     var still: [HeadGestureSample] = []
     for i in 1 ... 20 {
         let t = t1 + 1.50 + Double(i) * 0.02
-        still.append(HeadGestureSample(timestamp: t, pitch: -0.5, yaw: 2.8, roll: 0, rotX: 0.02, rotY: 0, rotZ: 0.02))
+        still.append(HeadGestureSample(timestamp: t, pitch: -0.5, yaw: 2.8, roll: 0, rotX: 0.22, rotY: 0, rotZ: 0.25))
     }
     _ = feed(&c, still)
     let armedAgain = feed(&c, makeNod(startTime: t1 + 2.00, duration: 0.40, amplitude: 0.35))
-    check(armedAgain.events.count == 1 && armedAgain.events[0].kind == .nod, "静止满 0.3s 后应重新武装成功，实际 \(armedAgain.events) / \(armedAgain.rejections)")
+    check(armedAgain.events.count == 1 && armedAgain.events[0].kind == .nod, "相对静止满 0.3s 后应重新武装成功，实际 \(armedAgain.events) / \(armedAgain.rejections)")
 }
 
 // 7. 野值丢弃（|Δpitch| > 60° 或 |Δyaw| > 90°）
@@ -419,7 +419,7 @@ do {
     _ = armer.reconcile(rooms: [twoOpts], now: 411.0)
     check(armer.phase == .idle, "用户打字消费后同一问题不应再武装")
 
-    // 按住说话期间暂停武装（不消费）：若失败/取消未发语音则恢复武装；真正发出语音后才消费
+    // 说话后选项卡仍在（未清 wait）→ 松手后自动恢复武装，照样能手势回答（Chris 08:17 规则 1）
     let twoOptsPtt = HeadGestureAnswerRoomState(
         room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
         wait: "继续吗？", opts: ["继续", "算了"], optl: ["继续", "算了"],
@@ -432,16 +432,15 @@ do {
         logID: "log-5b", voicePlaying: false, holdingToTalk: true
     )
     _ = armer.reconcile(rooms: [holding], now: 421.0)
-    check(armer.phase == .idle, "按住说话期间应立刻暂停武装")
-    // 假性/取消按住说话（未发出语音）→ 松手后自动恢复武装（修复 07:34:41 摘戴耳机触发假性 play）
-    _ = armer.reconcile(rooms: [twoOptsPtt], now: 423.0)
-    check(armer.isArmed, "按住说话失败/取消未发语音时应自动恢复武装")
-    // 真正发出语音 → 消费不再重武装
-    _ = armer.reconcile(rooms: [holding], now: 424.0)
-    let fk = HeadGestureAnswerArmer.makeTarget(from: twoOptsPtt)?.waitKey
-    _ = armer.disarmForUserAction(room: "jarvis", reason: "发出语音", fallbackWaitKey: fk)
+    check(armer.phase == .idle, "按住说话期间应暂时避让")
     _ = armer.reconcile(rooms: [twoOptsPtt], now: 425.0)
-    check(armer.phase == .idle, "真正发出语音消费后不应重武装同一问题")
+    check(armer.isArmed, "说话结束选项卡仍在应恢复武装，实际 \(armer.phase)")
+    let fireAfterTalk = armer.handleGesture(.nod, now: 426.0)
+    check(fireAfterTalk.contains(.send(room: "jarvis", gesture: .nod, text: "继续", label: "继续")),
+          "说话后选项卡仍在应照样能手势回答，实际 \(fireAfterTalk)")
+    // 同一个 waitKey 手势发过一次后不再重复武装
+    _ = armer.reconcile(rooms: [twoOptsPtt], now: 427.0)
+    check(armer.phase == .idle, "同一 waitKey 手势发过一次后不应再武装")
 
     // wait 清掉 → 解除
     let twoOpts2 = HeadGestureAnswerRoomState(
@@ -604,22 +603,61 @@ do {
           "回中略缓的摇头(尾段 1.05 rad/s)应数够 2 次反向并第一下识别，实际 \(decelShake.events) / \(decelShake.rejections)")
 }
 
-// 20. 走路微晃场景下，超过 maxRearmWaitSec(2.0s) 自动兜底重武装，不被「未静止」长期锁死（复现 08:09:40-48）
+// 20. 走路微晃场景下连续点头与摇头均能正常重武装并识别（相对静止阈值 28% + 2.0s 兜底）
 do {
     var c = HeadGestureClassifier()
     prime(&c, pitch: 0, yaw: 0, roll: 0)
     let first = feed(&c, makeNod(startTime: 1.0, duration: 0.35, amplitude: 0.25, basePitch: 0, baseYaw: 0))
-    check(first.events.count == 1, "首次点头应识别")
+    check(first.events.count == 1 && first.events[0].kind == .nod, "走路中第 1 次点头应识别")
     let t1 = first.events[0].timestamp
-    // 持续走路微晃 2.1s（rotX=0.22 > 0.10，不满足静止条件）
-    var walk: [HeadGestureSample] = []
-    for i in 1 ... 105 {
-        walk.append(HeadGestureSample(timestamp: t1 + Double(i) * 0.02, pitch: 0, yaw: 0, roll: 0, rotX: 0.22, rotY: 0, rotZ: 0.18))
+    // 走路自然微晃 0.65s（rotX=0.25 < 0.45, rotZ=0.30 < 0.56：在相对静止阈值内，远不必等 2.0s）
+    var walk1: [HeadGestureSample] = []
+    for i in 1 ... 33 {
+        let t = t1 + Double(i) * 0.02
+        walk1.append(HeadGestureSample(
+            timestamp: t,
+            pitch: deg(2) * sin(4 * t),
+            yaw: deg(3) * sin(3 * t),
+            roll: 0,
+            rotX: 0.25 * cos(4 * t),
+            rotY: 0,
+            rotZ: 0.30 * cos(3 * t)
+        ))
     }
-    _ = feed(&c, walk)
-    let afterWalk = feed(&c, makeNod(startTime: t1 + 2.20, duration: 0.35, amplitude: 0.25, basePitch: 0, baseYaw: 0))
-    check(afterWalk.events.count == 1 && afterWalk.events[0].kind == .nod,
-          "走路微晃超 2.0s 后应自动兜底重武装并识别 nod，实际 \(afterWalk.events) / \(afterWalk.rejections)")
+    _ = feed(&c, walk1)
+    let secondNod = feed(&c, makeNod(startTime: t1 + 0.72, duration: 0.35, amplitude: 0.25, basePitch: 0, baseYaw: 0))
+    check(secondNod.events.count == 1 && secondNod.events[0].kind == .nod,
+          "走路微晃 0.72s 后第 2 次点头应立刻重武装识别，实际 \(secondNod.events) / \(secondNod.rejections)")
+
+    let t2 = secondNod.events.first?.timestamp ?? (t1 + 1.1)
+    var walk2: [HeadGestureSample] = []
+    for i in 1 ... 33 {
+        let t = t2 + Double(i) * 0.02
+        walk2.append(HeadGestureSample(
+            timestamp: t,
+            pitch: deg(2) * sin(4 * t),
+            yaw: deg(3) * sin(3 * t),
+            roll: 0,
+            rotX: 0.25 * cos(4 * t),
+            rotY: 0,
+            rotZ: 0.30 * cos(3 * t)
+        ))
+    }
+    _ = feed(&c, walk2)
+    let thenShake = feed(&c, makeShake(startTime: t2 + 0.72, duration: 0.55, amplitude: 0.40, halfCycles: 2, basePitch: 0, baseYaw: 0))
+    check(thenShake.events.count == 1 && thenShake.events[0].kind == .shake,
+          "走路微晃 0.72s 后紧接摇头应立刻识别，实际 \(thenShake.events) / \(thenShake.rejections)")
+
+    // 即使剧烈晃动（> 相对静止阈值）超过 2.0s，maxRearmWaitSec 兜底也能恢复武装
+    let t3 = thenShake.events.first?.timestamp ?? (t2 + 1.4)
+    var rough: [HeadGestureSample] = []
+    for i in 1 ... 105 {
+        rough.append(HeadGestureSample(timestamp: t3 + Double(i) * 0.02, pitch: 0, yaw: 0, roll: 0, rotX: 0.70, rotY: 0, rotZ: 0.70))
+    }
+    _ = feed(&c, rough)
+    let afterRough = feed(&c, makeNod(startTime: t3 + 2.20, duration: 0.35, amplitude: 0.25, basePitch: 0, baseYaw: 0))
+    check(afterRough.events.count == 1 && afterRough.events[0].kind == .nod,
+          "剧烈晃动超 2.0s 后兜底重武装应识别 nod，实际 \(afterRough.events) / \(afterRough.rejections)")
 }
 
 print("HeadGestureDetectorTests: \(passed) passed, \(failed) failed")

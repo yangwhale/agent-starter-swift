@@ -261,9 +261,6 @@ final class CCChatFeed {
     /// 打字发送（回车 / 发送键里**同步**调，S10）：本机起 cid、上屏、再调 `cc.post`。空 / 太长 ⇒ false。
     @discardableResult
     func send(text: String, quote: CCQuoteRef?) -> Bool {
-        #if os(iOS)
-            HeadGestureDetector.shared.userActed(room: roomName, reason: "打字发送")
-        #endif
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, t.count <= 2000 else { return false }
         let cid = UUID().uuidString.lowercased()

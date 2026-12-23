@@ -39,9 +39,6 @@ final class CCQuickReplySender {
     /// 不能等网络往返；没发出去再撤回并记下原因。
     @discardableResult
     func send(_ text: String) async -> Bool {
-        #if os(iOS)
-            HeadGestureDetector.shared.userActed(room: feed?.roomName, reason: "点击快捷回复")
-        #endif
         let at = Date()
         repliedText = text
         repliedAt = at

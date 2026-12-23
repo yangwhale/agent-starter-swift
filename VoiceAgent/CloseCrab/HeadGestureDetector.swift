@@ -61,14 +61,15 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     // MARK: 冷却与静止重武装
     /// 识别成功后的固定冷却时长（秒）。
     var cooldownSec: Double = 0.50
-    /// 动作结束后需连续静止满该时长（秒）才重新武装（kun-Jiang）。
+    /// 动作结束后需连续相对静止满该时长（秒）才重新武装。
     var rearmStillSec: Double = 0.30
-    /// 走路/晃动场景兜底重武装时长（秒）：超过该时长即使未完全静止也自动恢复武装，避免走路时被「未静止」锁死数秒。
+    /// 走路/晃动场景兜底重武装时长（秒）。
     var maxRearmWaitSec: Double = 2.0
-    /// 静止判据：|rotX| < 0.10 rad/s。
-    var stillRateXRadPerSec: Double = 0.10
-    /// 静止判据：|rotZ| < 0.15 rad/s。
-    var stillRateZRadPerSec: Double = 0.15
+    /// 相对静止阈值比例（占动作触发角速度阈值的比例，0.28 ⇒ pitch < 0.45 rad/s, yaw < 0.56 rad/s）：
+    /// 走路/站立自然微晃（0.10–0.35 rad/s）视作静止，真点头/摇头之间的短停顿也能立刻重武装。
+    var stillRateRatio: Double = 0.28
+    var stillRateXRadPerSec: Double { nodRateThreshold * stillRateRatio }
+    var stillRateZRadPerSec: Double { shakeRateThreshold * stillRateRatio }
 
     // MARK: 左右歪头并停住 tiltLeft / tiltRight
     /// 歪头进入阈值（20°）。
@@ -1154,10 +1155,12 @@ nonisolated struct HeadGestureAnswerRoomState: Sendable, Equatable {
 /// 头部手势回答武装状态机（纯逻辑，零 CoreMotion / LiveKit 依赖）。
 ///
 /// 规则：
-/// - 武装条件：`wait` 非空且有效 `opts` >= 2 个；
+/// - 武装只看选项卡在不在：`cc.bot.state` 里 `wait` 非空且有效 `opts` >= 2 个即武装；
 /// - 若该房间正在播语音，等语音播完后武装；没在播语音（静音/纯文字）则收到 wait 立即武装；
-/// - 默认不限时长，持续武装直到：用户回答（手势发送 / 点按钮 / 打字 / 按住说话）、wait 清掉、新一轮开始；
-/// - 耳机断开时暂停武装（不消费），重戴继续；发一次立即解除武装；
+/// - 不限时长，持续武装直到 `wait` 清掉 / `opts < 2` / 换新问题 / 新一轮开始；
+/// - 用户发语音、打字、点别的操作均不消费武装（按住说话期间仅暂停防误触，松手卡还在就继续武装）；
+/// - 唯一消费条件：同一个 `waitKey` 已通过手势发出过一次，防止重复发送；
+/// - 耳机断开时暂停武装（不消费），重戴继续；
 /// - 武装内只认 `nod`（发 `opts[0]` + `optl[0]`）与 `shake`（发 `opts[1]` + `optl[1]`），歪头/抬下巴绝不触发。
 nonisolated struct HeadGestureAnswerArmer: Sendable {
     struct Target: Sendable, Equatable {
@@ -1213,8 +1216,8 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
 
         case let .waitingVoiceEnd(target):
             if let reason = invalidationReason(target: target, rooms: rooms) {
-                let keepForRetry = (reason == "新问题到来" || reason == "房间断开" || reason == "用户按住说话")
-                disarm(target: target, reason: reason, consume: !keepForRetry, actions: &actions)
+                // 武装只跟选项卡走，任何外部状态变化都不消费 waitKey（唯一消费点在手势成功发出时）
+                disarm(target: target, reason: reason, consume: false, actions: &actions)
             } else if let st = rooms.first(where: { $0.room == target.room }), !st.voicePlaying {
                 if headphoneConnected {
                     let exp = config.answerWindowSec.map { now + $0 }
@@ -1232,8 +1235,7 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
 
         case let .armed(target, armedAt, expiresAt, startedWithoutVoice):
             if let reason = invalidationReason(target: target, rooms: rooms) {
-                let keepForRetry = (reason == "新问题到来" || reason == "房间断开" || reason == "用户按住说话")
-                disarm(target: target, reason: reason, consume: !keepForRetry, actions: &actions)
+                disarm(target: target, reason: reason, consume: false, actions: &actions)
             } else if !headphoneConnected {
                 // 耳机断开：暂停武装但不消费，重戴时若同一问题仍在等待则自动继续武装
                 disarm(target: target, reason: "耳机已断开（暂停，重戴继续）", consume: false, actions: &actions)
@@ -1513,7 +1515,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
             "启动(R2)：isDeviceMotionAvailable=\(avail) auth=\(auth) 基线=慢跟随α=\(fmt(config.baselineAlpha)) "
             + "nod(>=\(fmt(config.nodRateThreshold))rad/s/\(fmt(config.nodMinAmplitudeRad))rad/<=\(fmt(config.nodMaxDurationSec))s兜底\(fmt(config.nodSlowMaxDurationSec))s/回位\(Int(config.returnToPeakRatio * 100))%) "
             + "shake(>=\(fmt(config.shakeRateThreshold))rad/s/\(fmt(config.shakeMinAmplitudeRad))rad/rev>=\(config.shakeMinReversals)/<=\(fmt(config.shakeMaxDurationSec))s/合并\(fmt(config.shakeMergeWindowSec))s) "
-            + "优势比>=\(fmt(config.axisDominanceRatio)) 冷却=\(fmt(config.cooldownSec))s+静止\(fmt(config.rearmStillSec))s "
+            + "优势比>=\(fmt(config.axisDominanceRatio)) 冷却=\(fmt(config.cooldownSec))s+相对静止\(fmt(config.rearmStillSec))s(<\(fmt(config.stillRateXRadPerSec))/\(fmt(config.stillRateZRadPerSec))) "
             + "tilt(20°/10°/350ms) chinUp(15°/0.25-1.8s/回落0.8s)"
         )
 
