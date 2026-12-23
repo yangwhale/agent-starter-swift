@@ -110,6 +110,49 @@ private func makeShake(
     return out
 }
 
+/// 生成摆头（印度式点头，roll 轴）轨迹：halfCycles = 1 表示单次歪头再回（1 次反向）；halfCycles = 2 表示左歪→右歪→左歪（2 次反向）。
+private func makeWobble(
+    startTime: Double,
+    duration: Double,
+    amplitude: Double,
+    halfCycles: Int,
+    basePitch: Double = 0.0,
+    baseYaw: Double = 0.0,
+    baseRoll: Double = 0.0,
+    pitchCoupling: Double = 0.0,
+    yawCoupling: Double = 0.0,
+    settleSec: Double = 0.20
+) -> [HeadGestureSample] {
+    var out: [HeadGestureSample] = []
+    let steps = max(12, Int((duration / 0.02).rounded()))
+    let omega = Double(halfCycles) * .pi / duration
+    for i in 0 ... steps {
+        let t = startTime + Double(i) * (duration / Double(steps))
+        let dt = t - startTime
+        let dr = amplitude * sin(omega * dt)
+        let ry = amplitude * omega * cos(omega * dt)
+        let dp = pitchCoupling * sin(omega * dt)
+        let rx = pitchCoupling * omega * cos(omega * dt)
+        let dy = yawCoupling * sin(omega * dt)
+        let rz = yawCoupling * omega * cos(omega * dt)
+        out.append(HeadGestureSample(
+            timestamp: t, pitch: basePitch + dp, yaw: baseYaw + dy, roll: baseRoll + dr,
+            rotX: rx, rotY: ry, rotZ: rz
+        ))
+    }
+    let settleSteps = Int((settleSec / 0.02).rounded())
+    let tEnd = startTime + duration
+    if settleSteps > 0 {
+        for i in 1 ... settleSteps {
+            out.append(HeadGestureSample(
+                timestamp: tEnd + Double(i) * 0.02, pitch: basePitch, yaw: baseYaw, roll: baseRoll,
+                rotX: 0, rotY: 0, rotZ: 0
+            ))
+        }
+    }
+    return out
+}
+
 // 1. 常规点头 + 45% 回位完成（允许回到 35% 即触发）
 do {
     var c = HeadGestureClassifier(config: .singleMode)
@@ -651,25 +694,36 @@ do {
     check(slowDrift.events.isEmpty, "慢低头漂移(1.9s)不应误触发 nod，实际 \(slowDrift.events)")
 }
 
-// 22. 手势选择提示音 WAV 合成校验（左/右两音均 <=0.30s、格式有效且波形明显不同）
+// 22. 手势选择提示音 WAV 合成校验（左/中/右三音均 <=0.30s、格式有效且波形两两不同）
 do {
     let nodWav = HeadGestureEarconRules.makeWAV(for: .nod)
+    let wobbleWav = HeadGestureEarconRules.makeWAV(for: .wobble)
     let shakeWav = HeadGestureEarconRules.makeWAV(for: .shake)
-    check(nodWav != nil && shakeWav != nil, "nod 和 shake 都应生成提示音 WAV")
+    check(nodWav != nil && wobbleWav != nil && shakeWav != nil, "nod / wobble / shake 都应生成提示音 WAV")
     check(HeadGestureEarconRules.makeWAV(for: .tiltLeft) == nil, "非选择手势不应生成提示音")
-    check(HeadGestureEarconRules.nodDurationSec <= 0.30 && HeadGestureEarconRules.shakeDurationSec <= 0.30,
-          "左右提示音时长都必须 <= 0.30s")
-    if let n = nodWav, let s = shakeWav {
+    check(
+        HeadGestureEarconRules.nodDurationSec <= 0.30
+            && HeadGestureEarconRules.wobbleDurationSec <= 0.30
+            && HeadGestureEarconRules.shakeDurationSec <= 0.30,
+        "左中右提示音时长都必须 <= 0.30s"
+    )
+    if let n = nodWav, let w = wobbleWav, let s = shakeWav {
         check(String(data: n.prefix(4), encoding: .ascii) == "RIFF", "nod WAV 头部应为 RIFF")
         check(String(data: n.subdata(in: 8 ..< 12), encoding: .ascii) == "WAVE", "nod WAV 格式应为 WAVE")
+        check(String(data: w.prefix(4), encoding: .ascii) == "RIFF", "wobble WAV 头部应为 RIFF")
+        check(String(data: w.subdata(in: 8 ..< 12), encoding: .ascii) == "WAVE", "wobble WAV 格式应为 WAVE")
         check(String(data: s.prefix(4), encoding: .ascii) == "RIFF", "shake WAV 头部应为 RIFF")
-        check(n != s, "选左与选右提示音波形必须明显不同")
+        check(n != s && w != n && w != s, "左/中/右三个提示音波形必须两两不同")
         // 核对非静音且采样数与时长一致
         let expectedNodBytes = 44 + Int((HeadGestureEarconRules.nodDurationSec * Double(HeadGestureEarconRules.sampleRate)).rounded()) * 2
+        let expectedWobbleBytes = 44 + Int((HeadGestureEarconRules.wobbleDurationSec * Double(HeadGestureEarconRules.sampleRate)).rounded()) * 2
         let expectedShakeBytes = 44 + Int((HeadGestureEarconRules.shakeDurationSec * Double(HeadGestureEarconRules.sampleRate)).rounded()) * 2
         check(n.count == expectedNodBytes, "nod WAV 字节数不符：\(n.count) vs \(expectedNodBytes)")
+        check(w.count == expectedWobbleBytes, "wobble WAV 字节数不符：\(w.count) vs \(expectedWobbleBytes)")
         check(s.count == expectedShakeBytes, "shake WAV 字节数不符：\(s.count) vs \(expectedShakeBytes)")
-        let hasSignal = n.dropFirst(44).contains { $0 != 0 } && s.dropFirst(44).contains { $0 != 0 }
+        let hasSignal = n.dropFirst(44).contains { $0 != 0 }
+            && w.dropFirst(44).contains { $0 != 0 }
+            && s.dropFirst(44).contains { $0 != 0 }
         check(hasSignal, "提示音 PCM 不能全静音")
     }
 }
@@ -807,7 +861,7 @@ do {
     check(coupled.events.count == 1 && coupled.events[0].kind == .shake,
           "摇头夹带 0.11rad pitch 耦合应识别为 shake 而非 nod，实际 \(coupled.events) / \(coupled.rejections)")
 
-    // 60 秒正常说话晃动在重复模式下 0 误报
+    // 60 秒正常说话晃动在重复模式下 0 误报（含 roll 微晃）
     var cSpeak = HeadGestureClassifier()
     prime(&cSpeak, pitch: 0, yaw: 0, roll: 0)
     var evs: [HeadGestureEvent] = []
@@ -817,9 +871,191 @@ do {
         let rotX = deg(4.5) * 2.3 * cos(2.3 * t)
         let yaw = deg(6.0) * sin(1.7 * t)
         let rotZ = deg(6.0) * 1.7 * cos(1.7 * t)
-        evs.append(contentsOf: cSpeak.process(HeadGestureSample(timestamp: t, pitch: pitch, yaw: yaw, roll: 0, rotX: rotX, rotY: 0, rotZ: rotZ)).events)
+        let roll = deg(5.0) * sin(1.1 * t)
+        let rotY = deg(5.0) * 1.1 * cos(1.1 * t)
+        evs.append(contentsOf: cSpeak.process(HeadGestureSample(timestamp: t, pitch: pitch, yaw: yaw, roll: roll, rotX: rotX, rotY: rotY, rotZ: rotZ)).events)
     }
     check(evs.isEmpty, "重复模式下 60 秒正常说话轻晃应 0 误报，实际 \(evs)")
+}
+
+// 27. 摆头 wobble（roll 轴一次半）：连续左歪-右歪-左歪立刻触发；单次歪头记 single_wobble 不触发；段间停顿 / 慢速活动脖子不触发
+do {
+    var c1 = HeadGestureClassifier()
+    prime(&c1, pitch: 0, yaw: 0, roll: 0)
+    let continuous = feed(&c1, makeWobble(startTime: 1.0, duration: 0.66, amplitude: 0.11, halfCycles: 2, settleSec: 0.10))
+    check(continuous.events.count == 1 && continuous.events[0].kind == .wobble,
+          "连续轻幅一次半摆头(左歪-右歪-左歪, 0.11rad)应立刻触发 wobble，实际 \(continuous.events) / \(continuous.rejections)")
+    check((continuous.events.first?.reversals ?? 0) >= 2, "摆头反向次数应 >= 2")
+
+    // 0.9s 内继续摆头应合并为一次，不连发
+    let t1 = continuous.events.first?.timestamp ?? 1.7
+    let cont = feed(&c1, makeWobble(startTime: t1 + 0.20, duration: 0.55, amplitude: 0.14, halfCycles: 2, settleSec: 0.10))
+    check(cont.events.isEmpty, "0.9s 内连续摆头应合并为一次，实际 \(cont.events)")
+
+    // 单次歪头再回正（仅 1 次反向）后停顿 → 不触发，记 single_wobble
+    var c2 = HeadGestureClassifier()
+    prime(&c2, pitch: 0, yaw: 0, roll: 0)
+    var singleWobble = makeWobble(startTime: 1.0, duration: 0.36, amplitude: 0.18, halfCycles: 1, settleSec: 0)
+    for i in 1 ... 25 {
+        singleWobble.append(HeadGestureSample(timestamp: 1.36 + Double(i) * 0.02, pitch: 0, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0))
+    }
+    let rSingle = feed(&c2, singleWobble)
+    check(rSingle.events.isEmpty, "单次歪头再回不应触发 wobble，实际 \(rSingle.events)")
+    check(rSingle.rejections.contains { $0.candidate == .wobble && $0.reason == .singleWobble },
+          "单次歪头应记 single_wobble，实际 \(rSingle.rejections)")
+
+    // 摆头断续（左歪-右歪，停 0.36s，再左歪）不得触发
+    var c3 = HeadGestureClassifier()
+    prime(&c3, pitch: 0, yaw: 0, roll: 0)
+    var pausedWobble = makeWobble(startTime: 1.0, duration: 0.36, amplitude: 0.18, halfCycles: 1, settleSec: 0)
+    for i in 1 ... 18 { // 0.36s 停顿（> 0.22s）
+        pausedWobble.append(HeadGestureSample(timestamp: 1.36 + Double(i) * 0.02, pitch: 0, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0))
+    }
+    for i in 1 ... 12 {
+        let u = Double(i) / 12.0
+        pausedWobble.append(HeadGestureSample(
+            timestamp: 1.72 + Double(i) * 0.02,
+            pitch: 0, yaw: 0, roll: 0.18 * sin(0.5 * .pi * u),
+            rotX: 0, rotY: 0.18 * (0.5 * .pi / 0.24) * cos(0.5 * .pi * u), rotZ: 0
+        ))
+    }
+    let rPaused = feed(&c3, pausedWobble)
+    check(rPaused.events.isEmpty, "左歪-右歪后停顿 0.36s 再左歪不应触发 wobble，实际 \(rPaused.events)")
+
+    // 慢速歪脖子（1.9s 慢悠悠左歪-右歪-左歪）不得触发
+    var c4 = HeadGestureClassifier()
+    prime(&c4, pitch: 0, yaw: 0, roll: 0)
+    let slowWobble = feed(&c4, makeWobble(startTime: 1.0, duration: 1.90, amplitude: 0.16, halfCycles: 2, settleSec: 0.10))
+    check(slowWobble.events.isEmpty, "慢速歪脖子(1.9s)不应触发 wobble，实际 \(slowWobble.events)")
+}
+
+// 28. 三轴防串类（nod / shake / wobble 各自夹带另两轴耦合时，按累计位移选主轴，绝不串类）且纯日志 tiltLeft 保持工作
+do {
+    // 摆头主轴（roll=0.22rad）夹带 pitch=0.09 + yaw=0.09 → 只认 wobble
+    var cW = HeadGestureClassifier()
+    prime(&cW, pitch: 0, yaw: 0, roll: 0)
+    let rW = feed(&cW, makeWobble(startTime: 1.0, duration: 0.68, amplitude: 0.22, halfCycles: 3, pitchCoupling: 0.09, yawCoupling: 0.09, settleSec: 0.10))
+    check(rW.events.count == 1 && rW.events[0].kind == .wobble,
+          "摆头夹带 pitch/yaw 耦合应识别为 wobble 而非 nod/shake，实际 \(rW.events) / \(rW.rejections)")
+
+    // 摇头主轴（yaw=0.26rad）夹带 roll=0.10 → 只认 shake
+    var cS = HeadGestureClassifier()
+    prime(&cS, pitch: 0, yaw: 0, roll: 0)
+    var shakeWithRoll: [HeadGestureSample] = []
+    let durS = 0.68
+    let omegaS = 3.0 * .pi / durS
+    for i in 0 ... 34 {
+        let t = 1.0 + Double(i) * 0.02
+        let dt = t - 1.0
+        shakeWithRoll.append(HeadGestureSample(
+            timestamp: t,
+            pitch: 0,
+            yaw: 0.26 * sin(omegaS * dt),
+            roll: 0.10 * sin(omegaS * dt),
+            rotX: 0,
+            rotY: 0.10 * omegaS * cos(omegaS * dt),
+            rotZ: 0.26 * omegaS * cos(omegaS * dt)
+        ))
+    }
+    let rS = feed(&cS, shakeWithRoll)
+    check(rS.events.count == 1 && rS.events[0].kind == .shake,
+          "摇头夹带 roll 耦合应识别为 shake 而非 wobble，实际 \(rS.events) / \(rS.rejections)")
+
+    // 点头主轴（pitch=0.14rad）夹带 roll=0.06 → 只认 nod
+    var cN = HeadGestureClassifier()
+    prime(&cN, pitch: 0, yaw: 0, roll: 0)
+    var nodWithRoll: [HeadGestureSample] = []
+    let durN = 0.56
+    let omegaN = 2.5 * .pi / durN
+    for i in 0 ... 28 {
+        let t = 1.0 + Double(i) * 0.02
+        let dt = t - 1.0
+        nodWithRoll.append(HeadGestureSample(
+            timestamp: t,
+            pitch: -0.14 * sin(omegaN * dt),
+            yaw: 0,
+            roll: 0.06 * sin(omegaN * dt),
+            rotX: -0.14 * omegaN * cos(omegaN * dt),
+            rotY: 0.06 * omegaN * cos(omegaN * dt),
+            rotZ: 0
+        ))
+    }
+    let rN = feed(&cN, nodWithRoll)
+    check(rN.events.count == 1 && rN.events[0].kind == .nod,
+          "点头夹带 roll 耦合应识别为 nod 而非 wobble，实际 \(rN.events) / \(rN.rejections)")
+
+    // 纯日志静态左歪头（24° 保持 440ms）仍正常输出 tiltLeft 且不误触发 wobble
+    var cT = HeadGestureClassifier()
+    prime(&cT, pitch: 0, yaw: 0, roll: 0)
+    var tiltSamples: [HeadGestureSample] = []
+    for i in 0 ... 22 {
+        tiltSamples.append(HeadGestureSample(timestamp: 1.0 + Double(i) * 0.02, pitch: 0, yaw: 0, roll: -deg(24), rotX: 0, rotY: -0.9, rotZ: 0))
+    }
+    let rT = feed(&cT, tiltSamples)
+    check(rT.events.count == 1 && rT.events[0].kind == .tiltLeft,
+          "静态歪头保持应仍只识别 tiltLeft 不误触 wobble，实际 \(rT.events)")
+}
+
+// 29. 选项卡映射：2 选项 wobble 不做事且保持武装；3 选项 nod=左 / wobble=中 / shake=右；>=4 选项 nod=第一 / wobble=第二 / shake=最后
+do {
+    // 2 个选项：wobble 不做事且不解除武装，随后 shake 仍正常发 opts[1]
+    var a2 = HeadGestureAnswerArmer()
+    let two = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "喝什么？", opts: ["喝温水", "喝热茶"], optl: ["温水", "热茶"],
+        logID: "map-2", voicePlaying: false, holdingToTalk: false
+    )
+    _ = a2.reconcile(rooms: [two], now: 100.0)
+    check(a2.isArmed, "2 选项卡应武装")
+    let wob2 = a2.handleGesture(.wobble, now: 101.0)
+    check(wob2.isEmpty, "2 选项卡下 wobble 不应发送任何动作，实际 \(wob2)")
+    check(a2.isArmed, "2 选项卡下 wobble 不应解除或消费武装")
+    let sh2 = a2.handleGesture(.shake, now: 102.0)
+    check(sh2.contains(.send(room: "jarvis", gesture: .shake, text: "喝热茶", label: "热茶")),
+          "2 选项卡下 shake 应发 opts[1]，实际 \(sh2)")
+
+    // 3 个选项：nod=opts[0]（左）、wobble=opts[1]（中）、shake=opts[2]（右）
+    let three = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "选哪个方案？", opts: ["方案A", "方案B", "方案C"], optl: ["左A", "中B", "右C"],
+        logID: "map-3", voicePlaying: false, holdingToTalk: false
+    )
+    var a3Nod = HeadGestureAnswerArmer()
+    _ = a3Nod.reconcile(rooms: [three], now: 200.0)
+    check(a3Nod.handleGesture(.nod, now: 201.0).contains(.send(room: "jarvis", gesture: .nod, text: "方案A", label: "左A")),
+          "3 选项卡 nod 应发 opts[0]")
+
+    var a3Wob = HeadGestureAnswerArmer()
+    _ = a3Wob.reconcile(rooms: [three], now: 200.0)
+    check(a3Wob.handleGesture(.wobble, now: 201.0).contains(.send(room: "jarvis", gesture: .wobble, text: "方案B", label: "中B")),
+          "3 选项卡 wobble 应发 opts[1]")
+    check(a3Wob.phase == .idle, "3 选项卡 wobble 发送后应解除武装")
+
+    var a3Sh = HeadGestureAnswerArmer()
+    _ = a3Sh.reconcile(rooms: [three], now: 200.0)
+    check(a3Sh.handleGesture(.shake, now: 201.0).contains(.send(room: "jarvis", gesture: .shake, text: "方案C", label: "右C")),
+          "3 选项卡 shake 应发 opts[2]")
+
+    // 4 个选项：nod=第1个（opts[0]）、wobble=第2个（opts[1]）、shake=最后一个（opts[3]）
+    let four = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "选城市？", opts: ["北京", "上海", "深圳", "香港"], optl: ["京", "沪", "深", "港"],
+        logID: "map-4", voicePlaying: false, holdingToTalk: false
+    )
+    var a4Nod = HeadGestureAnswerArmer()
+    _ = a4Nod.reconcile(rooms: [four], now: 300.0)
+    check(a4Nod.handleGesture(.nod, now: 301.0).contains(.send(room: "jarvis", gesture: .nod, text: "北京", label: "京")),
+          "4 选项卡 nod 应发第 1 个")
+
+    var a4Wob = HeadGestureAnswerArmer()
+    _ = a4Wob.reconcile(rooms: [four], now: 300.0)
+    check(a4Wob.handleGesture(.wobble, now: 301.0).contains(.send(room: "jarvis", gesture: .wobble, text: "上海", label: "沪")),
+          "4 选项卡 wobble 应发第 2 个")
+
+    var a4Sh = HeadGestureAnswerArmer()
+    _ = a4Sh.reconcile(rooms: [four], now: 300.0)
+    check(a4Sh.handleGesture(.shake, now: 301.0).contains(.send(room: "jarvis", gesture: .shake, text: "香港", label: "港")),
+          "4 选项卡 shake 应发最后 1 个（opts[3]）")
 }
 
 print("HeadGestureDetectorTests: \(passed) passed, \(failed) failed")
