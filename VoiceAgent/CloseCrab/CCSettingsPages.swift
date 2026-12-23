@@ -132,6 +132,16 @@ struct CCSoundSection: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            #if os(iOS)
+                Toggle(isOn: $config.headGestureRequireDouble) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: "手势需连做两次")
+                        Text(verbatim: "点头连点两下、摇头左右两次才触发，减少误触")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            #endif
         } header: {
             Text(verbatim: "声音与触感")
         }

@@ -46,6 +46,8 @@ nonisolated enum CCStore {
         static let faceChimeOff = "cc.face.chimeOff"
         /// 后台闲置多少分钟休眠（`CCIdleSleepPolicy.Choice` 的 rawValue，0 ＝ 永不）。没存过 ＝ 默认 30。
         static let idleSleepMinutes = "cc.idleSleep.minutes"
+        /// 头部手势是否切到单次模式（**存的是「关掉双次了吗」**，默认开双次模式）。
+        static let headGestureSingleMode = "cc.headGesture.singleMode"
     }
 
     private static let keychainService = "com.higcp.closecrab.voice"
@@ -314,6 +316,12 @@ nonisolated enum CCStore {
     static var faceChime: Bool {
         get { !UserDefaults.standard.bool(forKey: Key.faceChimeOff) }
         set { UserDefaults.standard.set(!newValue, forKey: Key.faceChimeOff) }
+    }
+
+    /// AirPods 头部手势是否需连做两次才触发（默认开）。
+    static var headGestureRequireDouble: Bool {
+        get { !UserDefaults.standard.bool(forKey: Key.headGestureSingleMode) }
+        set { UserDefaults.standard.set(!newValue, forKey: Key.headGestureSingleMode) }
     }
 
     /// 耗电对照测试的 `cc.power` 探针（`-ccPowerReport YES`）：**持久化**的那几项原值，测前测后各读一次比对。

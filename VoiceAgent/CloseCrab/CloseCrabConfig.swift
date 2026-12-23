@@ -63,6 +63,15 @@ final class CloseCrabConfig {
     var haptics: Bool { didSet { CCStore.haptics = haptics } }
     /// bot「等你回话」「刚干完」时叮一声。见 `CCFaceChime`。存储位早就有，2026-12-16 才上设置页。
     var faceChime: Bool { didSet { CCStore.faceChime = faceChime } }
+    /// AirPods 头部手势需连做两次才触发（默认开，改后实时生效）。
+    var headGestureRequireDouble: Bool {
+        didSet {
+            CCStore.headGestureRequireDouble = headGestureRequireDouble
+            #if os(iOS)
+                HeadGestureDetector.shared.setRequireDoubleGesture(headGestureRequireDouble)
+            #endif
+        }
+    }
     /// 后台闲置多久休眠（`CCIdleSleep`，只在 iPhone / iPad 生效）。改了立刻按新时长重算。
     var idleSleep: CCIdleSleepPolicy.Choice {
         didSet {
@@ -84,6 +93,7 @@ final class CloseCrabConfig {
         appearance = CCStore.appearance
         haptics = CCStore.haptics
         faceChime = CCStore.faceChime
+        headGestureRequireDouble = CCStore.headGestureRequireDouble
         idleSleep = CCStore.idleSleep
     }
 

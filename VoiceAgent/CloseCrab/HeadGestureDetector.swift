@@ -97,6 +97,16 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     /// 抬下巴离开保持区进入回落态的比例（回落到峰值 75% 以下）。
     var chinUpLeaveHoldRatio: Double = 0.75
 
+    // MARK: 双次手势触发模式（默认开，可在 App 设置「手势需连做两次」切换对比）
+    /// 是否需要连做两次才触发（默认开；关闭则恢复单次触发）。
+    var requireDoubleGesture: Bool = true
+    /// 双点头两次独立往返之间的最大间隔（秒；参考 Noddle 0.45s，放宽到 1.2s）。
+    var doubleNodMaxGapSec: Double = 1.20
+    /// 双摇头至少需要的 yaw 反向次数（4 = 两次完整左右往返）。
+    var doubleShakeMinReversals: Int = 4
+    /// 双摇头总时长上限（秒）。
+    var doubleShakeMaxDurationSec: Double = 2.00
+
     // MARK: 诊断与采样率核对
     /// 后台 / 锁屏采样心跳与 timestamp 采样率核对周期（秒）。
     var heartbeatIntervalSec: Double = 10.0
@@ -106,6 +116,11 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     static let labelAttr = "cc.optl"
 
     static let round2 = HeadGestureConfig()
+    static var singleMode: HeadGestureConfig {
+        var c = HeadGestureConfig()
+        c.requireDoubleGesture = false
+        return c
+    }
 }
 
 /// 一帧耳机运动采样（与 CoreMotion 解耦，方便离线单元测试）。
@@ -154,6 +169,8 @@ nonisolated enum HeadGestureRejectReason: String, Sendable, Equatable {
     case lowDominance = "主轴优势不够"
     case insufficientReversals = "反向次数不够"
     case outlier = "野值"
+    case singleNod = "single_nod"
+    case singleShake = "single_shake"
 }
 
 nonisolated struct HeadGestureEvent: Sendable, Equatable {
@@ -272,7 +289,27 @@ nonisolated struct HeadGestureRateAudit: Sendable, Equatable {
 /// 6. tiltLeft / tiltRight 要求 |Δroll|≥20° 保持 ≥350ms、退出阈值 10°、期间 |Δpitch|,|Δyaw|<12°；
 /// 7. chinUp 要求相对基线抬起 Δpitch≥+15° 停留 0.25–1.8s、0.8s 内回落至 45% 以内、期间 |Δyaw|≤11° 且 |Δroll|≤15°。
 nonisolated struct HeadGestureClassifier: Sendable {
-    let config: HeadGestureConfig
+    var config: HeadGestureConfig
+
+    private struct PendingFirstNod: Sendable {
+        var startTime: TimeInterval
+        var completedAt: TimeInterval
+        var peakPitchSign: Double
+        var peakRate: Double
+        var amplitudeRad: Double
+        var dominanceRatio: Double
+        var maxYawAmp: Double
+        var peakYawRate: Double
+    }
+
+    private struct PendingFirstShake: Sendable {
+        var startedAt: TimeInterval
+        var completedAt: TimeInterval
+        var peakRate: Double
+        var amplitudeRad: Double
+        var dominanceRatio: Double
+        var reversals: Int
+    }
 
     private struct Baseline: Sendable {
         var pitch: Double
@@ -333,6 +370,8 @@ nonisolated struct HeadGestureClassifier: Sendable {
     private var lastSample: HeadGestureSample?
     private var nodTrack: NodTrack?
     private var shakeTrack: ShakeTrack?
+    private var pendingFirstNod: PendingFirstNod?
+    private var pendingFirstShake: PendingFirstShake?
     private var tiltState: TiltState = .idle
     private var chinUpState: ChinUpState = .idle
 
@@ -357,6 +396,8 @@ nonisolated struct HeadGestureClassifier: Sendable {
         lastSample = nil
         nodTrack = nil
         shakeTrack = nil
+        pendingFirstNod = nil
+        pendingFirstShake = nil
         tiltState = .idle
         chinUpState = .idle
         lastTriggerTime = -.infinity
@@ -428,6 +469,14 @@ nonisolated struct HeadGestureClassifier: Sendable {
 
         // 3. 更新静止重武装状态（冷却过期后，连续静止满 0.3s 才重新武装）
         updateArming(t: t, rotX: s.rotX, rotZ: s.rotZ)
+
+        // 3.5 双次手势待配对超时清理
+        if let first = pendingFirstNod, nodTrack == nil, t - first.completedAt > config.doubleNodMaxGapSec {
+            pendingFirstNod = nil
+        }
+        if let first = pendingFirstShake, shakeTrack == nil, t - first.startedAt > config.doubleShakeMaxDurationSec {
+            pendingFirstShake = nil
+        }
 
         // 4. 0.9s 内的连续摇头合并窗口：若仍在摇晃则延长合并窗、直接吞掉避免拆成两次
         if lastTriggerKind == .shake, t <= lastShakeMergeUntil {
@@ -525,6 +574,8 @@ nonisolated struct HeadGestureClassifier: Sendable {
             stillSince = nil
             nodTrack = nil
             shakeTrack = nil
+            pendingFirstNod = nil
+            pendingFirstShake = nil
             chinUpState = .idle
             if event.kind == .shake {
                 lastShakeMergeUntil = event.timestamp + config.shakeMergeWindowSec
@@ -659,8 +710,51 @@ nonisolated struct HeadGestureClassifier: Sendable {
             }()
             let yawRateCompeting = tr.peakYawRate >= 0.80 && tr.peakRate < tr.peakYawRate * 1.15
             if ratio < config.axisDominanceRatio || shakeInProgress || yawRateCompeting {
+                if shakeInProgress || yawRateCompeting {
+                    pendingFirstNod = nil
+                }
                 out.rejections.append(HeadGestureRejection(
                     candidate: .nod, reason: .lowDominance, timestamp: t,
+                    peakRateRadPerSec: tr.peakRate, amplitudeRad: tr.peakPitchAmp,
+                    durationMs: durMs, dominanceRatio: ratio, reversals: 1
+                ))
+                return
+            }
+            if config.requireDoubleGesture {
+                if let first = pendingFirstNod {
+                    let gap = tr.startTime - first.completedAt
+                    if gap >= 0, gap <= config.doubleNodMaxGapSec, tr.peakPitchSign == first.peakPitchSign {
+                        pendingFirstNod = nil
+                        let totalDurMs = Int(((t - first.startTime) * 1000).rounded())
+                        let peak = max(first.peakRate, tr.peakRate)
+                        let amp = max(first.amplitudeRad, tr.peakPitchAmp)
+                        let dom = min(first.dominanceRatio, ratio)
+                        let maxYaw = max(first.maxYawAmp, tr.maxYawAmp)
+                        let maxRz = max(first.peakYawRate, tr.peakYawRate)
+                        let detail = String(format: "双点头 gap=%dms yawAmp=%.2f peakRz=%.2f",
+                                            Int((gap * 1000).rounded()), maxYaw, maxRz)
+                        commitTrigger(HeadGestureEvent(
+                            kind: .nod, timestamp: t,
+                            peakRateRadPerSec: peak, durationMs: totalDurMs,
+                            amplitudeRad: amp, dominanceRatio: dom,
+                            reversals: 2, detail: detail
+                        ), out: &out)
+                        return
+                    }
+                }
+                // 首次点头：不触发、不进冷却、记 single_nod 候选，等 <=1.2s 内同向第二次点头
+                pendingFirstNod = PendingFirstNod(
+                    startTime: tr.startTime,
+                    completedAt: t,
+                    peakPitchSign: tr.peakPitchSign,
+                    peakRate: tr.peakRate,
+                    amplitudeRad: tr.peakPitchAmp,
+                    dominanceRatio: ratio,
+                    maxYawAmp: tr.maxYawAmp,
+                    peakYawRate: tr.peakYawRate
+                )
+                out.rejections.append(HeadGestureRejection(
+                    candidate: .nod, reason: .singleNod, timestamp: t,
                     peakRateRadPerSec: tr.peakRate, amplitudeRad: tr.peakPitchAmp,
                     durationMs: durMs, dominanceRatio: ratio, reversals: 1
                 ))
@@ -756,7 +850,13 @@ nonisolated struct HeadGestureClassifier: Sendable {
         let shakeAmp = max(max(tr.maxYawPos, tr.maxYawNeg), (tr.maxYawPos + tr.maxYawNeg) * 0.5)
         let ratio = shakeAmp / max(tr.maxPitchAmp, 1e-4)
 
-        // 达到 >= 2 次反向且角速度回落并静默 settleHoldSec → 判定完成
+        // 摇头一旦活跃，立刻清空待配对的首次点头与残留 nodTrack，杜绝摇头前后夹带的 pitch 凑成双点头或污染下一次点头
+        if tr.reversals >= 1 || tr.peakRate >= config.shakeRateThreshold * 0.75 || shakeAmp >= config.shakeMinAmplitudeRad * 0.60 {
+            pendingFirstNod = nil
+            nodTrack = nil
+        }
+
+        // 达到反向门槛且角速度回落并静默 settleHoldSec → 判定完成
         let isSlow = absRz <= config.shakeRateThreshold * config.shakeEndRateRatio
         if isSlow {
             if tr.settleSince == nil { tr.settleSince = t }
@@ -764,16 +864,26 @@ nonisolated struct HeadGestureClassifier: Sendable {
             tr.settleSince = nil
         }
 
+        let maxDur = config.requireDoubleGesture ? config.doubleShakeMaxDurationSec : config.shakeMaxDurationSec
         let settled = (tr.settleSince.map { t - $0 >= config.shakeSettleHoldSec } ?? false)
-        let timedOut = elapsed > config.shakeMaxDurationSec
-        let earlyValid = tr.reversals >= config.shakeMinReversals + 1
+        let timedOut = elapsed > maxDur
+        let earlyTargetRev = config.requireDoubleGesture
+            ? config.doubleShakeMinReversals
+            : (config.shakeMinReversals + 1)
+        let combinedDoubleReady: Bool = {
+            guard config.requireDoubleGesture, let prev = pendingFirstShake else { return false }
+            return t - prev.startedAt <= config.doubleShakeMaxDurationSec
+                && tr.reversals >= config.shakeMinReversals
+                && (prev.reversals + tr.reversals) >= config.doubleShakeMinReversals
+        }()
+        let earlyValid = (tr.reversals >= earlyTargetRev || combinedDoubleReady)
             && elapsed >= config.shakeMinDurationSec
+            && elapsed <= maxDur
             && shakeAmp >= config.shakeMinAmplitudeRad
             && tr.peakRate >= config.shakeRateThreshold
             && ratio >= config.axisDominanceRatio
 
-        // 若已经达到 >= 3 次反向且各项达标（不必等完全停稳，防连续摇头拖到超时），
-        // 或 >= 2 次反向并回稳，或超时收尾，结算本次候选
+        // 达到提前触发条件、或满足单次反向并回稳、或超时收尾，结算本次候选
         if earlyValid || (tr.reversals >= config.shakeMinReversals && settled) || (settled && elapsed >= 0.25) || timedOut {
             shakeTrack = nil
             let durMs = Int((elapsed * 1000).rounded())
@@ -830,6 +940,52 @@ nonisolated struct HeadGestureClassifier: Sendable {
             if ratio < config.axisDominanceRatio {
                 out.rejections.append(HeadGestureRejection(
                     candidate: .shake, reason: .lowDominance, timestamp: t,
+                    peakRateRadPerSec: tr.peakRate, amplitudeRad: shakeAmp,
+                    durationMs: durMs, dominanceRatio: ratio, reversals: tr.reversals
+                ))
+                return
+            }
+
+            if config.requireDoubleGesture {
+                if tr.reversals >= config.doubleShakeMinReversals, elapsed <= config.doubleShakeMaxDurationSec {
+                    pendingFirstShake = nil
+                    commitTrigger(HeadGestureEvent(
+                        kind: .shake, timestamp: t,
+                        peakRateRadPerSec: tr.peakRate, durationMs: durMs,
+                        amplitudeRad: shakeAmp, dominanceRatio: ratio,
+                        reversals: tr.reversals, detail: "双摇头 rev=\(tr.reversals)"
+                    ), out: &out)
+                    return
+                }
+                if let prev = pendingFirstShake,
+                   t - prev.startedAt <= config.doubleShakeMaxDurationSec,
+                   (prev.reversals + tr.reversals) >= config.doubleShakeMinReversals
+                {
+                    pendingFirstShake = nil
+                    let totalDurMs = Int(((t - prev.startedAt) * 1000).rounded())
+                    let totalRev = prev.reversals + tr.reversals
+                    commitTrigger(HeadGestureEvent(
+                        kind: .shake, timestamp: t,
+                        peakRateRadPerSec: max(prev.peakRate, tr.peakRate),
+                        durationMs: totalDurMs,
+                        amplitudeRad: max(prev.amplitudeRad, shakeAmp),
+                        dominanceRatio: min(prev.dominanceRatio, ratio),
+                        reversals: totalRev,
+                        detail: "双摇头(两段) rev=\(totalRev)"
+                    ), out: &out)
+                    return
+                }
+                // 单次摇头（2–3 次反向）：不触发、不进冷却、记 single_shake 候选
+                pendingFirstShake = PendingFirstShake(
+                    startedAt: tr.startTime,
+                    completedAt: t,
+                    peakRate: tr.peakRate,
+                    amplitudeRad: shakeAmp,
+                    dominanceRatio: ratio,
+                    reversals: tr.reversals
+                )
+                out.rejections.append(HeadGestureRejection(
+                    candidate: .shake, reason: .singleShake, timestamp: t,
                     peakRateRadPerSec: tr.peakRate, amplitudeRad: shakeAmp,
                     durationMs: durMs, dominanceRatio: ratio, reversals: tr.reversals
                 ))
@@ -1591,8 +1747,25 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
     private var delegateProxy: DelegateProxy?
 
     private init() {
-        self.classifier = HeadGestureClassifier(config: config)
-        self.rateAudit = HeadGestureRateAudit(intervalSec: config.heartbeatIntervalSec)
+        var initial = HeadGestureConfig.round2
+        initial.requireDoubleGesture = CCStore.headGestureRequireDouble
+        self.classifier = HeadGestureClassifier(config: initial)
+        self.rateAudit = HeadGestureRateAudit(intervalSec: initial.heartbeatIntervalSec)
+    }
+
+    /// 设置页开关切换「手势需连做两次」时实时生效（绝不在 MainActor 闭包里直接入队 motionQueue）。
+    @MainActor
+    func setRequireDoubleGesture(_ enabled: Bool) {
+        applyRequireDoubleOnMotionQueue(enabled)
+    }
+
+    nonisolated private func applyRequireDoubleOnMotionQueue(_ enabled: Bool) {
+        motionQueue.addOperation { [weak self] in
+            guard let self else { return }
+            self.classifier.config.requireDoubleGesture = enabled
+            self.classifier.reset()
+            self.log("模式切换：手势需连做两次=\(enabled ? "开（双次触发）" : "关（单次触发）")")
+        }
     }
 
     @MainActor
@@ -1603,8 +1776,12 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
 
         let avail = motionManager.isDeviceMotionAvailable
         let auth = Self.authDescription(CMHeadphoneMotionManager.authorizationStatus())
+        let dbl = CCStore.headGestureRequireDouble
+        applyRequireDoubleOnMotionQueue(dbl)
         log(
-            "启动(R2)：isDeviceMotionAvailable=\(avail) auth=\(auth) 基线=慢跟随α=\(fmt(config.baselineAlpha)) "
+            "启动(R2)：isDeviceMotionAvailable=\(avail) auth=\(auth) 双次模式=\(dbl ? "开" : "关") "
+            + "(双点头间隔<=\(fmt(config.doubleNodMaxGapSec))s 双摇头rev>=\(config.doubleShakeMinReversals)/<=\(fmt(config.doubleShakeMaxDurationSec))s) "
+            + "基线=慢跟随α=\(fmt(config.baselineAlpha)) "
             + "nod(>=\(fmt(config.nodRateThreshold))rad/s/\(fmt(config.nodMinAmplitudeRad))rad/<=\(fmt(config.nodMaxDurationSec))s兜底\(fmt(config.nodSlowMaxDurationSec))s/回位\(Int(config.returnToPeakRatio * 100))%) "
             + "shake(>=\(fmt(config.shakeRateThreshold))rad/s/\(fmt(config.shakeMinAmplitudeRad))rad/rev>=\(config.shakeMinReversals)/<=\(fmt(config.shakeMaxDurationSec))s/合并\(fmt(config.shakeMergeWindowSec))s) "
             + "优势比>=\(fmt(config.axisDominanceRatio)) 冷却=\(fmt(config.cooldownSec))s+相对静止\(fmt(config.rearmStillSec))s(<\(fmt(config.stillRateXRadPerSec))/\(fmt(config.stillRateZRadPerSec))) "
