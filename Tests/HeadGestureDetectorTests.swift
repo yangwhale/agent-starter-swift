@@ -119,20 +119,20 @@ do {
     check(r.events.first?.detail == "常规", "常规点头应标 常规")
 }
 
-// 2. 慢点头兜底（在 1.32s 回到 45%，落在 1.2..1.5s）应触发，超过 1.5s 未回位应记超时被拒
+// 2. 慢点头兜底（在约 1.06s 回到 45%，落在 0.95..1.20s）应触发，超过 1.20s 未回位应记超时被拒
 do {
     var c = HeadGestureClassifier()
     prime(&c)
-    // 总轨迹 1.75s，在约 1.32s 处回到 45% → 触发慢点头兜底
-    let ok = feed(&c, makeNod(startTime: 1.0, duration: 1.75, amplitude: 0.90, returnEndRatio: 0.1))
+    // 总轨迹 1.40s，在约 1.06s 处回到 45% → 触发慢点头兜底
+    let ok = feed(&c, makeNod(startTime: 1.0, duration: 1.40, amplitude: 0.70, returnEndRatio: 0.1))
     check(ok.events.count == 1 && ok.events[0].kind == .nod, "慢点头兜底应识别，实际 \(ok.events) / \(ok.rejections)")
     check(ok.events.first?.detail == "慢点头兜底", "慢点头应标 慢点头兜底，实际 \(ok.events.first?.detail ?? "nil")")
 
     var c2 = HeadGestureClassifier()
     prime(&c2)
-    // 总轨迹 2.40s，到 1.5s 时仍未回到 45% → 超时被拒
-    let bad = feed(&c2, makeNod(startTime: 1.0, duration: 2.40, amplitude: 0.90, returnEndRatio: 0.1))
-    check(bad.events.isEmpty, "2.40s 超时不应触发")
+    // 总轨迹 2.00s，到 1.20s 时仍未回到 45% → 超时被拒（过滤说话/看屏慢漂移）
+    let bad = feed(&c2, makeNod(startTime: 1.0, duration: 2.00, amplitude: 0.70, returnEndRatio: 0.1))
+    check(bad.events.isEmpty, "2.00s 超时不应触发")
     check(bad.rejections.contains { $0.candidate == .nod && $0.reason == .timeout }, "超时应记录被拒原因=超时")
 }
 
@@ -628,6 +628,50 @@ do {
     let afterRough = feed(&c, makeNod(startTime: t3 + 2.20, duration: 0.35, amplitude: 0.25, basePitch: 0, baseYaw: 0))
     check(afterRough.events.count == 1 && afterRough.events[0].kind == .nod,
           "剧烈晃动超 2.0s 后兜底重武装应识别 nod，实际 \(afterRough.events) / \(afterRough.rejections)")
+}
+
+// 21. 轻幅小点头（amp=0.10 rad, peak≈1.43 rad/s, dur=0.22s）与轻幅摇头（amp=0.18 rad, rev>=2）第一下即识别；慢漂移 1.4s 仍被拦截
+do {
+    var c1 = HeadGestureClassifier()
+    prime(&c1, pitch: 0, yaw: 0, roll: 0)
+    let gentleNod = feed(&c1, makeNod(startTime: 1.0, duration: 0.22, amplitude: 0.10, basePitch: 0, baseYaw: 0))
+    check(gentleNod.events.count == 1 && gentleNod.events[0].kind == .nod,
+          "轻幅小点头(0.10rad/0.22s)应第一下识别，实际 \(gentleNod.events) / \(gentleNod.rejections)")
+
+    var c2 = HeadGestureClassifier()
+    prime(&c2, pitch: 0, yaw: 0, roll: 0)
+    let gentleShake = feed(&c2, makeShake(startTime: 1.0, duration: 0.85, amplitude: 0.18, halfCycles: 3, basePitch: 0, baseYaw: 0))
+    check(gentleShake.events.count == 1 && gentleShake.events[0].kind == .shake,
+          "轻幅 3 半周摇头(0.18rad)应第一下识别，实际 \(gentleShake.events) / \(gentleShake.rejections)")
+
+    var c3 = HeadGestureClassifier()
+    prime(&c3, pitch: 0, yaw: 0, roll: 0)
+    // 模拟 19:05:48 慢低头漂移：幅小且耗时长（1.8s 才回正，到 1.20s 仍未回位）
+    let slowDrift = feed(&c3, makeNod(startTime: 1.0, duration: 1.90, amplitude: 0.12, basePitch: 0, baseYaw: 0))
+    check(slowDrift.events.isEmpty, "慢低头漂移(1.9s)不应误触发 nod，实际 \(slowDrift.events)")
+}
+
+// 22. 手势选择提示音 WAV 合成校验（左/右两音均 <=0.30s、格式有效且波形明显不同）
+do {
+    let nodWav = HeadGestureEarconRules.makeWAV(for: .nod)
+    let shakeWav = HeadGestureEarconRules.makeWAV(for: .shake)
+    check(nodWav != nil && shakeWav != nil, "nod 和 shake 都应生成提示音 WAV")
+    check(HeadGestureEarconRules.makeWAV(for: .tiltLeft) == nil, "非选择手势不应生成提示音")
+    check(HeadGestureEarconRules.nodDurationSec <= 0.30 && HeadGestureEarconRules.shakeDurationSec <= 0.30,
+          "左右提示音时长都必须 <= 0.30s")
+    if let n = nodWav, let s = shakeWav {
+        check(String(data: n.prefix(4), encoding: .ascii) == "RIFF", "nod WAV 头部应为 RIFF")
+        check(String(data: n.subdata(in: 8 ..< 12), encoding: .ascii) == "WAVE", "nod WAV 格式应为 WAVE")
+        check(String(data: s.prefix(4), encoding: .ascii) == "RIFF", "shake WAV 头部应为 RIFF")
+        check(n != s, "选左与选右提示音波形必须明显不同")
+        // 核对非静音且采样数与时长一致
+        let expectedNodBytes = 44 + Int((HeadGestureEarconRules.nodDurationSec * Double(HeadGestureEarconRules.sampleRate)).rounded()) * 2
+        let expectedShakeBytes = 44 + Int((HeadGestureEarconRules.shakeDurationSec * Double(HeadGestureEarconRules.sampleRate)).rounded()) * 2
+        check(n.count == expectedNodBytes, "nod WAV 字节数不符：\(n.count) vs \(expectedNodBytes)")
+        check(s.count == expectedShakeBytes, "shake WAV 字节数不符：\(s.count) vs \(expectedShakeBytes)")
+        let hasSignal = n.dropFirst(44).contains { $0 != 0 } && s.dropFirst(44).contains { $0 != 0 }
+        check(hasSignal, "提示音 PCM 不能全静音")
+    }
 }
 
 print("HeadGestureDetectorTests: \(passed) passed, \(failed) failed")

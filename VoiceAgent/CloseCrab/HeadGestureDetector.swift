@@ -16,24 +16,24 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var outlierMaxYawRad: Double = 90.0 * .pi / 180.0
 
     // MARK: 点头 nod
-    /// 点头峰值角速度下限（rad/s）。
-    var nodRateThreshold: Double = 1.6
-    /// 点头最小角度幅度（rad，0.14 rad ≈ 8.0°；实测快利落点头常在 0.14–0.17 rad，保持 peak>=1.60 与优势比>=1.25 防误报）。
-    var nodMinAmplitudeRad: Double = 0.14
-    /// 点头常规时长上限（秒）。
-    var nodMaxDurationSec: Double = 1.2
-    /// 慢点头兜底时长上限（秒）。
-    var nodSlowMaxDurationSec: Double = 1.5
+    /// 点头峰值角速度下限（rad/s；1.60 → 1.25：19:00-19:08 实测小幅点头中位 1.40 rad/s，下调后首试命中率 3/12→11/12）。
+    var nodRateThreshold: Double = 1.25
+    /// 点头最小角度幅度（rad，0.09 rad ≈ 5.2°；原 0.14 rad 拦掉 27 次真实轻点头，中位 0.10 rad）。
+    var nodMinAmplitudeRad: Double = 0.09
+    /// 点头常规时长上限（秒；收紧 1.20→0.95s 过滤说话/看屏慢低头漂移）。
+    var nodMaxDurationSec: Double = 0.95
+    /// 慢点头兜底时长上限（秒；收紧 1.50→1.20s，实测真点头 220–980ms，慢漂移误报在 1.34–1.50s）。
+    var nodSlowMaxDurationSec: Double = 1.20
     /// 点头最短总时长（秒），过滤触碰耳机毛刺。
     var nodMinDurationSec: Double = 0.12
     /// 回位判据：相对基线偏移回到峰值偏移的该比例以内即算完成（0.45 = 45%）。
     var returnToPeakRatio: Double = 0.45
 
     // MARK: 摇头 shake
-    /// 摇头峰值角速度下限（rad/s）。
-    var shakeRateThreshold: Double = 2.0
-    /// 摇头最小角度幅度（rad，约 14.3°）。
-    var shakeMinAmplitudeRad: Double = 0.25
+    /// 摇头峰值角速度下限（rad/s；2.00 → 1.65，保持 rev>=2 下零日常误报且捞回 3 次轻摇头）。
+    var shakeRateThreshold: Double = 1.65
+    /// 摇头最小角度幅度（rad，0.17 rad ≈ 9.7°；原 0.25 rad 拦掉 3 次 rev=2–3 的真实轻摇头）。
+    var shakeMinAmplitudeRad: Double = 0.17
     /// 摇头至少需要的反向次数（2 = 左→右→左 或 右→左→右，排除扭头看一眼再回来）。
     var shakeMinReversals: Int = 2
     /// 摇头总时长上限（秒）：略放宽到 1.8s，避免连续多来回摇头被 1.5s 误杀。
@@ -44,8 +44,8 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var shakeMergeWindowSec: Double = 0.90
     /// 两次反向之间的最短时间间隔（秒），过滤高频抖动。
     var minReversalGapSec: Double = 0.06
-    /// 摇头反向计数角速度比例（0.45 × 2.0 = 0.90 rad/s）：回中减速段比首摆稍缓，
-    /// 单独放宽反向计数门槛可减少真摇头只数到 rev=1 的漏检，同时保持峰值 >= 2.0 与 rev >= 2 防扭头误报。
+    /// 摇头反向计数角速度比例（0.45 × 1.65 ≈ 0.74 rad/s）：回中减速段比首摆稍缓，
+    /// 单独放宽反向计数门槛可减少真摇头只数到 rev=1 的漏检，同时保持 rev >= 2 防扭头误报。
     var shakeReversalRateRatio: Double = 0.45
     /// 判定摇头收尾的静止/减速角速度比例。
     var shakeEndRateRatio: Double = 0.35
@@ -53,8 +53,8 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var shakeSettleHoldSec: Double = 0.12
 
     // MARK: 主轴优势与被拒候选门槛
-    /// 主轴优势比（按幅度比：主轴幅度 / 副轴幅度 >= 1.25）。
-    var axisDominanceRatio: Double = 1.25
+    /// 主轴优势比（按幅度比：主轴幅度 / 副轴幅度 >= 1.38；实测真点头均 >= 1.80、真摇头均 >= 3.13，1.38 可滤掉低优势比误报）。
+    var axisDominanceRatio: Double = 1.38
     /// 候选门槛比例：任一轴幅度或角速度达到该手势阈值的 60% 以上未触发时记录被拒原因。
     var candidateLogRatio: Double = 0.60
 
@@ -65,9 +65,9 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var rearmStillSec: Double = 0.30
     /// 走路/晃动场景兜底重武装时长（秒）。
     var maxRearmWaitSec: Double = 2.0
-    /// 相对静止阈值比例（占动作触发角速度阈值的比例，0.28 ⇒ pitch < 0.45 rad/s, yaw < 0.56 rad/s）：
+    /// 相对静止阈值比例（占动作触发角速度阈值的比例，0.34 ⇒ pitch < 0.43 rad/s, yaw < 0.56 rad/s）：
     /// 走路/站立自然微晃（0.10–0.35 rad/s）视作静止，真点头/摇头之间的短停顿也能立刻重武装。
-    var stillRateRatio: Double = 0.28
+    var stillRateRatio: Double = 0.34
     var stillRateXRadPerSec: Double { nodRateThreshold * stillRateRatio }
     var stillRateZRadPerSec: Double { shakeRateThreshold * stillRateRatio }
 
@@ -1365,11 +1365,173 @@ nonisolated struct HeadGestureTelemetryWindow: Sendable, Equatable {
     }
 }
 
+/// 手势选择短提示音的纯 Foundation WAV 合成规则（44.1kHz 16-bit PCM 单声道，各 <= 0.30 秒）。
+///
+/// - 选左（nod）：清脆上扬两声（C6 1046.5Hz 90ms + 20ms 间隔 + F6 1396.9Hz 120ms，共 230ms）
+/// - 选右（shake）：柔和下行一声（E5 659.3Hz → B4 493.9Hz 连续下滑，共 210ms）
+nonisolated enum HeadGestureEarconRules {
+    static let sampleRate: Int = 44_100
+    static let nodDurationSec: Double = 0.23
+    static let shakeDurationSec: Double = 0.21
+
+    static func durationSec(for kind: HeadGestureKind) -> Double? {
+        switch kind {
+        case .nod: nodDurationSec
+        case .shake: shakeDurationSec
+        case .tiltLeft, .tiltRight, .chinUp: nil
+        }
+    }
+
+    static func makeWAV(for kind: HeadGestureKind) -> Data? {
+        switch kind {
+        case .nod:
+            return encodePCM16WAV(samples: synthNod(), sampleRate: sampleRate)
+        case .shake:
+            return encodePCM16WAV(samples: synthShake(), sampleRate: sampleRate)
+        case .tiltLeft, .tiltRight, .chinUp:
+            return nil
+        }
+    }
+
+    /// 选左（点头）：上扬两声（C6 → F6，230ms）。
+    private static func synthNod() -> [Int16] {
+        let sr = Double(sampleRate)
+        let n = Int((nodDurationSec * sr).rounded())
+        var out = [Int16](repeating: 0, count: n)
+        let gain = 0.38
+        for i in 0 ..< n {
+            let t = Double(i) / sr
+            let val: Double
+            if t < 0.090 {
+                // 第一声 C6 (1046.5 Hz)
+                let env = envelope(localT: t, dur: 0.090, attack: 0.008, release: 0.025)
+                let f = 1046.5
+                val = env * (sin(2.0 * .pi * f * t) + 0.16 * sin(4.0 * .pi * f * t))
+            } else if t >= 0.110 {
+                // 第二声 F6 (1396.9 Hz)，上扬纯四度
+                let lt = t - 0.110
+                let env = envelope(localT: lt, dur: 0.120, attack: 0.008, release: 0.040)
+                let f = 1396.9
+                val = env * (sin(2.0 * .pi * f * lt) + 0.16 * sin(4.0 * .pi * f * lt))
+            } else {
+                val = 0
+            }
+            let clamped = max(-1.0, min(1.0, val * gain))
+            out[i] = Int16((clamped * 32_767.0).rounded())
+        }
+        return out
+    }
+
+    /// 选右（摇头）：下行一声（E5 659.3Hz → B4 493.9Hz，210ms）。
+    private static func synthShake() -> [Int16] {
+        let sr = Double(sampleRate)
+        let n = Int((shakeDurationSec * sr).rounded())
+        var out = [Int16](repeating: 0, count: n)
+        let gain = 0.38
+        let fStart = 659.3
+        let fEnd = 493.9
+        var phase = 0.0
+        for i in 0 ..< n {
+            let t = Double(i) / sr
+            let u = min(1.0, max(0.0, t / shakeDurationSec))
+            let freq = fStart + (fEnd - fStart) * u
+            phase += 2.0 * .pi * freq / sr
+            let env = envelope(localT: t, dur: shakeDurationSec, attack: 0.010, release: 0.055)
+            let val = env * (sin(phase) + 0.14 * sin(2.0 * phase))
+            let clamped = max(-1.0, min(1.0, val * gain))
+            out[i] = Int16((clamped * 32_767.0).rounded())
+        }
+        return out
+    }
+
+    private static func envelope(localT: Double, dur: Double, attack: Double, release: Double) -> Double {
+        guard localT >= 0, localT <= dur else { return 0 }
+        var e = 1.0
+        if localT < attack {
+            e = 0.5 - 0.5 * cos(.pi * (localT / attack))
+        }
+        let rem = dur - localT
+        if rem < release {
+            e *= 0.5 - 0.5 * cos(.pi * (rem / release))
+        }
+        return e
+    }
+
+    private static func encodePCM16WAV(samples: [Int16], sampleRate: Int) -> Data {
+        let dataBytes = samples.count * 2
+        let riffSize = 36 + dataBytes
+        var d = Data(capacity: 44 + dataBytes)
+        func appendASCII(_ s: String) { d.append(contentsOf: s.utf8) }
+        func appendUInt32LE(_ v: UInt32) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { d.append(contentsOf: $0) }
+        }
+        func appendUInt16LE(_ v: UInt16) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { d.append(contentsOf: $0) }
+        }
+        appendASCII("RIFF")
+        appendUInt32LE(UInt32(riffSize))
+        appendASCII("WAVE")
+        appendASCII("fmt ")
+        appendUInt32LE(16)                      // PCM chunk size
+        appendUInt16LE(1)                       // PCM format
+        appendUInt16LE(1)                       // mono
+        appendUInt32LE(UInt32(sampleRate))
+        appendUInt32LE(UInt32(sampleRate * 2))  // byte rate
+        appendUInt16LE(2)                       // block align
+        appendUInt16LE(16)                      // bits per sample
+        appendASCII("data")
+        appendUInt32LE(UInt32(dataBytes))
+        for s in samples {
+            var le = s.littleEndian
+            withUnsafeBytes(of: &le) { d.append(contentsOf: $0) }
+        }
+        return d
+    }
+}
+
 #if os(iOS) && canImport(CoreMotion)
 
 import AVFoundation
 import CoreMotion
 import UIKit
+
+/// 手势选择本地短提示音播放器：
+/// 复用 App 现有 `AVAudioSession`（不改 category/active、不打断正在播的语音回复、混音直走耳机、不受静音键影响）。
+@MainActor
+private final class HeadGestureEarcon {
+    static let shared = HeadGestureEarcon()
+
+    private var players: [HeadGestureKind: AVAudioPlayer] = [:]
+
+    private init() {}
+
+    func prepare() {
+        for kind in [HeadGestureKind.nod, HeadGestureKind.shake] {
+            _ = player(for: kind)
+        }
+    }
+
+    @discardableResult
+    func play(_ kind: HeadGestureKind) -> Bool {
+        guard let p = player(for: kind) else { return false }
+        p.stop()
+        p.currentTime = 0
+        return p.play()
+    }
+
+    private func player(for kind: HeadGestureKind) -> AVAudioPlayer? {
+        if let existing = players[kind] { return existing }
+        guard let wav = HeadGestureEarconRules.makeWAV(for: kind),
+              let p = try? AVAudioPlayer(data: wav, fileTypeHint: AVFileType.wav.rawValue)
+        else { return nil }
+        p.volume = 1.0
+        p.prepareToPlay()
+        players[kind] = p
+        return p
+    }
+}
 
 /// AirPods 头部动作识别原型（第二轮：只打 `[CCHeadGesture]` 诊断日志，不触发任何动作）。
 nonisolated final class HeadGestureDetector: @unchecked Sendable {
@@ -1437,6 +1599,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
         let proxy = DelegateProxy(owner: self)
         self.delegateProxy = proxy
         motionManager.delegate = proxy
+        HeadGestureEarcon.shared.prepare()
 
         installLifecycleObservers()
         refreshContext(reason: "启动")
@@ -1561,6 +1724,8 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
                     log("⚠️ 头部手势回答发送失败：找不到房间 \(roomName)")
                     continue
                 }
+                let played = HeadGestureEarcon.shared.play(gesture)
+                log("播放选择提示音：gesture=\(gesture.rawValue) (\(gesture == .nod ? "左·上扬两声" : "右·下行一声")) ok=\(played)")
                 Task { @MainActor [weak self] in
                     let ok = await slot.quickReply.sendGesture(text, gesture: gesture.rawValue, label: label)
                     self?.log(
