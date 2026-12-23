@@ -496,6 +496,30 @@ final class CCChatStore {
         emit([.reload])
     }
 
+    /// 把已有服务端 `oseq` 但排序键 `key` 被滞后推到底部（`key != oseq`）的历史行按服务端 `oseq` 重新归位。
+    /// 只动已确认段（`key != nil` 且 `oseq != nil`），待发尾段保持原相对顺序，不丢行、不重复。
+    @discardableResult
+    func realignToServerOrder() -> Int {
+        var fixed = 0
+        for id in ids {
+            guard var it = items[id], let o = it.oseq, it.key != nil, it.key != o else { continue }
+            it.key = o
+            items[id] = it
+            fixed += 1
+        }
+        guard fixed > 0 else { return 0 }
+        let confirmed = ids.filter { items[$0]?.key != nil }
+            .sorted { a, b in
+                let ka = items[a]?.key ?? Int.max
+                let kb = items[b]?.key ?? Int.max
+                return ka != kb ? ka < kb : a < b
+            }
+        let pending = ids.filter { items[$0]?.key == nil }
+        ids = confirmed + pending
+        emit([.reload])
+        return fixed
+    }
+
     private func emit(_ c: [Change]) {
         guard !c.isEmpty else { return }
         onChange?(c)

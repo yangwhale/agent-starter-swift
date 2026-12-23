@@ -58,8 +58,8 @@ final class CCQuickReplySender {
         return true
     }
 
-    /// AirPods 头部手势回答：走 LiveKit 文本流 `lk.chat` 并附加 `cc.gesture` / `cc.optl` 属性，
-    /// 服务端照常交给 bot，同时按中间提示档念「好，<短标签>」（CloseCrab `e9a38ae`）。
+    /// AirPods 头部手势回答：新聊天页走 `feed.sendGesture`（复用同一条本地插行与服务端核对落位流程，
+    /// 仅多带 `cc.gesture` / `cc.optl` 两个 attributes 供服务端念确认句，CloseCrab `e9a38ae`）。
     @discardableResult
     func sendGesture(_ text: String, gesture: String, label: String) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -68,6 +68,18 @@ final class CCQuickReplySender {
         repliedText = trimmed
         repliedAt = at
         lastError = nil
+
+        if CCChatPipeline.enabled, let feed {
+            let ok = await feed.sendGesture(text: trimmed, gesture: gesture, label: label)
+            if !ok {
+                if repliedAt == at {
+                    repliedText = nil
+                    repliedAt = nil
+                }
+                lastError = "没发出去"
+            }
+            return ok
+        }
 
         let sid = UUID().uuidString.lowercased()
         var attrs: [String: String] = [HeadGestureConfig.gestureAttr: gesture]
@@ -90,9 +102,6 @@ final class CCQuickReplySender {
                 "CCQuickReply",
                 "手势回答发出 topic=\(sentInfo.topic) id=\(sentInfo.id) attrs=[\(attrSummary)] len=\(trimmed.count)"
             )
-            if CCChatPipeline.enabled, let feed {
-                feed.recordGestureSent(id: "cca-\(sid)", text: trimmed)
-            }
             return true
         } catch {
             if repliedAt == at {

@@ -273,11 +273,79 @@ final class CCChatFeed {
         return true
     }
 
-    /// 头部手势通过 `lk.chat` 发出后同步上屏，使用与服务端影子行相同的 `cca-<stream_id>` 避免重复。
-    func recordGestureSent(id: String, text: String) {
-        store.sendLocal(id: id, text: text, quote: nil)
-        store.setSend(id, .sent)
-        CCDiagLog.shared.write("CCChatFeed", "\(roomName) 手势回答已发 \(CCDiagLogRules.messageMeta(id: id, text: text, kind: "gesture"))")
+    /// 头部手势回答：完全复用本机插行（`cca-<cid>` + `store.sendLocal`）与服务端核对落位流程，
+    /// 仅在传输层走 `lk.chat` 文本流附带 `cc.gesture` / `cc.optl` 属性（供服务端念确认句并写同 id 影子）。
+    @discardableResult
+    func sendGesture(text: String, gesture: String, label: String) async -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, t.count <= 2000 else { return false }
+        let cid = UUID().uuidString.lowercased()
+        let id = CCAttachRules.lineID(cid: cid)
+        store.sendLocal(id: id, text: t, quote: nil)
+        CCDiagLog.shared.write("CCChatFeed", "\(roomName) 手势回答发送 \(CCDiagLogRules.messageMeta(id: id, text: t, kind: "gesture"))"
+            + " gesture=\(gesture) label=\(label) \(CCDiagLog.roomState(room, bot: target.stringValue))")
+
+        var attrs: [String: String] = [HeadGestureConfig.gestureAttr: gesture]
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanLabel.isEmpty {
+            attrs[HeadGestureConfig.labelAttr] = cleanLabel
+        }
+        let options = StreamTextOptions(
+            topic: HeadGestureConfig.chatTopic,
+            attributes: attrs,
+            id: cid
+        )
+        do {
+            let sentInfo = try await room.localParticipant.sendText(t, options: options)
+            let attrSummary = sentInfo.attributes
+                .sorted { $0.key < $1.key }
+                .map { "\($0.key)=\($0.value)" }
+                .joined(separator: ",")
+            CCDiagLog.shared.write(
+                "CCQuickReply",
+                "手势回答发出 topic=\(sentInfo.topic) id=\(sentInfo.id) attrs=[\(attrSummary)] len=\(t.count)"
+            )
+            // 立刻向服务端核对影子行，拿回真实 oseq / state 并按服务端序号落位（不留在待发尾段）
+            confirmGesture(id)
+            return true
+        } catch {
+            store.setSend(id, .failed, error: "没发出去（\(error.localizedDescription)）")
+            CCDiagLog.shared.write("CCQuickReply", "手势快捷回复没发出去 gesture=\(gesture) len=\(t.count)（\(CCDiagLog.describe(error))）")
+            return false
+        }
+    }
+
+    /// 手势回答经 `lk.chat` 发出后，立刻用 `cc.line.get` 核对影子行以拿到服务端 `oseq` 与排队状态。
+    /// `lk.chat` 服务端写影子是异步的，短退避重试（0.15 / 0.35 / 0.8 / 2.0s）避免首查抢在写影子之前误判 gone。
+    private func confirmGesture(_ id: String) {
+        Task { @MainActor [weak self] in
+            let delays: [Double] = [0.15, 0.35, 0.8, 2.0]
+            for (idx, delay) in delays.enumerated() {
+                try? await Task.sleep(for: .seconds(delay))
+                guard let self, self.store.item(id)?.key == nil else { return }
+                do {
+                    let d = try await self.rpc("cc.line.get", ["id": id])
+                    if d["status"] as? String == "line",
+                       let row = d["line"] as? [String: Any],
+                       let l = CCServerLine.parse(row)
+                    {
+                        self.store.apply(l)
+                        if self.store.item(id)?.send == .pending { self.store.setSend(id, .sent) }
+                        if self.store.realignToServerOrder() > 0 { self.scheduleSave() }
+                        CCDiagLog.shared.write("CCChatFeed", "\(self.roomName) 手势回答已核对落位 id=\(id) oseq=\(l.oseq ?? -1) state=\(l.state ?? "?") attempt=\(idx + 1)")
+                        return
+                    }
+                } catch {
+                    if String(describing: error).contains("1400") {
+                        self.store.settleLocal(id)
+                        return
+                    }
+                }
+            }
+            guard let self, self.store.item(id)?.key == nil else { return }
+            self.store.setSend(id, .unconfirmed)
+            CCDiagLog.shared.write("CCChatFeed", "\(self.roomName) 手势回答暂未拿到服务端影子 id=\(id)，转未确认待重连核对")
+        }
     }
 
     /// 发送失败的那条点了重发：同一个 cid 再发（服务端按 cid 幂等）。
@@ -336,7 +404,7 @@ final class CCChatFeed {
         }
         let ids = store.ids.filter { id in
             guard id.hasPrefix("cca-"), !inflight.contains(id), let it = store.item(id) else { return false }
-            return it.send == .unconfirmed || (it.send == .pending && it.key == nil)
+            return it.send == .unconfirmed || ((it.send == .pending || it.send == .sent) && it.key == nil)
         }
         if !ids.isEmpty { CCDiagLog.shared.write("CCChatFeed", "\(roomName) 核对 \(ids.count) 条待发 / 未确认的打字") }
         for id in ids {
@@ -349,10 +417,20 @@ final class CCChatFeed {
                     if store.item(id)?.send != .failed { store.setSend(id, .sent) }
                 }
             case "gone":
-                await post(id: id, source: .resend)
+                // 仅未确认/待发走 cc.post 重发；已标 sent 却没序号的历史行直接按本机时间落定，不重复投递
+                if store.item(id)?.send == .sent {
+                    store.settleLocal(id)
+                } else {
+                    await post(id: id, source: .resend)
+                }
             default:
                 break
             }
+        }
+        let realigned = store.realignToServerOrder()
+        if realigned > 0 {
+            CCDiagLog.log("CCChatFeed", "\(roomName) 核对后按服务端 oseq 归位 \(realigned) 条错位气泡")
+            scheduleSave()
         }
     }
 
@@ -584,6 +662,11 @@ final class CCChatFeed {
         guard let data = try? Data(contentsOf: fileURL),
               let s = try? JSONDecoder().decode(CCChatStore.Snapshot.self, from: data) else { return }
         store.restore(s)
+        let realigned = store.realignToServerOrder()
+        if realigned > 0 {
+            CCDiagLog.log("CCChatFeed", "\(roomName) 启动加载时按服务端 oseq 归位 \(realigned) 条错位气泡")
+            scheduleSave()
+        }
     }
 
     /// 至多每秒落盘一次（§0.3 第 4 条）。

@@ -340,5 +340,35 @@ do {
     check("点重发回转圈 ⇒ 删除入口没了，重量行高", got == [.update(id: "ccv-h", height: true)], "\(got)")
 }
 
+// ⑲ 堆在底部的旧手势回答气泡（key > oseq）按服务端 oseq 归位，不丢不重，待发尾段保持不动（Chris 12-23 19:14）
+do {
+    let s = CCChatStore()
+    s.apply(bot("ccr-q1", "题1", o: 1000))
+    // 模拟旧 bug：本机插行后没核对 oseq，bot 回复先到，随后补拉回旧 oseq 时 key 被推到 maxKey+1
+    s.sendLocal(id: "cca-g1", text: "选A1", now: 1.5)
+    s.setSend("cca-g1", .sent)
+    s.apply(bot("ccr-q2", "题2", o: 2000))
+    s.sendLocal(id: "cca-g2", text: "选B2", now: 2.5)
+    s.setSend("cca-g2", .sent)
+    s.apply(bot("ccr-end", "结束", o: 3000))
+    // 补拉返回服务端真实 oseq（1500、2500），但因晚到被 apply 推到底部（key=3001、3002）
+    s.apply([
+        CCServerLine(id: "cca-g1", side: .mine, text: "选A1", state: "submitted", oseq: 1500, trev: 1, ts: 1.5),
+        CCServerLine(id: "cca-g2", side: .mine, text: "选B2", state: "submitted", oseq: 2500, trev: 1, ts: 2.5),
+    ])
+    // 再加一条真正的待发尾段
+    s.sendLocal(id: "cca-pending", text: "正在发", now: 4.0)
+    check("修复前两手势气泡堆在结束回复后面", s.ids == ["ccr-q1", "ccr-q2", "ccr-end", "cca-g1", "cca-g2", "cca-pending"], "\(s.ids)")
+
+    var changes: [CCChatStore.Change] = []
+    s.onChange = { changes += $0 }
+    let fixed = s.realignToServerOrder()
+    check("realignToServerOrder 归位 2 条", fixed == 2, "\(fixed)")
+    check("归位后严格按服务端 oseq 排布、待发尾段仍在最底", s.ids == ["ccr-q1", "cca-g1", "ccr-q2", "cca-g2", "ccr-end", "cca-pending"], "\(s.ids)")
+    check("归位后 key == oseq", s.item("cca-g1")?.key == 1500 && s.item("cca-g2")?.key == 2500)
+    check("触发一次 reload 且不丢不重", changes == [.reload] && Set(s.ids).count == 6)
+    check("再次调用幂等返回 0", s.realignToServerOrder() == 0)
+}
+
 print("CCChatStoreTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
