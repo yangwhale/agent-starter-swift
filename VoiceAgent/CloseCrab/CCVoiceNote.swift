@@ -128,6 +128,13 @@ final class CCVoiceNote {
             Task { @MainActor in
                 CCPTTTrace.mark("转写回来：\(t.status.rawValue) \(t.text.prefix(20))")
                 self?.clips.attach(t)
+                #if os(iOS)
+                    // 仅在服务端转写出有效人声（status == .ok）时才消费当前手势武装；
+                    // no_voice / failed 没交给 bot，绝不能把未答问题消掉（修复 08:09:12 静音误消费）。
+                    if t.status == .ok, let room = self?.roomName {
+                        HeadGestureDetector.shared.userActed(room: room, reason: "语音转写成功")
+                    }
+                #endif
             }
         }
         transcriptDelegate = fwd
@@ -588,9 +595,6 @@ final class CCVoiceNote {
             )
             }
             CCDiagLog.shared.write("CCVoiceNote", "\(roomName) 发语音 id=\(id ?? "-") 字节流发完 \(Int(Date().timeIntervalSince(started) * 1000))ms")
-            #if os(iOS)
-                HeadGestureDetector.shared.userActed(room: roomName, reason: "发出语音")
-            #endif
             return nil
         } catch {
             CCDiagLog.shared.write("CCVoiceNote", "\(roomName) 发语音 id=\(id ?? "-") 失败 \(Int(Date().timeIntervalSince(started) * 1000))ms"

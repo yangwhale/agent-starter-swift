@@ -604,5 +604,23 @@ do {
           "回中略缓的摇头(尾段 1.05 rad/s)应数够 2 次反向并第一下识别，实际 \(decelShake.events) / \(decelShake.rejections)")
 }
 
+// 20. 走路微晃场景下，超过 maxRearmWaitSec(2.0s) 自动兜底重武装，不被「未静止」长期锁死（复现 08:09:40-48）
+do {
+    var c = HeadGestureClassifier()
+    prime(&c, pitch: 0, yaw: 0, roll: 0)
+    let first = feed(&c, makeNod(startTime: 1.0, duration: 0.35, amplitude: 0.25, basePitch: 0, baseYaw: 0))
+    check(first.events.count == 1, "首次点头应识别")
+    let t1 = first.events[0].timestamp
+    // 持续走路微晃 2.1s（rotX=0.22 > 0.10，不满足静止条件）
+    var walk: [HeadGestureSample] = []
+    for i in 1 ... 105 {
+        walk.append(HeadGestureSample(timestamp: t1 + Double(i) * 0.02, pitch: 0, yaw: 0, roll: 0, rotX: 0.22, rotY: 0, rotZ: 0.18))
+    }
+    _ = feed(&c, walk)
+    let afterWalk = feed(&c, makeNod(startTime: t1 + 2.20, duration: 0.35, amplitude: 0.25, basePitch: 0, baseYaw: 0))
+    check(afterWalk.events.count == 1 && afterWalk.events[0].kind == .nod,
+          "走路微晃超 2.0s 后应自动兜底重武装并识别 nod，实际 \(afterWalk.events) / \(afterWalk.rejections)")
+}
+
 print("HeadGestureDetectorTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

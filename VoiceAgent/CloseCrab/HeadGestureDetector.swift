@@ -63,6 +63,8 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var cooldownSec: Double = 0.50
     /// 动作结束后需连续静止满该时长（秒）才重新武装（kun-Jiang）。
     var rearmStillSec: Double = 0.30
+    /// 走路/晃动场景兜底重武装时长（秒）：超过该时长即使未完全静止也自动恢复武装，避免走路时被「未静止」锁死数秒。
+    var maxRearmWaitSec: Double = 2.0
     /// 静止判据：|rotX| < 0.10 rad/s。
     var stillRateXRadPerSec: Double = 0.10
     /// 静止判据：|rotZ| < 0.15 rad/s。
@@ -490,9 +492,12 @@ nonisolated struct HeadGestureClassifier: Sendable {
         } else {
             stillSince = nil
         }
-        if !armed, t - lastTriggerTime >= config.cooldownSec,
-           let ss = stillSince, t - ss >= config.rearmStillSec {
-            armed = true
+        if !armed, t - lastTriggerTime >= config.cooldownSec {
+            if let ss = stillSince, t - ss >= config.rearmStillSec {
+                armed = true
+            } else if t - lastTriggerTime >= config.maxRearmWaitSec {
+                armed = true
+            }
         }
     }
 
