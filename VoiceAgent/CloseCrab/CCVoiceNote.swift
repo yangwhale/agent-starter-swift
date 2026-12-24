@@ -168,9 +168,6 @@ final class CCVoiceNote {
         CCPTTPause.shared.press(room: roomName)
         #if os(iOS)
             CCHeadsetMute.shared.recordingWillStart()      // 耳机模式下平时是静音的：先解除，不然录到的是空的
-            // 按住说话期间先由 holdingToTalk 暂停手势武装（不消费）；真正发出语音后再消费，
-            // 避免摘戴耳机触发假性 play→startTalking→录音机起不来 时把未答问题永久消掉。
-            HeadGestureDetector.shared.botOrAudioStateChanged()
         #endif
         // 手指一接触：同一帧变绿 ＋ 震（Chris 17:17 / 17:45），不等录音机起来。
         CCHaptics.pttLive()
@@ -179,6 +176,10 @@ final class CCVoiceNote {
         cancelArmed = false
         pressOnScreen = onScreen
         phase = .starting
+        #if os(iOS)
+            // phase 已切到 .starting 后再同步给手势检测器，确保 isHoldingToTalk / isRecording 立刻生效。
+            HeadGestureDetector.shared.botOrAudioStateChanged()
+        #endif
         generation += 1
         let gen = generation
         Task { await start(gen) }
@@ -213,6 +214,9 @@ final class CCVoiceNote {
         case .recording:
             // 松手后再多录 400 ms 再停（尾音），界面先显示「发送中」。
             phase = .sending
+            #if os(iOS)
+                HeadGestureDetector.shared.botOrAudioStateChanged()
+            #endif
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(CCVoiceNoteRules.releaseTail))
                 self?.finish()
