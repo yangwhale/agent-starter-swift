@@ -297,6 +297,12 @@ struct CCDiagnosticsView: View {
                     } label: {
                         Text(verbatim: "独占音频")
                     }
+                    LabeledContent {
+                        Text(verbatim: CCAudioSessionPolicy.shared.handsFreeMode1 ? "开（持麦＋点头说话/摇头推荐/摆头重播）" : "关")
+                            .font(.caption).multilineTextAlignment(.trailing)
+                    } label: {
+                        Text(verbatim: "无手模式一")
+                    }
                     // 带毫秒的音频事件流。「按语音输入法要等几秒」那种问题看这一行：
                     // 打断开始到别人拿到设备之间夹着什么，一目了然。
                     LabeledContent {

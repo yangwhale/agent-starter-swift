@@ -125,10 +125,10 @@
             self.slot = slot
             // 2026-12-08：耳机捏一下 20:20 以后一条命令都到不了，而 attach / publish / clear 原来
             // 都不写 console，「卡片建没建起来」从日志里看不出。这几处一律打进 CCPTTTrace（只在状态变了时）。
-            CCPTTTrace.mark("NowPlaying attach 房间=\(room) remote=\(remote != nil) 耳机控制=\(CCAudioSessionPolicy.shared.headsetControl)")
+            CCPTTTrace.mark("NowPlaying attach 房间=\(room) remote=\(remote != nil) 耳机控制=\(CCAudioSessionPolicy.shared.isExclusiveActive)")
             // 开关关着（混音模式）：wireIfNeeded 刚把命令全 enable 了，按回去，
             // 否则 app 一启动锁屏上又冒出那张空白卡片。
-            if !CCAudioSessionPolicy.shared.headsetControl {
+            if !CCAudioSessionPolicy.shared.isExclusiveActive {
                 target = remote
                 self.room = room
                 setSystemControls(false)
@@ -150,7 +150,7 @@
             // 闲置休眠了（`CCIdleSleep`）：卡片已经交还，别被残留的进度回调又画回来。
             guard !CCPlaybackRemote.idleSuspended else { return }
             // 耳机控制关着（混音模式）：本来就当不了卡片主人，别往系统里写一张死卡片。
-            guard CCAudioSessionPolicy.shared.headsetControl else {
+            guard CCAudioSessionPolicy.shared.isExclusiveActive else {
                 traceCard("撤（耳机控制关）")
                 clear()
                 return

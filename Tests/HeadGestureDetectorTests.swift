@@ -1058,5 +1058,99 @@ do {
           "4 选项卡 shake 应发最后 1 个（opts[3]）")
 }
 
+// 30. 无手模式一：模式解析与动态切换、点头开始/结束说话、摇头只在有卡时发推荐项 opts[0]、摆头重播、录音中禁用摇头和摆头
+do {
+    // 模式解析：无手模式一开启时以无手模式一为准（与独占音频开关独立），关闭时回选择题模式
+    check(HeadGestureMode.resolve(handsFreeMode1: false) == .multipleChoice, "无手模式一关时应为选择题模式")
+    check(HeadGestureMode.resolve(handsFreeMode1: true) == .handsFree1, "无手模式一开时应为无手模式一（覆盖选择题手势）")
+
+    var armer = HeadGestureAnswerArmer(mode: .handsFree1)
+    let noCard = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "", opts: [], optl: [],
+        logID: "hf-0", voicePlaying: false, holdingToTalk: false
+    )
+    let recording = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "继续执行推荐方案吗？", opts: ["按推荐继续", "先停一下", "改方案"], optl: ["按推荐", "先停", "改方案"],
+        logID: "hf-1", voicePlaying: false, holdingToTalk: true
+    )
+    let withCard = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "继续执行推荐方案吗？", opts: ["按推荐继续", "先停一下", "改方案"], optl: ["按推荐", "先停", "改方案"],
+        logID: "hf-1", voicePlaying: false, holdingToTalk: false
+    )
+
+    // 1) 无选项卡时：点头开始说话、摇头不做事（只打日志）、摆头重播
+    _ = armer.reconcile(rooms: [noCard], now: 400.0)
+    let startAct = armer.handleGesture(.nod, rooms: [noCard], now: 401.0)
+    check(startAct.contains(.startTalking(room: "jarvis")), "无手模式一未录音点头应触发 startTalking，实际 \(startAct)")
+    check(!startAct.contains { if case .send = $0 { return true }; return false }, "无手模式一点头不应发选项卡答案")
+
+    let shakeNoCard = armer.handleGesture(.shake, rooms: [noCard], now: 402.0)
+    check(!shakeNoCard.contains { if case .send = $0 { return true }; return false },
+          "无手模式一无选项卡时摇头不应发送，实际 \(shakeNoCard)")
+    check(shakeNoCard.contains { if case .log = $0 { return true }; return false },
+          "无手模式一无选项卡时摇头应打日志")
+
+    let wobbleReplay = armer.handleGesture(.wobble, rooms: [noCard], now: 403.0)
+    check(wobbleReplay.contains(.replay(room: "jarvis")), "无手模式一摆头应触发 replay，实际 \(wobbleReplay)")
+
+    // 2) 录音中：禁用摇头和摆头（防止说话晃头误触），点头只结束发送（绝不开新段）
+    _ = armer.reconcile(rooms: [recording], now: 404.0)
+    let shakeRec = armer.handleGesture(.shake, rooms: [recording], now: 405.0)
+    check(!shakeRec.contains { if case .send = $0 { return true }; return false },
+          "录音中摇头必须禁用（即使屏幕有选项卡），实际 \(shakeRec)")
+    let wobbleRec = armer.handleGesture(.wobble, rooms: [recording], now: 406.0)
+    check(!wobbleRec.contains { if case .replay = $0 { return true }; return false },
+          "录音中摆头必须禁用，实际 \(wobbleRec)")
+    let nodStop = armer.handleGesture(.nod, rooms: [recording], now: 407.0)
+    check(nodStop.contains(.stopTalking(room: "jarvis")) && !nodStop.contains(.startTalking(room: "jarvis")),
+          "录音中点头应只触发 stopTalking 发送、绝不再开新段，实际 \(nodStop)")
+
+    // 3) 有选项卡（未录音）：点头仍开始说话（选择题模式不生效！），摇头发推荐项 opts[0] + optl[0] 且只发一次
+    _ = armer.reconcile(rooms: [withCard], now: 410.0)
+    check(armer.isArmed, "无手模式一有选项卡应武装待摇头")
+    let nodWithCard = armer.handleGesture(.nod, rooms: [withCard], now: 411.0)
+    check(nodWithCard.contains(.startTalking(room: "jarvis"))
+          && !nodWithCard.contains { if case .send = $0 { return true }; return false },
+          "无手模式一开着时即使有选项卡，点头也应开始说话而非选左项，实际 \(nodWithCard)")
+
+    let shakeWithCard = armer.handleGesture(.shake, rooms: [withCard], now: 412.0)
+    check(shakeWithCard.contains(.send(room: "jarvis", gesture: .shake, text: "按推荐继续", label: "按推荐")),
+          "无手模式一有选项卡时摇头应发推荐项 opts[0]（cc.gesture=shake），实际 \(shakeWithCard)")
+    check(armer.phase == .idle, "发完推荐项后应解除武装并消费 waitKey")
+    _ = armer.reconcile(rooms: [withCard], now: 413.0)
+    check(armer.phase == .idle, "同一选项卡摇头发过后不应重复武装")
+
+    // 4) 单选项推荐卡（opts.count == 1）在无手模式一下也可摇头确认
+    let singleOptCard = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "确认继续？", opts: ["没意见，继续"], optl: ["继续"],
+        logID: "hf-2", voicePlaying: false, holdingToTalk: false
+    )
+    _ = armer.reconcile(rooms: [singleOptCard], now: 420.0)
+    check(armer.isArmed, "无手模式一单选项推荐卡应允许武装")
+    let shakeSingle = armer.handleGesture(.shake, rooms: [singleOptCard], now: 421.0)
+    check(shakeSingle.contains(.send(room: "jarvis", gesture: .shake, text: "没意见，继续", label: "继续")),
+          "无手模式一单选项卡摇头应发 opts[0]，实际 \(shakeSingle)")
+
+    // 5) 动态切换模式：从无手模式一切回选择题模式，不消费未答选项卡且恢复 nod=左/wobble=中/shake=右
+    let freshCard = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "选哪个？", opts: ["左1", "中2", "右3"], optl: ["左", "中", "右"],
+        logID: "hf-3", voicePlaying: false, holdingToTalk: false
+    )
+    _ = armer.reconcile(rooms: [freshCard], now: 430.0)
+    check(armer.isArmed, "切模式前应处于武装态")
+    _ = armer.setMode(.multipleChoice)
+    check(armer.mode == .multipleChoice && armer.phase == .idle, "切模式应清回 idle 但不消费 waitKey")
+    _ = armer.reconcile(rooms: [freshCard], now: 431.0)
+    check(armer.isArmed, "切回选择题模式后未答选项卡应自动重新武装")
+    let mcWobble = armer.handleGesture(.wobble, rooms: [freshCard], now: 432.0)
+    check(mcWobble.contains(.send(room: "jarvis", gesture: .wobble, text: "中2", label: "中")),
+          "切回选择题模式后摆头应恢复选中间项 opts[1]，实际 \(mcWobble)")
+}
+
 print("HeadGestureDetectorTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

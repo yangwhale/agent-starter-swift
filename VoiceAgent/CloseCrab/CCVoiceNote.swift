@@ -468,6 +468,7 @@ final class CCVoiceNote {
         CCPTTPause.shared.release()      // 没录成（会话没就绪就松手 / 录音机起不来）也要继续
         #if os(iOS)
             CCHeadsetMute.shared.recordingDidEnd()         // 耳机模式：回到静音，下一次捏才是「开始说」
+            HeadGestureDetector.shared.botOrAudioStateChanged()
         #endif
         #if os(iOS) || os(visionOS)
             if holdsSession {

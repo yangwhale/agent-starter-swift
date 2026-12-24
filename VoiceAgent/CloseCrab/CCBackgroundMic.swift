@@ -102,7 +102,7 @@ final class CCBackgroundMic {
                 // 外接麦模式不跟场景走；后台没起来的（插上时在锁屏）趁回前台补起。
                 if !isRunning { restart(reason: "回前台，外接麦模式补起") }
             } else if writer.isCapturing { stopWhenIdle = true } else { stop() }
-        } else if old, toInactive, CCAudioSessionPolicy.shared.headsetControl {
+        } else if old, toInactive, CCAudioSessionPolicy.shared.isExclusiveActive {
             // 外接麦模式下引擎已经在跑：照样记下「场景也要它」，拔掉后（独占开着）后台继续挂着。
             wanted = true
             if engine == nil { start() }

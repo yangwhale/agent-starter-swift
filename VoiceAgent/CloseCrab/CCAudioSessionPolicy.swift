@@ -208,6 +208,10 @@ final class CCAudioSessionPolicy {
     /// 「独占音频」开着没有（`CCStore.headsetControl` 的运行时镜像）。界面读这个。
     /// 用户看到的名字 12-07 18:51 起叫「独占音频」（原来叫「耳机控制」）；代码里的名字没改。
     private(set) var headsetControl = CCStore.headsetControl
+    /// 「无手模式一」开着没有（`CCStore.handsFreeMode1` 的运行时镜像，与「独占音频」独立）。
+    private(set) var handsFreeMode1 = CCStore.handsFreeMode1
+    /// 音频会话实际是否处于独占持麦态：「独占音频」或「无手模式一」任一开启即生效，互不依赖。
+    var isExclusiveActive: Bool { headsetControl || handsFreeMode1 }
 
     /// 切「独占音频」（原名「耳机控制」，控制栏上那颗播放三角，`ControlBar.headsetControlButton`）。**立刻生效**。
 
@@ -237,16 +241,33 @@ final class CCAudioSessionPolicy {
         #endif
         headsetControl = on
         CCStore.headsetControl = on
-        observer.setHeadsetControl(on)   // 主线程同步：真变了要重设就等它设好
+        syncExclusiveAudio(reason: "独占\(on ? "开" : "关")")
+        log("独占音频 → \(on ? "开（独占）" : "关（共享）")\(auto ? "（外接麦模式自动）" : "")（生效独占=\(isExclusiveActive ? "开" : "关")）")
+    }
+
+    /// 切「无手模式一」（与「独占音频」同级、互相独立，不拨动 `headsetControl`）。
+    /// 打开时内部自动持麦（独占会话 / 锁屏卡片 / 后台挂麦 / 耳机静音手势）并切换手势映射到无手模式一。
+    func setHandsFreeMode1(_ on: Bool) {
+        handsFreeMode1 = on
+        CCStore.handsFreeMode1 = on
+        syncExclusiveAudio(reason: "无手模式一\(on ? "开" : "关")")
+        #if os(iOS)
+            HeadGestureDetector.shared.setHandsFreeMode1(on)
+        #endif
+        log("无手模式一 → \(on ? "开" : "关")（独占音频开关=\(headsetControl ? "开" : "关")，生效独占=\(isExclusiveActive ? "开" : "关")）")
+    }
+
+    private func syncExclusiveAudio(reason: String) {
+        let active = isExclusiveActive
+        observer.setHeadsetControl(active)   // 主线程同步：真变了要重设就等它设好
         #if os(iOS)
             // 关：撤卡片 ＋ 禁掉远程命令（只清信息的话系统会留一张空白卡，见 setSystemControls）。
             // 开：重新启用，在播时的进度轮询会把卡片画回来。
-            CCNowPlaying.shared.setSystemControls(on)
-            // 关了：后台挂麦（场景那份）也不该再挂着 —— 外接麦拔掉、独占恢复成关的时候走到这里。
-            CCBackgroundMic.shared.exclusiveChanged(on)
-            CCHeadsetMute.shared.evaluate("独占\(on ? "开" : "关")")
+            CCNowPlaying.shared.setSystemControls(active)
+            // 关了：后台挂麦（场景那份）也不该再挂着 —— 外接麦拔掉、独占和无手模式都关的时候走到这里。
+            CCBackgroundMic.shared.exclusiveChanged(active)
+            CCHeadsetMute.shared.evaluate(reason)
         #endif
-        log("独占音频 → \(on ? "开（独占）" : "关（共享）")\(auto ? "（外接麦模式自动）" : "")")
     }
 
     /// 插着外接麦没有（`CCExternalMic` 插 / 拔时调）。独占开着时常驻会话换成 `voiceNoteExternalMic`
@@ -606,7 +627,7 @@ final class CCAudioSessionPolicy {
             }
         }
 
-        observer.setHeadsetControl(CCStore.headsetControl)
+        observer.setHeadsetControl(isExclusiveActive)
         observer.onApply = { [weak self] text, capturing, released, config in
             Task { @MainActor in
                 self?.log("引擎 → \(text)")

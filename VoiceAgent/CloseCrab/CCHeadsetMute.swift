@@ -51,7 +51,7 @@ final class CCHeadsetMute {
         guard started, !CCAudioSessionPolicy.shared.idleSuspended else { return }
         let route = AVAudioSession.sharedInstance().currentRoute
         let bt = route.inputs.contains { $0.portType == .bluetoothHFP }
-        let want = CCHeadsetMuteRules.shouldBeActive(exclusive: CCAudioSessionPolicy.shared.headsetControl, bluetoothInput: bt,
+        let want = CCHeadsetMuteRules.shouldBeActive(exclusive: CCAudioSessionPolicy.shared.isExclusiveActive, bluetoothInput: bt,
                                                      externalMic: CCExternalMic.shared.active, micAlwaysOn: micOn())
         guard want != active else { return }
         if want {

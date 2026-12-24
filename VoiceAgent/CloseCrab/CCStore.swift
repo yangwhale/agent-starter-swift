@@ -33,6 +33,7 @@ nonisolated enum CCStore {
         static let onlineRooms = "cc.onlineRooms"
         static let mutedRooms = "cc.mutedRooms"
         static let headsetControl = "cc.audio.headsetControl"
+        static let handsFreeMode1 = "cc.audio.handsFreeMode1"
         static let externalMicPriorExclusive = "cc.audio.externalMicPriorExclusive"
         static let voiceProcessing = "cc.voiceProcessing"
         static let backdrop = "cc.backdrop"
@@ -219,6 +220,17 @@ nonisolated enum CCStore {
         }
     }
 
+    /// 无手模式一开关（Chris 12-24 08:41）：与「独占音频」同级且互相独立，默认关。
+    /// 打开时内部自行持麦（独占音频会话、后台挂麦、捏耳机说话等）并启用模式一手势
+    /// （点头开始/发送说话、摇头没意见发推荐项、摆头重播）；不依赖也不改动 `headsetControl`。
+    static var handsFreeMode1: Bool {
+        get { UserDefaults.standard.object(forKey: Key.handsFreeMode1) as? Bool ?? false }
+        set {
+            guard !CCPowerTest.current.freezesSettings else { return }
+            UserDefaults.standard.set(newValue, forKey: Key.handsFreeMode1)
+        }
+    }
+
     /// 外接麦模式进之前「独占音频」是开是关（`CCExternalMicRules.Mode.priorExclusive`），拔掉时恢复成它。
     /// nil ＝ 不用恢复。存下来是为了插着外接麦时 App 被杀、下次启动（不管还插不插着）照样知道该回到哪。
     static var externalMicPriorExclusive: Bool? {
@@ -329,7 +341,7 @@ nonisolated enum CCStore {
     static func persistedSnapshot() -> String {
         let d = Bundle.main.bundleIdentifier.flatMap { UserDefaults.standard.persistentDomain(forName: $0) } ?? [:]
         func v(_ k: String) -> String { d[k].map { "\($0)" } ?? "-" }
-        return "online=\(v(Key.onlineRooms));room=\(v(Key.room));idle=\(v(Key.idleSleepMinutes));muted=\(v(Key.mutedRooms));headset=\(v(Key.headsetControl))"
+        return "online=\(v(Key.onlineRooms));room=\(v(Key.room));idle=\(v(Key.idleSleepMinutes));muted=\(v(Key.mutedRooms));headset=\(v(Key.headsetControl));handsfree1=\(v(Key.handsFreeMode1))"
     }
 
     // MARK: - 共享密钥（Keychain）
