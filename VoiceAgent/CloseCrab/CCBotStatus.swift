@@ -179,6 +179,7 @@ final class CCBotStatus {
         self.room = room
         self.roomName = roomName
         let fwd = Delegate(
+            speakerIdentity: "\(roomName)-speaker",
             onState: { [weak self] raw in
                 Task { @MainActor in self?.ingest(raw) }
             },
@@ -219,20 +220,36 @@ final class CCBotStatus {
     /// 由 `CCRoomSlot` 那条 `session.objectWillChange` 订阅驱动（连上、重连、
     /// 参与者进出都从那儿过）。那条订阅触发得很频繁，所以这里**先比原文字符串
     /// 再决定要不要解码** —— 没变就是一次字符串比较，够便宜。
-    func rescan() {
+    func rescan(force: Bool = false) {
         guard let room else { return }
-        for p in room.remoteParticipants.values {
-            if let raw = p.attributes[CCBotAttr.state], raw != lastRaw {
-                ingest(raw)
+        let speakerID = "\(roomName)-speaker"
+        let candidates = room.remoteParticipants.values.filter {
+            $0.identity?.stringValue == speakerID || $0.kind == .agent
+        }
+        guard !candidates.isEmpty else { return }
+        // 优先 `<roomName>-speaker`，避免同房其它参与者的属性串进来。
+        let ordered = candidates.sorted { a, _ in a.identity?.stringValue == speakerID }
+        var sawStateAttr = false
+        for p in ordered {
+            if let raw = p.attributes[CCBotAttr.state] {
+                sawStateAttr = true
+                if force || raw != lastRaw {
+                    ingest(raw)
+                }
             }
-            if let raw = p.attributes[CCStatusLine.attr], raw != lastLineRaw {
+            if let raw = p.attributes[CCStatusLine.attr], force || raw != lastLineRaw {
                 ingestLine(raw)
             }
             // 全局联动（`CCAttentionRules`）：用户在别的设备上最后一次操作的时刻。同一个参与者、同一次扫描。
-            if let raw = p.attributes[CCAttentionRules.attr], raw != lastAttentionRaw {
+            if let raw = p.attributes[CCAttentionRules.attr], force || raw != lastAttentionRaw {
                 lastAttentionRaw = raw
                 CCAttention.shared.remote(raw)
             }
+        }
+        // 强制校准（回前台 / 切房间）时若 bot 在场但属性已不存在，清掉残留状态防止旧 wait 选项卡挂死。
+        if force, !sawStateAttr, snap != nil {
+            CCDiagLog.log("CCBotStatus", "\(roomName) 强制扫描未见 cc.bot.state 属性，清空残留状态（prevWait='\(snap?.wait ?? "")'）")
+            clear()
         }
     }
 
@@ -245,6 +262,9 @@ final class CCBotStatus {
     func clear() {
         guard snap != nil || !steps.isEmpty || lastRaw != nil || busySince != nil
             || line != nil || lastLineRaw != nil else { return }
+        if let prevWait = snap?.wait, !prevWait.isEmpty {
+            CCDiagLog.log("CCBotStatus", "\(roomName) 清空状态（原 wait='\(prevWait)' opts=\(snap?.opts?.count ?? 0)）")
+        }
         snap = nil
         steps.removeAll()
         lastRaw = nil
@@ -261,7 +281,17 @@ final class CCBotStatus {
     // MARK: - 解析
 
     private func ingest(_ raw: String?) {
-        guard let raw, let data = raw.data(using: .utf8) else { return }
+        guard let raw else { return }
+        // LiveKit 删除参与者属性时 didUpdateAttributes diff 会送来空串 ""；
+        // 以前直接丢进 JSONDecoder 报错并保留上一份 snap，会导致旧 wait 选项卡永不消失。
+        if raw.isEmpty {
+            if snap != nil || lastRaw != nil {
+                CCDiagLog.log("CCBotStatus", "\(roomName) cc.bot.state 收到空串（属性已清空），清除残留状态（原 wait='\(snap?.wait ?? "")'）")
+                clear()
+            }
+            return
+        }
+        guard let data = raw.data(using: .utf8) else { return }
         // 解不出来就**保持上一份**，不要清空。服务端哪天多加一个字段、
         // 或者半路截断，清空会让屏幕闪一下变空 —— 那比停在旧值上更糟，
         // 因为旧值至少是真的发生过的。
@@ -274,13 +304,21 @@ final class CCBotStatus {
         do {
             s = try JSONDecoder().decode(Snapshot.self, from: data)
         } catch {
-            // print 而不是 os_log：从 Mac 上拉设备日志只有 stdout 到得了
-            // （`log stream --device` 这个选项在现在的 macOS 上已经不存在）。
-            print("⚠️ [CCBotStatus] 状态解析失败，保持上一份: \(error)")
+            let msg = "\(roomName) 状态解析失败，保持上一份: \(error.localizedDescription) raw=\(raw.prefix(120))"
+            print("⚠️ [CCBotStatus] \(msg)")
+            CCDiagLog.log("CCBotStatus", "⚠️ \(msg)")
             return
         }
         lastRaw = raw
         let prev = snap
+        let waitChanged = (prev?.wait ?? "") != s.wait
+        let optsChanged = (prev?.opts ?? []) != (s.opts ?? [])
+        if waitChanged || optsChanged {
+            CCDiagLog.log(
+                "CCBotStatus",
+                "\(roomName) wait 变更：'\(prev?.wait ?? "")' → '\(s.wait)' opts=\(s.opts?.count ?? 0) on=\(s.on) log=\(s.log ?? "")"
+            )
+        }
         trackRound(prev: prev, next: s)
         trackTurnSteps(prev: prev, next: s)
         snapAt = Date()
@@ -595,6 +633,8 @@ final class CCBotStatus {
             if want.count >= Self.backfillTurns { break }
         }
         for l in want { Task { @MainActor in await self.fetch(log: l) } }
+        // 收到新回复轮次时顺手校准一次参与者属性，防状态属性回调漏接后旧 wait 挂死。
+        rescan()
     }
 
     /// 回复明说属于某一轮、本机没记着时，一次最多去服务端补拉几轮。
@@ -731,17 +771,20 @@ final class CCBotStatus {
     // MARK: - RoomDelegate 转发
 
     private final class Delegate: NSObject, RoomDelegate, @unchecked Sendable {
+        private let speakerIdentity: String
         private let onState: @Sendable (String?) -> Void
         private let onStep: @Sendable (Data) -> Void
         private let onLine: @Sendable (String?) -> Void
         private let onReplyMeta: @Sendable (Data) -> Void
         private let onAttention: @Sendable (String?) -> Void
 
-        init(onState: @escaping @Sendable (String?) -> Void,
+        init(speakerIdentity: String,
+             onState: @escaping @Sendable (String?) -> Void,
              onStep: @escaping @Sendable (Data) -> Void,
              onLine: @escaping @Sendable (String?) -> Void,
              onReplyMeta: @escaping @Sendable (Data) -> Void,
              onAttention: @escaping @Sendable (String?) -> Void) {
+            self.speakerIdentity = speakerIdentity
             self.onState = onState
             self.onStep = onStep
             self.onLine = onLine
@@ -752,8 +795,12 @@ final class CCBotStatus {
 
         // 参数是**变化的那几个键**，不是全量。取不到就是别的键变了，跟我们无关。
         // 两个键各看各的：一次回调里可能只有其中一个变了，也可能两个都变了。
+        // 只接收远端 bot 参与者（`<roomName>-speaker` 或 `.agent`），防其它参与者属性误覆盖。
         nonisolated func room(_ room: Room, participant: Participant,
                               didUpdateAttributes attributes: [String: String]) {
+            guard participant is RemoteParticipant,
+                  participant.identity?.stringValue == speakerIdentity || participant.kind == .agent
+            else { return }
             if let raw = attributes[CCBotAttr.state] { onState(raw) }
             if let raw = attributes[CCStatusLine.attr] { onLine(raw) }
             if let raw = attributes[CCAttentionRules.attr] { onAttention(raw) }

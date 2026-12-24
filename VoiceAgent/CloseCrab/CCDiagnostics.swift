@@ -298,7 +298,7 @@ struct CCDiagnosticsView: View {
                         Text(verbatim: "独占音频")
                     }
                     LabeledContent {
-                        Text(verbatim: CCAudioSessionPolicy.shared.handsFreeMode1 ? "开（持麦＋点头说话/摇头推荐/摆头重播）" : "关")
+                        Text(verbatim: CCAudioSessionPolicy.shared.handsFreeMode1 ? "开（持麦＋点头说话/摆头选推荐/摇头跳过/画圈重播）" : "关")
                             .font(.caption).multilineTextAlignment(.trailing)
                     } label: {
                         Text(verbatim: "无手模式一")

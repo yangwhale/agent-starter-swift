@@ -1058,7 +1058,7 @@ do {
           "4 选项卡 shake 应发最后 1 个（opts[3]）")
 }
 
-// 30. 无手模式一：模式解析与动态切换、点头开始/结束说话、摇头只在有卡时发推荐项 opts[0]、摆头重播、录音中禁用摇头和摆头
+// 30. 无手模式一（12-24 22:23 重排）：点头开始/结束说话、摆头选推荐项 opts[0](cc.gesture=wobble)、摇头跳过当前音频、画圈(上左下右)重播、反方向画圈仅打日志、录音中禁用摇头/摆头/画圈；选择题模式不受影响
 do {
     // 模式解析与开关独立性：两开关互不依赖，单独开无手模式一也生效独占持麦，两开关都开以无手模式一为准
     check(HeadGestureMode.resolve(handsFreeMode1: false) == .multipleChoice, "无手模式一关时应为选择题模式")
@@ -1069,15 +1069,20 @@ do {
     check(HeadGestureMode.effectiveExclusive(audioExclusive: true, handsFreeMode1: true) == true, "两开关都开时独占持麦")
 
     var armer = HeadGestureAnswerArmer(mode: .handsFree1)
-    let noCard = HeadGestureAnswerRoomState(
+    let noCardSilent = HeadGestureAnswerRoomState(
         room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
         wait: "", opts: [], optl: [],
         logID: "hf-0", voicePlaying: false, holdingToTalk: false
     )
+    let noCardPlaying = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "", opts: [], optl: [],
+        logID: "hf-0", voicePlaying: true, holdingToTalk: false
+    )
     let recording = HeadGestureAnswerRoomState(
         room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
         wait: "继续执行推荐方案吗？", opts: ["按推荐继续", "先停一下", "改方案"], optl: ["按推荐", "先停", "改方案"],
-        logID: "hf-1", voicePlaying: false, holdingToTalk: true
+        logID: "hf-1", voicePlaying: true, holdingToTalk: true
     )
     let withCard = HeadGestureAnswerRoomState(
         room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
@@ -1085,49 +1090,74 @@ do {
         logID: "hf-1", voicePlaying: false, holdingToTalk: false
     )
 
-    // 1) 无选项卡时：点头开始说话、摇头不做事（只打日志）、摆头重播
-    _ = armer.reconcile(rooms: [noCard], now: 400.0)
-    let startAct = armer.handleGesture(.nod, rooms: [noCard], now: 401.0)
+    // 1) 无选项卡且无音频在播时：点头开始说话、摆头忽略打日志、摇头忽略打日志、画圈(上左下右)重播、反方向画圈仅打日志
+    _ = armer.reconcile(rooms: [noCardSilent], now: 400.0)
+    let startAct = armer.handleGesture(.nod, rooms: [noCardSilent], now: 401.0)
     check(startAct.contains(.startTalking(room: "jarvis")), "无手模式一未录音点头应触发 startTalking，实际 \(startAct)")
     check(!startAct.contains { if case .send = $0 { return true }; return false }, "无手模式一点头不应发选项卡答案")
 
-    let shakeNoCard = armer.handleGesture(.shake, rooms: [noCard], now: 402.0)
-    check(!shakeNoCard.contains { if case .send = $0 { return true }; return false },
-          "无手模式一无选项卡时摇头不应发送，实际 \(shakeNoCard)")
-    check(shakeNoCard.contains { if case .log = $0 { return true }; return false },
-          "无手模式一无选项卡时摇头应打日志")
+    let wobbleNoCard = armer.handleGesture(.wobble, rooms: [noCardSilent], now: 402.0)
+    check(!wobbleNoCard.contains { if case .send = $0 { return true }; if case .replay = $0 { return true }; return false },
+          "无手模式一无选项卡时摆头不应发送或重播，实际 \(wobbleNoCard)")
+    check(wobbleNoCard.contains { if case .log = $0 { return true }; return false },
+          "无手模式一无选项卡时摆头应打日志")
 
-    let wobbleReplay = armer.handleGesture(.wobble, rooms: [noCard], now: 403.0)
-    check(wobbleReplay.contains(.replay(room: "jarvis")), "无手模式一摆头应触发 replay，实际 \(wobbleReplay)")
+    let shakeSilent = armer.handleGesture(.shake, rooms: [noCardSilent], now: 402.5)
+    check(!shakeSilent.contains { if case .skipAudio = $0 { return true }; if case .send = $0 { return true }; return false },
+          "无手模式一无音频在播时摇头不应跳过也不应发送，实际 \(shakeSilent)")
+    check(shakeSilent.contains { if case .log = $0 { return true }; return false },
+          "无手模式一无音频在播时摇头应打日志")
 
-    // 2) 录音中：禁用摇头和摆头（防止说话晃头误触），点头只结束发送（绝不开新段）
+    let shakePlaying = armer.handleGesture(.shake, rooms: [noCardPlaying], now: 402.8)
+    check(shakePlaying.contains(.skipAudio(room: "jarvis")),
+          "无手模式一有音频在播时摇头应触发 skipAudio，实际 \(shakePlaying)")
+
+    let circleReplay = armer.handleGesture(.circleULDR, rooms: [noCardSilent], now: 403.0)
+    check(circleReplay.contains(.replay(room: "jarvis")),
+          "无手模式一画圈(上左下右)应触发 replay，实际 \(circleReplay)")
+
+    let circleReverse = armer.handleGesture(.circleURDL, rooms: [noCardSilent], now: 403.5)
+    check(!circleReverse.contains { if case .replay = $0 { return true }; if case .skipAudio = $0 { return true }; if case .send = $0 { return true }; return false },
+          "无手模式一反方向画圈应只打日志不绑功能，实际 \(circleReverse)")
+    check(circleReverse.contains { if case .log = $0 { return true }; return false },
+          "无手模式一反方向画圈应打日志")
+
+    // 2) 录音中：禁用摇头、摆头、画圈（防止说话晃头误触），点头只结束发送（绝不开新段）
     _ = armer.reconcile(rooms: [recording], now: 404.0)
     let shakeRec = armer.handleGesture(.shake, rooms: [recording], now: 405.0)
-    check(!shakeRec.contains { if case .send = $0 { return true }; return false },
-          "录音中摇头必须禁用（即使屏幕有选项卡），实际 \(shakeRec)")
+    check(!shakeRec.contains { if case .skipAudio = $0 { return true }; if case .send = $0 { return true }; return false },
+          "录音中摇头必须禁用，实际 \(shakeRec)")
     let wobbleRec = armer.handleGesture(.wobble, rooms: [recording], now: 406.0)
-    check(!wobbleRec.contains { if case .replay = $0 { return true }; return false },
+    check(!wobbleRec.contains { if case .send = $0 { return true }; if case .replay = $0 { return true }; return false },
           "录音中摆头必须禁用，实际 \(wobbleRec)")
+    let circleRec = armer.handleGesture(.circleULDR, rooms: [recording], now: 406.5)
+    check(!circleRec.contains { if case .replay = $0 { return true }; return false },
+          "录音中画圈必须禁用，实际 \(circleRec)")
     let nodStop = armer.handleGesture(.nod, rooms: [recording], now: 407.0)
     check(nodStop.contains(.stopTalking(room: "jarvis")) && !nodStop.contains(.startTalking(room: "jarvis")),
           "录音中点头应只触发 stopTalking 发送、绝不再开新段，实际 \(nodStop)")
 
-    // 3) 有选项卡（未录音）：点头仍开始说话（选择题模式不生效！），摇头发推荐项 opts[0] + optl[0] 且只发一次
+    // 3) 有选项卡（未录音）：点头仍开始说话，摇头不再发推荐项，摆头发推荐项 opts[0] (cc.gesture=wobble) 且只发一次
     _ = armer.reconcile(rooms: [withCard], now: 410.0)
-    check(armer.isArmed, "无手模式一有选项卡应武装待摇头")
+    check(armer.isArmed, "无手模式一有选项卡应武装待摆头")
     let nodWithCard = armer.handleGesture(.nod, rooms: [withCard], now: 411.0)
     check(nodWithCard.contains(.startTalking(room: "jarvis"))
           && !nodWithCard.contains { if case .send = $0 { return true }; return false },
           "无手模式一开着时即使有选项卡，点头也应开始说话而非选左项，实际 \(nodWithCard)")
 
-    let shakeWithCard = armer.handleGesture(.shake, rooms: [withCard], now: 412.0)
-    check(shakeWithCard.contains(.send(room: "jarvis", gesture: .shake, text: "按推荐继续", label: "按推荐")),
-          "无手模式一有选项卡时摇头应发推荐项 opts[0]（cc.gesture=shake），实际 \(shakeWithCard)")
+    let shakeWithCardSilent = armer.handleGesture(.shake, rooms: [withCard], now: 411.5)
+    check(!shakeWithCardSilent.contains { if case .send = $0 { return true }; return false },
+          "无手模式一有选项卡时摇头不再发推荐项，实际 \(shakeWithCardSilent)")
+    check(armer.isArmed, "摇头不消费选项卡武装")
+
+    let wobbleWithCard = armer.handleGesture(.wobble, rooms: [withCard], now: 412.0)
+    check(wobbleWithCard.contains(.send(room: "jarvis", gesture: .wobble, text: "按推荐继续", label: "按推荐")),
+          "无手模式一有选项卡时摆头应发推荐项 opts[0]（cc.gesture=wobble），实际 \(wobbleWithCard)")
     check(armer.phase == .idle, "发完推荐项后应解除武装并消费 waitKey")
     _ = armer.reconcile(rooms: [withCard], now: 413.0)
-    check(armer.phase == .idle, "同一选项卡摇头发过后不应重复武装")
+    check(armer.phase == .idle, "同一选项卡摆头发过后不应重复武装")
 
-    // 4) 单选项推荐卡（opts.count == 1）在无手模式一下也可摇头确认
+    // 4) 单选项推荐卡（opts.count == 1）在无手模式一下也可摆头确认
     let singleOptCard = HeadGestureAnswerRoomState(
         room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
         wait: "确认继续？", opts: ["没意见，继续"], optl: ["继续"],
@@ -1135,15 +1165,15 @@ do {
     )
     _ = armer.reconcile(rooms: [singleOptCard], now: 420.0)
     check(armer.isArmed, "无手模式一单选项推荐卡应允许武装")
-    let shakeSingle = armer.handleGesture(.shake, rooms: [singleOptCard], now: 421.0)
-    check(shakeSingle.contains(.send(room: "jarvis", gesture: .shake, text: "没意见，继续", label: "继续")),
-          "无手模式一单选项卡摇头应发 opts[0]，实际 \(shakeSingle)")
+    let wobbleSingle = armer.handleGesture(.wobble, rooms: [singleOptCard], now: 421.0)
+    check(wobbleSingle.contains(.send(room: "jarvis", gesture: .wobble, text: "没意见，继续", label: "继续")),
+          "无手模式一单选项卡摆头应发 opts[0]（cc.gesture=wobble），实际 \(wobbleSingle)")
 
-    // 5) 动态切换模式：从无手模式一切回选择题模式，不消费未答选项卡且恢复 nod=左/wobble=中/shake=右
+    // 5) 动态切换模式：从无手模式一切回选择题模式，不消费未答选项卡且恢复 nod=左/wobble=中/shake=右，画圈不动作
     let freshCard = HeadGestureAnswerRoomState(
         room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
         wait: "选哪个？", opts: ["左1", "中2", "右3"], optl: ["左", "中", "右"],
-        logID: "hf-3", voicePlaying: false, holdingToTalk: false
+        logID: "hf-3", voicePlaying: true, holdingToTalk: false
     )
     _ = armer.reconcile(rooms: [freshCard], now: 430.0)
     check(armer.isArmed, "切模式前应处于武装态")
@@ -1151,6 +1181,8 @@ do {
     check(armer.mode == .multipleChoice && armer.phase == .idle, "切模式应清回 idle 但不消费 waitKey")
     _ = armer.reconcile(rooms: [freshCard], now: 431.0)
     check(armer.isArmed, "切回选择题模式后未答选项卡应自动重新武装")
+    check(armer.handleGesture(.circleULDR, rooms: [freshCard], now: 431.5).isEmpty,
+          "选择题模式下画圈不应触发任何动作")
     let mcWobble = armer.handleGesture(.wobble, rooms: [freshCard], now: 432.0)
     check(mcWobble.contains(.send(room: "jarvis", gesture: .wobble, text: "中2", label: "中")),
           "切回选择题模式后摆头应恢复选中间项 opts[1]，实际 \(mcWobble)")
@@ -1431,4 +1463,100 @@ do {
 }
 
 print("HeadGestureDetectorTests: \(passed) passed, \(failed) failed")
+// 35. 画圈识别（上→左→下→右 circleULDR / 反方向 circleURDL）与防串类回放（按 22:20 实测参数：0.68Hz, RMS 0.7-1.1 rad/s, +89°/-103°）
+do {
+    func synthCircle(
+        durationSec: Double,
+        freqHz: Double,
+        rmsPitch: Double,
+        rmsYaw: Double,
+        rmsRoll: Double,
+        pitchPhaseLeadDeg: Double,
+        startT: Double = 1.0
+    ) -> [HeadGestureSample] {
+        let dt = 0.02
+        let steps = Int((durationSec / dt).rounded())
+        let omega = 2.0 * .pi * freqHz
+        let ampRateP = rmsPitch * sqrt(2.0)
+        let ampRateY = rmsYaw * sqrt(2.0)
+        let ampRateR = rmsRoll * sqrt(2.0)
+        let leadRad = pitchPhaseLeadDeg * .pi / 180.0
+        var pitch = 0.0
+        var yaw = 0.0
+        var roll = 0.0
+        var out: [HeadGestureSample] = []
+        for i in 0 ... steps {
+            let localT = Double(i) * dt
+            let t = startT + localT
+            let rz = ampRateY * cos(omega * localT)
+            let rx = ampRateP * cos(omega * localT + leadRad)
+            let ry = ampRateR * sin(omega * localT)
+            if i > 0 {
+                pitch += rx * dt
+                yaw += rz * dt
+                roll += ry * dt
+            }
+            out.append(HeadGestureSample(timestamp: t, pitch: pitch, yaw: yaw, roll: roll, rotX: rx, rotY: ry, rotZ: rz))
+        }
+        return out
+    }
+
+    // (a) 上→左→下→右（+89° 相位超前，1.6s 单圈）→ 精准触发 1 次 circleULDR，0 误触发 nod/shake/wobble
+    var cULDR = HeadGestureClassifier()
+    prime(&cULDR, pitch: 0, yaw: 0, roll: 0)
+    let rULDR = feed(&cULDR, synthCircle(durationSec: 1.8, freqHz: 0.68, rmsPitch: 0.90, rmsYaw: 0.90, rmsRoll: 0.45, pitchPhaseLeadDeg: 89.0))
+    let uldrPrimary = rULDR.events.filter { $0.kind == .nod || $0.kind == .shake || $0.kind == .wobble }
+    check(uldrPrimary.isEmpty, "上左下右画圈不能误触发 nod/shake/wobble，实际 \(uldrPrimary)")
+    check(rULDR.events.filter { $0.kind == .circleULDR }.count == 1,
+          "上左下右画一圈应触发 1 次 circleULDR，实际 \(rULDR.events)")
+    check(rULDR.events.filter { $0.kind == .circleURDL }.isEmpty,
+          "上左下右画圈不应触发反方向 circleURDL")
+
+    // (b) 上→左→下→右 13 秒连续画圈（复现 22:20 实测下界 RMS 0.70 rad/s）→ 多次 circleULDR，全程 0 误触 nod/shake/wobble/circleURDL
+    var cULDRLong = HeadGestureClassifier()
+    prime(&cULDRLong, pitch: 0, yaw: 0, roll: 0)
+    let rULDRLong = feed(&cULDRLong, synthCircle(durationSec: 13.0, freqHz: 0.66, rmsPitch: 0.72, rmsYaw: 0.75, rmsRoll: 0.36, pitchPhaseLeadDeg: 89.0))
+    let uldrLongWrong = rULDRLong.events.filter { $0.kind == .nod || $0.kind == .shake || $0.kind == .wobble || $0.kind == .circleURDL }
+    check(uldrLongWrong.isEmpty, "13秒上左下右画圈不能误触发 nod/shake/wobble/circleURDL，实际 \(uldrLongWrong)")
+    check(rULDRLong.events.filter { $0.kind == .circleULDR }.count >= 3,
+          "13秒连续上左下右画圈应稳定多次识别 circleULDR，实际 \(rULDRLong.events.count)")
+
+    // (c) 反方向画圈（-103° 相位，13 秒）→ 稳定触发 circleURDL，全程 0 误触 circleULDR/nod/shake/wobble
+    var cURDL = HeadGestureClassifier()
+    prime(&cURDL, pitch: 0, yaw: 0, roll: 0)
+    let rURDL = feed(&cURDL, synthCircle(durationSec: 13.0, freqHz: 0.71, rmsPitch: 0.95, rmsYaw: 0.92, rmsRoll: 0.45, pitchPhaseLeadDeg: -103.0))
+    let urdlWrong = rURDL.events.filter { $0.kind == .nod || $0.kind == .shake || $0.kind == .wobble || $0.kind == .circleULDR }
+    check(urdlWrong.isEmpty, "13秒反方向画圈不能误触发 nod/shake/wobble/circleULDR，实际 \(urdlWrong)")
+    check(rURDL.events.filter { $0.kind == .circleURDL }.count >= 3,
+          "13秒反方向画圈应稳定识别 circleURDL，实际 \(rURDL.events)")
+
+    // (d) 稍快画圈（1.0Hz，半周期 0.50s，贴近一次半间隔上限）→ 仍只触发 circleULDR，不串类 nod/shake/wobble
+    var cFastCircle = HeadGestureClassifier()
+    prime(&cFastCircle, pitch: 0, yaw: 0, roll: 0)
+    let rFast = feed(&cFastCircle, synthCircle(durationSec: 1.8, freqHz: 1.0, rmsPitch: 1.05, rmsYaw: 1.05, rmsRoll: 0.40, pitchPhaseLeadDeg: 90.0))
+    let fastWrong = rFast.events.filter { $0.kind == .nod || $0.kind == .shake || $0.kind == .wobble }
+    check(fastWrong.isEmpty, "1Hz 较快画圈不应误触 nod/shake/wobble，实际 \(fastWrong)")
+    check(rFast.events.contains { $0.kind == .circleULDR }, "1Hz 画圈应触发 circleULDR，实际 \(rFast.events)")
+
+    // (e) 同相斜向晃头（0° 相位差，非画圈）+ 半圈（0.65s）→ 0 误触画圈
+    var cDiag = HeadGestureClassifier()
+    prime(&cDiag, pitch: 0, yaw: 0, roll: 0)
+    let rDiag = feed(&cDiag, synthCircle(durationSec: 2.5, freqHz: 0.68, rmsPitch: 0.90, rmsYaw: 0.90, rmsRoll: 0.20, pitchPhaseLeadDeg: 0.0))
+    check(rDiag.events.filter { $0.kind == .circleULDR || $0.kind == .circleURDL }.isEmpty,
+          "同相斜向晃头（有向面积≈0）绝不能误触画圈，实际 \(rDiag.events)")
+
+    var cHalf = HeadGestureClassifier()
+    prime(&cHalf, pitch: 0, yaw: 0, roll: 0)
+    let rHalf = feed(&cHalf, synthCircle(durationSec: 0.65, freqHz: 0.68, rmsPitch: 0.90, rmsYaw: 0.90, rmsRoll: 0.40, pitchPhaseLeadDeg: 90.0))
+    check(rHalf.events.filter { $0.kind == .circleULDR || $0.kind == .circleURDL }.isEmpty,
+          "只画半圈不应触发画圈，实际 \(rHalf.events)")
+
+    // (f) 画圈提示音 WAV 有效且与 nod/wobble/shake 不同
+    let circleWav = HeadGestureEarconRules.makeWAV(for: .circleULDR)
+    let wobbleWav = HeadGestureEarconRules.makeWAV(for: .wobble)
+    check(circleWav != nil && (circleWav?.count ?? 0) > 44, "circleULDR 提示音 WAV 应有效")
+    check(circleWav != wobbleWav, "circleULDR 提示音应与 wobble 明显不同")
+    check(HeadGestureEarconRules.makeWAV(for: .circleURDL) == nil, "反方向画圈不应有提示音")
+}
+
 exit(failed == 0 ? 0 : 1)

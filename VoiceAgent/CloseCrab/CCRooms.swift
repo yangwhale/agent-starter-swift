@@ -546,6 +546,11 @@ final class CCRoomSlot: Identifiable {
             CCDiagLog.shared.write("CCRooms", "\(name) bot \(bp ? "进房" : "全部离开")"
                 + "（\(botParticipants.compactMap { $0.identity?.stringValue }.joined(separator: ","))）")
             botPresent = bp
+            if !bp {
+                botStatus.clear()
+            } else {
+                botStatus.rescan(force: true)
+            }
         }
         let nowLocReady = isConnected && botPresent
         if nowLocReady != wasLocReady {
@@ -1209,6 +1214,9 @@ final class CCRooms {
             cancelReconnect(slot.name)
             scheduleReconnect(slot, immediate: true)
         }
+        for slot in slots where slot.session.isConnected {
+            slot.botStatus.rescan(force: true)
+        }
         probeAll(reason: reason)
     }
 
@@ -1335,8 +1343,11 @@ final class CCRooms {
         CCDiagLog.shared.write("CCRooms", "切房间 \(activeName) → \(name)")
         activeName = name
         config.room = name          // 让抽屉、启动页那些读 config.room 的地方跟上
-        // 切到这个房间时顺手探一下活：用户正要用它，卡住的话立刻发现（事件触发，代替高频定时探）。
-        if let slot = slots.first(where: { $0.name == name }) { probe(slot, reason: "切到这个房间") }
+        // 切到这个房间时顺手探一下活并强制校准 bot 状态属性，避免切回来还停在旧 wait 选项卡。
+        if let slot = slots.first(where: { $0.name == name }) {
+            if slot.session.isConnected { slot.botStatus.rescan(force: true) }
+            probe(slot, reason: "切到这个房间")
+        }
         _ = previous
         // ⭐ 不再只关「上一个」—— 走总闸，一次把所有不该开的都关掉。
         //    只关上一个在两个房间时就漏：第三个、第四个没人管。

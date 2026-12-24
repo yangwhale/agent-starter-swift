@@ -196,6 +196,26 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var walkingShakeAxisDominanceRatio: Double = 2.10
     var walkingShakeProminenceRatio: Double = 1.45
 
+    // MARK: 画圈 circleULDR（上→左→下→右，重播）/ circleURDL（反方向，仅打日志）
+    /// 画圈滑动分析窗口时长（秒）：实测一圈 ~1.5s（0.66–0.71Hz），取 1.25s 窗 + 0.20s 同号持续 ≈ 1.45s（约一圈触发）。
+    var circleWindowSec: Double = 1.25
+    /// 窗口内连续满足画圈条件且有向面积同号的最短持续时间（秒），防单次拐弯误触。
+    var circleSustainSec: Double = 0.20
+    /// pitch(rx) 与 yaw(rz) 各自窗口 RMS 最低门槛（rad/s；实测画圈 0.7–1.1 rad/s）。
+    var circleMinAxisRms: Double = 0.45
+    /// pitch/yaw 能量均衡度下限：min(rmsP, rmsY) / max(rmsP, rmsY) >= 0.45（天然与单轴主导的 nod/shake/wobble 互斥）。
+    var circleMinAxisBalance: Double = 0.45
+    /// roll(ry) RMS 与 max(rmsP, rmsY) 的比值上限（实测画圈 roll 约为 pitch/yaw 一半，0.90 防止摆头串类）。
+    var circleMaxRollRatio: Double = 0.90
+    /// 去均值 (x=∫rz, y=∫rx) 开放鞋带公式有向面积绝对值下限（rad²；实测 RMS 0.7–1.1 @0.68Hz 时 1.25s 窗约 0.14–0.35 rad²）。
+    var circleMinSignedArea: Double = 0.08
+    /// 有向面积方向一致性 |signedArea| / unsignedArea 下限（连续同向画圈接近 0.85–1.00，往返/折线接近 0）。
+    var circleMinCoherence: Double = 0.65
+    /// 归一化轨迹累计扫角绝对值下限（rad；4.2 rad ≈ 240°，确保至少完成约一圈而非 90°/180° 拐弯）。
+    var circleMinSweptAngleRad: Double = 4.2
+    /// 触发画圈后的连续画圈吸收合并窗口（秒），防止连续画一圈半拆成两次触发。
+    var circleMergeWindowSec: Double = 1.20
+
     // MARK: 诊断与采样率核对
     /// 后台 / 锁屏采样心跳与 timestamp 采样率核对周期（秒）。
     var heartbeatIntervalSec: Double = 10.0
@@ -249,6 +269,8 @@ nonisolated enum HeadGestureKind: String, Sendable, Equatable {
     case nod
     case shake
     case wobble
+    case circleULDR
+    case circleURDL
     case tiltLeft
     case tiltRight
     case chinUp
@@ -453,6 +475,193 @@ nonisolated struct HeadGestureGaitBuffer: Sendable {
             preRmsTotal: rms,
             preActiveRatio: activeRatio,
             pitchRhythmActive: pitchRhythm
+        )
+    }
+}
+
+/// 50Hz 头部画圈识别器（纯 Foundation，离线可测）。
+///
+/// 数学与实测核对（CoreMotion 右手系：+X 仰头 +rx，+Z 左转 +rz）：
+/// - 「上→左→下→右」：y = ∫rx ≈ A cos(ωt)、x = ∫rz ≈ A sin(ωt)，pitch 相对 yaw 超前 +90°（实测 +89°）；
+/// - 开放鞋带公式有向面积 `0.5 * Σ(x_i y_{i+1} - x_{i+1} y_i) ≈ -0.5 * A² * ω * T < 0`（实测 26/26 窗口为负）；
+/// - 反方向（「上→右→下→左」）：pitch 相对 yaw 滞后 -90°（实测 -103°），有向面积 `> 0`（实测 23/24 窗口为正）；
+/// - 要求 pitch/yaw 双轴 RMS 达标且能量均衡、有向面积同号且方向一致性高、累计扫角接近一圈并持续 `circleSustainSec`，
+///   天然与单轴主导的 nod / shake / wobble 互斥。
+nonisolated struct HeadGestureCircleTracker: Sendable {
+    struct Entry: Sendable {
+        let t: TimeInterval
+        let rotX: Double
+        let rotY: Double
+        let rotZ: Double
+    }
+
+    struct Detection: Sendable, Equatable {
+        let kind: HeadGestureKind
+        let signedArea: Double
+        let coherence: Double
+        let sweptAngleRad: Double
+        let rmsPitch: Double
+        let rmsYaw: Double
+        let rmsRoll: Double
+        let peakRate: Double
+        let durationMs: Int
+    }
+
+    private var entries: [Entry] = []
+    private var sustainSign: Int = 0
+    private var sustainStartTime: TimeInterval = -.infinity
+
+    mutating func reset() {
+        entries.removeAll(keepingCapacity: true)
+        sustainSign = 0
+        sustainStartTime = -.infinity
+    }
+
+    mutating func appendAndEvaluate(
+        t: TimeInterval,
+        rotX: Double,
+        rotY: Double,
+        rotZ: Double,
+        config: HeadGestureConfig
+    ) -> Detection? {
+        if let last = entries.last, t < last.t || t - last.t > 0.5 {
+            reset()
+        }
+        entries.append(Entry(t: t, rotX: rotX, rotY: rotY, rotZ: rotZ))
+
+        let keepCutoff = t - (config.circleWindowSec + 0.6)
+        if entries.count > 120, let firstKeep = entries.firstIndex(where: { $0.t >= keepCutoff }) {
+            if firstKeep > 0 { entries.removeFirst(firstKeep) }
+        }
+
+        let winStart = t - config.circleWindowSec
+        guard let startIdx = entries.firstIndex(where: { $0.t >= winStart }) else {
+            sustainSign = 0
+            return nil
+        }
+        let n = entries.count - startIdx
+        let span = t - entries[startIdx].t
+        guard n >= 25, span >= config.circleWindowSec * 0.85 else {
+            sustainSign = 0
+            return nil
+        }
+
+        var sumX2 = 0.0
+        var sumY2 = 0.0
+        var sumZ2 = 0.0
+        var peakRate = 0.0
+
+        // 梯形积分得到 x = ∫rz dt, y = ∫rx dt
+        var xs = [Double](repeating: 0, count: n)
+        var ys = [Double](repeating: 0, count: n)
+        var meanX = 0.0
+        var meanY = 0.0
+
+        for k in 0 ..< n {
+            let e = entries[startIdx + k]
+            sumX2 += e.rotX * e.rotX
+            sumY2 += e.rotY * e.rotY
+            sumZ2 += e.rotZ * e.rotZ
+            let pr = sqrt(e.rotX * e.rotX + e.rotZ * e.rotZ)
+            if pr > peakRate { peakRate = pr }
+            if k > 0 {
+                let prev = entries[startIdx + k - 1]
+                let dt = max(0, min(0.1, e.t - prev.t))
+                xs[k] = xs[k - 1] + 0.5 * (prev.rotZ + e.rotZ) * dt
+                ys[k] = ys[k - 1] + 0.5 * (prev.rotX + e.rotX) * dt
+            }
+            meanX += xs[k]
+            meanY += ys[k]
+        }
+
+        let invN = 1.0 / Double(n)
+        let rmsPitch = sqrt(sumX2 * invN)
+        let rmsRoll = sqrt(sumY2 * invN)
+        let rmsYaw = sqrt(sumZ2 * invN)
+
+        let minPY = min(rmsPitch, rmsYaw)
+        let maxPY = max(rmsPitch, rmsYaw)
+        guard minPY >= config.circleMinAxisRms,
+              maxPY > 1e-6,
+              (minPY / maxPY) >= config.circleMinAxisBalance,
+              rmsRoll <= maxPY * config.circleMaxRollRatio
+        else {
+            sustainSign = 0
+            return nil
+        }
+
+        meanX *= invN
+        meanY *= invN
+
+        var varX = 0.0
+        var varY = 0.0
+        for k in 0 ..< n {
+            xs[k] -= meanX
+            ys[k] -= meanY
+            varX += xs[k] * xs[k]
+            varY += ys[k] * ys[k]
+        }
+        let stdX = sqrt(varX * invN)
+        let stdY = sqrt(varY * invN)
+        guard stdX > 1e-4, stdY > 1e-4 else {
+            sustainSign = 0
+            return nil
+        }
+
+        // 开放鞋带公式有向面积 + 归一化轨迹累计扫角
+        var signedArea2 = 0.0
+        var unsignedArea2 = 0.0
+        var swept = 0.0
+        for k in 0 ..< (n - 1) {
+            let cross = xs[k] * ys[k + 1] - xs[k + 1] * ys[k]
+            signedArea2 += cross
+            unsignedArea2 += abs(cross)
+
+            let u0 = xs[k] / stdX
+            let v0 = ys[k] / stdY
+            let u1 = xs[k + 1] / stdX
+            let v1 = ys[k + 1] / stdY
+            let nCross = u0 * v1 - v0 * u1
+            let nDot = u0 * u1 + v0 * v1
+            if abs(nCross) + abs(nDot) > 1e-9 {
+                swept += atan2(nCross, nDot)
+            }
+        }
+
+        let signedArea = 0.5 * signedArea2
+        let unsignedArea = 0.5 * unsignedArea2
+        let coherence = unsignedArea > 1e-9 ? abs(signedArea) / unsignedArea : 0
+        let areaSign = signedArea < 0 ? -1 : (signedArea > 0 ? 1 : 0)
+        let sweptSign = swept < 0 ? -1 : (swept > 0 ? 1 : 0)
+
+        guard areaSign != 0,
+              areaSign == sweptSign,
+              abs(signedArea) >= config.circleMinSignedArea,
+              coherence >= config.circleMinCoherence,
+              abs(swept) >= config.circleMinSweptAngleRad
+        else {
+            sustainSign = 0
+            return nil
+        }
+
+        if sustainSign != areaSign {
+            sustainSign = areaSign
+            sustainStartTime = t
+        }
+        guard t - sustainStartTime >= config.circleSustainSec else { return nil }
+
+        let kind: HeadGestureKind = areaSign < 0 ? .circleULDR : .circleURDL
+        let totalDurMs = Int(((span + (t - sustainStartTime)) * 1000.0).rounded())
+        return Detection(
+            kind: kind,
+            signedArea: signedArea,
+            coherence: coherence,
+            sweptAngleRad: swept,
+            rmsPitch: rmsPitch,
+            rmsYaw: rmsYaw,
+            rmsRoll: rmsRoll,
+            peakRate: peakRate,
+            durationMs: totalDurMs
         )
     }
 }
@@ -678,6 +887,8 @@ nonisolated struct HeadGestureClassifier: Sendable {
     // 走路检测（OS 活动状态 + 50Hz 独立竖直步频前窗缓冲 + 当前手势串排除锚点）
     private var walkingState = HeadGestureWalkingState()
     private var gaitBuffer = HeadGestureGaitBuffer()
+    private var circleTracker = HeadGestureCircleTracker()
+    private var lastCircleMergeUntil: TimeInterval = -.infinity
     private(set) var isRecording: Bool = false
     private var nodBurstStartTime: TimeInterval?
     private var nodBurstLastEndTime: TimeInterval = -.infinity
@@ -736,6 +947,8 @@ nonisolated struct HeadGestureClassifier: Sendable {
         armed = true
         stillSince = nil
         gaitBuffer.reset()
+        circleTracker.reset()
+        lastCircleMergeUntil = -.infinity
         nodBurstStartTime = nil
         nodBurstLastEndTime = -.infinity
         shakeBurstStartTime = nil
@@ -831,6 +1044,54 @@ nonisolated struct HeadGestureClassifier: Sendable {
                     stillSince = nil
                     return out
                 }
+            } else if kind == .circleULDR || kind == .circleURDL {
+                let pyRate = sqrt(s.rotX * s.rotX + s.rotZ * s.rotZ)
+                if pyRate >= config.circleMinAxisRms {
+                    stillSince = nil
+                    return out
+                }
+            }
+        }
+
+        // 4.5 画圈检测（上→左→下→右 circleULDR / 反方向 circleURDL）：
+        // 仅在不在画圈合并期内更新，避免一次连续多圈重复触发
+        if t > lastCircleMergeUntil {
+            if let det = circleTracker.appendAndEvaluate(t: t, rotX: s.rotX, rotY: s.rotY, rotZ: s.rotZ, config: config) {
+                let isULDR = det.kind == .circleULDR
+                if let gate = gateRejectReason(at: t, isPrimary: isULDR) {
+                    emitRejection(HeadGestureRejection(
+                        candidate: det.kind,
+                        reason: gate,
+                        timestamp: t,
+                        peakRateRadPerSec: det.peakRate,
+                        amplitudeRad: abs(det.signedArea),
+                        durationMs: det.durationMs,
+                        dominanceRatio: min(det.rmsPitch, det.rmsYaw) / max(max(det.rmsPitch, det.rmsYaw), 1e-4),
+                        reversals: 0
+                    ), out: &out)
+                } else {
+                    let detail = String(
+                        format: "area=%.3f coh=%.2f swept=%.2frad rmsP=%.2f rmsY=%.2f rmsR=%.2f",
+                        det.signedArea, det.coherence, det.sweptAngleRad, det.rmsPitch, det.rmsYaw, det.rmsRoll
+                    )
+                    let event = HeadGestureEvent(
+                        kind: det.kind,
+                        timestamp: t,
+                        peakRateRadPerSec: det.peakRate,
+                        durationMs: det.durationMs,
+                        amplitudeRad: abs(det.signedArea),
+                        dominanceRatio: min(det.rmsPitch, det.rmsYaw) / max(max(det.rmsPitch, det.rmsYaw), 1e-4),
+                        reversals: 0,
+                        detail: detail
+                    )
+                    commitTrigger(event, out: &out)
+                    return out
+                }
+            }
+        } else {
+            let pyRate = sqrt(s.rotX * s.rotX + s.rotZ * s.rotZ)
+            if pyRate >= config.circleMinAxisRms {
+                stillSince = nil
             }
         }
 
@@ -985,7 +1246,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
 
     private mutating func commitTrigger(_ event: HeadGestureEvent, out: inout HeadGestureStepOutput) {
         out.events.append(event)
-        let isPrimary = (event.kind == .nod || event.kind == .shake || event.kind == .wobble)
+        let isPrimary = (event.kind == .nod || event.kind == .shake || event.kind == .wobble || event.kind == .circleULDR)
         if isPrimary {
             lastTriggerTime = event.timestamp
             lastTriggerKind = event.kind
@@ -996,24 +1257,31 @@ nonisolated struct HeadGestureClassifier: Sendable {
             repeatNodTrack = nil
             repeatShakeTrack = nil
             repeatWobbleTrack = nil
+            circleTracker.reset()
             nodBurstStartTime = nil
             nodBurstLastEndTime = -.infinity
             shakeBurstStartTime = nil
             shakeBurstLastEndTime = -.infinity
             chinUpState = .idle
-            if event.kind == .shake || event.kind == .wobble || (event.kind == .nod && config.requireDoubleGesture) {
+            if event.kind == .circleULDR {
+                lastShakeMergeUntil = event.timestamp + config.circleMergeWindowSec
+                lastCircleMergeUntil = event.timestamp + config.circleMergeWindowSec
+            } else if event.kind == .shake || event.kind == .wobble || (event.kind == .nod && config.requireDoubleGesture) {
                 lastShakeMergeUntil = event.timestamp + config.shakeMergeWindowSec
             } else {
                 lastShakeMergeUntil = -.infinity
             }
             if case .holding = tiltState { tiltState = .idle }
         } else {
-            // 纯日志的 tilt / chinUp 不锁死 nod / shake 的冷却与静止重武装；
+            // 纯日志的 tilt / chinUp / circleURDL 不锁死 nod / shake 的冷却与静止重武装；
             // 但 chinUp 确认完成时清掉其回落段带起的 nodTrack，避免残留 startPitch 污染紧随其后的真 nod
             lastAuxTriggerTime = event.timestamp
             if event.kind == .chinUp {
                 chinUpState = .idle
                 nodTrack = nil
+            } else if event.kind == .circleURDL {
+                circleTracker.reset()
+                lastCircleMergeUntil = event.timestamp + config.circleMergeWindowSec
             }
         }
     }
@@ -2055,7 +2323,7 @@ nonisolated struct HeadGestureAnswerRoomState: Sendable, Equatable {
 
 /// 头部手势模式：与「独占音频」开关解耦。
 /// - `multipleChoice`：现有选择题模式（点头左 / 摆头中 / 摇头右）。
-/// - `handsFree1`：无手模式一（点头开始/发送说话、摇头没意见发推荐项 opts[0]、摆头重播；录音中禁摇头/摆头）。
+/// - `handsFree1`：无手模式一（点头开始/发送说话、摆头印度式认可发推荐项 opts[0]、摇头跳过当前音频、画圈上左下右重播；录音中禁摇头/摆头/画圈）。
 nonisolated enum HeadGestureMode: String, Sendable, Equatable {
     case multipleChoice
     case handsFree1
@@ -2085,11 +2353,13 @@ nonisolated enum HeadGestureMode: String, Sendable, Equatable {
 ///   - 2 个选项：nod=opts[0]、shake=opts[1]、wobble 不做事（仅打日志，不解除武装）；
 ///   - 3 个选项：nod=opts[0]（左）、wobble=opts[1]（中）、shake=opts[2]（右）；
 ///   - >=4 个选项：nod=第一个（opts[0]）、wobble=第二个（opts[1]）、shake=最后一个（opts.last）；
-/// - 无手模式一映射：
+/// - 无手模式一映射（Chris 12-24 22:23 重排）：
 ///   - 点头：未录音 ⇒ 开始说话（`.startTalking`）；录音中 ⇒ 结束并发送（`.stopTalking`，绝不再开新段）；
-///   - 摇头：未录音且有选项卡 ⇒ 发推荐项 `opts[0]`（`cc.gesture=shake`，`cc.optl=optl[0]`）；无选项卡只打日志；
-///   - 摆头：未录音 ⇒ 重播当前/最近一段回复（`.replay`）；
-///   - 录音中禁用摇头与摆头（只打日志，防说话晃头误触）；
+///   - 摆头（roll，印度式认可）：未录音且有选项卡 ⇒ 发推荐项 `opts[0]`（`cc.gesture=wobble`，`cc.optl=optl[0]`）；无选项卡只打日志；
+///   - 摇头（yaw）：未录音且有音频在播 ⇒ 跳过当前音频（`.skipAudio`，走与跳过/下一条播放控制同一条路）；没音频在播只打日志；
+///   - 画圈（上→左→下→右 `circleULDR`）：未录音 ⇒ 重播当前/最近一段回复（`.replay`）；
+///   - 反方向画圈（`circleURDL`）：所有模式下只打日志、不绑功能；
+///   - 录音中禁用摇头、摆头、画圈（只打日志，防说话晃头误触）；
 /// - 歪头/抬下巴在所有模式下均只打日志、绝不触发动作。
 nonisolated struct HeadGestureAnswerArmer: Sendable {
     struct Target: Sendable, Equatable {
@@ -2112,6 +2382,7 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
         case startTalking(room: String)
         case stopTalking(room: String)
         case replay(room: String)
+        case skipAudio(room: String)
     }
 
     let config: HeadGestureConfig
@@ -2135,7 +2406,7 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
     mutating func setMode(_ next: HeadGestureMode) -> [Action] {
         guard next != mode else { return [] }
         mode = next
-        var actions: [Action] = [.log("手势模式切换：\(next == .handsFree1 ? "无手模式一（点头说话/摇头推荐/摆头重播）" : "选择题模式（点头左/摆头中/摇头右）")")]
+        var actions: [Action] = [.log("手势模式切换：\(next == .handsFree1 ? "无手模式一（点头说话/摆头选推荐/摇头跳过/画圈重播）" : "选择题模式（点头左/摆头中/摇头右）")")]
         if case let .armed(target) = phase {
             disarm(target: target, reason: "手势模式切换", consume: false, actions: &actions)
         }
@@ -2180,7 +2451,7 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
                 phase = .armed(target)
                 if mode == .handsFree1 {
                     actions.append(.log(
-                        "武装开始(无手模式一)：房间=\(target.room) opts=\(target.opts.count) shake(没意见)=「\(target.optl[0])」"
+                        "武装开始(无手模式一)：房间=\(target.room) opts=\(target.opts.count) wobble(认可)=「\(target.optl[0])」"
                     ))
                 } else {
                     let shakeIdx = target.opts.count - 1
@@ -2204,7 +2475,7 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
             return optionCount >= 3 ? 1 : nil
         case .shake:
             return optionCount - 1
-        case .tiltLeft, .tiltRight, .chinUp:
+        case .tiltLeft, .tiltRight, .chinUp, .circleULDR, .circleURDL:
             return nil
         }
     }
@@ -2215,11 +2486,14 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
         now: TimeInterval = 0
     ) -> [Action] {
         _ = now
-        guard kind == .nod || kind == .shake || kind == .wobble else { return [] }
+        guard kind == .nod || kind == .shake || kind == .wobble || kind == .circleULDR || kind == .circleURDL else { return [] }
 
         switch mode {
         case .multipleChoice:
-            // 选择题模式：只允许武装内 nod / shake / wobble（>=3 选项）触发回答
+            // 选择题模式：只允许武装内 nod / shake / wobble（>=3 选项）触发回答；画圈只打日志不动作
+            if kind == .circleULDR || kind == .circleURDL {
+                return []
+            }
             guard case let .armed(target) = phase else { return [] }
             guard let idx = Self.optionIndex(for: kind, optionCount: target.opts.count),
                   target.opts.indices.contains(idx),
@@ -2238,7 +2512,7 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
             return actions
 
         case .handsFree1:
-            // 无手模式一：录音中点头＝结束并发送（不再开新段），摇头与摆头全部禁用
+            // 无手模式一：录音中点头＝结束并发送（不再开新段），摇头、摆头、画圈全部禁用
             if let recordingRoom = rooms.first(where: { $0.holdingToTalk })?.room {
                 switch kind {
                 case .nod:
@@ -2250,6 +2524,8 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
                     return [.log("无手模式一：录音中禁用摇头（忽略，防说话晃头误触）")]
                 case .wobble:
                     return [.log("无手模式一：录音中禁用摆头（忽略，防说话晃头误触）")]
+                case .circleULDR, .circleURDL:
+                    return [.log("无手模式一：录音中禁用画圈（忽略，防说话晃头误触）")]
                 default:
                     return []
                 }
@@ -2268,34 +2544,48 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
                     .startTalking(room: room),
                 ]
 
-            case .shake:
+            case .wobble:
                 guard case let .armed(target) = phase,
                       let text = target.opts.first,
                       let label = target.optl.first
                 else {
-                    return [.log("无手模式一：摇头（无选项卡，忽略）")]
+                    return [.log("无手模式一：摆头（无选项卡，忽略）")]
                 }
                 var actions: [Action] = []
                 actions.append(.log(
-                    "无手模式一：摇头（没意见）→ 房间=\(target.room) gesture=shake "
+                    "无手模式一：摆头（认可）→ 房间=\(target.room) gesture=wobble "
                     + "idx=0/\(target.opts.count) label=「\(label)」 text=「\(text)」"
                 ))
-                disarm(target: target, reason: "已通过无手模式一摇头选择推荐项", consume: true, actions: &actions)
-                actions.append(.send(room: target.room, gesture: .shake, text: text, label: label))
+                disarm(target: target, reason: "已通过无手模式一摆头选择推荐项", consume: true, actions: &actions)
+                actions.append(.send(room: target.room, gesture: .wobble, text: text, label: label))
                 return actions
 
-            case .wobble:
+            case .shake:
+                guard let room = rooms.first(where: { $0.isActiveRoom && $0.voicePlaying })?.room
+                    ?? rooms.first(where: { $0.voicePlaying })?.room
+                else {
+                    return [.log("无手模式一：摇头（当前没有音频在播，忽略）")]
+                }
+                return [
+                    .log("无手模式一：摇头 → 跳过当前音频（房间=\(room)）"),
+                    .skipAudio(room: room),
+                ]
+
+            case .circleULDR:
                 guard let room = rooms.first(where: { $0.isActiveRoom })?.room
                     ?? rooms.first(where: { $0.voicePlaying })?.room
                     ?? rooms.first(where: { $0.connected })?.room
                     ?? rooms.first?.room
                 else {
-                    return [.log("无手模式一：摆头忽略（没有可用房间）")]
+                    return [.log("无手模式一：画圈(上左下右)忽略（没有可用房间）")]
                 }
                 return [
-                    .log("无手模式一：摆头 → 重播当前/最近回复（房间=\(room)）"),
+                    .log("无手模式一：画圈(上左下右) → 重播当前/最近回复（房间=\(room)）"),
                     .replay(room: room),
                 ]
+
+            case .circleURDL:
+                return [.log("无手模式一：反方向画圈（仅打日志，不触发动作）")]
 
             default:
                 return []
@@ -2433,13 +2723,15 @@ nonisolated enum HeadGestureEarconRules {
     static let nodDurationSec: Double = 0.23
     static let wobbleDurationSec: Double = 0.20
     static let shakeDurationSec: Double = 0.21
+    static let circleDurationSec: Double = 0.24
 
     static func durationSec(for kind: HeadGestureKind) -> Double? {
         switch kind {
         case .nod: nodDurationSec
         case .wobble: wobbleDurationSec
         case .shake: shakeDurationSec
-        case .tiltLeft, .tiltRight, .chinUp: nil
+        case .circleULDR: circleDurationSec
+        case .circleURDL, .tiltLeft, .tiltRight, .chinUp: nil
         }
     }
 
@@ -2451,7 +2743,9 @@ nonisolated enum HeadGestureEarconRules {
             return encodePCM16WAV(samples: synthWobble(), sampleRate: sampleRate)
         case .shake:
             return encodePCM16WAV(samples: synthShake(), sampleRate: sampleRate)
-        case .tiltLeft, .tiltRight, .chinUp:
+        case .circleULDR:
+            return encodePCM16WAV(samples: synthCircleULDR(), sampleRate: sampleRate)
+        case .circleURDL, .tiltLeft, .tiltRight, .chinUp:
             return nil
         }
     }
@@ -2517,6 +2811,26 @@ nonisolated enum HeadGestureEarconRules {
             let freq = fStart + (fEnd - fStart) * u
             phase += 2.0 * .pi * freq / sr
             let env = envelope(localT: t, dur: shakeDurationSec, attack: 0.010, release: 0.055)
+            let val = env * (sin(phase) + 0.14 * sin(2.0 * phase))
+            let clamped = max(-1.0, min(1.0, val * gain))
+            out[i] = Int16((clamped * 32_767.0).rounded())
+        }
+        return out
+    }
+
+    /// 画圈重播（上→左→下→右）：柔和回环弧音（G5 784Hz → C6 1046.5Hz → G5 784Hz，240ms）。
+    private static func synthCircleULDR() -> [Int16] {
+        let sr = Double(sampleRate)
+        let n = Int((circleDurationSec * sr).rounded())
+        var out = [Int16](repeating: 0, count: n)
+        let gain = 0.36
+        var phase = 0.0
+        for i in 0 ..< n {
+            let t = Double(i) / sr
+            let u = min(1.0, max(0.0, t / circleDurationSec))
+            let f = 784.0 + 262.5 * sin(.pi * u)
+            phase += 2.0 * .pi * f / sr
+            let env = envelope(localT: t, dur: circleDurationSec, attack: 0.012, release: 0.055)
             let val = env * (sin(phase) + 0.14 * sin(2.0 * phase))
             let clamped = max(-1.0, min(1.0, val * gain))
             out[i] = Int16((clamped * 32_767.0).rounded())
@@ -2898,11 +3212,23 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
                     continue
                 }
                 CCIdleSleep.shared.touch(.remoteCommand)
-                let played = HeadGestureEarcon.shared.play(.wobble)
-                log("播放选择提示音：gesture=wobble (中·平稳一声·重播) ok=\(played)")
+                let played = HeadGestureEarcon.shared.play(.circleULDR)
+                log("播放选择提示音：gesture=circleULDR (画圈·回环音·重播) ok=\(played)")
                 Task { @MainActor [weak self] in
                     await CCLocalReplyPlayer.shared.perform(.replay, slot: slot, fid: nil, refreshFirst: true)
                     self?.log("无手模式一重播完成：房间=\(roomName) result=\(slot.playback.lastError ?? "ok")")
+                }
+            case let .skipAudio(roomName):
+                guard let slot = rooms?.slots.first(where: { $0.name == roomName }) else {
+                    log("⚠️ 无手模式一：跳过音频失败，找不到房间 \(roomName)")
+                    continue
+                }
+                CCIdleSleep.shared.touch(.remoteCommand)
+                let played = HeadGestureEarcon.shared.play(.shake)
+                log("播放选择提示音：gesture=shake (右·下行一声·跳过) ok=\(played)")
+                Task { @MainActor [weak self] in
+                    await CCLocalReplyPlayer.shared.perform(.skip, slot: slot, fid: nil, refreshFirst: true)
+                    self?.log("无手模式一跳过完成：房间=\(roomName) result=\(slot.playback.lastError ?? "ok")")
                 }
             }
         }
@@ -3273,7 +3599,9 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
                 + "(\(event.detail)) "
                 + "状态=\(ctx.audioState) 后台=\(ctx.inBackground ? "是" : "否") 锁屏=\(ctx.screenLocked ? "是" : "否")"
             )
-            if event.kind == .nod || event.kind == .shake || event.kind == .wobble {
+            if event.kind == .nod || event.kind == .shake || event.kind == .wobble
+                || event.kind == .circleULDR || event.kind == .circleURDL
+            {
                 let kind = event.kind
                 Task { @MainActor [weak self] in
                     self?.handleDetectedGestureOnMain(kind)
