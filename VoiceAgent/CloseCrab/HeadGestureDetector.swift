@@ -151,6 +151,37 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     /// 重复模式·摆头相邻两次反向最大间隔（秒）。
     var repeatWobbleMaxReversalGapSec: Double = 0.55
 
+    // MARK: 走路检测与步态抑制（nod / shake 抬高门槛 + 步态节律抑制；wobble 照常）
+    /// OS 活动态从 walking/running 切回静止后的短暂惯性保持（秒）。
+    var walkingHoldSec: Double = 2.0
+    /// 候选开始前的步态前窗长度（秒）与避开候选起点的保护间隔（秒）。
+    var gaitPreWindowSec: Double = 2.20
+    var gaitPreGuardSec: Double = 0.08
+    /// 步态节律判定：前窗内 pitch 交替反向角速度门槛（rad/s）、单半周间隔范围（秒，对应 1.0–3.57Hz 步频）、最少交替次数。
+    var gaitCadenceRateThreshold: Double = 0.35
+    var gaitMinHalfPeriodSec: Double = 0.14
+    var gaitMaxHalfPeriodSec: Double = 0.50
+    var gaitMinCadenceReversals: Int = 3
+    /// 多轴持续剧烈晃动兜底（上下楼/快步等）：前窗三轴合成角速度 RMS >= 0.85 rad/s 且活跃帧占比 >= 50%。
+    var gaitTurbulenceRms: Double = 0.85
+    var gaitTurbulenceActiveRate: Double = 0.55
+    var gaitTurbulenceActiveRatio: Double = 0.50
+    /// 走路态下点头抬高门槛（11:22–11:23 四次误触 ratio 均在 1.44–1.97 且伴有强背景晃动）。
+    var walkingNodRateThreshold: Double = 1.60
+    var walkingNodMinSegmentRate: Double = 1.20
+    var walkingNodMinAmplitudeRad: Double = 0.13
+    var walkingNodMaxDurationSec: Double = 0.65
+    var walkingNodAxisDominanceRatio: Double = 2.10
+    /// 步态节律活跃时，刻意点头峰值需显著高于前窗步态 pitch 峰值（>= 1.55×），纯周期步态（约 1.0–1.25×）一律拦截。
+    var walkingNodProminenceRatio: Double = 1.55
+    /// 走路态下摇头抬高门槛（防走路东张西望/转头误触）。
+    var walkingShakeRateThreshold: Double = 1.85
+    var walkingShakeMinSegmentRate: Double = 1.35
+    var walkingShakeMinAmplitudeRad: Double = 0.18
+    var walkingShakeMaxDurationSec: Double = 0.75
+    var walkingShakeAxisDominanceRatio: Double = 2.10
+    var walkingShakeProminenceRatio: Double = 1.45
+
     // MARK: 诊断与采样率核对
     /// 后台 / 锁屏采样心跳与 timestamp 采样率核对周期（秒）。
     var heartbeatIntervalSec: Double = 10.0
@@ -217,6 +248,155 @@ nonisolated enum HeadGestureRejectReason: String, Sendable, Equatable {
     case singleNod = "single_nod"
     case singleShake = "single_shake"
     case singleWobble = "single_wobble"
+    case walkingGait = "走路抑制"
+}
+
+nonisolated enum HeadGestureActivitySource: String, Sendable, Equatable {
+    case headphone = "耳机"
+    case phone = "手机"
+}
+
+/// OS 级走路/跑步活动状态融合（CMHeadphoneActivityManager + CMMotionActivityManager，纯 Foundation）。
+nonisolated struct HeadGestureWalkingState: Sendable, Equatable {
+    private(set) var headphoneWalking: Bool = false
+    private(set) var phoneWalking: Bool = false
+    private var lastActiveTime: TimeInterval = -.infinity
+
+    mutating func reset() {
+        headphoneWalking = false
+        phoneWalking = false
+        lastActiveTime = -.infinity
+    }
+
+    mutating func update(source: HeadGestureActivitySource, walking: Bool, at t: TimeInterval) {
+        switch source {
+        case .headphone: headphoneWalking = walking
+        case .phone: phoneWalking = walking
+        }
+        if headphoneWalking || phoneWalking {
+            lastActiveTime = max(lastActiveTime, t)
+        }
+    }
+
+    mutating func tick(at t: TimeInterval) {
+        if headphoneWalking || phoneWalking {
+            lastActiveTime = max(lastActiveTime, t)
+        }
+    }
+
+    func isOSWalking(at t: TimeInterval, holdSec: Double) -> Bool {
+        if headphoneWalking || phoneWalking { return true }
+        let dt = t - lastActiveTime
+        return dt >= 0 && dt <= holdSec
+    }
+
+    func tag(at t: TimeInterval, holdSec: Double, gaitActive: Bool) -> String {
+        var parts: [String] = []
+        if headphoneWalking { parts.append("耳机") }
+        if phoneWalking { parts.append("手机") }
+        if parts.isEmpty, isOSWalking(at: t, holdSec: holdSec) { parts.append("惯性") }
+        if gaitActive { parts.append("步态") }
+        return parts.isEmpty ? "否" : "是(\(parts.joined(separator: "+")))"
+    }
+}
+
+/// 50Hz 步态节律与前窗背景晃动检测（纯 Foundation，离线可测）。
+nonisolated struct HeadGestureGaitBuffer: Sendable {
+    struct Entry: Sendable {
+        let t: TimeInterval
+        let rotX: Double
+        let rotY: Double
+        let rotZ: Double
+    }
+
+    struct Summary: Sendable, Equatable {
+        let sampleCount: Int
+        let pitchCadenceReversals: Int
+        let prePitchPeak: Double
+        let preYawPeak: Double
+        let preRmsTotal: Double
+        let preActiveRatio: Double
+        let gaitRhythmActive: Bool
+    }
+
+    private var entries: [Entry] = []
+
+    mutating func reset() {
+        entries.removeAll(keepingCapacity: true)
+    }
+
+    mutating func append(t: TimeInterval, rotX: Double, rotY: Double, rotZ: Double) {
+        if let last = entries.last, t < last.t || t - last.t > 2.0 {
+            entries.removeAll(keepingCapacity: true)
+        }
+        entries.append(Entry(t: t, rotX: rotX, rotY: rotY, rotZ: rotZ))
+        let cutoff = t - 3.2
+        if entries.count > 180, let firstKeep = entries.firstIndex(where: { $0.t >= cutoff }) {
+            if firstKeep > 0 { entries.removeFirst(firstKeep) }
+        }
+    }
+
+    /// 分析候选起点之前 `[trackStart - preWindow, trackStart - preGuard]` 的步态节律与背景晃动强度。
+    func analyzePreWindow(before trackStart: TimeInterval, config: HeadGestureConfig) -> Summary {
+        let lo = trackStart - config.gaitPreWindowSec
+        let hi = trackStart - config.gaitPreGuardSec
+        var count = 0
+        var sumSq = 0.0
+        var activeCount = 0
+        var maxPitch = 0.0
+        var maxYaw = 0.0
+
+        var lastSign = 0
+        var lastPeakTime: TimeInterval = -.infinity
+        var cadenceReversals = 0
+
+        for e in entries {
+            guard e.t >= lo else { continue }
+            if e.t > hi { break }
+            count += 1
+            let ax = abs(e.rotX)
+            let az = abs(e.rotZ)
+            if ax > maxPitch { maxPitch = ax }
+            if az > maxYaw { maxYaw = az }
+            let magSq = e.rotX * e.rotX + e.rotY * e.rotY + e.rotZ * e.rotZ
+            sumSq += magSq
+            if magSq >= config.gaitTurbulenceActiveRate * config.gaitTurbulenceActiveRate {
+                activeCount += 1
+            }
+            if ax >= config.gaitCadenceRateThreshold {
+                let sign = e.rotX >= 0 ? 1 : -1
+                if lastSign == 0 {
+                    lastSign = sign
+                    lastPeakTime = e.t
+                } else if sign != lastSign {
+                    let dt = e.t - lastPeakTime
+                    if dt >= config.gaitMinHalfPeriodSec && dt <= config.gaitMaxHalfPeriodSec {
+                        cadenceReversals += 1
+                        lastSign = sign
+                        lastPeakTime = e.t
+                    } else if dt > config.gaitMaxHalfPeriodSec {
+                        // 间隔太长，重起一段步频计数
+                        lastSign = sign
+                        lastPeakTime = e.t
+                    }
+                }
+            }
+        }
+
+        let rms = count > 0 ? sqrt(sumSq / Double(count)) : 0
+        let activeRatio = count > 0 ? Double(activeCount) / Double(count) : 0
+        let rhythm = cadenceReversals >= config.gaitMinCadenceReversals
+            || (count >= 25 && rms >= config.gaitTurbulenceRms && activeRatio >= config.gaitTurbulenceActiveRatio)
+        return Summary(
+            sampleCount: count,
+            pitchCadenceReversals: cadenceReversals,
+            prePitchPeak: maxPitch,
+            preYawPeak: maxYaw,
+            preRmsTotal: rms,
+            preActiveRatio: activeRatio,
+            gaitRhythmActive: rhythm
+        )
+    }
 }
 
 nonisolated struct HeadGestureEvent: Sendable, Equatable {
@@ -437,6 +617,10 @@ nonisolated struct HeadGestureClassifier: Sendable {
     private var armed: Bool = true
     private var stillSince: TimeInterval?
 
+    // 走路检测（OS 活动状态 + 50Hz 步态节律前窗缓冲）
+    private var walkingState = HeadGestureWalkingState()
+    private var gaitBuffer = HeadGestureGaitBuffer()
+
     // 野值 / 被拒日志节流（防止姿势偏移时 50Hz 刷屏）
     private var lastOutlierLogTime: TimeInterval = -.infinity
     private var lastRejectLogTimes: [String: TimeInterval] = [:]
@@ -445,7 +629,18 @@ nonisolated struct HeadGestureClassifier: Sendable {
         self.config = config
     }
 
-    mutating func reset() {
+    mutating func setOSWalking(_ walking: Bool, source: HeadGestureActivitySource, at t: TimeInterval? = nil) {
+        let ts = t ?? lastSample?.timestamp ?? 0
+        walkingState.update(source: source, walking: walking, at: ts)
+    }
+
+    func currentWalkingTag(at t: TimeInterval? = nil) -> String {
+        let ts = t ?? lastSample?.timestamp ?? 0
+        let pre = gaitBuffer.analyzePreWindow(before: ts + config.gaitPreGuardSec, config: config)
+        return walkingState.tag(at: ts, holdSec: config.walkingHoldSec, gaitActive: pre.gaitRhythmActive)
+    }
+
+    mutating func reset(preserveOSActivity: Bool = true) {
         baseline = nil
         lastSample = nil
         nodTrack = nil
@@ -461,6 +656,10 @@ nonisolated struct HeadGestureClassifier: Sendable {
         lastShakeMergeUntil = -.infinity
         armed = true
         stillSince = nil
+        gaitBuffer.reset()
+        if !preserveOSActivity {
+            walkingState.reset()
+        }
         lastOutlierLogTime = -.infinity
         lastRejectLogTimes.removeAll()
     }
@@ -518,6 +717,8 @@ nonisolated struct HeadGestureClassifier: Sendable {
             return out
         }
         lastSample = s
+        walkingState.tick(at: t)
+        gaitBuffer.append(t: t, rotX: s.rotX, rotY: s.rotY, rotZ: s.rotZ)
 
         let dp = Self.wrapAngle(s.pitch - base.pitch)
         let dy = Self.wrapAngle(s.yaw - base.yaw)
@@ -1102,9 +1303,49 @@ nonisolated struct HeadGestureClassifier: Sendable {
         }
         let ratio = cumPrimary / max(cumOther, 1e-4)
 
+        // 走路/步态抑制：nod 与 shake 在走路或前窗检测到步态节律时明显抬高门槛并要求峰值突出于步态基线；wobble 保持原门槛
+        let preGait = gaitBuffer.analyzePreWindow(before: tr.startTime, config: config)
+        let osWalking = walkingState.isOSWalking(at: t, holdSec: config.walkingHoldSec)
+        let isWalking = osWalking || preGait.gaitRhythmActive
+        let walkTag = walkingState.tag(at: t, holdSec: config.walkingHoldSec, gaitActive: preGait.gaitRhythmActive)
+
+        let effRateThresh: Double
+        let effMinSegRate: Double
+        let effAmpThresh: Double
+        let effMaxDur: Double
+        let effDominance: Double
+        let prominenceOK: Bool
+        if isWalking, kind == .nod {
+            effRateThresh = config.walkingNodRateThreshold
+            effMinSegRate = config.walkingNodMinSegmentRate
+            effAmpThresh = config.walkingNodMinAmplitudeRad
+            effMaxDur = config.walkingNodMaxDurationSec
+            effDominance = config.walkingNodAxisDominanceRatio
+            prominenceOK = !preGait.gaitRhythmActive
+                || preGait.prePitchPeak < config.gaitCadenceRateThreshold
+                || tr.peakPrimaryRate >= preGait.prePitchPeak * config.walkingNodProminenceRatio
+        } else if isWalking, kind == .shake {
+            effRateThresh = config.walkingShakeRateThreshold
+            effMinSegRate = config.walkingShakeMinSegmentRate
+            effAmpThresh = config.walkingShakeMinAmplitudeRad
+            effMaxDur = config.walkingShakeMaxDurationSec
+            effDominance = config.walkingShakeAxisDominanceRatio
+            prominenceOK = !preGait.gaitRhythmActive
+                || preGait.preYawPeak < 0.45
+                || tr.peakPrimaryRate >= preGait.preYawPeak * config.walkingShakeProminenceRatio
+        } else {
+            effRateThresh = rateThresh
+            effMinSegRate = minSegRate
+            effAmpThresh = ampThresh
+            effMaxDur = maxDur
+            effDominance = config.axisDominanceRatio
+            prominenceOK = true
+        }
+
         // 连续一次半（reversals >= 2，3 段且第 3 段自身也达每段速度门槛，段间无停顿）→ 立即产出候选
         let minCumPath = ampThresh * 2.0
-        let readyNow = tr.reversals >= minRev
+        let effMinCumPath = effAmpThresh * 2.0
+        let readyNormal = tr.reversals >= minRev
             && !pausedTooLong
             && tr.currentSegPeakRate >= minSegRate
             && elapsed >= minDur
@@ -1113,6 +1354,16 @@ nonisolated struct HeadGestureClassifier: Sendable {
             && cumPrimary >= minCumPath
             && tr.peakPrimaryRate >= rateThresh
             && ratio >= config.axisDominanceRatio
+        let readyNow = tr.reversals >= minRev
+            && !pausedTooLong
+            && tr.currentSegPeakRate >= effMinSegRate
+            && elapsed >= minDur
+            && elapsed <= effMaxDur
+            && amp >= effAmpThresh
+            && cumPrimary >= effMinCumPath
+            && tr.peakPrimaryRate >= effRateThresh
+            && ratio >= effDominance
+            && prominenceOK
 
         if readyNow {
             saveTrack(nil)
@@ -1126,7 +1377,10 @@ nonisolated struct HeadGestureClassifier: Sendable {
                 return nil
             }
             let pauseMs = Int((tr.maxPauseSec * 1000).rounded())
-            let detail = String(format: "%@ rev=%d pause=%dms cumP=%.2f cumY=%.2f cumR=%.2f", tag, tr.reversals, pauseMs, tr.cumPitch, tr.cumYaw, tr.cumRoll)
+            let detail = String(
+                format: "%@ rev=%d pause=%dms cumP=%.2f cumY=%.2f cumR=%.2f walk=%@",
+                tag, tr.reversals, pauseMs, tr.cumPitch, tr.cumYaw, tr.cumRoll, walkTag
+            )
             let event = HeadGestureEvent(
                 kind: kind, timestamp: t,
                 peakRateRadPerSec: tr.peakPrimaryRate, durationMs: durMs,
@@ -1136,16 +1390,21 @@ nonisolated struct HeadGestureClassifier: Sendable {
             return RepeatCandidate(event: event, cumPrimary: cumPrimary)
         }
 
-        // 段间停顿超 0.22s / 单段超 0.55s / 总时长超上限 / rev>=2 但幅速差一点后停稳 → 立刻清零重来并打日志
+        // 走路连续步态（rev >= 3 仍未达走路刻意手势门槛）或超时/段间停顿 → 立刻清零重来并记日志
+        let walkSustainedGait = isWalking && (kind == .nod || kind == .shake) && tr.reversals >= minRev + 1
+        let walkTimedOut = isWalking && (kind == .nod || kind == .shake) && elapsed > effMaxDur
         let subThresholdSettled = tr.reversals >= minRev && currentPause >= 0.16
-        if pausedTooLong || revGapExpired || timedOut || subThresholdSettled {
+        if pausedTooLong || revGapExpired || timedOut || walkTimedOut || walkSustainedGait || subThresholdSettled {
             saveTrack(nil)
             let durMs = Int((elapsed * 1000).rounded())
             guard amp >= candAmp || tr.peakPrimaryRate >= candRate else { return nil }
 
+            let blockedByWalking = isWalking && (kind == .nod || kind == .shake) && (readyNormal || walkSustainedGait || !prominenceOK)
             let reason: HeadGestureRejectReason
             if let gate = gateRejectReason(at: t) {
                 reason = gate
+            } else if blockedByWalking {
+                reason = .walkingGait
             } else if tr.reversals == 1
                         && amp >= ampThresh
                         && tr.peakPrimaryRate >= rateThresh
@@ -1155,21 +1414,26 @@ nonisolated struct HeadGestureClassifier: Sendable {
                 reason = singleReason
             } else if tr.reversals < minRev {
                 reason = .insufficientReversals
-            } else if ratio < config.axisDominanceRatio {
+            } else if ratio < effDominance {
                 reason = .lowDominance
-            } else if amp < ampThresh || cumPrimary < minCumPath {
+            } else if amp < effAmpThresh || cumPrimary < effMinCumPath {
                 reason = .lowAmplitude
-            } else if tr.peakPrimaryRate < rateThresh || tr.currentSegPeakRate < minSegRate {
+            } else if tr.peakPrimaryRate < effRateThresh || tr.currentSegPeakRate < effMinSegRate {
                 reason = .lowSpeed
             } else {
                 reason = .timeout
             }
 
-            out.rejections.append(HeadGestureRejection(
+            let rej = HeadGestureRejection(
                 candidate: kind, reason: reason, timestamp: t,
                 peakRateRadPerSec: tr.peakPrimaryRate, amplitudeRad: amp,
                 durationMs: durMs, dominanceRatio: ratio, reversals: tr.reversals
-            ))
+            )
+            if reason == .walkingGait {
+                emitRejection(rej, out: &out)
+            } else {
+                out.rejections.append(rej)
+            }
             return nil
         }
 
@@ -2223,6 +2487,8 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
 
     private let config = HeadGestureConfig.round2
     private let motionManager = CMHeadphoneMotionManager()
+    private let headphoneActivityManager = CMHeadphoneActivityManager()
+    private let motionActivityManager = CMMotionActivityManager()
     private let motionQueue: OperationQueue = {
         let q = OperationQueue()
         q.name = "cc.headgesture.motion"
@@ -2242,6 +2508,8 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
     private var loggedFirstFrame = false
     private var loggedErrorOnce = false
     private var lastRateRecoveryWall: TimeInterval = -.infinity
+    private var lastLoggedOSWalking: (headphone: Bool, phone: Bool) = (false, false)
+    private var activityUpdatesStarted = false
 
     // ⬇︎ 以下只在 MainActor 上读写。
     @MainActor private var started = false
@@ -2319,6 +2587,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
         if avail {
             beginMotionUpdates(reason: "启动")
         }
+        beginActivityUpdates()
     }
 
     // MARK: - 生命周期与音频状态感知
@@ -2607,6 +2876,57 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
 
     // MARK: - CoreMotion 订阅与处理
 
+    /// 仅在 `motionQueue` 上调用：启动耳机 + 手机运动活动检测（走路/跑步识别）。
+    /// ⚠️ 必须保持 nonisolated，避免 Swift 6 给 motionQueue 回调插 MainActor 隔离断言。
+    nonisolated private func beginActivityUpdates() {
+        motionQueue.addOperation { [weak self] in
+            guard let self, !self.activityUpdatesStarted else { return }
+            self.activityUpdatesStarted = true
+            let hpAvail = self.headphoneActivityManager.isActivityAvailable
+            let phoneAvail = CMMotionActivityManager.isActivityAvailable()
+            self.log("启动走路检测：CMHeadphoneActivity=\(hpAvail) CMMotionActivity=\(phoneAvail)")
+            if hpAvail {
+                self.headphoneActivityManager.startActivityUpdates(to: self.motionQueue) { [weak self] activity, error in
+                    guard let self else { return }
+                    if let error {
+                        self.log("⚠️ 耳机活动识别报错：\(error.localizedDescription)")
+                        return
+                    }
+                    guard let activity else { return }
+                    self.handleActivityUpdate(activity, source: .headphone)
+                }
+            }
+            if phoneAvail {
+                self.motionActivityManager.startActivityUpdates(to: self.motionQueue) { [weak self] activity in
+                    guard let self, let activity else { return }
+                    self.handleActivityUpdate(activity, source: .phone)
+                }
+            }
+        }
+    }
+
+    nonisolated private func handleActivityUpdate(_ activity: CMMotionActivity, source: HeadGestureActivitySource) {
+        // 忽略低置信度的瞬时抖动（但 stationary 且非 walking/running 时允许解除走路态）
+        let isMovingOnFoot = activity.walking || activity.running
+        if isMovingOnFoot && activity.confidence == .low { return }
+        if !isMovingOnFoot && !activity.stationary && activity.confidence == .low { return }
+
+        classifier.setOSWalking(isMovingOnFoot, source: source)
+        let prev = lastLoggedOSWalking
+        let next: (headphone: Bool, phone: Bool) = switch source {
+        case .headphone: (isMovingOnFoot, prev.phone)
+        case .phone: (prev.headphone, isMovingOnFoot)
+        }
+        if next.headphone != prev.headphone || next.phone != prev.phone {
+            lastLoggedOSWalking = next
+            let confStr = activity.confidence == .high ? "高" : (activity.confidence == .medium ? "中" : "低")
+            log(
+                "活动状态变化[\(source.rawValue)]：walking=\(activity.walking) running=\(activity.running) "
+                + "stationary=\(activity.stationary) conf=\(confStr) → 走路状态=\(classifier.currentWalkingTag())"
+            )
+        }
+    }
+
     nonisolated private func beginMotionUpdates(reason: String) {
         motionQueue.addOperation { [weak self] in
             guard let self else { return }
@@ -2790,13 +3110,14 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
             }
         }
         for rej in step.rejections {
+            let walkSuffix = rej.reason == .walkingGait ? " 走路=\(classifier.currentWalkingTag(at: sample.timestamp))" : ""
             log(
                 "被拒：候选=\(rej.candidate.rawValue) 原因=\(rej.reason.rawValue) "
                 + "peak=\(fmt(rej.peakRateRadPerSec))rad/s "
                 + "amp=\(fmt(rej.amplitudeRad))rad "
                 + "duration=\(rej.durationMs)ms "
                 + "ratio=\(fmt(rej.dominanceRatio)) "
-                + "rev=\(rej.reversals)"
+                + "rev=\(rej.reversals)\(walkSuffix)"
             )
         }
     }

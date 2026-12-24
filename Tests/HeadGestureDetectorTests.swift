@@ -1156,5 +1156,104 @@ do {
           "切回选择题模式后摆头应恢复选中间项 opts[1]，实际 \(mcWobble)")
 }
 
+// 31. 走路检测与步态抑制：2Hz 周期步态信号与快步多轴颠簸不误触 nod/shake；走路中刻意点头/摇头/摆头仍可正常识别
+do {
+    let omega2Hz = 2.0 * .pi * 2.0
+
+    // (a1) OS 报告 walking=true 时，从第 1 步起 6 秒 2.0Hz 走路起伏（amp=0.11rad, peak≈1.38rad/s）→ 全程 0 误触
+    var cOsWalk = HeadGestureClassifier()
+    prime(&cOsWalk, pitch: 0, yaw: 0, roll: 0)
+    cOsWalk.setOSWalking(true, source: .headphone, at: 0.1)
+    var osWalkSamples: [HeadGestureSample] = []
+    for i in 0 ..< 300 {
+        let t = 1.0 + Double(i) * 0.02
+        let dp = 0.11 * sin(omega2Hz * t)
+        let rx = 0.11 * omega2Hz * cos(omega2Hz * t)
+        let dr = 0.04 * sin(omega2Hz * t + 0.4)
+        let ry = 0.04 * omega2Hz * cos(omega2Hz * t + 0.4)
+        osWalkSamples.append(HeadGestureSample(timestamp: t, pitch: dp, yaw: 0, roll: dr, rotX: rx, rotY: ry, rotZ: 0))
+    }
+    let rOsWalk = feed(&cOsWalk, osWalkSamples)
+    check(rOsWalk.events.isEmpty, "OS walking 下 2Hz 走路步态从第 1 步起应 0 误触，实际 \(rOsWalk.events)")
+    check(rOsWalk.rejections.contains { $0.candidate == .nod && $0.reason == .walkingGait },
+          "OS walking 下 2Hz 步态应记录 走路抑制，实际 \(rOsWalk.rejections.prefix(5))")
+
+    // (a2) 纯信号步态节律（即使 OS 未报 walking）：前 2.2s 进入稳定 2Hz 步态后，后续 6 秒较强步态（amp=0.16rad, peak≈2.0rad/s）→ 0 误触
+    var cGait = HeadGestureClassifier()
+    prime(&cGait, pitch: 0, yaw: 0, roll: 0)
+    var warmupSamples: [HeadGestureSample] = []
+    for i in 0 ..< 110 { // 2.2s 稳定步态建立前窗
+        let t = 1.0 + Double(i) * 0.02
+        let dp = 0.16 * sin(omega2Hz * t)
+        let rx = 0.16 * omega2Hz * cos(omega2Hz * t)
+        warmupSamples.append(HeadGestureSample(timestamp: t, pitch: dp, yaw: 0, roll: 0, rotX: rx, rotY: 0, rotZ: 0))
+    }
+    _ = feed(&cGait, warmupSamples)
+    var steadyGait: [HeadGestureSample] = []
+    for i in 110 ..< 410 { // 连续 6.0s 稳定步态
+        let t = 1.0 + Double(i) * 0.02
+        let dp = 0.16 * sin(omega2Hz * t)
+        let rx = 0.16 * omega2Hz * cos(omega2Hz * t)
+        steadyGait.append(HeadGestureSample(timestamp: t, pitch: dp, yaw: 0, roll: 0, rotX: rx, rotY: 0, rotZ: 0))
+    }
+    let rGait = feed(&cGait, steadyGait)
+    check(rGait.events.isEmpty, "无 OS 信号时稳定 2Hz 步态(peak=2.0rad/s)应靠节律突出度检测 0 误触，实际 \(rGait.events)")
+    check(rGait.rejections.contains { $0.candidate == .nod && $0.reason == .walkingGait },
+          "纯信号步态节律应记录 走路抑制 被拒日志，实际 \(rGait.rejections.prefix(5))")
+
+    // (b) 复现今天 11:22 快步强颠簸（pitch 3.5rad/s 但同时 roll 耦合高 ratio≈1.7 + OS walking）→ 0 误触
+    var cBrisk = HeadGestureClassifier()
+    prime(&cBrisk, pitch: 0, yaw: 0, roll: 0)
+    cBrisk.setOSWalking(true, source: .headphone, at: 0.1)
+    var briskSamples: [HeadGestureSample] = []
+    let omegaBrisk = 2.0 * .pi * 2.1
+    for i in 0 ..< 180 { // 3.6s @ 50Hz
+        let t = 1.0 + Double(i) * 0.02
+        let dp = 0.28 * sin(omegaBrisk * t)
+        let rx = 0.28 * omegaBrisk * cos(omegaBrisk * t)
+        let dr = 0.16 * sin(omegaBrisk * t + 0.2) // ratio ≈ 1.75 < 2.10
+        let ry = 0.16 * omegaBrisk * cos(omegaBrisk * t + 0.2)
+        briskSamples.append(HeadGestureSample(timestamp: t, pitch: dp, yaw: 0, roll: dr, rotX: rx, rotY: ry, rotZ: 0))
+    }
+    let rBrisk = feed(&cBrisk, briskSamples)
+    check(rBrisk.events.isEmpty, "快步强颠簸(ratio≈1.75)不应误触 nod，实际 \(rBrisk.events)")
+
+    // (c) 走路中刻意点头（OS walking=true + 前 2.5s 有 2Hz 轻步态 peak=0.75rad/s，随后刻意快速清晰点头 peak≈2.5rad/s amp=0.18rad ratio>3）→ 仍能触发 nod
+    var cWalkNod = HeadGestureClassifier()
+    prime(&cWalkNod, pitch: 0, yaw: 0, roll: 0)
+    cWalkNod.setOSWalking(true, source: .headphone, at: 0.1)
+    var walkThenNod: [HeadGestureSample] = []
+    // 前 2.6s 温和步态（amp=0.06rad, peak≈0.75rad/s）
+    for i in 0 ..< 130 {
+        let t = 1.0 + Double(i) * 0.02
+        let dp = 0.06 * sin(omega2Hz * t)
+        let rx = 0.06 * omega2Hz * cos(omega2Hz * t)
+        walkThenNod.append(HeadGestureSample(timestamp: t, pitch: dp, yaw: 0, roll: 0, rotX: rx, rotY: 0, rotZ: 0))
+    }
+    // 紧接 0.40s 刻意清晰一次半点头（下-上-下，amp=0.18rad, peak≈3.5rad/s, ratio>>2.1）
+    let nodStart = 1.0 + 130 * 0.02
+    let nodDur = 0.40
+    let nodOmega = 2.5 * .pi / nodDur
+    for i in 0 ... 20 {
+        let dt = Double(i) * 0.02
+        let dp = -0.18 * sin(nodOmega * dt)
+        let rx = -0.18 * nodOmega * cos(nodOmega * dt)
+        walkThenNod.append(HeadGestureSample(timestamp: nodStart + dt, pitch: dp, yaw: 0, roll: 0.02 * sin(nodOmega * dt), rotX: rx, rotY: 0.02 * nodOmega * cos(nodOmega * dt), rotZ: 0))
+    }
+    let rWalkNod = feed(&cWalkNod, walkThenNod)
+    check(rWalkNod.events.count == 1 && rWalkNod.events[0].kind == .nod,
+          "走路中刻意清晰点头应仍能正常触发 nod，实际 \(rWalkNod.events) / \(rWalkNod.rejections)")
+    check(rWalkNod.events.first?.detail.contains("walk=是(") == true,
+          "走路中触发的动作日志应标出走路状态，实际 \(rWalkNod.events.first?.detail ?? "nil")")
+
+    // (d) 走路中摆头照常可用（不抬高 wobble 门槛）
+    var cWalkWob = HeadGestureClassifier()
+    prime(&cWalkWob, pitch: 0, yaw: 0, roll: 0)
+    cWalkWob.setOSWalking(true, source: .phone, at: 0.1)
+    let rWalkWob = feed(&cWalkWob, makeWobble(startTime: 1.0, duration: 0.66, amplitude: 0.11, halfCycles: 2, settleSec: 0.10))
+    check(rWalkWob.events.count == 1 && rWalkWob.events[0].kind == .wobble,
+          "走路中轻幅摆头应照常触发 wobble，实际 \(rWalkWob.events) / \(rWalkWob.rejections)")
+}
+
 print("HeadGestureDetectorTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
