@@ -1060,9 +1060,13 @@ do {
 
 // 30. 无手模式一：模式解析与动态切换、点头开始/结束说话、摇头只在有卡时发推荐项 opts[0]、摆头重播、录音中禁用摇头和摆头
 do {
-    // 模式解析：无手模式一开启时以无手模式一为准（与独占音频开关独立），关闭时回选择题模式
+    // 模式解析与开关独立性：两开关互不依赖，单独开无手模式一也生效独占持麦，两开关都开以无手模式一为准
     check(HeadGestureMode.resolve(handsFreeMode1: false) == .multipleChoice, "无手模式一关时应为选择题模式")
     check(HeadGestureMode.resolve(handsFreeMode1: true) == .handsFree1, "无手模式一开时应为无手模式一（覆盖选择题手势）")
+    check(HeadGestureMode.effectiveExclusive(audioExclusive: false, handsFreeMode1: false) == false, "两开关都关时不独占")
+    check(HeadGestureMode.effectiveExclusive(audioExclusive: true, handsFreeMode1: false) == true, "仅独占音频开时独占持麦")
+    check(HeadGestureMode.effectiveExclusive(audioExclusive: false, handsFreeMode1: true) == true, "仅无手模式一开（独占音频关）时仍独占持麦")
+    check(HeadGestureMode.effectiveExclusive(audioExclusive: true, handsFreeMode1: true) == true, "两开关都开时独占持麦")
 
     var armer = HeadGestureAnswerArmer(mode: .handsFree1)
     let noCard = HeadGestureAnswerRoomState(

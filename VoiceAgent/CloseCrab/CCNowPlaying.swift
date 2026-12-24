@@ -235,7 +235,11 @@
                         c.skipForwardCommand, c.skipBackwardCommand] + Self.observeOnlyCommands(c).map({ $0.0 }) {
                 cmd.isEnabled = on
             }
-            if !on { clear() }
+            if !on {
+                clear()
+            } else if let target {
+                publish(from: target)
+            }
         }
 
         // MARK: - 注册处理器

@@ -211,7 +211,9 @@ final class CCAudioSessionPolicy {
     /// 「无手模式一」开着没有（`CCStore.handsFreeMode1` 的运行时镜像，与「独占音频」独立）。
     private(set) var handsFreeMode1 = CCStore.handsFreeMode1
     /// 音频会话实际是否处于独占持麦态：「独占音频」或「无手模式一」任一开启即生效，互不依赖。
-    var isExclusiveActive: Bool { headsetControl || handsFreeMode1 }
+    var isExclusiveActive: Bool {
+        HeadGestureMode.effectiveExclusive(audioExclusive: headsetControl, handsFreeMode1: handsFreeMode1)
+    }
 
     /// 切「独占音频」（原名「耳机控制」，控制栏上那颗播放三角，`ControlBar.headsetControlButton`）。**立刻生效**。
 

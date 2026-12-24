@@ -1662,6 +1662,12 @@ nonisolated enum HeadGestureMode: String, Sendable, Equatable {
     static func resolve(handsFreeMode1: Bool) -> HeadGestureMode {
         handsFreeMode1 ? .handsFree1 : .multipleChoice
     }
+
+    /// 实际音频独占与持麦态（供 `CCAudioSessionPolicy.isExclusiveActive` 复用并离线单测）：
+    /// 两个开关相互独立，任一打开即持麦、切独占 PlayAndRecord 会话、启锁屏卡片与耳机静音手势。
+    static func effectiveExclusive(audioExclusive: Bool, handsFreeMode1: Bool) -> Bool {
+        audioExclusive || handsFreeMode1
+    }
 }
 
 /// 头部手势回答武装状态机与模式路由器（纯逻辑，零 CoreMotion / LiveKit 依赖）。
