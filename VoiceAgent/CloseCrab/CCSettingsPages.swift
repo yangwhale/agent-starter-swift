@@ -141,6 +141,14 @@ struct CCSoundSection: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                Toggle(isOn: $config.motionCaptureMode) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: "运动采集模式")
+                        Text(verbatim: "50Hz 记录耳机与手机原始运动数据并打标签，关掉即停止省电")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             #endif
         } header: {
             Text(verbatim: "声音与触感")

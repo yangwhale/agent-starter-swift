@@ -68,6 +68,8 @@ struct VoiceAgentApp: App {
         CCInputProbe.shared.start()
         // AirPods 点头 / 摇头识别原型（Chris 12-22 21:17）：只打 [CCHeadGesture] 诊断日志，不触发任何动作。
         HeadGestureDetector.shared.start(rooms: rooms)
+        // 运动采集模式（Chris 12-24 21:11）：注册 cc.label RPC，开关开着才采集，默认关不耗电。
+        CCMotionCapture.shared.start(rooms: rooms)
         #endif
         #if os(iOS) || os(macOS)
         // 自动粗略位置上报（cc.loc，Chris 12-23）：省电粗定位，只传区+地点名和时区，不传坐标。

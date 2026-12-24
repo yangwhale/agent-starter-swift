@@ -239,6 +239,13 @@ private struct CCShell: View {
 
             errors()
         }
+        #if os(iOS)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if CCMotionCapture.shared.isEnabled {
+                    CCMotionCaptureBar()
+                }
+            }
+        #endif
         .task {
             guard usesChatList, !Self.autoConnected else { return }
             Self.autoConnected = true          // 一次启动只自动连一次；用户挂断后不再自己连回去

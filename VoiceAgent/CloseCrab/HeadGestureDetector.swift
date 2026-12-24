@@ -3067,6 +3067,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
     }
 
     nonisolated private func handleActivityUpdate(_ activity: CMMotionActivity, source: HeadGestureActivitySource) {
+        CCMotionCaptureCore.shared.recordActivity(activity, source: source)
         // 忽略低置信度的瞬时抖动（但 stationary 且非 walking/running 时允许解除走路态）
         let isMovingOnFoot = activity.walking || activity.running
         if isMovingOnFoot && activity.confidence == .low { return }
@@ -3185,6 +3186,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
     }
 
     nonisolated private func handleMotion(_ m: CMDeviceMotion) {
+        CCMotionCaptureCore.shared.recordHeadphoneMotion(m)
         let wallNow = Date().timeIntervalSinceReferenceDate
         let ctx = readContext()
         let g = m.gravity

@@ -72,6 +72,15 @@ final class CloseCrabConfig {
             #endif
         }
     }
+    /// 运动采集模式开关（默认关，仅 iOS；改后实时启停采集与上传）。
+    var motionCaptureMode: Bool {
+        didSet {
+            CCStore.motionCaptureMode = motionCaptureMode
+            #if os(iOS)
+                CCMotionCapture.shared.setEnabled(motionCaptureMode)
+            #endif
+        }
+    }
     /// 后台闲置多久休眠（`CCIdleSleep`，只在 iPhone / iPad 生效）。改了立刻按新时长重算。
     var idleSleep: CCIdleSleepPolicy.Choice {
         didSet {
@@ -94,6 +103,7 @@ final class CloseCrabConfig {
         haptics = CCStore.haptics
         faceChime = CCStore.faceChime
         headGestureRequireDouble = CCStore.headGestureRequireDouble
+        motionCaptureMode = CCStore.motionCaptureMode
         idleSleep = CCStore.idleSleep
     }
 

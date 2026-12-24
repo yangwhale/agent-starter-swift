@@ -202,19 +202,20 @@ final class CCDiagUploader {
 
     // MARK: - 字节流发送（topic: cc.diag）
 
-    nonisolated private static func sendByteStream(
+    nonisolated static func sendByteStream(
         room: Room,
         destination: Participant.Identity,
         data: Data,
         fileName: String,
         device: String,
+        mimeType: String = "text/plain",
         timeoutSec: TimeInterval
     ) async throws {
         let options = StreamByteOptions(
             topic: CCDiagUploadRules.byteTopic,
             attributes: [CCDiagUploadRules.deviceAttr: device],
             destinationIdentities: [destination],
-            mimeType: "text/plain",
+            mimeType: mimeType,
             name: fileName,
             totalSize: data.count
         )
