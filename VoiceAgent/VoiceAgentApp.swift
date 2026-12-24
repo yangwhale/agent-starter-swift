@@ -72,6 +72,8 @@ struct VoiceAgentApp: App {
         #if os(iOS) || os(macOS)
         // 自动粗略位置上报（cc.loc，Chris 12-23）：省电粗定位，只传区+地点名和时区，不传坐标。
         CCLocationManager.shared.start(rooms: rooms)
+        // 诊断日志远程上传（cc.diag.upload RPC + cc.diag 字节流，Chris 12-24 19:20）。
+        CCDiagUploader.shared.start(rooms: rooms)
         #endif
     }
 

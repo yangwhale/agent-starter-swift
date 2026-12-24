@@ -553,6 +553,11 @@ final class CCRoomSlot: Identifiable {
                 CCLocationManager.shared.roomConnectionChanged(room: name, ready: nowLocReady)
             #endif
         }
+        #if os(iOS) || os(macOS)
+            if isConnected {
+                CCDiagUploader.shared.roomConnectionChanged(slot: self, connected: true)
+            }
+        #endif
         // bot 那张嘴刚进房间（连上 / 重连 / 服务端重启回来）→ 补拉断线期间的聊天记录。
         if CCChatPipeline.enabled { feed.observe() } else { chatSync.observe() }
 
