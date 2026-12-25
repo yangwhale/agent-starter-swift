@@ -205,24 +205,25 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var walkingShakeProminenceRatio: Double = 1.45
 
     // MARK: 画圈 circleULDR（上→左→下→右，重播）/ circleURDL（反方向，仅打日志）
-    /// 画圈滑动分析窗口时长（秒）：实测一圈 ~1.5s（0.66–0.71Hz），取 1.25s 窗 + 0.20s 同号持续 ≈ 1.45s（约一圈触发）。
-    var circleWindowSec: Double = 1.25
-    /// 窗口内连续满足画圈条件且有向面积同号的最短持续时间（秒），防单次拐弯误触。
-    var circleSustainSec: Double = 0.20
+    /// 画圈滑动分析窗口时长（秒）：22:20 实测 0.66–0.71Hz（一圈 1.41–1.52s，一圈半 2.11–2.27s），
+    /// 扩到 2.40s（1.25→2.40s）确保真实画一圈半稳稳装进窗口。
+    var circleWindowSec: Double = 2.40
+    /// 窗口内连续满足画圈条件且有向面积同号的最短持续时间（秒；窗口扩至 2.40s 后取 0.16s 防抖）。
+    var circleSustainSec: Double = 0.16
     /// pitch(rx) 与 yaw(rz) 各自窗口 RMS 最低门槛（rad/s；实测画圈 0.7–1.1 rad/s）。
     var circleMinAxisRms: Double = 0.45
-    /// pitch/yaw 能量均衡度下限：min(rmsP, rmsY) / max(rmsP, rmsY) >= 0.45（天然与单轴主导的 nod/shake/wobble 互斥）。
-    var circleMinAxisBalance: Double = 0.45
+    /// pitch/yaw 能量均衡度下限：min(rmsP, rmsY) / max(rmsP, rmsY) >= 0.62（0.45→0.62，拦掉扁弧如 0.68 vs 1.40）。
+    var circleMinAxisBalance: Double = 0.62
     /// roll(ry) RMS 与 max(rmsP, rmsY) 的比值上限（实测画圈 roll 约为 pitch/yaw 一半，0.90 防止摆头串类）。
     var circleMaxRollRatio: Double = 0.90
-    /// 去均值 (x=∫rz, y=∫rx) 开放鞋带公式有向面积绝对值下限（rad²；实测 RMS 0.7–1.1 @0.68Hz 时 1.25s 窗约 0.14–0.35 rad²）。
-    var circleMinSignedArea: Double = 0.08
+    /// 去均值 (x=∫rz, y=∫rx) 开放鞋带公式有向面积绝对值下限（rad²；0.08→0.15，拦掉 0.086–0.133 擦边误触，22:20 下界一圈半约 0.23–0.25 rad²）。
+    var circleMinSignedArea: Double = 0.15
     /// 有向面积方向一致性 |signedArea| / unsignedArea 下限（连续同向画圈接近 0.85–1.00，往返/折线接近 0）。
     var circleMinCoherence: Double = 0.65
-    /// 归一化轨迹累计扫角绝对值下限（rad；4.2 rad ≈ 240°，确保至少完成约一圈而非 90°/180° 拐弯）。
-    var circleMinSweptAngleRad: Double = 4.2
-    /// 触发画圈后的连续画圈吸收合并窗口（秒），防止连续画一圈半拆成两次触发。
-    var circleMergeWindowSec: Double = 1.20
+    /// 归一化轨迹累计扫角绝对值下限（rad；4.2→9.2 rad ≈ 527°，严格要求至少一圈半，拦掉 240°–360° 弯弧/单圈误触）。
+    var circleMinSweptAngleRad: Double = 9.2
+    /// 触发画圈后的连续画圈冷却/合并窗口（秒；1.20→2.80s，防 09:32 类连续刷屏连发）。
+    var circleMergeWindowSec: Double = 2.80
     /// 画圈（circleULDR / circleURDL）触发后抑制 shake 的短冷却时长（秒），防止画圈收势余波误触摇头。
     var circlePostSuppressShakeSec: Double = 1.50
 
@@ -675,7 +676,7 @@ nonisolated struct HeadGestureCircleTracker: Sendable {
         entries.append(Entry(t: t, rotX: rotX, rotY: rotY, rotZ: rotZ))
 
         let keepCutoff = t - (config.circleWindowSec + 0.6)
-        if entries.count > 120, let firstKeep = entries.firstIndex(where: { $0.t >= keepCutoff }) {
+        if entries.count > 200, let firstKeep = entries.firstIndex(where: { $0.t >= keepCutoff }) {
             if firstKeep > 0 { entries.removeFirst(firstKeep) }
         }
 
@@ -686,7 +687,8 @@ nonisolated struct HeadGestureCircleTracker: Sendable {
         }
         let n = entries.count - startIdx
         let span = t - entries[startIdx].t
-        guard n >= 25, span >= config.circleWindowSec * 0.85 else {
+        let minSpan = min(config.circleWindowSec * 0.85, 1.20)
+        guard n >= 25, span >= minSpan else {
             sustainSign = 0
             return nil
         }
@@ -1241,11 +1243,29 @@ nonisolated struct HeadGestureClassifier: Sendable {
         }
 
         // 4.5 画圈检测（上→左→下→右 circleULDR / 反方向 circleURDL）：
-        // 仅在不在画圈合并期内更新，避免一次连续多圈重复触发；使用重力投影后的 (wNod, wWobble, wShake)，低头画圈同样稳定
+        // 仅在不在画圈冷却/合并期内更新，避免连发刷屏；使用重力投影后的 (wNod, wWobble, wShake)，低头画圈同样稳定；
+        // 走路态（OS 走路或竖直步频冲击）下抑制画圈并记「被拒：原因=走路抑制」。
         if t > lastCircleMergeUntil {
             if let det = circleTracker.appendAndEvaluate(t: t, rotX: wNod, rotY: wWobble, rotZ: wShake, config: config) {
                 let isULDR = det.kind == .circleULDR
-                if let gate = gateRejectReason(at: t, isPrimary: isULDR) {
+                let balance = min(det.rmsPitch, det.rmsYaw) / max(max(det.rmsPitch, det.rmsYaw), 1e-4)
+                let preBeforeCircle = gaitBuffer.analyzePreWindow(before: t - config.circleWindowSec, config: config)
+                let curWindowGait = gaitBuffer.analyzePreWindow(before: t, config: config)
+                let verticalStepActive = preBeforeCircle.verticalStepActive || curWindowGait.verticalStepActive
+                let osWalking = walkingState.isOSWalking(at: t, holdSec: config.walkingHoldSec)
+                let isWalking = osWalking || verticalStepActive
+                if isWalking {
+                    emitRejection(HeadGestureRejection(
+                        candidate: det.kind,
+                        reason: .walkingGait,
+                        timestamp: t,
+                        peakRateRadPerSec: det.peakRate,
+                        amplitudeRad: abs(det.signedArea),
+                        durationMs: det.durationMs,
+                        dominanceRatio: balance,
+                        reversals: 0
+                    ), out: &out)
+                } else if let gate = gateRejectReason(at: t, isPrimary: isULDR) {
                     emitRejection(HeadGestureRejection(
                         candidate: det.kind,
                         reason: gate,
@@ -1253,13 +1273,19 @@ nonisolated struct HeadGestureClassifier: Sendable {
                         peakRateRadPerSec: det.peakRate,
                         amplitudeRad: abs(det.signedArea),
                         durationMs: det.durationMs,
-                        dominanceRatio: min(det.rmsPitch, det.rmsYaw) / max(max(det.rmsPitch, det.rmsYaw), 1e-4),
+                        dominanceRatio: balance,
                         reversals: 0
                     ), out: &out)
                 } else {
+                    let walkTag = walkingState.tag(
+                        at: t,
+                        holdSec: config.walkingHoldSec,
+                        verticalStepActive: verticalStepActive,
+                        pitchRhythmActive: false
+                    )
                     let detail = String(
-                        format: "area=%.3f coh=%.2f swept=%.2frad rmsP=%.2f rmsY=%.2f rmsR=%.2f",
-                        det.signedArea, det.coherence, det.sweptAngleRad, det.rmsPitch, det.rmsYaw, det.rmsRoll
+                        format: "area=%.3f coh=%.2f swept=%.2frad rmsP=%.2f rmsY=%.2f rmsR=%.2f walk=%@",
+                        det.signedArea, det.coherence, det.sweptAngleRad, det.rmsPitch, det.rmsYaw, det.rmsRoll, walkTag
                     )
                     let event = HeadGestureEvent(
                         kind: det.kind,
@@ -1267,18 +1293,13 @@ nonisolated struct HeadGestureClassifier: Sendable {
                         peakRateRadPerSec: det.peakRate,
                         durationMs: det.durationMs,
                         amplitudeRad: abs(det.signedArea),
-                        dominanceRatio: min(det.rmsPitch, det.rmsYaw) / max(max(det.rmsPitch, det.rmsYaw), 1e-4),
+                        dominanceRatio: balance,
                         reversals: 0,
                         detail: detail
                     )
                     commitTrigger(event, out: &out)
                     return out
                 }
-            }
-        } else {
-            let pyRate = sqrt(wNod * wNod + wShake * wShake)
-            if pyRate >= config.circleMinAxisRms {
-                stillSince = nil
             }
         }
 
@@ -1455,7 +1476,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
             shakeBurstLastEndTime = -.infinity
             chinUpState = .idle
             if event.kind == .circleULDR {
-                lastShakeMergeUntil = event.timestamp + config.circleMergeWindowSec
+                lastShakeMergeUntil = event.timestamp + config.shakeMergeWindowSec
                 lastCircleMergeUntil = event.timestamp + config.circleMergeWindowSec
                 suppressShakeAfterCircleUntil = event.timestamp + config.circlePostSuppressShakeSec
             } else if event.kind == .shake || event.kind == .wobble || (event.kind == .nod && config.requireDoubleGesture) {

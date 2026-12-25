@@ -1500,25 +1500,32 @@ do {
         return out
     }
 
-    // (a) 上→左→下→右（+89° 相位超前，1.6s 单圈）→ 精准触发 1 次 circleULDR，0 误触发 nod/shake/wobble
+    // (a) 上→左→下→右（+89° 相位超前，2.5s ≈ 1.7 圈）→ 精准触发 1 次 circleULDR，0 误触发 nod/shake/wobble
     var cULDR = HeadGestureClassifier()
     prime(&cULDR, pitch: 0, yaw: 0, roll: 0)
-    let rULDR = feed(&cULDR, synthCircle(durationSec: 1.8, freqHz: 0.68, rmsPitch: 0.90, rmsYaw: 0.90, rmsRoll: 0.45, pitchPhaseLeadDeg: 89.0))
+    let rULDR = feed(&cULDR, synthCircle(durationSec: 2.55, freqHz: 0.68, rmsPitch: 0.90, rmsYaw: 0.90, rmsRoll: 0.45, pitchPhaseLeadDeg: 89.0))
     let uldrPrimary = rULDR.events.filter { $0.kind == .nod || $0.kind == .shake || $0.kind == .wobble }
-    check(uldrPrimary.isEmpty, "上左下右画圈不能误触发 nod/shake/wobble，实际 \(uldrPrimary)")
+    check(uldrPrimary.isEmpty, "上左下右画一圈半不能误触发 nod/shake/wobble，实际 \(uldrPrimary)")
     check(rULDR.events.filter { $0.kind == .circleULDR }.count == 1,
-          "上左下右画一圈应触发 1 次 circleULDR，实际 \(rULDR.events)")
+          "上左下右画一圈半应触发 1 次 circleULDR，实际 \(rULDR.events)")
     check(rULDR.events.filter { $0.kind == .circleURDL }.isEmpty,
           "上左下右画圈不应触发反方向 circleURDL")
+    check(rULDR.events.first?.detail.contains("walk=否") == true,
+          "静止画圈日志应标出 walk=否，实际 \(rULDR.events.first?.detail ?? "nil")")
 
-    // (b) 上→左→下→右 13 秒连续画圈（复现 22:20 实测下界 RMS 0.70 rad/s）→ 多次 circleULDR，全程 0 误触 nod/shake/wobble/circleURDL
+    // (b) 上→左→下→右 13 秒连续画圈（复现 22:20 实测下界 RMS 0.72 rad/s）→ 多次 circleULDR，相邻间隔 >= 2.8s 防连发，0 串类
     var cULDRLong = HeadGestureClassifier()
     prime(&cULDRLong, pitch: 0, yaw: 0, roll: 0)
     let rULDRLong = feed(&cULDRLong, synthCircle(durationSec: 13.0, freqHz: 0.66, rmsPitch: 0.72, rmsYaw: 0.75, rmsRoll: 0.36, pitchPhaseLeadDeg: 89.0))
     let uldrLongWrong = rULDRLong.events.filter { $0.kind == .nod || $0.kind == .shake || $0.kind == .wobble || $0.kind == .circleURDL }
     check(uldrLongWrong.isEmpty, "13秒上左下右画圈不能误触发 nod/shake/wobble/circleURDL，实际 \(uldrLongWrong)")
-    check(rULDRLong.events.filter { $0.kind == .circleULDR }.count >= 3,
-          "13秒连续上左下右画圈应稳定多次识别 circleULDR，实际 \(rULDRLong.events.count)")
+    let uldrEvents = rULDRLong.events.filter { $0.kind == .circleULDR }
+    check(uldrEvents.count >= 2,
+          "13秒连续上左下右画圈应稳定识别 >=2 次 circleULDR，实际 \(uldrEvents.count)")
+    if uldrEvents.count >= 2 {
+        let gap = uldrEvents[1].timestamp - uldrEvents[0].timestamp
+        check(gap >= 2.80, "相邻两次画圈触发间隔应受 2.8s 冷却保护防刷屏，实际 \(gap)s")
+    }
 
     // (c) 反方向画圈（-103° 相位，13 秒）→ 稳定触发 circleURDL，全程 0 误触 circleULDR/nod/shake/wobble
     var cURDL = HeadGestureClassifier()
@@ -1526,21 +1533,21 @@ do {
     let rURDL = feed(&cURDL, synthCircle(durationSec: 13.0, freqHz: 0.71, rmsPitch: 0.95, rmsYaw: 0.92, rmsRoll: 0.45, pitchPhaseLeadDeg: -103.0))
     let urdlWrong = rURDL.events.filter { $0.kind == .nod || $0.kind == .shake || $0.kind == .wobble || $0.kind == .circleULDR }
     check(urdlWrong.isEmpty, "13秒反方向画圈不能误触发 nod/shake/wobble/circleULDR，实际 \(urdlWrong)")
-    check(rURDL.events.filter { $0.kind == .circleURDL }.count >= 3,
+    check(rURDL.events.filter { $0.kind == .circleURDL }.count >= 2,
           "13秒反方向画圈应稳定识别 circleURDL，实际 \(rURDL.events)")
 
-    // (d) 稍快画圈（1.0Hz，半周期 0.50s，贴近一次半间隔上限）→ 仍只触发 circleULDR，不串类 nod/shake/wobble
+    // (d) 稍快画圈（1.0Hz，1.8s = 1.8 圈）→ 仍只触发 circleULDR，不串类 nod/shake/wobble
     var cFastCircle = HeadGestureClassifier()
     prime(&cFastCircle, pitch: 0, yaw: 0, roll: 0)
-    let rFast = feed(&cFastCircle, synthCircle(durationSec: 1.8, freqHz: 1.0, rmsPitch: 1.05, rmsYaw: 1.05, rmsRoll: 0.40, pitchPhaseLeadDeg: 90.0))
+    let rFast = feed(&cFastCircle, synthCircle(durationSec: 1.9, freqHz: 1.0, rmsPitch: 1.05, rmsYaw: 1.05, rmsRoll: 0.40, pitchPhaseLeadDeg: 90.0))
     let fastWrong = rFast.events.filter { $0.kind == .nod || $0.kind == .shake || $0.kind == .wobble }
     check(fastWrong.isEmpty, "1Hz 较快画圈不应误触 nod/shake/wobble，实际 \(fastWrong)")
-    check(rFast.events.contains { $0.kind == .circleULDR }, "1Hz 画圈应触发 circleULDR，实际 \(rFast.events)")
+    check(rFast.events.contains { $0.kind == .circleULDR }, "1Hz 画一圈半应触发 circleULDR，实际 \(rFast.events)")
 
-    // (e) 同相斜向晃头（0° 相位差，非画圈）+ 半圈（0.65s）→ 0 误触画圈
+    // (e) 同相斜向晃头（0° 相位差）+ 半圈（0.65s）+ 不满一圈 300° 弯弧（1.25s）+ 完整单圈 360°（1.50s）→ 全部 0 误触画圈
     var cDiag = HeadGestureClassifier()
     prime(&cDiag, pitch: 0, yaw: 0, roll: 0)
-    let rDiag = feed(&cDiag, synthCircle(durationSec: 2.5, freqHz: 0.68, rmsPitch: 0.90, rmsYaw: 0.90, rmsRoll: 0.20, pitchPhaseLeadDeg: 0.0))
+    let rDiag = feed(&cDiag, synthCircle(durationSec: 3.0, freqHz: 0.68, rmsPitch: 0.90, rmsYaw: 0.90, rmsRoll: 0.20, pitchPhaseLeadDeg: 0.0))
     check(rDiag.events.filter { $0.kind == .circleULDR || $0.kind == .circleURDL }.isEmpty,
           "同相斜向晃头（有向面积≈0）绝不能误触画圈，实际 \(rDiag.events)")
 
@@ -1549,6 +1556,66 @@ do {
     let rHalf = feed(&cHalf, synthCircle(durationSec: 0.65, freqHz: 0.68, rmsPitch: 0.90, rmsYaw: 0.90, rmsRoll: 0.40, pitchPhaseLeadDeg: 90.0))
     check(rHalf.events.filter { $0.kind == .circleULDR || $0.kind == .circleURDL }.isEmpty,
           "只画半圈不应触发画圈，实际 \(rHalf.events)")
+
+    var cArc300 = HeadGestureClassifier()
+    prime(&cArc300, pitch: 0, yaw: 0, roll: 0)
+    let rArc300 = feed(&cArc300, synthCircle(durationSec: 1.25, freqHz: 0.68, rmsPitch: 0.95, rmsYaw: 0.95, rmsRoll: 0.40, pitchPhaseLeadDeg: 89.0))
+    check(rArc300.events.filter { $0.kind == .circleULDR || $0.kind == .circleURDL }.isEmpty,
+          "不满一圈 300° 弯弧绝不能触发画圈，实际 \(rArc300.events)")
+
+    var cOneTurn = HeadGestureClassifier()
+    prime(&cOneTurn, pitch: 0, yaw: 0, roll: 0)
+    var oneTurn = synthCircle(durationSec: 1.50, freqHz: 0.68, rmsPitch: 0.95, rmsYaw: 0.95, rmsRoll: 0.40, pitchPhaseLeadDeg: 89.0)
+    let oneTurnEnd = oneTurn.last!
+    for i in 1 ... 30 {
+        oneTurn.append(HeadGestureSample(
+            timestamp: oneTurnEnd.timestamp + Double(i) * 0.02,
+            pitch: oneTurnEnd.pitch, yaw: oneTurnEnd.yaw, roll: oneTurnEnd.roll,
+            rotX: 0, rotY: 0, rotZ: 0
+        ))
+    }
+    let rOneTurn = feed(&cOneTurn, oneTurn)
+    check(rOneTurn.events.filter { $0.kind == .circleULDR || $0.kind == .circleURDL }.isEmpty,
+          "只画一圈（360°）不应触发画圈（需至少一圈半），实际 \(rOneTurn.events)")
+
+    // (e2) 扁弧拒绝（rmsP=0.68 vs rmsY=1.40，均衡度 0.49 < 0.62）+ 小面积擦边弧拒绝（|area| < 0.15）
+    var cFlat = HeadGestureClassifier()
+    prime(&cFlat, pitch: 0, yaw: 0, roll: 0)
+    let rFlat = feed(&cFlat, synthCircle(durationSec: 2.8, freqHz: 0.68, rmsPitch: 0.68, rmsYaw: 1.40, rmsRoll: 0.40, pitchPhaseLeadDeg: 89.0))
+    check(rFlat.events.filter { $0.kind == .circleULDR || $0.kind == .circleURDL }.isEmpty,
+          "扁弧（rmsP=0.68 vs rmsY=1.40, balance≈0.49）应被拒绝，实际 \(rFlat.events)")
+
+    var cTinyArea = HeadGestureClassifier()
+    prime(&cTinyArea, pitch: 0, yaw: 0, roll: 0)
+    let rTiny = feed(&cTinyArea, synthCircle(durationSec: 2.8, freqHz: 0.68, rmsPitch: 0.48, rmsYaw: 0.48, rmsRoll: 0.18, pitchPhaseLeadDeg: 89.0))
+    check(rTiny.events.filter { $0.kind == .circleULDR || $0.kind == .circleURDL }.isEmpty,
+          "极小面积擦边画圈（area≈0.12 < 0.15）应被拒绝，实际 \(rTiny.events)")
+
+    // (e3) 走路抑制：OS walking=true 与竖直步频冲击走路态下，circleULDR / circleURDL 均被拦截并记 walkingGait
+    var cWalkCirULDR = HeadGestureClassifier()
+    prime(&cWalkCirULDR, pitch: 0, yaw: 0, roll: 0)
+    cWalkCirULDR.setOSWalking(true, source: .headphone, at: 0.5)
+    let rWalkULDR = feed(&cWalkCirULDR, synthCircle(durationSec: 2.7, freqHz: 0.68, rmsPitch: 0.95, rmsYaw: 0.95, rmsRoll: 0.40, pitchPhaseLeadDeg: 89.0))
+    check(rWalkULDR.events.filter { $0.kind == .circleULDR || $0.kind == .circleURDL }.isEmpty,
+          "走路态（OS walking）下 circleULDR 应被抑制，实际 \(rWalkULDR.events)")
+    check(rWalkULDR.rejections.contains { $0.candidate == .circleULDR && $0.reason == .walkingGait },
+          "走路态被抑的 circleULDR 应记 走路抑制，实际 \(rWalkULDR.rejections)")
+
+    var cWalkCirURDL = HeadGestureClassifier()
+    prime(&cWalkCirURDL, pitch: 0, yaw: 0, roll: 0)
+    let rawWalkURDL = synthCircle(durationSec: 2.7, freqHz: 0.68, rmsPitch: 0.95, rmsYaw: 0.95, rmsRoll: 0.40, pitchPhaseLeadDeg: -103.0)
+    let walkURDLSamples = rawWalkURDL.map { s in
+        HeadGestureSample(
+            timestamp: s.timestamp, pitch: s.pitch, yaw: s.yaw, roll: s.roll,
+            rotX: s.rotX, rotY: s.rotY, rotZ: s.rotZ,
+            verticalAccelG: 0.25 * sin(2.0 * .pi * 2.0 * s.timestamp)
+        )
+    }
+    let rWalkURDL = feed(&cWalkCirURDL, walkURDLSamples)
+    check(rWalkURDL.events.filter { $0.kind == .circleULDR || $0.kind == .circleURDL }.isEmpty,
+          "走路态（竖直步频冲击）下 circleURDL 应被抑制，实际 \(rWalkURDL.events)")
+    check(rWalkURDL.rejections.contains { $0.candidate == .circleURDL && $0.reason == .walkingGait },
+          "走路态被抑的 circleURDL 应记 走路抑制，实际 \(rWalkURDL.rejections)")
 
     // (f) 画圈提示音 WAV 有效且与 nod/wobble/shake 不同
     let circleWav = HeadGestureEarconRules.makeWAV(for: .circleULDR)
@@ -1653,7 +1720,7 @@ do {
     var circleSamples: [HeadGestureSample] = []
     let omega = 2.0 * .pi * 0.68
     var cp = 0.0, cy = 0.0, cr = 0.0
-    for i in 0 ... 80 {
+    for i in 0 ... 130 {
         let lt = Double(i) * 0.02
         let rz = 0.90 * sqrt(2.0) * cos(omega * lt)
         let rx = 0.90 * sqrt(2.0) * cos(omega * lt + 89.0 * .pi / 180.0)
