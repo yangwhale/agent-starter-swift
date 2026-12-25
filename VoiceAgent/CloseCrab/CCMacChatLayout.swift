@@ -556,10 +556,25 @@ struct CCMacComposer: View {
 
     var body: some View {
         composerBody
-            // 按住 🎤 说话松手时，托盘随语音走的话框里的字也一起带走（12-21，`CCRoomSlot.takeVoiceBundle`）
+            // 按住 🎤 说话松手时，托盘随语音走的话框里的字也一起带走（12-21，`CCRoomSlot.takeVoiceBundle`）；
+            // 同时同步 `slot.draftText`，切换房间带草稿回来不丢失。
             .onAppear {
+                if text != slot.draftText { text = slot.draftText }
                 let b = $text
-                slot.draft = CCDraftBridge(get: { b.wrappedValue }, clear: { b.wrappedValue = "" })
+                let curSlot = slot
+                slot.draft = CCDraftBridge(
+                    get: { b.wrappedValue },
+                    clear: {
+                        b.wrappedValue = ""
+                        curSlot.draftText = ""
+                    }
+                )
+            }
+            .onChange(of: text) { _, newValue in
+                if slot.draftText != newValue { slot.draftText = newValue }
+            }
+            .onChange(of: slot.name) { _, _ in
+                text = slot.draftText
             }
     }
 
@@ -909,6 +924,25 @@ final class CCComposingTextView: NSTextView {
         super.concludeDragOperation(sender)
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncTextContainerWidth()
+    }
+
+    override func layout() {
+        super.layout()
+        syncTextContainerWidth()
+    }
+
+    func syncTextContainerWidth() {
+        guard let tc = textContainer, bounds.width >= 1 else { return }
+        let targetW = max(1, bounds.width - textContainerInset.width * 2)
+        if abs(tc.containerSize.width - targetW) > 0.5 {
+            tc.containerSize = NSSize(width: targetW, height: CGFloat.greatestFiniteMagnitude)
+            layoutManager?.ensureLayout(for: tc)
+        }
+    }
+
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         onComposingChange?(hasMarkedText())
@@ -980,10 +1014,17 @@ struct CCMacTextView: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
-        guard let tv = scroll.documentView as? NSTextView else { return }
-        // 外面清空了（发出去了）才往回写；输入法拼字中不碰，免得把拼音打断。
+        guard let tv = scroll.documentView as? CCComposingTextView else { return }
+        // 窗口/切房后同步 NSTextView 宽度与 textContainer 宽，防止初始 frame=.zero 导致窄列折行。
+        let contentW = scroll.contentSize.width
+        if contentW >= 1, abs(tv.frame.width - contentW) > 0.5 {
+            tv.frame.size.width = contentW
+            tv.syncTextContainerWidth()
+        }
+        // 外面清空了（发出去了）或切房恢复草稿时写回；输入法拼字中不碰，免得把拼音打断。
         if tv.string != text, !tv.hasMarkedText() {
             tv.string = text
+            tv.syncTextContainerWidth()
         }
     }
 

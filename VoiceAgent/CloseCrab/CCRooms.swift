@@ -39,8 +39,9 @@ final class CCRoomSlot: Identifiable {
     /// 一个槽位一条，切出去再切回来还在，不会带到别的会话；再点别的「引用」就替换；App 重启不保留（第一期只在内存里）。
     var quote: CCQuoteRef?
     /// 输入框里打的字（手机 `ChatInputView` / Mac `CCMacComposer` 出现时挂上）。按住说话松手要把它
-    /// 和托盘一起带走（12-21，`takeVoiceBundle`）；字本身是界面的 `@State`，这里只挂读 / 清的两个口子。
+    /// 和托盘一起带走（12-21，`takeVoiceBundle`）；字本身也同步缓存在 `draftText` 里，切换房间回来不丢草稿。
     @ObservationIgnored var draft: CCDraftBridge?
+    @ObservationIgnored var draftText: String = ""
     /// 「跳到原消息」的请求：引用条 / 气泡下的引用块点了写它，聊天页（`ChatView`）滚过去后清掉。
     var quoteJump: CCQuoteRef?
 

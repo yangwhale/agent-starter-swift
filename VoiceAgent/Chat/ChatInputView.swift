@@ -23,6 +23,8 @@ struct ChatInputView: View {
         @State private var emojiPresented = false
         @State private var emojiTarget = CCEmojiTarget()
         @State private var resumeTyping = false
+        @State private var composing = false
+        @State private var textHeight: CGFloat = ceil(UIFont.preferredFont(forTextStyle: .body).lineHeight)
     #endif
     /// 附件选取（＋ 面板里点了「照片 / 拍摄 / 文件」）。面板先关、关完再弹系统界面（两个 sheet 不能叠着弹）。
     @State private var attachPick: CCAttachPick?
@@ -67,16 +69,18 @@ struct ChatInputView: View {
             // 选了附件：输入行上方出一排缩略图托盘（`CCAttachTray`，设计 §4.2），托盘空时不占高度。
             VStack(spacing: 0) {
                 CCAttachTray(sender: slot.attach, onSend: { sendAttachments() })
-                HStack(alignment: .center, spacing: CCHitRules.Phone.spacing) {
+                HStack(alignment: .bottom, spacing: CCHitRules.Phone.spacing) {
                     modeButton()
+                        .padding(.bottom, 5)
                     if voiceMode {
                         CCTalkBar(flat: true)
                     } else {
                         phoneTextField()
-                            .frame(minHeight: 40)
+                            .frame(maxWidth: .infinity, minHeight: 40)
                             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(CCChatLook.field))
                     }
                     CCActiveTurnsButton(style: .phone) { setTyping(false) }
+                        .padding(.bottom, 5)
                     Button {
                         resumeTyping = typing
                         emojiTarget.capture()
@@ -90,9 +94,11 @@ struct ChatInputView: View {
                             .ccHitOutset(CCHitRules.Phone.emoji)
                     }
                     .buttonStyle(.plain)
+                    .padding(.bottom, 5)
                     .accessibilityLabel(Text(verbatim: "插入表情"))
                     .accessibilityIdentifier("cc.emoji")
                     plusButton()
+                        .padding(.bottom, 5)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
@@ -141,10 +147,25 @@ struct ChatInputView: View {
                     .presentationDetents([.height(CCPlusPanel.height)])
             }
             .modifier(CCAttachPickers(sender: slot.attach, pick: $attachPick, onSendLocation: { sendLocationMessage($0) }))
-            // 按住说话松手时，托盘随语音走的话输入框里的字也一起带走（12-21，`CCRoomSlot.takeVoiceBundle`）
+            // 按住说话松手时，托盘随语音走的话输入框里的字也一起带走（12-21，`CCRoomSlot.takeVoiceBundle`）；
+            // 同时从 `slot.draftText` 恢复/同步草稿，切房间再回来草稿与多行高度不丢失。
             .onAppear {
+                if messageText != slot.draftText { messageText = slot.draftText }
                 let b = $messageText
-                slot.draft = CCDraftBridge(get: { b.wrappedValue }, clear: { b.wrappedValue = "" })
+                let curSlot = slot
+                slot.draft = CCDraftBridge(
+                    get: { b.wrappedValue },
+                    clear: {
+                        b.wrappedValue = ""
+                        curSlot.draftText = ""
+                    }
+                )
+            }
+            .onChange(of: messageText) { _, newValue in
+                if slot.draftText != newValue { slot.draftText = newValue }
+            }
+            .onChange(of: slot.name) { _, _ in
+                messageText = slot.draftText
             }
             .sheet(isPresented: $emojiPresented, onDismiss: {
                 if resumeTyping { setTyping(true) }
@@ -225,15 +246,24 @@ struct ChatInputView: View {
     }
 
     #if os(iOS)
-        /// iOS 打字框：UIKit `UITextView`（`CCPhoneTextView`），为了长按「粘贴」能贴图片、iPad 拖文件到框上进托盘。
-        /// 外观跟原来的 `TextField` 一样（同字号、同内边距、占位字），最多三行。
+        /// iOS 打字框：UIKit TextKit 1 `UITextView`（`CCPhoneTextView`），为了长按「粘贴」能贴图片、iPad 拖文件到框上进托盘。
+        /// 铺满剩余宽度横排折行，高度随内容增长至 5 行后框内滚动，删字缩回、发送恢复单行。
         private func phoneTextField() -> some View {
-            CCPhoneTextView(text: $messageText, focused: $typing, emojiTarget: emojiTarget, sender: slot.attach) {
+            CCPhoneTextView(
+                text: $messageText,
+                focused: $typing,
+                composing: $composing,
+                measuredHeight: $textHeight,
+                emojiTarget: emojiTarget,
+                sender: slot.attach
+            ) {
                 if sendPipeline() { return }
                 Task { await sendMessage() }
             }
+            .frame(maxWidth: .infinity)
+            .frame(height: textHeight)
             .overlay(alignment: .topLeading) {
-                if messageText.isEmpty {
+                if messageText.isEmpty, !composing {
                     Text("message.placeholder")
                         .font(.body)
                         .foregroundStyle(Color(uiColor: .placeholderText))
