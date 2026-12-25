@@ -233,12 +233,15 @@ do {
     }
 }
 
-// 4. 慢摇不漏：低头 45° 慢摇头（总时长 1.1–1.35s，单段 0.44s，peak≈1.4–1.8 rad/s，amp≈0.42 rad，ratio≈3.5）必须稳稳触发
+// 4. 实证真摇头全通过（0.38–0.90s, 0.27–0.65 rad）+ 大幅/慢速「转头看路」拒绝（1.52s / 1.03 rad）
 do {
+    // (a) 09:42 / 10:34 / 10:52 真摇头实证 + 低头温和慢摇（<=0.95s, <=0.78 rad）全部稳稳通过
     for (label, d, segDur, amp, coupling) in [
-        ("低头45°慢摇(1.3s, peak≈1.5)", 45.0, 0.44, 0.42, 0.25),
-        ("平视温和慢摇(1.1s, peak≈1.3)", 0.0, 0.38, 0.32, 0.30),
-        ("低头35°轻慢摇(1.0s, peak≈1.2)", 35.0, 0.34, 0.26, 0.22),
+        ("09:42真摇头(dur≈0.40s, amp=0.27)", 0.0, 0.16, 0.27, 0.15),
+        ("10:52真摇头(dur≈0.42s, amp=0.40)", 35.0, 0.18, 0.40, 0.18),
+        ("10:52真摇头(dur≈0.48s, amp=0.58)", 45.0, 0.20, 0.58, 0.15),
+        ("10:34真摇头(dur≈0.38s, amp=0.65)", 45.0, 0.16, 0.65, 0.12),
+        ("低头35°温和慢摇(dur≈0.76s, amp=0.32)", 35.0, 0.34, 0.32, 0.22),
     ] {
         var c = HeadGestureClassifier()
         prime(&c, pitchDownDeg: d)
@@ -246,8 +249,40 @@ do {
             axis: .shake, pitchDownDeg: d, startT: 1.0, segDur: segDur, worldAmp: amp, otherCoupling: coupling
         ))
         check(res.events.count == 1 && res.events[0].kind == .shake,
-              "\(label) 必须稳稳识别 shake（不再被 560ms/single_shake 误杀），实际 \(res.events) / \(res.rejections)")
+              "\(label) 必须稳稳识别 shake，实际 \(res.events) / \(res.rejections)")
     }
+
+    // (b) 11:55 误触复现：大幅慢速转头看路（1.52s / 1.03 rad）→ 必须拒绝
+    var cLookBoth = HeadGestureClassifier()
+    prime(&cLookBoth)
+    let rLookBoth = feed(&cLookBoth, synthTiltedAxisGesture(
+        axis: .shake, startT: 1.0, segDur: 0.66, worldAmp: 1.03, otherCoupling: 0.10
+    ))
+    check(rLookBoth.events.filter { $0.kind == .shake }.isEmpty,
+          "11:55 大幅慢速转头看路(dur≈1.5s, amp=1.03rad)必须拒绝，实际 \(rLookBoth.events)")
+
+    // (c) 单边超幅快速转头（dur≈0.50s <= 0.95s，但 amp=1.03 rad > 0.78 rad）→ 必须拒绝
+    var cWideFast = HeadGestureClassifier()
+    prime(&cWideFast)
+    var wideFast = synthTiltedAxisGesture(axis: .shake, startT: 1.0, segDur: 0.24, worldAmp: 1.03, otherCoupling: 0.10)
+    let wfEnd = wideFast.last!.timestamp
+    for i in 1 ... 30 {
+        wideFast.append(HeadGestureSample(timestamp: wfEnd + Double(i) * 0.02, pitch: 0, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0, gravityX: 0, gravityY: 0, gravityZ: -1))
+    }
+    let rWideFast = feed(&cWideFast, wideFast)
+    check(rWideFast.events.filter { $0.kind == .shake }.isEmpty,
+          "单边大幅转头(amp=1.03rad > 0.78rad)必须拒绝，实际 \(rWideFast.events)")
+    check(rWideFast.rejections.contains { $0.candidate == .shake && $0.reason == .outlier },
+          "超幅转头应记录 outlier 被拒原因，实际 \(rWideFast.rejections)")
+
+    // (d) 超时慢转头（amp=0.40 rad <= 0.78 rad，但两段耗时 ~1.20s > 0.95s）→ 必须拒绝
+    var cSlowLook = HeadGestureClassifier()
+    prime(&cSlowLook)
+    let rSlowLook = feed(&cSlowLook, synthTiltedAxisGesture(
+        axis: .shake, startT: 1.0, segDur: 0.56, worldAmp: 0.40, otherCoupling: 0.12
+    ))
+    check(rSlowLook.events.filter { $0.kind == .shake }.isEmpty,
+          "超时慢速转头(dur>0.95s)必须拒绝，实际 \(rSlowLook.events)")
 }
 
 // 5. 低头 45° 纯点头、轻幅点头与摆头均正常识别，且三轴夹带耦合时不串类

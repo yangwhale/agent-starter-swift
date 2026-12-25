@@ -23,10 +23,11 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var nodPeakRate: Double = 0.85
     var wobblePeakRate: Double = 0.85
     var shakePeakRate: Double = 1.00
-    /// 积分单程最小角位移（rad）：确认头部确实转够弧度。
+    /// 积分单程最小/最大角位移（rad）：确认头部确实转够弧度；shake 另加单边幅度上限（0.78 rad ≈ 44.7°）防大幅转头看路误触。
     var nodMinAmplitudeRad: Double = 0.07
     var wobbleMinAmplitudeRad: Double = 0.08
     var shakeMinAmplitudeRad: Double = 0.12
+    var shakeMaxAmplitudeRad: Double = 0.78
     /// 主轴累计位移纯度下限：cumPrimary / max(cumOther1, cumOther2)。
     var nodDominanceRatio: Double = 1.45
     var wobbleDominanceRatio: Double = 1.45
@@ -36,9 +37,10 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var reversalRateRatio: Double = 0.45
     /// 回正比例：相对峰值位移至少回摆 45%，确认一去一回而非单向偏头。
     var returnToCenterRatio: Double = 0.45
-    /// 动作窗口最短/最长总时长（秒；1.60s 兼容慢摇头 1.0–1.4s，挡掉慢拧脖子）。
+    /// 动作窗口最短/最长总时长（秒）；shake 单独收紧至 0.95s 挡掉 1.5s 慢速转头看路，nod/wobble 保持 1.60s。
     var minDurationSec: Double = 0.16
     var maxDurationSec: Double = 1.60
+    var shakeMaxDurationSec: Double = 0.95
     /// 段间最长低速停顿（秒；超过 0.40s 清零重来，断续动作不凑数，同时不误杀 1s 慢摇）。
     var maxPauseSec: Double = 0.40
     /// 相邻两次零交叉的最短间隔（秒），过滤高频毛刺。
@@ -791,6 +793,8 @@ nonisolated struct HeadGestureClassifier: Sendable {
         let kind: HeadGestureKind
         let peakRate: Double
         let minAmplitude: Double
+        let maxAmplitude: Double?
+        let maxDuration: Double
         let dominanceRatio: Double
         let label: String
     }
@@ -989,6 +993,8 @@ nonisolated struct HeadGestureClassifier: Sendable {
             kind: .nod,
             peakRate: config.nodPeakRate,
             minAmplitude: config.nodMinAmplitudeRad,
+            maxAmplitude: nil,
+            maxDuration: config.maxDurationSec,
             dominanceRatio: config.nodDominanceRatio,
             label: "点头"
         )
@@ -996,6 +1002,8 @@ nonisolated struct HeadGestureClassifier: Sendable {
             kind: .wobble,
             peakRate: config.wobblePeakRate,
             minAmplitude: config.wobbleMinAmplitudeRad,
+            maxAmplitude: nil,
+            maxDuration: config.maxDurationSec,
             dominanceRatio: config.wobbleDominanceRatio,
             label: "摆头"
         )
@@ -1003,6 +1011,8 @@ nonisolated struct HeadGestureClassifier: Sendable {
             kind: .shake,
             peakRate: config.shakePeakRate,
             minAmplitude: config.shakeMinAmplitudeRad,
+            maxAmplitude: config.shakeMaxAmplitudeRad,
+            maxDuration: config.shakeMaxDurationSec,
             dominanceRatio: config.shakeDominanceRatio,
             label: "摇头"
         )
@@ -1158,7 +1168,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
             currentPause = 0
         }
         let pausedTooLong = currentPause > config.maxPauseSec
-        let timedOut = elapsed > config.maxDurationSec
+        let timedOut = elapsed > spec.maxDuration
 
         // 3) 短窗零交叉（速度反号）计数
         if !pausedTooLong, !timedOut,
@@ -1188,13 +1198,15 @@ nonisolated struct HeadGestureClassifier: Sendable {
         }
         let ratio = cumPrimary / max(cumOther, 1e-4)
         let amp = tr.peakExcursion
+        let ampTooWide = spec.maxAmplitude.map { amp > $0 } ?? false
 
-        // 4) 确认命中：峰值 + 位移回正 + 零交叉 + 主轴纯度
+        // 4) 确认命中：峰值 + 位移在上下限内并回正 + 零交叉 + 主轴纯度
         let ready = tr.reversals >= minRev
             && tr.returnedTowardCenter
             && !pausedTooLong
+            && !ampTooWide
             && elapsed >= config.minDurationSec
-            && elapsed <= config.maxDurationSec
+            && elapsed <= spec.maxDuration
             && tr.peakPrimaryRate >= spec.peakRate
             && amp >= spec.minAmplitude
             && cumPrimary >= spec.minAmplitude * 1.5
@@ -1260,6 +1272,8 @@ nonisolated struct HeadGestureClassifier: Sendable {
                 let reason: HeadGestureRejectReason
                 if isWalkingActive(at: t, preAnchor: tr.startTime) {
                     reason = .walkingGait
+                } else if ampTooWide {
+                    reason = .outlier
                 } else if tr.reversals < minRev || !tr.returnedTowardCenter {
                     reason = .insufficientReversals
                 } else if amp < spec.minAmplitude || cumPrimary < spec.minAmplitude * 1.5 {
@@ -2112,7 +2126,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
             + "1-Euro(fc=\(fmt(config.filterMinCutoffHz))Hz β=\(fmt(config.filterBeta))) "
             + "点头(>=\(fmt(config.nodPeakRate))rad/s/\(fmt(config.nodMinAmplitudeRad))rad/r>=\(fmt(config.nodDominanceRatio))) "
             + "摆头(>=\(fmt(config.wobblePeakRate))rad/s/\(fmt(config.wobbleMinAmplitudeRad))rad/r>=\(fmt(config.wobbleDominanceRatio))) "
-            + "摇头(>=\(fmt(config.shakePeakRate))rad/s/\(fmt(config.shakeMinAmplitudeRad))rad/r>=\(fmt(config.shakeDominanceRatio))) "
+            + "摇头(>=\(fmt(config.shakePeakRate))rad/s/\(fmt(config.shakeMinAmplitudeRad))–\(fmt(config.shakeMaxAmplitudeRad))rad/r>=\(fmt(config.shakeDominanceRatio))/<=\(fmt(config.shakeMaxDurationSec))s) "
             + "窗<=\(fmt(config.maxDurationSec))s 停顿<=\(Int((config.maxPauseSec * 1000).rounded()))ms 冷却=\(fmt(config.cooldownSec))s 走路=单一总开关"
         )
 
