@@ -438,12 +438,12 @@ do {
           "原地高速甩头伪影不应误触走路抑制，实际 \(rAfter.events) / \(rAfter.rejections)")
 }
 
-// 9. 画圈（一圈半，冻结保留）：1.5 圈通过、1.0/1.25 圈与扁弧/小面积拒绝、2.8s 冷却、走路总开关拦截、画圈后 1.5s 抑制 shake 余波
+// 9. 画圈（完整一圈 360°，保留全部防护）：完整一圈通过、240°/290° 残圈与扁弧/小面积拒绝、2.8s 冷却、走路总开关拦截、画圈后 1.5s 抑制 shake 余波
 do {
-    // (a) 稳态静坐 3s 后：1.0 圈 / 1.25 圈拒，1.5 圈命中 circleULDR 且不串类 nod/shake/wobble
+    // (a) 稳态静坐 3s 后：240° (0.67 圈) 与 290° (0.80 圈) 残圈拒，完整一圈 (1.00 圈 / 360°) 命中 circleULDR 且不串类 nod/shake/wobble
     var baseC = HeadGestureClassifier()
     prime(&baseC, durationSec: 3.0)
-    for (turns, expectHit) in [(1.0, false), (1.25, false), (1.55, true)] {
+    for (turns, expectHit) in [(0.67, false), (0.80, false), (1.00, true)] {
         var c = baseC
         var seq = synthCircle(durationSec: turns / 0.68, freqHz: 0.68, rmsPitch: 0.88, rmsYaw: 0.88, rmsRoll: 0.40, pitchPhaseLeadDeg: 89.0, startT: 3.0)
         let end = seq.last!
@@ -475,30 +475,38 @@ do {
     // (c) 扁弧 & 小面积擦边弧 & 走路态全部拒绝
     var cFlat = HeadGestureClassifier()
     prime(&cFlat)
-    let rFlat = feed(&cFlat, synthCircle(durationSec: 2.8, freqHz: 0.68, rmsPitch: 0.68, rmsYaw: 1.40, rmsRoll: 0.40, pitchPhaseLeadDeg: 89.0))
+    let rFlat = feed(&cFlat, synthCircle(durationSec: 2.2, freqHz: 0.68, rmsPitch: 0.68, rmsYaw: 1.40, rmsRoll: 0.40, pitchPhaseLeadDeg: 89.0))
     check(rFlat.events.filter { $0.kind == .circleULDR || $0.kind == .circleURDL }.isEmpty, "扁弧应拒绝，实际 \(rFlat.events)")
 
     var cTiny = HeadGestureClassifier()
     prime(&cTiny)
-    let rTiny = feed(&cTiny, synthCircle(durationSec: 2.8, freqHz: 0.68, rmsPitch: 0.48, rmsYaw: 0.48, rmsRoll: 0.18, pitchPhaseLeadDeg: 89.0))
+    let rTiny = feed(&cTiny, synthCircle(durationSec: 2.2, freqHz: 0.68, rmsPitch: 0.48, rmsYaw: 0.48, rmsRoll: 0.18, pitchPhaseLeadDeg: 89.0))
     check(rTiny.events.filter { $0.kind == .circleULDR || $0.kind == .circleURDL }.isEmpty, "小面积擦边弧应拒绝，实际 \(rTiny.events)")
 
     var cWalkCir = HeadGestureClassifier()
     prime(&cWalkCir)
     cWalkCir.setOSWalking(true, source: .headphone, at: 0.5)
-    let rWalkCir = feed(&cWalkCir, synthCircle(durationSec: 2.7, freqHz: 0.68, rmsPitch: 0.95, rmsYaw: 0.95, rmsRoll: 0.40, pitchPhaseLeadDeg: 89.0))
+    let rWalkCir = feed(&cWalkCir, synthCircle(durationSec: 2.2, freqHz: 0.68, rmsPitch: 0.95, rmsYaw: 0.95, rmsRoll: 0.40, pitchPhaseLeadDeg: 89.0))
     check(rWalkCir.events.isEmpty && rWalkCir.rejections.contains { $0.candidate == .circleULDR && $0.reason == .walkingGait },
           "走路态应抑制 circleULDR 并记 走路抑制，实际 \(rWalkCir.events) / \(rWalkCir.rejections)")
 
     // (d) 画圈后 1.5s 内抑制 shake 收势余波，冷却后恢复
     var cPost = HeadGestureClassifier()
     prime(&cPost)
-    let rCir = feed(&cPost, synthCircle(durationSec: 2.6, freqHz: 0.68, rmsPitch: 0.90, rmsYaw: 0.90, rmsRoll: 0.40, pitchPhaseLeadDeg: 89.0))
+    let rCir = feed(&cPost, synthCircle(durationSec: 2.0, freqHz: 0.68, rmsPitch: 0.90, rmsYaw: 0.90, rmsRoll: 0.40, pitchPhaseLeadDeg: 89.0))
     check(rCir.events.contains { $0.kind == .circleULDR }, "应先触发 circleULDR")
     let circleAt = rCir.events.first(where: { $0.kind == .circleULDR })!.timestamp
     let rTail = feed(&cPost, synthTiltedAxisGesture(axis: .shake, startT: circleAt + 0.90, segDur: 0.14, worldAmp: 0.34))
     check(rTail.events.filter { $0.kind == .shake }.isEmpty, "画圈后 1.5s 内不应触发 shake 余波，实际 \(rTail.events)")
-    let rAfter = feed(&cPost, synthTiltedAxisGesture(axis: .shake, startT: circleAt + 1.80, segDur: 0.14, worldAmp: 0.34))
+    // 50Hz 正常静止过渡 0.50s 越过 1.5s 冷却后，再做真摇头应恢复
+    for i in 1 ... 25 {
+        _ = cPost.process(HeadGestureSample(
+            timestamp: circleAt + 1.34 + Double(i) * 0.02,
+            pitch: 0, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0,
+            gravityX: 0, gravityY: 0, gravityZ: -1
+        ))
+    }
+    let rAfter = feed(&cPost, synthTiltedAxisGesture(axis: .shake, startT: circleAt + 1.86, segDur: 0.14, worldAmp: 0.34))
     check(rAfter.events.count == 1 && rAfter.events[0].kind == .shake, "画圈冷却结束后 shake 应恢复，实际 \(rAfter.events) / \(rAfter.rejections)")
 }
 

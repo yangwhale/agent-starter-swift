@@ -67,15 +67,15 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var gaitHighYawSpinRateRadPerSec: Double = 2.00
     var gaitHighSpinArtifactRatio: Double = 0.22
 
-    // MARK: 4. 画圈 circleULDR / circleURDL（一圈半，原样冻结保留）
-    var circleWindowSec: Double = 2.40
+    // MARK: 4. 画圈 circleULDR / circleURDL（完整一圈 360°，其余防护全部保留）
+    var circleWindowSec: Double = 1.70
     var circleSustainSec: Double = 0.16
     var circleMinAxisRms: Double = 0.45
     var circleMinAxisBalance: Double = 0.62
     var circleMaxRollRatio: Double = 0.90
     var circleMinSignedArea: Double = 0.15
     var circleMinCoherence: Double = 0.65
-    var circleMinSweptAngleRad: Double = 9.2
+    var circleMinSweptAngleRad: Double = 6.15
     var circleMergeWindowSec: Double = 2.80
     var circlePostSuppressShakeSec: Double = 1.50
 
