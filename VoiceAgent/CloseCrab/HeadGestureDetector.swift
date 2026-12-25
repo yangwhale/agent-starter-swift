@@ -1,234 +1,83 @@
 import Foundation
 
-/// AirPods 头部动作识别原型配置（第二轮，全部参数集中在一处，方便调参）。
+/// AirPods 头部动作识别配置（极简四步架构，参数集中在一处）。
 ///
-/// 基线策略：**慢跟随指数平滑基线（每帧 α = 0.01，约 2s 时间常数 @50Hz）**。
-/// - 首帧直接用当前姿态初始化基线，避免冷启动收敛延迟；
-/// - 仅在未处于活动动作跟踪态时缓慢更新，避免把真实点头/歪头/抬下巴漂进基线；
-/// - 全部角度与野值判定均基于相对基线的 wrap-safe 偏移量（处理 yaw ±π 边界）。
+/// 管线结构：
+/// 1. 输入层：重力对齐世界竖直正交基（`HeadGestureGravityProjection`）+ 1-Euro Filter 低通平滑；
+/// 2. 判定层：主轴峰值触发 + 积分位移确认并回正 + 短窗零交叉（默认翻转 2 次）+ 三轴主轴纯度择优；
+/// 3. 走路抑制：单一总开关（OS 走路态 或 竖直脚步冲击，保留高速甩头离心伪影排除），真走路统一拦截全部手势；
+/// 4. 冷却与画圈：主手势触发后统一 0.80s 简单冷却；画圈（一圈半）原样冻结保留。
 nonisolated struct HeadGestureConfig: Sendable, Equatable {
-    // MARK: 基线与野值
-    /// 慢跟随基线平滑系数（每帧 α = 0.01）。
-    var baselineAlpha: Double = 0.01
-    /// pitch 相对基线超过该弧度（60°）判为野值并丢弃。
-    var outlierMaxPitchRad: Double = 60.0 * .pi / 180.0
-    /// yaw 相对基线超过该弧度（90°）判为野值并丢弃。
-    var outlierMaxYawRad: Double = 90.0 * .pi / 180.0
+    // MARK: 1. 输入平滑（1-Euro Filter）
+    /// 静止/低速时的最小截止频率（Hz），抹平高频陀螺毛刺。
+    var filterMinCutoffHz: Double = 4.0
+    /// 速度自适应增益：快速摆头时放开截止频率，保持极低相位延迟。
+    var filterBeta: Double = 0.60
+    /// 导数估计低通截止频率（Hz）。
+    var filterDerivativeCutoffHz: Double = 1.0
 
-    // MARK: 点头 nod
-    /// 点头峰值角速度下限（rad/s；1.60 → 1.25：19:00-19:08 实测小幅点头中位 1.40 rad/s，下调后首试命中率 3/12→11/12）。
-    var nodRateThreshold: Double = 1.25
-    /// 点头最小角度幅度（rad，0.09 rad ≈ 5.2°；原 0.14 rad 拦掉 27 次真实轻点头，中位 0.10 rad）。
-    var nodMinAmplitudeRad: Double = 0.09
-    /// 点头常规时长上限（秒；收紧 1.20→0.95s 过滤说话/看屏慢低头漂移）。
-    var nodMaxDurationSec: Double = 0.95
-    /// 慢点头兜底时长上限（秒；收紧 1.50→1.20s，实测真点头 220–980ms，慢漂移误报在 1.34–1.50s）。
-    var nodSlowMaxDurationSec: Double = 1.20
-    /// 点头最短总时长（秒），过滤触碰耳机毛刺。
-    var nodMinDurationSec: Double = 0.12
-    /// 回位判据：相对基线偏移回到峰值偏移的该比例以内即算完成（0.45 = 45%）。
-    var returnToPeakRatio: Double = 0.45
-
-    // MARK: 摇头 shake
-    /// 摇头峰值角速度下限（rad/s；2.00 → 1.65，保持 rev>=2 下零日常误报且捞回 3 次轻摇头）。
-    var shakeRateThreshold: Double = 1.65
-    /// 摇头最小角度幅度（rad，0.17 rad ≈ 9.7°；原 0.25 rad 拦掉 3 次 rev=2–3 的真实轻摇头）。
-    var shakeMinAmplitudeRad: Double = 0.17
-    /// 摇头至少需要的反向次数（2 = 左→右→左 或 右→左→右，排除扭头看一眼再回来）。
-    var shakeMinReversals: Int = 2
-    /// 摇头总时长上限（秒）：略放宽到 1.8s，避免连续多来回摇头被 1.5s 误杀。
-    var shakeMaxDurationSec: Double = 1.8
-    /// 摇头最短总时长（秒）。
-    var shakeMinDurationSec: Double = 0.16
-    /// 0.9s 内的连续摇头合并成一次。
-    var shakeMergeWindowSec: Double = 0.90
-    /// 两次反向之间的最短时间间隔（秒），过滤高频抖动。
-    var minReversalGapSec: Double = 0.06
-    /// 摇头反向计数角速度比例（0.45 × 1.65 ≈ 0.74 rad/s）：回中减速段比首摆稍缓，
-    /// 单独放宽反向计数门槛可减少真摇头只数到 rev=1 的漏检，同时保持 rev >= 2 防扭头误报。
-    var shakeReversalRateRatio: Double = 0.45
-    /// 判定摇头收尾的静止/减速角速度比例。
-    var shakeEndRateRatio: Double = 0.35
-    /// 摇头最后一次反向后等待确认不再继续摇晃的收尾静默窗口（秒）。
-    var shakeSettleHoldSec: Double = 0.12
-
-    // MARK: 主轴优势与被拒候选门槛
-    /// 主轴优势比（按幅度比：主轴幅度 / 副轴幅度 >= 1.38；实测真点头均 >= 1.80、真摇头均 >= 3.13，1.38 可滤掉低优势比误报）。
-    var axisDominanceRatio: Double = 1.38
-    /// 候选门槛比例：任一轴幅度或角速度达到该手势阈值的 60% 以上未触发时记录被拒原因。
+    // MARK: 2. 三主手势门槛（点头 nod / 摆头 wobble / 摇头 shake）
+    /// 是否要求一去一回翻转 2 次（默认开；App 设置「手势需连做两次」关闭时降为 1 次）。
+    var requireDoubleGesture: Bool = true
+    /// 峰值角速度下限（rad/s）。
+    var nodPeakRate: Double = 0.85
+    var wobblePeakRate: Double = 0.85
+    var shakePeakRate: Double = 1.00
+    /// 积分单程最小角位移（rad）：确认头部确实转够弧度。
+    var nodMinAmplitudeRad: Double = 0.07
+    var wobbleMinAmplitudeRad: Double = 0.08
+    var shakeMinAmplitudeRad: Double = 0.12
+    /// 主轴累计位移纯度下限：cumPrimary / max(cumOther1, cumOther2)。
+    var nodDominanceRatio: Double = 1.45
+    var wobbleDominanceRatio: Double = 1.45
+    var shakeDominanceRatio: Double = 1.95
+    /// 启动跟踪角速度比例（相对该轴 peakRate）与零交叉反向确认比例。
+    var startRateRatio: Double = 0.50
+    var reversalRateRatio: Double = 0.45
+    /// 回正比例：相对峰值位移至少回摆 45%，确认一去一回而非单向偏头。
+    var returnToCenterRatio: Double = 0.45
+    /// 动作窗口最短/最长总时长（秒；1.60s 兼容慢摇头 1.0–1.4s，挡掉慢拧脖子）。
+    var minDurationSec: Double = 0.16
+    var maxDurationSec: Double = 1.60
+    /// 段间最长低速停顿（秒；超过 0.40s 清零重来，断续动作不凑数，同时不误杀 1s 慢摇）。
+    var maxPauseSec: Double = 0.40
+    /// 相邻两次零交叉的最短间隔（秒），过滤高频毛刺。
+    var minReversalGapSec: Double = 0.07
+    /// 触发后统一简单冷却（秒），取代多层静止重武装与合并状态机。
+    var cooldownSec: Double = 0.80
+    /// 候选被拒日志记录比例（达到阈值 60% 未命中时记录原因）。
     var candidateLogRatio: Double = 0.60
 
-    // MARK: 冷却与静止重武装
-    /// 识别成功后的固定冷却时长（秒）。
-    var cooldownSec: Double = 0.50
-    /// 动作结束后需连续相对静止满该时长（秒）才重新武装。
-    var rearmStillSec: Double = 0.30
-    /// 走路/晃动场景兜底重武装时长（秒）。
-    var maxRearmWaitSec: Double = 2.0
-    /// 相对静止阈值比例（占动作触发角速度阈值的比例，0.34 ⇒ pitch < 0.43 rad/s, yaw < 0.56 rad/s）：
-    /// 走路/站立自然微晃（0.10–0.35 rad/s）视作静止，真点头/摇头之间的短停顿也能立刻重武装。
-    var stillRateRatio: Double = 0.34
-    var stillRateXRadPerSec: Double { nodRateThreshold * stillRateRatio }
-    var stillRateYRadPerSec: Double { repeatWobbleRateThreshold * 0.55 }
-    var stillRateZRadPerSec: Double { shakeRateThreshold * stillRateRatio }
-
-    // MARK: 左右歪头并停住 tiltLeft / tiltRight
-    /// 歪头进入阈值（20°）。
-    var tiltEnterRad: Double = 20.0 * .pi / 180.0
-    /// 歪头退出迟滞阈值（10°）。
-    var tiltExitRad: Double = 10.0 * .pi / 180.0
-    /// 歪头需保持的最短时长（秒）。
-    var tiltHoldMinSec: Double = 0.35
-    /// 歪头期间允许的 |Δpitch| 与 |Δyaw| 最大偏移（12°）。
-    var tiltMaxOtherAngleRad: Double = 12.0 * .pi / 180.0
-
-    // MARK: 抬下巴再放回 chinUp（hareeshduro 状态机）
-    /// 抬下巴相对慢跟随基线的最小抬起角度（15°）。
-    var chinUpEnterRad: Double = 15.0 * .pi / 180.0
-    /// 抬下巴停留最短时长（秒）。
-    var chinUpHoldMinSec: Double = 0.25
-    /// 抬下巴停留最长时长（秒）。
-    var chinUpHoldMaxSec: Double = 1.80
-    /// 抬下巴回落到峰值 45% 以内的最长允许时长（秒）。
-    var chinUpReturnMaxSec: Double = 0.80
-    /// 抬下巴期间允许的最大 |Δyaw|（11°）。
-    var chinUpMaxYawRad: Double = 11.0 * .pi / 180.0
-    /// 抬下巴期间允许的最大 |Δroll|（15°）。
-    var chinUpMaxRollRad: Double = 15.0 * .pi / 180.0
-    /// 抬下巴离开保持区进入回落态的比例（回落到峰值 75% 以下）。
-    var chinUpLeaveHoldRatio: Double = 0.75
-
-    // MARK: 重复/一次半手势模式（默认开，可在 App 设置「手势需连做两次」切换对比）
-    /// 是否启用重复手势模式（默认开：连续一次半即触发、单下幅度仍轻、段间停顿即清零；关闭则恢复单次触发）。
-    var requireDoubleGesture: Bool = true
-    /// 重复模式·相邻两段之间允许的最长静止/低速停顿（秒）：超过 220ms 清零重来，防「左-右，停一下，再左」误触。
-    var repeatMaxPauseBetweenSegmentsSec: Double = 0.22
-    /// 重复模式·点头整体峰值角速度下限（rad/s；轻快点头 0.8–2.8 rad/s，挡掉慢速活动脖子）。
-    var repeatNodRateThreshold: Double = 0.80
-    /// 重复模式·点头每段最低角速度（rad/s，确保 3 段里每一段都是有效摆动而非慢拧）。
-    var repeatNodMinSegmentRate: Double = 0.65
-    /// 重复模式·点头反向计数角速度下限（rad/s；下-上-下 3 个方向段 / 2 次反向）。
-    var repeatNodReversalRate: Double = 0.50
-    /// 重复模式·点头单程最小幅度（rad ≈ 3.2°；保持轻点头灵敏度不丢）。
-    var repeatNodMinAmplitudeRad: Double = 0.055
-    /// 重复模式·点头所需最少反向次数（2 = 下-上-下 3 段，一次半即触发，不强求回中位）。
-    var repeatNodMinReversals: Int = 2
-    /// 重复模式·点头最短/最长总时长（秒；今晚连续一次半实测 580–620ms，收紧上限 2.00→1.10s 挡掉慢转/停顿）。
-    var repeatNodMinDurationSec: Double = 0.16
-    var repeatNodMaxDurationSec: Double = 1.10
-    /// 重复模式·点头相邻两次反向最大间隔（秒；1.20→0.55s，防止慢悠悠单段拖长凑数）。
-    var repeatNodMaxReversalGapSec: Double = 0.55
-
-    /// 重复模式·摇头整体峰值角速度下限（rad/s；保持轻摇头好认、挡掉慢速活动脖子）。
-    var repeatShakeRateThreshold: Double = 1.05
-    /// 重复模式·摇头每段最低角速度（rad/s）。
-    var repeatShakeMinSegmentRate: Double = 0.85
-    /// 重复模式·摇头反向计数角速度下限（rad/s；左-右-左 3 个方向段 / 2 次反向）。
-    var repeatShakeReversalRate: Double = 0.65
-    /// 重复模式·摇头单程最小幅度（rad ≈ 5.7°；保持轻摇头灵敏度）。
-    var repeatShakeMinAmplitudeRad: Double = 0.10
-    /// 重复模式·摇头所需最少反向次数（2 = 左-右-左 3 段，一次半即触发）。
-    var repeatShakeMinReversals: Int = 2
-    /// 重复模式·摇头最短/最长总时长（秒；今晚连续一次半实测 520–560ms，收紧上限 2.20→1.20s）。
-    var repeatShakeMinDurationSec: Double = 0.18
-    var repeatShakeMaxDurationSec: Double = 1.20
-    /// 重复模式·摇头相邻两次反向最大间隔（秒；1.20→0.55s）。
-    var repeatShakeMaxReversalGapSec: Double = 0.55
-    /// 重复模式·摇头专属主轴纯度下限（1.38 → 2.05：基于 12-25 09:43 实测挡掉 1.51/1.82/1.83 三轴混动误触，保留 2.47/3.82 真摇头；不影响 nod/wobble）。
-    var repeatShakeAxisDominanceRatio: Double = 2.05
-
-    /// 重复模式·摆头（印度式点头，roll 轴）整体峰值角速度下限（rad/s；与点头/摇头一致，挡掉慢速活动脖子）。
-    var repeatWobbleRateThreshold: Double = 0.85
-    /// 重复模式·摆头每段最低角速度（rad/s）。
-    var repeatWobbleMinSegmentRate: Double = 0.70
-    /// 重复模式·摆头反向计数角速度下限（rad/s；左歪-右歪-左歪 3 个方向段 / 2 次反向）。
-    var repeatWobbleReversalRate: Double = 0.55
-    /// 重复模式·摆头单程最小幅度（rad ≈ 4.6°；保持轻摆头灵敏度）。
-    var repeatWobbleMinAmplitudeRad: Double = 0.08
-    /// 重复模式·摆头所需最少反向次数（2 = 左歪-右歪-左歪 3 段，一次半即触发）。
-    var repeatWobbleMinReversals: Int = 2
-    /// 重复模式·摆头最短/最长总时长（秒；与点头/摇头一致，挡掉慢歪/停顿）。
-    var repeatWobbleMinDurationSec: Double = 0.16
-    var repeatWobbleMaxDurationSec: Double = 1.20
-    /// 重复模式·摆头相邻两次反向最大间隔（秒）。
-    var repeatWobbleMaxReversalGapSec: Double = 0.55
-
-    // MARK: 走路检测与步态抑制（nod / shake 抬高门槛 + 步态节律抑制；wobble 照常）
-    /// OS 活动态从 walking/running 切回静止后的短暂惯性保持（秒）。
+    // MARK: 3. 走路抑制（单一总开关，保留高速甩头离心伪影排除）
+    /// OS 活动态切回静止后的惯性保持（秒）。
     var walkingHoldSec: Double = 2.0
-    /// 候选开始前的步态前窗长度（秒）与避开候选起点的保护间隔（秒）。
+    /// 独立竖直脚步冲击检测前窗（秒）与起点保护间隔（秒）。
     var gaitPreWindowSec: Double = 2.20
     var gaitPreGuardSec: Double = 0.08
-    /// 连续手势串排除参数：相邻尝试间隔 <= 0.55s 视为同一串手势，前窗锚点锁定在该串起点之前（最长回溯 2.5s），
-    /// 防止正在识别的这一串点头/重试点头本身进入步态检测窗口造成自我锁死。
-    var gaitBurstContinuationGapSec: Double = 0.55
-    var gaitBurstMaxExclusionSec: Double = 2.50
-    /// 独立走路证据·竖直 userAcceleration 步频冲击：必须有 OS 活动态或竖直冲击步频才算走路，绝不单凭 pitch 节律判走路。
+    /// 独立竖直脚步冲击门槛（单位 g）与 1–3.5Hz 半周范围（秒）。
     var gaitVerticalAccelThreshold: Double = 0.14
     var gaitVerticalAccelMinRms: Double = 0.09
     var gaitMinVerticalStepReversals: Int = 4
-    /// 原地高速甩头离心伪影防护：|ω| >= 2.50 rad/s 或水平摇头 |ω_shake| >= 2.00 rad/s 的帧由耳机偏心旋转主导线性加速度，
-    /// 不计入脚步竖直冲击；窗口内高转速帧占比 >= 22% 判为原地旋转伪影，不误判竖直步频走路。
+    var gaitMinHalfPeriodSec: Double = 0.14
+    var gaitMaxHalfPeriodSec: Double = 0.50
+    /// 高转速甩头离心伪影排除（b5aadb6）：|ω| >= 2.50 或 |ω_shake| >= 2.00 rad/s 占比 >= 22% 视为原地甩头伪影，不误判走路。
     var gaitHighSpinRateRadPerSec: Double = 2.50
     var gaitHighYawSpinRateRadPerSec: Double = 2.00
     var gaitHighSpinArtifactRatio: Double = 0.22
-    /// 步态节律辅助判定（仅在已有独立走路证据时生效）：前窗 pitch 交替反向角速度门槛（rad/s）、单半周间隔范围（秒）、最少交替次数。
-    var gaitCadenceRateThreshold: Double = 0.35
-    var gaitMinHalfPeriodSec: Double = 0.14
-    var gaitMaxHalfPeriodSec: Double = 0.50
-    var gaitMinCadenceReversals: Int = 3
-    /// 多轴持续剧烈晃动辅助指标（仅在已有独立走路证据时生效）：前窗三轴合成角速度 RMS >= 0.85 rad/s 且活跃帧占比 >= 50%。
-    var gaitTurbulenceRms: Double = 0.85
-    var gaitTurbulenceActiveRate: Double = 0.55
-    var gaitTurbulenceActiveRatio: Double = 0.50
-    /// 走路态（非录音）下点头抬高门槛（11:22–11:23 四次误触 ratio 均在 1.44–1.97 且伴有强背景晃动）。
-    var walkingNodRateThreshold: Double = 1.60
-    var walkingNodMinSegmentRate: Double = 1.20
-    var walkingNodMinAmplitudeRad: Double = 0.13
-    var walkingNodMaxDurationSec: Double = 0.65
-    var walkingNodAxisDominanceRatio: Double = 2.10
-    /// 走路态（非录音）下步态节律活跃时，刻意点头峰值需显著高于前窗步态 pitch 峰值（>= 1.55×），纯周期步态一律拦截。
-    var walkingNodProminenceRatio: Double = 1.55
-    /// 走路态（录音中结束发送）下点头仅适当抬高门槛，绝不因前窗步态峰值或连续反向整段禁用。
-    var walkingRecordingNodRateThreshold: Double = 1.40
-    var walkingRecordingNodMinSegmentRate: Double = 1.00
-    var walkingRecordingNodMinAmplitudeRad: Double = 0.10
-    var walkingRecordingNodMaxDurationSec: Double = 0.85
-    var walkingRecordingNodAxisDominanceRatio: Double = 1.85
-    /// 走路态下摇头抬高门槛（防走路东张西望/转头误触；温和抬高不锁死，挡掉 09:31:59 walk=是 ratio=2.82 dur=700ms pause=100ms 误触，保留走路中干脆真摇头）。
-    var walkingShakeRateThreshold: Double = 2.20
-    var walkingShakeMinSegmentRate: Double = 1.60
-    var walkingShakeMinAmplitudeRad: Double = 0.18
-    var walkingShakeMaxDurationSec: Double = 0.65
-    var walkingShakeMaxPauseSec: Double = 0.10
-    var walkingShakeAxisDominanceRatio: Double = 3.00
-    var walkingShakeProminenceRatio: Double = 1.45
 
-    // MARK: 画圈 circleULDR（上→左→下→右，重播）/ circleURDL（反方向，仅打日志）
-    /// 画圈滑动分析窗口时长（秒）：22:20 实测 0.66–0.71Hz（一圈 1.41–1.52s，一圈半 2.11–2.27s），
-    /// 扩到 2.40s（1.25→2.40s）确保真实画一圈半稳稳装进窗口。
+    // MARK: 4. 画圈 circleULDR / circleURDL（一圈半，原样冻结保留）
     var circleWindowSec: Double = 2.40
-    /// 窗口内连续满足画圈条件且有向面积同号的最短持续时间（秒；窗口扩至 2.40s 后取 0.16s 防抖）。
     var circleSustainSec: Double = 0.16
-    /// pitch(rx) 与 yaw(rz) 各自窗口 RMS 最低门槛（rad/s；实测画圈 0.7–1.1 rad/s）。
     var circleMinAxisRms: Double = 0.45
-    /// pitch/yaw 能量均衡度下限：min(rmsP, rmsY) / max(rmsP, rmsY) >= 0.62（0.45→0.62，拦掉扁弧如 0.68 vs 1.40）。
     var circleMinAxisBalance: Double = 0.62
-    /// roll(ry) RMS 与 max(rmsP, rmsY) 的比值上限（实测画圈 roll 约为 pitch/yaw 一半，0.90 防止摆头串类）。
     var circleMaxRollRatio: Double = 0.90
-    /// 去均值 (x=∫rz, y=∫rx) 开放鞋带公式有向面积绝对值下限（rad²；0.08→0.15，拦掉 0.086–0.133 擦边误触，22:20 下界一圈半约 0.23–0.25 rad²）。
     var circleMinSignedArea: Double = 0.15
-    /// 有向面积方向一致性 |signedArea| / unsignedArea 下限（连续同向画圈接近 0.85–1.00，往返/折线接近 0）。
     var circleMinCoherence: Double = 0.65
-    /// 归一化轨迹累计扫角绝对值下限（rad；4.2→9.2 rad ≈ 527°，严格要求至少一圈半，拦掉 240°–360° 弯弧/单圈误触）。
     var circleMinSweptAngleRad: Double = 9.2
-    /// 触发画圈后的连续画圈冷却/合并窗口（秒；1.20→2.80s，防 09:32 类连续刷屏连发）。
     var circleMergeWindowSec: Double = 2.80
-    /// 画圈（circleULDR / circleURDL）触发后抑制 shake 的短冷却时长（秒），防止画圈收势余波误触摇头。
     var circlePostSuppressShakeSec: Double = 1.50
 
-    // MARK: 诊断与采样率核对
-    /// 后台 / 锁屏采样心跳与 timestamp 采样率核对周期（秒）。
+    // MARK: 诊断与跨端常量
     var heartbeatIntervalSec: Double = 10.0
 
     static let chatTopic = "lk.chat"
@@ -330,6 +179,70 @@ nonisolated enum HeadGestureGravityProjection {
             return Result(omegaNod: rotX, omegaWobble: rotY, omegaShake: rotZ, usedGravity: false)
         }
         return Result(omegaNod: wNod, omegaWobble: wWobble, omegaShake: wShake, usedGravity: true)
+    }
+}
+
+
+/// 轻量 3 轴 1-Euro Filter（Casiez et al. 2012，纯 Foundation、nonisolated）。
+/// 静止/慢速时以 `minCutoffHz` 抹平高频陀螺毛刺；快速摆头时随角加速度自动抬高截止频率，几乎不引入相位延迟。
+nonisolated struct HeadGestureOneEuroFilter3D: Sendable {
+    private struct AxisState: Sendable {
+        var xPrev: Double = 0
+        var dxPrev: Double = 0
+    }
+
+    private var initialized = false
+    private var lastTime: TimeInterval = 0
+    private var nod = AxisState()
+    private var wobble = AxisState()
+    private var shake = AxisState()
+
+    mutating func reset() {
+        initialized = false
+        lastTime = 0
+        nod = AxisState()
+        wobble = AxisState()
+        shake = AxisState()
+    }
+
+    mutating func filter(
+        t: TimeInterval,
+        nod rawNod: Double,
+        wobble rawWobble: Double,
+        shake rawShake: Double,
+        config: HeadGestureConfig
+    ) -> (nod: Double, wobble: Double, shake: Double) {
+        let dt = initialized ? (t - lastTime) : 0
+        guard initialized, dt >= 0.002, dt <= 0.5 else {
+            initialized = true
+            lastTime = t
+            nod = AxisState(xPrev: rawNod, dxPrev: 0)
+            wobble = AxisState(xPrev: rawWobble, dxPrev: 0)
+            shake = AxisState(xPrev: rawShake, dxPrev: 0)
+            return (rawNod, rawWobble, rawShake)
+        }
+        lastTime = t
+        let fNod = stepAxis(&nod, x: rawNod, dt: dt, config: config)
+        let fWobble = stepAxis(&wobble, x: rawWobble, dt: dt, config: config)
+        let fShake = stepAxis(&shake, x: rawShake, dt: dt, config: config)
+        return (fNod, fWobble, fShake)
+    }
+
+    private func stepAxis(_ st: inout AxisState, x: Double, dt: Double, config: HeadGestureConfig) -> Double {
+        let dx = (x - st.xPrev) / dt
+        let aD = Self.alpha(cutoffHz: config.filterDerivativeCutoffHz, dt: dt)
+        let edx = aD * dx + (1.0 - aD) * st.dxPrev
+        let cutoff = max(0.5, config.filterMinCutoffHz + config.filterBeta * abs(edx))
+        let aX = Self.alpha(cutoffHz: cutoff, dt: dt)
+        let fx = aX * x + (1.0 - aX) * st.xPrev
+        st.xPrev = fx
+        st.dxPrev = edx
+        return fx
+    }
+
+    private static func alpha(cutoffHz: Double, dt: Double) -> Double {
+        let tau = 1.0 / (2.0 * .pi * max(0.1, cutoffHz))
+        return 1.0 / (1.0 + tau / dt)
     }
 }
 
@@ -453,10 +366,10 @@ nonisolated struct HeadGestureWalkingState: Sendable, Equatable {
     }
 }
 
-/// 50Hz 步态节律与前窗背景晃动检测（纯 Foundation，离线可测）。
+/// 50Hz 独立竖直脚步冲击检测 + 高转速甩头离心伪影排除（纯 Foundation，离线可测）。
 ///
-/// ⚠️ 重要约束：独立走路证据仅来自 OS 活动态（`HeadGestureWalkingState`）或竖直用户加速度冲击步频（`verticalStepActive`）；
-/// 头部 pitch 节律（`pitchRhythmActive`）只能作为已有走路证据时的辅助突出度判据，绝不能单独把坐着连续点头判成走路。
+/// 仅依赖独立竖直加速度步频冲击（`verticalStepActive`）配合 OS 走路态构成单一走路总开关；
+/// 保留 `b5aadb6` 已验证的高转速甩头排除逻辑，防止 4–6 rad/s 原地甩头离心加速度与耳机活动误报锁死手势。
 nonisolated struct HeadGestureGaitBuffer: Sendable {
     struct Entry: Sendable {
         let t: TimeInterval
@@ -471,15 +384,9 @@ nonisolated struct HeadGestureGaitBuffer: Sendable {
         let verticalStepReversals: Int
         let preVerticalAccelRms: Double
         let verticalStepActive: Bool
-        let pitchCadenceReversals: Int
-        let prePitchPeak: Double
-        let preYawPeak: Double
-        let preRmsTotal: Double
-        let preActiveRatio: Double
-        let pitchRhythmActive: Bool
-        /// 窗口由高速原地转头（|ω| >= 2.5 rad/s 或 |ω_shake| >= 2.0 rad/s）主导，线性加速度受耳机偏心离心伪影污染，不是真实走路。
+        /// 窗口由高速原地甩头（|ω| >= 2.5 rad/s 或 |ω_shake| >= 2.0 rad/s）主导，不是真实走路。
         let rotationalArtifact: Bool
-        /// 窗口内高速水平摇头帧（|ω_shake| >= 2.0 rad/s）占比，用于精准拦截耳机 CMHeadphoneActivityManager 上升沿误报 walking=true。
+        /// 窗口内高速水平摇头帧占比，用于精准拦截耳机 CMHeadphoneActivityManager 上升沿误报 walking=true。
         let highYawSpinRatio: Double
     }
 
@@ -500,14 +407,11 @@ nonisolated struct HeadGestureGaitBuffer: Sendable {
         }
     }
 
-    /// 分析候选/手势串起点之前 `[anchorTime - preWindow, anchorTime - preGuard]` 的独立竖直步频冲击与背景晃动强度。
     func analyzePreWindow(before anchorTime: TimeInterval, config: HeadGestureConfig) -> Summary {
-        let lo = anchorTime - config.gaitPreWindowSec
-        let hi = anchorTime - config.gaitPreGuardSec
-        return analyzeRange(lo: lo, hi: hi, config: config)
+        analyzeRange(lo: anchorTime - config.gaitPreWindowSec, hi: anchorTime - config.gaitPreGuardSec, config: config)
     }
 
-    /// 检查最近窗口 `[t - 3.0s, t]` 是否由高速原地水平甩头主导且缺乏低转速竖直脚步冲击（用于拦截耳机活动分类器上升沿误报 walking=true）。
+    /// 检查最近 3s 是否由高速原地水平甩头主导且缺乏低转速竖直脚步冲击（用于拦截耳机上升沿误报 walking=true）。
     func isRecentHighSpinArtifact(at t: TimeInterval, config: HeadGestureConfig) -> Bool {
         let s = analyzeRange(lo: t - 3.0, hi: t, config: config)
         return s.rotationalArtifact && !s.verticalStepActive && s.highYawSpinRatio >= 0.15
@@ -518,15 +422,7 @@ nonisolated struct HeadGestureGaitBuffer: Sendable {
         var lowSpinCount = 0
         var highSpinCount = 0
         var highYawSpinCount = 0
-        var sumSq = 0.0
         var sumLowSpinVertSq = 0.0
-        var activeCount = 0
-        var maxPitch = 0.0
-        var maxYaw = 0.0
-
-        var lastPitchSign = 0
-        var lastPitchPeakTime: TimeInterval = -.infinity
-        var cadenceReversals = 0
 
         var lastVertSign = 0
         var lastVertPeakTime: TimeInterval = -.infinity
@@ -538,24 +434,14 @@ nonisolated struct HeadGestureGaitBuffer: Sendable {
             guard e.t >= lo else { continue }
             if e.t > hi { break }
             count += 1
-            let ax = abs(e.rotX)
             let az = abs(e.rotZ)
             let av = abs(e.verticalAccelG)
-            if ax > maxPitch { maxPitch = ax }
-            if az > maxYaw { maxYaw = az }
             let magSq = e.rotX * e.rotX + e.rotY * e.rotY + e.rotZ * e.rotZ
-            sumSq += magSq
-            if magSq >= config.gaitTurbulenceActiveRate * config.gaitTurbulenceActiveRate {
-                activeCount += 1
-            }
             let isHighYaw = az >= config.gaitHighYawSpinRateRadPerSec
-            if isHighYaw {
-                highYawSpinCount += 1
-            }
+            if isHighYaw { highYawSpinCount += 1 }
             if magSq >= highSpinSq || isHighYaw {
                 highSpinCount += 1
             } else {
-                // 仅在低/中角速度帧统计竖直步频冲击，避免 4–6 rad/s 原地甩头离心加速度伪装成脚步冲击
                 lowSpinCount += 1
                 sumLowSpinVertSq += e.verticalAccelG * e.verticalAccelG
                 if av >= config.gaitVerticalAccelThreshold {
@@ -576,29 +462,9 @@ nonisolated struct HeadGestureGaitBuffer: Sendable {
                     }
                 }
             }
-            if ax >= config.gaitCadenceRateThreshold {
-                let sign = e.rotX >= 0 ? 1 : -1
-                if lastPitchSign == 0 {
-                    lastPitchSign = sign
-                    lastPitchPeakTime = e.t
-                } else if sign != lastPitchSign {
-                    let dt = e.t - lastPitchPeakTime
-                    if dt >= config.gaitMinHalfPeriodSec && dt <= config.gaitMaxHalfPeriodSec {
-                        cadenceReversals += 1
-                        lastPitchSign = sign
-                        lastPitchPeakTime = e.t
-                    } else if dt > config.gaitMaxHalfPeriodSec {
-                        // 间隔太长，重起一段步频计数
-                        lastPitchSign = sign
-                        lastPitchPeakTime = e.t
-                    }
-                }
-            }
         }
 
-        let rms = count > 0 ? sqrt(sumSq / Double(count)) : 0
         let vertRms = lowSpinCount > 0 ? sqrt(sumLowSpinVertSq / Double(lowSpinCount)) : 0
-        let activeRatio = count > 0 ? Double(activeCount) / Double(count) : 0
         let highSpinRatio = count > 0 ? Double(highSpinCount) / Double(count) : 0
         let highYawSpinRatio = count > 0 ? Double(highYawSpinCount) / Double(count) : 0
         let rotationalArtifact = count >= 15 && highSpinRatio >= config.gaitHighSpinArtifactRatio
@@ -606,19 +472,12 @@ nonisolated struct HeadGestureGaitBuffer: Sendable {
             && lowSpinCount >= 20
             && vertReversals >= config.gaitMinVerticalStepReversals
             && vertRms >= config.gaitVerticalAccelMinRms
-        let pitchRhythm = cadenceReversals >= config.gaitMinCadenceReversals
-            || (count >= 25 && rms >= config.gaitTurbulenceRms && activeRatio >= config.gaitTurbulenceActiveRatio)
+
         return Summary(
             sampleCount: count,
             verticalStepReversals: vertReversals,
             preVerticalAccelRms: vertRms,
             verticalStepActive: verticalStepActive,
-            pitchCadenceReversals: cadenceReversals,
-            prePitchPeak: maxPitch,
-            preYawPeak: maxYaw,
-            preRmsTotal: rms,
-            preActiveRatio: activeRatio,
-            pitchRhythmActive: pitchRhythm,
             rotationalArtifact: rotationalArtifact,
             highYawSpinRatio: highYawSpinRatio
         )
@@ -918,136 +777,63 @@ nonisolated struct HeadGestureRateAudit: Sendable, Equatable {
     }
 }
 
-/// 纯逻辑头部动作分类器（nod / shake / tiltLeft / tiltRight / chinUp + 被拒原因）。
+/// 极简四步头部动作分类器（nod / shake / wobble + 冻结保留的一圈半画圈）。
 ///
-/// 设计要点：
-/// 1. 使用慢跟随基线（每帧 α = 0.01），首帧初始化，活动手势进行中冻结基线；
-/// 2. 先做野值丢弃（相对基线 |Δpitch|>60° 或 |Δyaw|>90° 或非有限值）；
-/// 3. 冷却 0.5s + 静止 0.3s（|rotX|<0.10, |rotZ|<0.15）后重新武装；
-/// 4. shake 要求至少 2 次反向且 0.9s 内连续摇头合并成一次；
-/// 5. nod 要求回到峰值 45% 以内、常规 1.2s / 慢点头兜底 1.5s；
-/// 6. tiltLeft / tiltRight 要求 |Δroll|≥20° 保持 ≥350ms、退出阈值 10°、期间 |Δpitch|,|Δyaw|<12°；
-/// 7. chinUp 要求相对基线抬起 Δpitch≥+15° 停留 0.25–1.8s、0.8s 内回落至 45% 以内、期间 |Δyaw|≤11° 且 |Δroll|≤15°。
+/// 四步结构：
+/// 1. 输入层：`HeadGestureGravityProjection` 唯一世界竖直正交基 + `HeadGestureOneEuroFilter3D` 低通平滑；
+/// 2. 动作判定层（三轴统一逻辑）：主轴峰值触发 → 积分位移确认弧度并回正（≥45%）→ 短窗内零交叉确认（默认翻转 2 次）→ 三轴累计位移纯度择优；
+/// 3. 走路抑制：单一总开关（OS 走路态 或 竖直脚步冲击，保留高速甩头离心伪影排除），真走路统一抑制所有头部手势；
+/// 4. 冷却：触发后统一 0.80s 简单冷却，无多级静止重武装/合并状态机。
 nonisolated struct HeadGestureClassifier: Sendable {
     var config: HeadGestureConfig
 
-    private struct RepeatTrack: Sendable {
+    private struct AxisSpec: Sendable {
+        let kind: HeadGestureKind
+        let peakRate: Double
+        let minAmplitude: Double
+        let dominanceRatio: Double
+        let label: String
+    }
+
+    private struct AxisTrack: Sendable {
         var startTime: TimeInterval
-        var startPitch: Double
-        var startYaw: Double
-        var startRoll: Double
         var lastDir: Double
         var lastReversalTime: TimeInterval
         var reversals: Int
         var peakPrimaryRate: Double
-        var peakOtherRate: Double
-        var currentSegPeakRate: Double
-        var maxPrimaryPos: Double
-        var maxPrimaryNeg: Double
-        var cumPitch: Double
-        var cumYaw: Double
-        var cumRoll: Double
-        /// 启用重力投影时，用投影角速度积分得到的主轴净位移（避免低头时 Euler 姿态角 roll/yaw 耦合）。
-        var integratedPrimary: Double = 0
-        var settleSince: TimeInterval?
-        var maxPauseSec: Double
+        var pos: Double
+        var peakExcursion: Double
+        var peakSign: Double
+        var returnedTowardCenter: Bool
+        var cumNod: Double
+        var cumWobble: Double
+        var cumShake: Double
+        var pauseSince: TimeInterval?
     }
 
-    private struct RepeatCandidate: Sendable {
+    private struct AxisCandidate: Sendable {
         let event: HeadGestureEvent
         let cumPrimary: Double
     }
 
-    private struct Baseline: Sendable {
-        var pitch: Double
-        var yaw: Double
-        var roll: Double
-    }
+    private var filter = HeadGestureOneEuroFilter3D()
+    private var lastTimestamp: TimeInterval?
+    private var nodTrack: AxisTrack?
+    private var wobbleTrack: AxisTrack?
+    private var shakeTrack: AxisTrack?
 
-    private struct NodTrack: Sendable {
-        var startTime: TimeInterval
-        var startPitch: Double
-        var startYaw: Double
-        var startRoll: Double
-        var peakRate: Double
-        var peakYawRate: Double
-        var peakPitchAmp: Double
-        var peakPitchSign: Double // +1 or -1
-        var maxYawAmp: Double
-        var maxRollAmp: Double
-        var sawPeak: Bool
-        var lastRateSign: Double
-    }
-
-    private struct ShakeTrack: Sendable {
-        var startTime: TimeInterval
-        var startPitch: Double
-        var startYaw: Double
-        var startRoll: Double
-        var lastDir: Double
-        var lastReversalTime: TimeInterval
-        var reversals: Int
-        var peakRate: Double
-        var maxYawPos: Double
-        var maxYawNeg: Double
-        var maxPitchAmp: Double
-        var maxRollAmp: Double
-        var settleSince: TimeInterval?
-    }
-
-    private enum TiltState: Sendable {
-        case idle
-        case holding(dir: Double, startTime: TimeInterval, peakRollAmp: Double, peakRate: Double, maxOtherAmp: Double)
-        case latched(dir: Double) // 已触发，等待 |Δroll| <= tiltExitRad 才退出
-    }
-
-    private enum ChinUpState: Sendable {
-        case idle
-        case holding(startTime: TimeInterval, peakPitch: Double, peakRate: Double, maxYawAmp: Double, maxRollAmp: Double)
-        case returning(
-            startTime: TimeInterval,
-            holdEndTime: TimeInterval,
-            holdDuration: Double,
-            peakPitch: Double,
-            peakRate: Double,
-            maxYawAmp: Double,
-            maxRollAmp: Double
-        )
-    }
-
-    private var baseline: Baseline?
-    private var lastSample: HeadGestureSample?
-    private var nodTrack: NodTrack?
-    private var shakeTrack: ShakeTrack?
-    private var repeatNodTrack: RepeatTrack?
-    private var repeatShakeTrack: RepeatTrack?
-    private var repeatWobbleTrack: RepeatTrack?
-    private var tiltState: TiltState = .idle
-    private var chinUpState: ChinUpState = .idle
-
-    // 冷却与静止重武装（nod/shake 与纯日志的 tilt/chinUp 各自独立，避免 chinUp 误触锁死点头/摇头）
+    // 统一简单冷却 + 画圈冻结状态
     private var lastTriggerTime: TimeInterval = -.infinity
-    private var lastTriggerKind: HeadGestureKind?
-    private var lastAuxTriggerTime: TimeInterval = -.infinity
-    private var lastShakeMergeUntil: TimeInterval = -.infinity
-    private var armed: Bool = true
-    private var stillSince: TimeInterval?
-
-    // 走路检测（OS 活动状态 + 50Hz 独立竖直步频前窗缓冲 + 当前手势串排除锚点）
-    private var walkingState = HeadGestureWalkingState()
-    private var gaitBuffer = HeadGestureGaitBuffer()
     private var circleTracker = HeadGestureCircleTracker()
     private var lastCircleMergeUntil: TimeInterval = -.infinity
-    /// 画圈触发后的短冷却截止时间（在此之前抑制 shake 防止收势余波误触）。
     private var suppressShakeAfterCircleUntil: TimeInterval = -.infinity
-    private(set) var isRecording: Bool = false
-    private var nodBurstStartTime: TimeInterval?
-    private var nodBurstLastEndTime: TimeInterval = -.infinity
-    private var shakeBurstStartTime: TimeInterval?
-    private var shakeBurstLastEndTime: TimeInterval = -.infinity
 
-    // 野值 / 被拒日志节流（防止姿势偏移时 50Hz 刷屏）
-    private var lastOutlierLogTime: TimeInterval = -.infinity
+    // 单一走路总开关状态（OS + 竖直步频前窗 + 高速甩头伪影排除）
+    private var walkingState = HeadGestureWalkingState()
+    private var gaitBuffer = HeadGestureGaitBuffer()
+    private(set) var isRecording: Bool = false
+
+    // 被拒日志节流（防 50Hz 刷屏）
     private var lastRejectLogTimes: [String: TimeInterval] = [:]
 
     init(config: HeadGestureConfig = .round2) {
@@ -1059,14 +845,14 @@ nonisolated struct HeadGestureClassifier: Sendable {
     }
 
     func isRecentHighSpinArtifact(at t: TimeInterval? = nil) -> Bool {
-        let ts = t ?? lastSample?.timestamp ?? 0
+        let ts = t ?? lastTimestamp ?? 0
         return gaitBuffer.isRecentHighSpinArtifact(at: ts, config: config)
     }
 
     /// 更新 OS 活动状态；若耳机单方在原地高速水平甩头期间触发 walking=true 上升沿误报，则忽略并返回 false。
     @discardableResult
     mutating func setOSWalking(_ walking: Bool, source: HeadGestureActivitySource, at t: TimeInterval? = nil) -> Bool {
-        let ts = t ?? lastSample?.timestamp ?? 0
+        let ts = t ?? lastTimestamp ?? 0
         if source == .headphone,
            walking,
            !walkingState.headphoneWalking,
@@ -1083,111 +869,55 @@ nonisolated struct HeadGestureClassifier: Sendable {
     }
 
     func currentWalkingTag(at t: TimeInterval? = nil) -> String {
-        let ts = t ?? lastSample?.timestamp ?? 0
-        var anchor = ts + config.gaitPreGuardSec
-        if let tr = repeatNodTrack {
-            anchor = min(anchor, min(tr.startTime, nodBurstStartTime ?? tr.startTime))
-        } else if let burst = nodBurstStartTime, ts - nodBurstLastEndTime <= config.gaitBurstContinuationGapSec {
-            anchor = min(anchor, burst)
-        }
-        let pre = gaitBuffer.analyzePreWindow(before: anchor, config: config)
-        let osWalk = walkingState.isOSWalking(at: ts, holdSec: config.walkingHoldSec)
-        return walkingState.tag(
-            at: ts,
-            holdSec: config.walkingHoldSec,
-            verticalStepActive: pre.verticalStepActive,
-            pitchRhythmActive: (osWalk || pre.verticalStepActive) && pre.pitchRhythmActive
-        )
+        let ts = t ?? lastTimestamp ?? 0
+        let pre = gaitBuffer.analyzePreWindow(before: ts + config.gaitPreGuardSec, config: config)
+        return walkingState.tag(at: ts, holdSec: config.walkingHoldSec, verticalStepActive: pre.verticalStepActive)
     }
 
     mutating func reset(preserveOSActivity: Bool = true) {
-        baseline = nil
-        lastSample = nil
+        filter.reset()
+        lastTimestamp = nil
         nodTrack = nil
+        wobbleTrack = nil
         shakeTrack = nil
-        repeatNodTrack = nil
-        repeatShakeTrack = nil
-        repeatWobbleTrack = nil
-        tiltState = .idle
-        chinUpState = .idle
         lastTriggerTime = -.infinity
-        lastTriggerKind = nil
-        lastAuxTriggerTime = -.infinity
-        lastShakeMergeUntil = -.infinity
-        armed = true
-        stillSince = nil
-        gaitBuffer.reset()
         circleTracker.reset()
         lastCircleMergeUntil = -.infinity
         suppressShakeAfterCircleUntil = -.infinity
-        nodBurstStartTime = nil
-        nodBurstLastEndTime = -.infinity
-        shakeBurstStartTime = nil
-        shakeBurstLastEndTime = -.infinity
+        gaitBuffer.reset()
         if !preserveOSActivity {
             walkingState.reset()
         }
-        lastOutlierLogTime = -.infinity
-        lastRejectLogTimes.removeAll()
-    }
-
-    private mutating func emitRejection(_ rej: HeadGestureRejection, out: inout HeadGestureStepOutput) {
-        let key = "\(rej.candidate.rawValue)|\(rej.reason.rawValue)"
-        if let prev = lastRejectLogTimes[key], rej.timestamp - prev < 0.8 {
-            return
-        }
-        lastRejectLogTimes[key] = rej.timestamp
-        out.rejections.append(rej)
+        lastRejectLogTimes.removeAll(keepingCapacity: true)
     }
 
     mutating func process(_ s: HeadGestureSample) -> HeadGestureStepOutput {
         var out = HeadGestureStepOutput()
         let t = s.timestamp
-
-        // 0. 非有限数直接丢弃
-        guard s.pitch.isFinite, s.yaw.isFinite, s.roll.isFinite,
-              s.rotX.isFinite, s.rotY.isFinite, s.rotZ.isFinite else {
+        guard t.isFinite, s.rotX.isFinite, s.rotY.isFinite, s.rotZ.isFinite else {
             return out
         }
 
-        // 1. 首帧初始化慢跟随基线
-        guard let base = baseline else {
-            baseline = Baseline(pitch: s.pitch, yaw: s.yaw, roll: s.roll)
-            lastSample = s
-            return out
-        }
-
-        // 2. 野值过滤：单帧角度跳变（pitch 超 60° / yaw 超 90°）或极端角速度（>15 rad/s）丢弃。
-        //    不拿相对慢基线的绝对偏角判野值，避免正常转身 >90° 被误杀并锁死基线。
-        let dt = lastSample.map { max(0.0, min(0.1, t - $0.timestamp)) } ?? 0.02
-        let rawStepDp = lastSample.map { Self.wrapAngle(s.pitch - $0.pitch) } ?? 0
-        let rawStepDy = lastSample.map { Self.wrapAngle(s.yaw - $0.yaw) } ?? 0
-        let rawStepDr = lastSample.map { Self.wrapAngle(s.roll - $0.roll) } ?? 0
-        let extremeRate = max(abs(s.rotX), max(abs(s.rotY), abs(s.rotZ))) > 15.0
-        if abs(rawStepDp) > config.outlierMaxPitchRad || abs(rawStepDy) > config.outlierMaxYawRad || extremeRate {
-            if t - lastOutlierLogTime >= 0.5 {
-                lastOutlierLogTime = t
-                let cand: HeadGestureKind = abs(rawStepDy) > config.outlierMaxYawRad ? .shake : .nod
-                let amp = cand == .shake ? abs(rawStepDy) : abs(rawStepDp)
-                let rate = cand == .shake ? abs(s.rotZ) : abs(s.rotX)
-                let other = cand == .shake ? max(abs(rawStepDp), 1e-4) : max(abs(rawStepDy), 1e-4)
-                out.rejections.append(HeadGestureRejection(
-                    candidate: cand,
-                    reason: .outlier,
-                    timestamp: t,
-                    peakRateRadPerSec: rate,
-                    amplitudeRad: amp,
-                    durationMs: 0,
-                    dominanceRatio: amp / other,
-                    reversals: 0
-                ))
+        // 时间跳变（断连重启）自动复位内部窗口
+        let dt: Double
+        if let prev = lastTimestamp {
+            let rawDt = t - prev
+            if rawDt < 0 || rawDt > 0.5 {
+                filter.reset()
+                nodTrack = nil
+                wobbleTrack = nil
+                shakeTrack = nil
+                circleTracker.reset()
+                dt = 0.02
+            } else {
+                dt = max(0.002, min(0.10, rawDt))
             }
-            return out
+        } else {
+            dt = 0.02
         }
-        lastSample = s
-        walkingState.tick(at: t)
+        lastTimestamp = t
 
-        // 基于 CMDeviceMotion.gravity 投影到世界竖直轴坐标系（û=世界向上 → shake；水平面正交分离 nod / wobble）
+        // Step 1: 输入层 — 唯一世界竖直正交基投影 + 1-Euro Filter 平滑
         let proj = HeadGestureGravityProjection.project(
             rotX: s.rotX,
             rotY: s.rotY,
@@ -1196,64 +926,32 @@ nonisolated struct HeadGestureClassifier: Sendable {
             gravityY: s.gravityY,
             gravityZ: s.gravityZ
         )
-        let wNod = proj.omegaNod
-        let wWobble = proj.omegaWobble
-        let wShake = proj.omegaShake
-        let stepDp = proj.usedGravity ? (wNod * dt) : rawStepDp
-        let stepDy = proj.usedGravity ? (wShake * dt) : rawStepDy
-        let stepDr = proj.usedGravity ? (wWobble * dt) : rawStepDr
+        let smoothed = filter.filter(
+            t: t,
+            nod: proj.omegaNod,
+            wobble: proj.omegaWobble,
+            shake: proj.omegaShake,
+            config: config
+        )
+        let wNod = smoothed.nod
+        let wWobble = smoothed.wobble
+        let wShake = smoothed.shake
 
         let vertAcc = s.verticalAccelG.isFinite ? s.verticalAccelG : 0
-        gaitBuffer.append(t: t, rotX: wNod, rotY: wWobble, rotZ: wShake, verticalAccelG: vertAcc)
+        // gaitBuffer 喂入投影后的原始角速度，保证 4–6 rad/s 甩头高速伪影判定不因平滑衰减
+        gaitBuffer.append(t: t, rotX: proj.omegaNod, rotY: proj.omegaWobble, rotZ: proj.omegaShake, verticalAccelG: vertAcc)
+        walkingState.tick(at: t)
 
-        let dp = Self.wrapAngle(s.pitch - base.pitch)
-        let dy = Self.wrapAngle(s.yaw - base.yaw)
-        let dr = Self.wrapAngle(s.roll - base.roll)
-
-        // 3. 更新静止重武装状态（冷却过期后，连续静止满 0.3s 才重新武装）
-        updateArming(t: t, rotX: wNod, rotY: wWobble, rotZ: wShake)
-
-        // 4. 0.9s 内的连续动作合并窗口：触发后若仍在同轴摆动则吸收尾段，避免一次连动拆成两次
-        if let kind = lastTriggerKind, t <= lastShakeMergeUntil {
-            if kind == .shake {
-                let mergeRate = (config.requireDoubleGesture ? config.repeatShakeRateThreshold : config.shakeRateThreshold) * config.candidateLogRatio
-                if abs(wShake) >= mergeRate {
-                    stillSince = nil
-                    return out
-                }
-            } else if kind == .nod, config.requireDoubleGesture {
-                let mergeRate = config.repeatNodRateThreshold * config.candidateLogRatio
-                if abs(wNod) >= mergeRate {
-                    stillSince = nil
-                    return out
-                }
-            } else if kind == .wobble {
-                let mergeRate = config.repeatWobbleRateThreshold * config.candidateLogRatio
-                if abs(wWobble) >= mergeRate {
-                    stillSince = nil
-                    return out
-                }
-            } else if kind == .circleULDR || kind == .circleURDL {
-                let pyRate = sqrt(wNod * wNod + wShake * wShake)
-                if pyRate >= config.circleMinAxisRms {
-                    stillSince = nil
-                    return out
-                }
-            }
+        // 统一简单冷却：触发后 cooldownSec（0.80s）内静默吸收尾段
+        if t - lastTriggerTime < config.cooldownSec {
+            return out
         }
 
-        // 4.5 画圈检测（上→左→下→右 circleULDR / 反方向 circleURDL）：
-        // 仅在不在画圈冷却/合并期内更新，避免连发刷屏；使用重力投影后的 (wNod, wWobble, wShake)，低头画圈同样稳定；
-        // 走路态（OS 走路或竖直步频冲击）下抑制画圈并记「被拒：原因=走路抑制」。
+        // 冻结保留：画圈（一圈半，受单一走路总开关与 2.80s 合并冷却保护）
         if t > lastCircleMergeUntil {
             if let det = circleTracker.appendAndEvaluate(t: t, rotX: wNod, rotY: wWobble, rotZ: wShake, config: config) {
-                let isULDR = det.kind == .circleULDR
                 let balance = min(det.rmsPitch, det.rmsYaw) / max(max(det.rmsPitch, det.rmsYaw), 1e-4)
-                let preBeforeCircle = gaitBuffer.analyzePreWindow(before: t - config.circleWindowSec, config: config)
-                let curWindowGait = gaitBuffer.analyzePreWindow(before: t, config: config)
-                let verticalStepActive = preBeforeCircle.verticalStepActive || curWindowGait.verticalStepActive
-                let osWalking = walkingState.isOSWalking(at: t, holdSec: config.walkingHoldSec)
-                let isWalking = osWalking || verticalStepActive
+                let isWalking = isWalkingActive(at: t, preAnchor: t - config.circleWindowSec, includeCurrentWindow: true)
                 if isWalking {
                     emitRejection(HeadGestureRejection(
                         candidate: det.kind,
@@ -1265,27 +963,10 @@ nonisolated struct HeadGestureClassifier: Sendable {
                         dominanceRatio: balance,
                         reversals: 0
                     ), out: &out)
-                } else if let gate = gateRejectReason(at: t, isPrimary: isULDR) {
-                    emitRejection(HeadGestureRejection(
-                        candidate: det.kind,
-                        reason: gate,
-                        timestamp: t,
-                        peakRateRadPerSec: det.peakRate,
-                        amplitudeRad: abs(det.signedArea),
-                        durationMs: det.durationMs,
-                        dominanceRatio: balance,
-                        reversals: 0
-                    ), out: &out)
                 } else {
-                    let walkTag = walkingState.tag(
-                        at: t,
-                        holdSec: config.walkingHoldSec,
-                        verticalStepActive: verticalStepActive,
-                        pitchRhythmActive: false
-                    )
                     let detail = String(
-                        format: "area=%.3f coh=%.2f swept=%.2frad rmsP=%.2f rmsY=%.2f rmsR=%.2f walk=%@",
-                        det.signedArea, det.coherence, det.sweptAngleRad, det.rmsPitch, det.rmsYaw, det.rmsRoll, walkTag
+                        format: "area=%.3f coh=%.2f swept=%.2frad rmsP=%.2f rmsY=%.2f rmsR=%.2f walk=否",
+                        det.signedArea, det.coherence, det.sweptAngleRad, det.rmsPitch, det.rmsYaw, det.rmsRoll
                     )
                     let event = HeadGestureEvent(
                         kind: det.kind,
@@ -1303,1262 +984,338 @@ nonisolated struct HeadGestureClassifier: Sendable {
             }
         }
 
-        // 5. 推进辅助纯日志手势（tilt / chinUp）与主手势（nod / shake / wobble）；纯日志事件不阻塞主手势
-        stepTilt(t: t, dp: dp, dy: dy, dr: dr, rotY: s.rotY, out: &out)
-        stepChinUp(t: t, dp: dp, dy: dy, dr: dr, rotX: s.rotX, out: &out)
+        // Step 2 & 3: 三主轴统一四步判定（峰值触发 → 积分位移并回正 → 短窗零交叉 → 主轴纯度择优）
+        let nodSpec = AxisSpec(
+            kind: .nod,
+            peakRate: config.nodPeakRate,
+            minAmplitude: config.nodMinAmplitudeRad,
+            dominanceRatio: config.nodDominanceRatio,
+            label: "点头"
+        )
+        let wobbleSpec = AxisSpec(
+            kind: .wobble,
+            peakRate: config.wobblePeakRate,
+            minAmplitude: config.wobbleMinAmplitudeRad,
+            dominanceRatio: config.wobbleDominanceRatio,
+            label: "摆头"
+        )
+        let shakeSpec = AxisSpec(
+            kind: .shake,
+            peakRate: config.shakePeakRate,
+            minAmplitude: config.shakeMinAmplitudeRad,
+            dominanceRatio: config.shakeDominanceRatio,
+            label: "摇头"
+        )
 
-        let chinUpBusy: Bool = switch chinUpState {
-        case .idle: false
-        case .holding, .returning: true
-        }
+        let nodCand = stepAxis(spec: nodSpec, t: t, dt: dt, wNod: wNod, wWobble: wWobble, wShake: wShake, out: &out)
+        let wobbleCand = stepAxis(spec: wobbleSpec, t: t, dt: dt, wNod: wNod, wWobble: wWobble, wShake: wShake, out: &out)
+        let shakeCand = stepAxis(spec: shakeSpec, t: t, dt: dt, wNod: wNod, wWobble: wWobble, wShake: wShake, out: &out)
 
-        if config.requireDoubleGesture {
-            nodTrack = nil
-            shakeTrack = nil
-            let shakeCand = stepRepeatAxis(
-                kind: .shake,
-                t: t,
-                pitch: s.pitch,
-                yaw: s.yaw,
-                roll: s.roll,
-                stepDp: stepDp,
-                stepDy: stepDy,
-                stepDr: stepDr,
-                rotX: wNod,
-                rotY: wWobble,
-                rotZ: wShake,
-                useIntegratedPrimary: proj.usedGravity,
-                out: &out
-            )
-            let nodCand = stepRepeatAxis(
-                kind: .nod,
-                t: t,
-                pitch: s.pitch,
-                yaw: s.yaw,
-                roll: s.roll,
-                stepDp: stepDp,
-                stepDy: stepDy,
-                stepDr: stepDr,
-                rotX: wNod,
-                rotY: wWobble,
-                rotZ: wShake,
-                useIntegratedPrimary: proj.usedGravity,
-                out: &out
-            )
-            let wobbleCand = stepRepeatAxis(
-                kind: .wobble,
-                t: t,
-                pitch: s.pitch,
-                yaw: s.yaw,
-                roll: s.roll,
-                stepDp: stepDp,
-                stepDy: stepDy,
-                stepDr: stepDr,
-                rotX: wNod,
-                rotY: wWobble,
-                rotZ: wShake,
-                useIntegratedPrimary: proj.usedGravity,
-                out: &out
-            )
-            // 三轴候选同时满足时，按累计位移选主轴最大的；若另一轴在途中且累计位移明显占优，不让副轴抢跑
-            let ready = [shakeCand, nodCand, wobbleCand].compactMap { $0 }
-            if let winner = ready.max(by: { $0.cumPrimary < $1.cumPrimary }) {
-                if !otherRepeatAxisDominantInFlight(for: winner.event.kind) {
-                    commitTrigger(winner.event, out: &out)
-                    return out
-                }
-            }
-        } else {
-            repeatNodTrack = nil
-            repeatShakeTrack = nil
-            let beforePrimary = out.events.count
-            stepShake(t: t, pitch: s.pitch, yaw: s.yaw, roll: s.roll, rotZ: wShake, out: &out)
-            if out.events.count > beforePrimary {
+        // Step 4: 三轴择优 + 走路总开关最终裁决 + 统一 0.80s 冷却
+        let ready = [nodCand, wobbleCand, shakeCand].compactMap { $0 }
+        if let winner = ready.max(by: { $0.cumPrimary < $1.cumPrimary }) {
+            if !otherAxisDominantInFlight(for: winner.event.kind) {
+                commitTrigger(winner.event, out: &out)
                 return out
             }
-            stepNod(t: t, pitch: s.pitch, yaw: s.yaw, roll: s.roll, rotX: wNod, rotZ: wShake, out: &out)
-            if out.events.count > beforePrimary {
-                return out
-            }
-            if let wobbleCand = stepRepeatAxis(
-                kind: .wobble,
-                t: t,
-                pitch: s.pitch,
-                yaw: s.yaw,
-                roll: s.roll,
-                stepDp: stepDp,
-                stepDy: stepDy,
-                stepDr: stepDr,
-                rotX: wNod,
-                rotY: wWobble,
-                rotZ: wShake,
-                useIntegratedPrimary: proj.usedGravity,
-                out: &out
-            ) {
-                commitTrigger(wobbleCand.event, out: &out)
-                return out
-            }
-        }
-
-        // 6. 所有活动手势空闲时更新基线；静止满 1s 后加快收敛避免换姿势后长期偏移
-        let anyActive = nodTrack != nil || shakeTrack != nil || repeatNodTrack != nil || repeatShakeTrack != nil || repeatWobbleTrack != nil || {
-            if case .idle = tiltState { return false }
-            return true
-        }() || chinUpBusy
-        if !anyActive {
-            let calmLong = stillSince.map { t - $0 >= 1.0 } ?? false
-            let a = calmLong ? max(config.baselineAlpha, 0.05) : config.baselineAlpha
-            baseline = Baseline(
-                pitch: Self.wrapAngle(base.pitch + a * dp),
-                yaw: Self.wrapAngle(base.yaw + a * dy),
-                roll: Self.wrapAngle(base.roll + a * dr)
-            )
         }
 
         return out
     }
 
-    // MARK: - 冷却与静止重武装
+    // MARK: - 走路单一总开关
 
-    private mutating func updateArming(t: TimeInterval, rotX: Double, rotY: Double, rotZ: Double) {
-        let isStill = abs(rotX) < config.stillRateXRadPerSec
-            && abs(rotY) < config.stillRateYRadPerSec
-            && abs(rotZ) < config.stillRateZRadPerSec
-        if isStill {
-            if stillSince == nil { stillSince = t }
-        } else {
-            stillSince = nil
+    private func isWalkingActive(at t: TimeInterval, preAnchor: TimeInterval, includeCurrentWindow: Bool = false) -> Bool {
+        if walkingState.isOSWalking(at: t, holdSec: config.walkingHoldSec) {
+            return true
         }
-        if !armed, t - lastTriggerTime >= config.cooldownSec {
-            if let ss = stillSince, t - ss >= config.rearmStillSec {
-                armed = true
-            } else if t - lastTriggerTime >= config.maxRearmWaitSec {
-                armed = true
-            }
+        if gaitBuffer.analyzePreWindow(before: preAnchor, config: config).verticalStepActive {
+            return true
+        }
+        if includeCurrentWindow, gaitBuffer.analyzePreWindow(before: t, config: config).verticalStepActive {
+            return true
+        }
+        return false
+    }
+
+    // MARK: - 三主轴统一四步核心
+
+    private func track(for kind: HeadGestureKind) -> AxisTrack? {
+        switch kind {
+        case .nod: nodTrack
+        case .wobble: wobbleTrack
+        case .shake: shakeTrack
+        default: nil
         }
     }
 
-    /// 检查当前是否允许触发；不允许则返回具体被拒原因（冷却中 / 未静止）。
-    private func gateRejectReason(at t: TimeInterval, isPrimary: Bool = true) -> HeadGestureRejectReason? {
-        if isPrimary {
-            if t - lastTriggerTime < config.cooldownSec {
-                return .cooldown
-            }
-            if !armed {
-                return .notStill
-            }
-            return nil
-        } else {
-            if t - lastAuxTriggerTime < config.cooldownSec {
-                return .cooldown
-            }
-            return nil
+    private mutating func setTrack(_ v: AxisTrack?, for kind: HeadGestureKind) {
+        switch kind {
+        case .nod: nodTrack = v
+        case .wobble: wobbleTrack = v
+        case .shake: shakeTrack = v
+        default: break
         }
     }
 
-    private mutating func commitTrigger(_ event: HeadGestureEvent, out: inout HeadGestureStepOutput) {
-        out.events.append(event)
-        let isPrimary = (event.kind == .nod || event.kind == .shake || event.kind == .wobble || event.kind == .circleULDR)
-        if isPrimary {
-            lastTriggerTime = event.timestamp
-            lastTriggerKind = event.kind
-            armed = false
-            stillSince = nil
-            nodTrack = nil
-            shakeTrack = nil
-            repeatNodTrack = nil
-            repeatShakeTrack = nil
-            repeatWobbleTrack = nil
-            circleTracker.reset()
-            nodBurstStartTime = nil
-            nodBurstLastEndTime = -.infinity
-            shakeBurstStartTime = nil
-            shakeBurstLastEndTime = -.infinity
-            chinUpState = .idle
-            if event.kind == .circleULDR {
-                lastShakeMergeUntil = event.timestamp + config.shakeMergeWindowSec
-                lastCircleMergeUntil = event.timestamp + config.circleMergeWindowSec
-                suppressShakeAfterCircleUntil = event.timestamp + config.circlePostSuppressShakeSec
-            } else if event.kind == .shake || event.kind == .wobble || (event.kind == .nod && config.requireDoubleGesture) {
-                lastShakeMergeUntil = event.timestamp + config.shakeMergeWindowSec
-            } else {
-                lastShakeMergeUntil = -.infinity
-            }
-            if case .holding = tiltState { tiltState = .idle }
-        } else {
-            // 纯日志的 tilt / chinUp / circleURDL 不锁死 nod / shake 的冷却与静止重武装；
-            // 但 chinUp 确认完成时清掉其回落段带起的 nodTrack，避免残留 startPitch 污染紧随其后的真 nod；
-            // circleURDL 完成后同样对 shake 加短冷却并清掉残留 shakeTrack，避免画圈收势余波误触 shake。
-            lastAuxTriggerTime = event.timestamp
-            if event.kind == .chinUp {
-                chinUpState = .idle
-                nodTrack = nil
-            } else if event.kind == .circleURDL {
-                circleTracker.reset()
-                repeatShakeTrack = nil
-                shakeTrack = nil
-                lastCircleMergeUntil = event.timestamp + config.circleMergeWindowSec
-                suppressShakeAfterCircleUntil = event.timestamp + config.circlePostSuppressShakeSec
-            }
-        }
-    }
-
-    // MARK: - 点头 nod
-
-    private mutating func stepNod(
-        t: TimeInterval,
-        pitch: Double,
-        yaw: Double,
-        roll: Double,
-        rotX: Double,
-        rotZ: Double,
-        out: inout HeadGestureStepOutput
-    ) {
-        let absRx = abs(rotX)
-        let absRz = abs(rotZ)
-
-        let startAmp = config.nodMinAmplitudeRad * config.candidateLogRatio
-        let startRate = config.nodRateThreshold * config.candidateLogRatio
-
-        if nodTrack == nil {
-            // 必须由角速度触发入栈，严禁凭静态偏角入栈锁死基线
-            guard absRx >= startRate else { return }
-            let sign: Double = rotX >= 0 ? 1 : -1
-            nodTrack = NodTrack(
-                startTime: t,
-                startPitch: pitch,
-                startYaw: yaw,
-                startRoll: roll,
-                peakRate: absRx,
-                peakYawRate: absRz,
-                peakPitchAmp: 0,
-                peakPitchSign: sign,
-                maxYawAmp: 0,
-                maxRollAmp: 0,
-                sawPeak: false,
-                lastRateSign: sign
-            )
-            return
-        }
-
-        var tr = nodTrack!
-        let dp = Self.wrapAngle(pitch - tr.startPitch)
-        let dy = Self.wrapAngle(yaw - tr.startYaw)
-        let dr = Self.wrapAngle(roll - tr.startRoll)
-        let absDp = abs(dp)
-        let absDy = abs(dy)
-        let absDr = abs(dr)
-        let elapsed = t - tr.startTime
-        if elapsed < 0 {
-            nodTrack = nil
-            return
-        }
-
-        tr.peakRate = max(tr.peakRate, absRx)
-        tr.peakYawRate = max(tr.peakYawRate, absRz)
-        if absDp > tr.peakPitchAmp {
-            tr.peakPitchAmp = absDp
-            tr.peakPitchSign = dp >= 0 ? 1 : -1
-        }
-        tr.maxYawAmp = max(tr.maxYawAmp, absDy)
-        tr.maxRollAmp = max(tr.maxRollAmp, absDr)
-
-        // 达到单程拐点（开始回摆或已从峰值回落）
-        if tr.peakPitchAmp >= startAmp, absDp < tr.peakPitchAmp * 0.85 {
-            tr.sawPeak = true
-        }
-
-        let ratio = tr.peakPitchAmp / max(max(tr.maxYawAmp, tr.maxRollAmp), 1e-4)
-
-        // 情况 A：回到峰值的 45% 以内 → 结算本次点头候选
-        if tr.sawPeak, absDp <= tr.peakPitchAmp * config.returnToPeakRatio {
-            nodTrack = nil
-            let durMs = Int((elapsed * 1000).rounded())
-            // 若幅度与速度都没达到候选线，静默丢弃
-            guard tr.peakPitchAmp >= startAmp || tr.peakRate >= startRate else { return }
-
-            if let gate = gateRejectReason(at: t) {
-                out.rejections.append(HeadGestureRejection(
-                    candidate: .nod, reason: gate, timestamp: t,
-                    peakRateRadPerSec: tr.peakRate, amplitudeRad: tr.peakPitchAmp,
-                    durationMs: durMs, dominanceRatio: ratio, reversals: 1
-                ))
-                return
-            }
-            if elapsed < config.nodMinDurationSec || elapsed > config.nodSlowMaxDurationSec {
-                out.rejections.append(HeadGestureRejection(
-                    candidate: .nod, reason: .timeout, timestamp: t,
-                    peakRateRadPerSec: tr.peakRate, amplitudeRad: tr.peakPitchAmp,
-                    durationMs: durMs, dominanceRatio: ratio, reversals: 1
-                ))
-                return
-            }
-            if tr.peakPitchAmp < config.nodMinAmplitudeRad {
-                out.rejections.append(HeadGestureRejection(
-                    candidate: .nod, reason: .lowAmplitude, timestamp: t,
-                    peakRateRadPerSec: tr.peakRate, amplitudeRad: tr.peakPitchAmp,
-                    durationMs: durMs, dominanceRatio: ratio, reversals: 1
-                ))
-                return
-            }
-            if tr.peakRate < config.nodRateThreshold {
-                out.rejections.append(HeadGestureRejection(
-                    candidate: .nod, reason: .lowSpeed, timestamp: t,
-                    peakRateRadPerSec: tr.peakRate, amplitudeRad: tr.peakPitchAmp,
-                    durationMs: durMs, dominanceRatio: ratio, reversals: 1
-                ))
-                return
-            }
-            // 防摇头开头抢跑成点头：角速度相位领先角度，若同时已有明显 yaw 角速度或正在进行摇头跟踪，让位给 shake
-            let shakeInProgress: Bool = {
-                guard let st = shakeTrack else { return false }
-                let sAmp = max(max(st.maxYawPos, st.maxYawNeg), (st.maxYawPos + st.maxYawNeg) * 0.5)
-                return st.reversals >= 1
-                    || st.peakRate >= config.shakeRateThreshold * 0.75
-                    || sAmp >= config.shakeMinAmplitudeRad * 0.60
-            }()
-            let yawRateCompeting = tr.peakYawRate >= 0.80 && tr.peakRate < tr.peakYawRate * 1.15
-            if ratio < config.axisDominanceRatio || shakeInProgress || yawRateCompeting {
-                out.rejections.append(HeadGestureRejection(
-                    candidate: .nod, reason: .lowDominance, timestamp: t,
-                    peakRateRadPerSec: tr.peakRate, amplitudeRad: tr.peakPitchAmp,
-                    durationMs: durMs, dominanceRatio: ratio, reversals: 1
-                ))
-                return
-            }
-            let slowTag = elapsed > config.nodMaxDurationSec ? "慢点头兜底" : "常规"
-            let axisTag = String(format: "%@ yawAmp=%.2f peakRz=%.2f", slowTag, tr.maxYawAmp, tr.peakYawRate)
-            commitTrigger(HeadGestureEvent(
-                kind: .nod, timestamp: t,
-                peakRateRadPerSec: tr.peakRate, durationMs: durMs,
-                amplitudeRad: tr.peakPitchAmp, dominanceRatio: ratio,
-                reversals: 1, detail: axisTag
-            ), out: &out)
-            return
-        }
-
-        // 情况 B：超时未回位（超过慢点头兜底 1.5s）
-        if elapsed > config.nodSlowMaxDurationSec {
-            nodTrack = nil
-            if tr.peakPitchAmp >= startAmp || tr.peakRate >= startRate {
-                out.rejections.append(HeadGestureRejection(
-                    candidate: .nod, reason: .timeout, timestamp: t,
-                    peakRateRadPerSec: tr.peakRate, amplitudeRad: tr.peakPitchAmp,
-                    durationMs: Int((elapsed * 1000).rounded()),
-                    dominanceRatio: ratio, reversals: tr.sawPeak ? 1 : 0
-                ))
-            }
-            return
-        }
-
-        nodTrack = tr
-    }
-
-    // MARK: - 重复/一次半手势（点头=下-上-下 / 摇头=左-右-左 / 摆头=左歪-右歪-左歪，三轴按累计位移判主轴）
-
-    private func otherRepeatAxisDominantInFlight(for winnerKind: HeadGestureKind) -> Bool {
-        func axisCum(_ tr: RepeatTrack, _ kind: HeadGestureKind) -> Double {
+    private func otherAxisDominantInFlight(for winnerKind: HeadGestureKind) -> Bool {
+        func axisCum(_ tr: AxisTrack, _ kind: HeadGestureKind) -> Double {
             switch kind {
-            case .nod: tr.cumPitch
-            case .shake: tr.cumYaw
-            case .wobble: tr.cumRoll
+            case .nod: tr.cumNod
+            case .wobble: tr.cumWobble
+            case .shake: tr.cumShake
             default: 0
             }
         }
-        let checks: [(HeadGestureKind, RepeatTrack?, Double)] = [
-            (.nod, repeatNodTrack, config.repeatNodRateThreshold),
-            (.shake, repeatShakeTrack, config.repeatShakeRateThreshold),
-            (.wobble, repeatWobbleTrack, config.repeatWobbleRateThreshold),
+        let checks: [(HeadGestureKind, AxisTrack?, Double)] = [
+            (.nod, nodTrack, config.nodPeakRate),
+            (.wobble, wobbleTrack, config.wobblePeakRate),
+            (.shake, shakeTrack, config.shakePeakRate),
         ]
-        for (otherKind, maybeTrack, otherThresh) in checks {
-            guard otherKind != winnerKind, let tr = maybeTrack else { continue }
-            let otherCum = axisCum(tr, otherKind)
-            let winnerCum = axisCum(tr, winnerKind)
-            if otherCum > winnerCum * 1.15 && tr.peakPrimaryRate >= otherThresh * 0.75 {
+        for (otherKind, maybeTr, otherThresh) in checks {
+            guard otherKind != winnerKind, let tr = maybeTr else { continue }
+            if axisCum(tr, otherKind) > axisCum(tr, winnerKind) * 1.15 && tr.peakPrimaryRate >= otherThresh * 0.75 {
                 return true
             }
         }
         return false
     }
 
-    private mutating func stepRepeatAxis(
-        kind: HeadGestureKind,
+    private mutating func stepAxis(
+        spec: AxisSpec,
         t: TimeInterval,
-        pitch: Double,
-        yaw: Double,
-        roll: Double,
-        stepDp: Double,
-        stepDy: Double,
-        stepDr: Double,
-        rotX: Double,
-        rotY: Double,
-        rotZ: Double,
-        useIntegratedPrimary: Bool = false,
+        dt: Double,
+        wNod: Double,
+        wWobble: Double,
+        wShake: Double,
         out: inout HeadGestureStepOutput
-    ) -> RepeatCandidate? {
-        let rateThresh: Double
-        let minSegRate: Double
-        let revRate: Double
-        let ampThresh: Double
-        let minRev: Int
-        let minDur: Double
-        let maxDur: Double
-        let maxRevGap: Double
-        let primaryRate: Double
-        let absOther: Double
-        let tag: String
-        let singleReason: HeadGestureRejectReason
-        switch kind {
-        case .nod:
-            rateThresh = config.repeatNodRateThreshold
-            minSegRate = config.repeatNodMinSegmentRate
-            revRate = config.repeatNodReversalRate
-            ampThresh = config.repeatNodMinAmplitudeRad
-            minRev = config.repeatNodMinReversals
-            minDur = config.repeatNodMinDurationSec
-            maxDur = config.repeatNodMaxDurationSec
-            maxRevGap = config.repeatNodMaxReversalGapSec
-            primaryRate = rotX
-            absOther = max(abs(rotY), abs(rotZ))
-            tag = "连续一次半点头"
-            singleReason = .singleNod
-        case .shake:
-            rateThresh = config.repeatShakeRateThreshold
-            minSegRate = config.repeatShakeMinSegmentRate
-            revRate = config.repeatShakeReversalRate
-            ampThresh = config.repeatShakeMinAmplitudeRad
-            minRev = config.repeatShakeMinReversals
-            minDur = config.repeatShakeMinDurationSec
-            maxDur = config.repeatShakeMaxDurationSec
-            maxRevGap = config.repeatShakeMaxReversalGapSec
-            primaryRate = rotZ
-            absOther = max(abs(rotX), abs(rotY))
-            tag = "连续一次半摇头"
-            singleReason = .singleShake
-        case .wobble:
-            rateThresh = config.repeatWobbleRateThreshold
-            minSegRate = config.repeatWobbleMinSegmentRate
-            revRate = config.repeatWobbleReversalRate
-            ampThresh = config.repeatWobbleMinAmplitudeRad
-            minRev = config.repeatWobbleMinReversals
-            minDur = config.repeatWobbleMinDurationSec
-            maxDur = config.repeatWobbleMaxDurationSec
-            maxRevGap = config.repeatWobbleMaxReversalGapSec
-            primaryRate = rotY
-            absOther = max(abs(rotX), abs(rotZ))
-            tag = "连续一次半摆头"
-            singleReason = .singleWobble
-        default:
-            return nil
+    ) -> AxisCandidate? {
+        let primaryRate: Double = switch spec.kind {
+        case .nod: wNod
+        case .wobble: wWobble
+        case .shake: wShake
+        default: 0
         }
-
-        let maxPause = config.repeatMaxPauseBetweenSegmentsSec
         let absPrimary = abs(primaryRate)
-        let startRate = revRate
-        let pauseRate = revRate * 0.65
-        let candAmp = ampThresh * config.candidateLogRatio
-        let candRate = rateThresh * config.candidateLogRatio
+        let startRate = spec.peakRate * config.startRateRatio
+        let revRate = spec.peakRate * config.reversalRateRatio
+        let pauseRate = spec.peakRate * 0.30
+        let minRev = config.requireDoubleGesture ? 2 : 1
 
-        let track: RepeatTrack? = switch kind {
-        case .nod: repeatNodTrack
-        case .shake: repeatShakeTrack
-        case .wobble: repeatWobbleTrack
-        default: nil
-        }
-        func saveTrack(_ v: RepeatTrack?) {
-            switch kind {
-            case .nod: repeatNodTrack = v
-            case .shake: repeatShakeTrack = v
-            case .wobble: repeatWobbleTrack = v
-            default: break
-            }
-        }
-
-        if track == nil {
+        guard var tr = track(for: spec.kind) else {
             guard absPrimary >= startRate else { return nil }
             let dir: Double = primaryRate >= 0 ? 1 : -1
-            // 记录当前连续手势串的起点：短间隔重起仍归入同一串，使步态前窗始终排除正在识别的这一串动作本身
-            switch kind {
-            case .nod:
-                if let prevStart = nodBurstStartTime, t - nodBurstLastEndTime <= config.gaitBurstContinuationGapSec {
-                    nodBurstStartTime = max(prevStart, t - config.gaitBurstMaxExclusionSec)
-                } else {
-                    nodBurstStartTime = t
-                }
-            case .shake:
-                if let prevStart = shakeBurstStartTime, t - shakeBurstLastEndTime <= config.gaitBurstContinuationGapSec {
-                    shakeBurstStartTime = max(prevStart, t - config.gaitBurstMaxExclusionSec)
-                } else {
-                    shakeBurstStartTime = t
-                }
-            default:
-                break
-            }
-            let initStepPrimary: Double = switch kind {
-            case .nod: stepDp
-            case .shake: stepDy
-            case .wobble: stepDr
-            default: 0
-            }
-            saveTrack(RepeatTrack(
+            let d0 = primaryRate * dt
+            setTrack(AxisTrack(
                 startTime: t,
-                startPitch: pitch,
-                startYaw: yaw,
-                startRoll: roll,
                 lastDir: dir,
                 lastReversalTime: t,
                 reversals: 0,
                 peakPrimaryRate: absPrimary,
-                peakOtherRate: absOther,
-                currentSegPeakRate: absPrimary,
-                maxPrimaryPos: max(0, initStepPrimary),
-                maxPrimaryNeg: max(0, -initStepPrimary),
-                cumPitch: abs(stepDp),
-                cumYaw: abs(stepDy),
-                cumRoll: abs(stepDr),
-                integratedPrimary: initStepPrimary,
-                settleSince: nil,
-                maxPauseSec: 0
-            ))
+                pos: d0,
+                peakExcursion: abs(d0),
+                peakSign: dir,
+                returnedTowardCenter: false,
+                cumNod: abs(wNod * dt),
+                cumWobble: abs(wWobble * dt),
+                cumShake: abs(wShake * dt),
+                pauseSince: nil
+            ), for: spec.kind)
             return nil
         }
 
-        var tr = track!
         let elapsed = t - tr.startTime
         if elapsed < 0 {
-            saveTrack(nil)
+            setTrack(nil, for: spec.kind)
             return nil
         }
 
-        let stepPrimary: Double = switch kind {
-        case .nod: stepDp
-        case .shake: stepDy
-        case .wobble: stepDr
-        default: 0
-        }
-        tr.integratedPrimary += stepPrimary
-
-        let primaryDelta: Double
-        if useIntegratedPrimary {
-            primaryDelta = tr.integratedPrimary
-        } else {
-            let dp = Self.wrapAngle(pitch - tr.startPitch)
-            let dy = Self.wrapAngle(yaw - tr.startYaw)
-            let dr = Self.wrapAngle(roll - tr.startRoll)
-            primaryDelta = switch kind {
-            case .nod: dp
-            case .shake: dy
-            case .wobble: dr
-            default: 0
-            }
-        }
-
+        // 1) 积分位移并检查回正（确认确实转够弧度并回摆）
+        tr.pos += primaryRate * dt
         tr.peakPrimaryRate = max(tr.peakPrimaryRate, absPrimary)
-        tr.peakOtherRate = max(tr.peakOtherRate, absOther)
-        tr.maxPrimaryPos = max(tr.maxPrimaryPos, primaryDelta)
-        tr.maxPrimaryNeg = max(tr.maxPrimaryNeg, -primaryDelta)
-        tr.cumPitch += abs(stepDp)
-        tr.cumYaw += abs(stepDy)
-        tr.cumRoll += abs(stepDr)
+        tr.cumNod += abs(wNod * dt)
+        tr.cumWobble += abs(wWobble * dt)
+        tr.cumShake += abs(wShake * dt)
 
-        // 段间低速/静止计时：连续低速超过 repeatMaxPauseBetweenSegmentsSec（0.22s）即判定中间停顿，立刻清零重来
-        let isSlow = absPrimary <= pauseRate
-        let currentPause: Double
-        if isSlow {
-            if tr.settleSince == nil { tr.settleSince = t }
-            currentPause = t - (tr.settleSince ?? t)
-            tr.maxPauseSec = max(tr.maxPauseSec, currentPause)
-        } else {
-            if let s0 = tr.settleSince {
-                tr.maxPauseSec = max(tr.maxPauseSec, t - s0)
+        if abs(tr.pos) > tr.peakExcursion {
+            tr.peakExcursion = abs(tr.pos)
+            tr.peakSign = tr.pos >= 0 ? 1 : -1
+        }
+        if tr.peakExcursion >= spec.minAmplitude * 0.60 {
+            let returnDrop = tr.peakExcursion - (tr.pos * tr.peakSign)
+            if returnDrop >= tr.peakExcursion * config.returnToCenterRatio {
+                tr.returnedTowardCenter = true
             }
-            tr.settleSince = nil
+        }
+
+        // 2) 段间低速停顿检测（超过 maxPauseSec 即清零，防断续拼凑）
+        let currentPause: Double
+        if absPrimary <= pauseRate {
+            if tr.pauseSince == nil { tr.pauseSince = t }
+            currentPause = t - (tr.pauseSince ?? t)
+        } else {
+            tr.pauseSince = nil
             currentPause = 0
         }
+        let pausedTooLong = currentPause > config.maxPauseSec
+        let timedOut = elapsed > config.maxDurationSec
 
-        let pausedTooLong = currentPause > maxPause
-        let revGapExpired = (t - tr.lastReversalTime) > maxRevGap
-        let timedOut = elapsed > maxDur
-
-        // 反向计数：上一段必须达到每段最低速度（防慢拧脖子），新段角速度反号达标，且未发生段间超长停顿
-        if !pausedTooLong, !revGapExpired, !timedOut,
-           tr.currentSegPeakRate >= minSegRate,
+        // 3) 短窗零交叉（速度反号）计数
+        if !pausedTooLong, !timedOut,
            -tr.lastDir * primaryRate >= revRate,
-           t - tr.lastReversalTime >= config.minReversalGapSec
-        {
+           t - tr.lastReversalTime >= config.minReversalGapSec {
             tr.reversals += 1
             tr.lastDir = -tr.lastDir
             tr.lastReversalTime = t
-            tr.currentSegPeakRate = absPrimary
-            tr.settleSince = nil
-        } else if tr.lastDir * primaryRate > 0 {
-            tr.currentSegPeakRate = max(tr.currentSegPeakRate, absPrimary)
+            tr.pauseSince = nil
         }
 
-        let amp = max(max(tr.maxPrimaryPos, tr.maxPrimaryNeg), (tr.maxPrimaryPos + tr.maxPrimaryNeg) * 0.5)
         let cumPrimary: Double
         let cumOther: Double
-        switch kind {
+        switch spec.kind {
         case .nod:
-            cumPrimary = tr.cumPitch
-            cumOther = max(tr.cumYaw, tr.cumRoll)
-        case .shake:
-            cumPrimary = tr.cumYaw
-            cumOther = max(tr.cumPitch, tr.cumRoll)
+            cumPrimary = tr.cumNod
+            cumOther = max(tr.cumWobble, tr.cumShake)
         case .wobble:
-            cumPrimary = tr.cumRoll
-            cumOther = max(tr.cumPitch, tr.cumYaw)
+            cumPrimary = tr.cumWobble
+            cumOther = max(tr.cumNod, tr.cumShake)
+        case .shake:
+            cumPrimary = tr.cumShake
+            cumOther = max(tr.cumNod, tr.cumWobble)
         default:
             cumPrimary = 0
             cumOther = 0
         }
         let ratio = cumPrimary / max(cumOther, 1e-4)
+        let amp = tr.peakExcursion
 
-        // 走路/步态抑制：
-        // 1) 必须有独立走路证据（OS 活动态 walking/running 或前窗竖直加速度步频冲击），绝不单凭头部 pitch 节律判走路；
-        // 2) 前窗锚点排除当前这一串连续手势本身（min(tr.startTime, burstStartTime)）；
-        // 3) 录音中结束发送点头：走路时只抬高门槛，绝不因前窗步态峰值或连续反向整段禁用；
-        // 4) 静止时（!isWalking）门槛与行为与 e701ea2 完全一致；wobble 保持原门槛。
-        let preAnchor: TimeInterval = switch kind {
-        case .nod: min(tr.startTime, nodBurstStartTime ?? tr.startTime)
-        case .shake: min(tr.startTime, shakeBurstStartTime ?? tr.startTime)
-        default: tr.startTime
-        }
-        let preGait = gaitBuffer.analyzePreWindow(before: preAnchor, config: config)
-        let osWalking = walkingState.isOSWalking(at: t, holdSec: config.walkingHoldSec)
-        let isWalking = osWalking || preGait.verticalStepActive
-        let walkTag = walkingState.tag(
-            at: t,
-            holdSec: config.walkingHoldSec,
-            verticalStepActive: preGait.verticalStepActive,
-            pitchRhythmActive: isWalking && preGait.pitchRhythmActive
-        )
-
-        let effRateThresh: Double
-        let effMinSegRate: Double
-        let effAmpThresh: Double
-        let effMaxDur: Double
-        let effDominance: Double
-        let effMaxPause: Double
-        let prominenceOK: Bool
-        let normalDominance: Double = (kind == .shake) ? config.repeatShakeAxisDominanceRatio : config.axisDominanceRatio
-        if isWalking, kind == .nod, isRecording {
-            effRateThresh = config.walkingRecordingNodRateThreshold
-            effMinSegRate = config.walkingRecordingNodMinSegmentRate
-            effAmpThresh = config.walkingRecordingNodMinAmplitudeRad
-            effMaxDur = config.walkingRecordingNodMaxDurationSec
-            effDominance = config.walkingRecordingNodAxisDominanceRatio
-            effMaxPause = maxPause
-            prominenceOK = true
-        } else if isWalking, kind == .nod {
-            effRateThresh = config.walkingNodRateThreshold
-            effMinSegRate = config.walkingNodMinSegmentRate
-            effAmpThresh = config.walkingNodMinAmplitudeRad
-            effMaxDur = config.walkingNodMaxDurationSec
-            effDominance = config.walkingNodAxisDominanceRatio
-            effMaxPause = maxPause
-            prominenceOK = !preGait.pitchRhythmActive
-                || preGait.prePitchPeak < config.gaitCadenceRateThreshold
-                || tr.peakPrimaryRate >= preGait.prePitchPeak * config.walkingNodProminenceRatio
-        } else if isWalking, kind == .shake {
-            effRateThresh = config.walkingShakeRateThreshold
-            effMinSegRate = config.walkingShakeMinSegmentRate
-            effAmpThresh = config.walkingShakeMinAmplitudeRad
-            effMaxDur = config.walkingShakeMaxDurationSec
-            effDominance = config.walkingShakeAxisDominanceRatio
-            effMaxPause = config.walkingShakeMaxPauseSec
-            prominenceOK = !preGait.pitchRhythmActive
-                || preGait.preYawPeak < 0.45
-                || tr.peakPrimaryRate >= preGait.preYawPeak * config.walkingShakeProminenceRatio
-        } else {
-            effRateThresh = rateThresh
-            effMinSegRate = minSegRate
-            effAmpThresh = ampThresh
-            effMaxDur = maxDur
-            effDominance = normalDominance
-            effMaxPause = maxPause
-            prominenceOK = true
-        }
-
-        // 连续一次半（reversals >= 2，3 段且第 3 段自身也达每段速度门槛，段间无停顿）→ 立即产出候选
-        let minCumPath = ampThresh * 2.0
-        let effMinCumPath = effAmpThresh * 2.0
-        let readyNormal = tr.reversals >= minRev
+        // 4) 确认命中：峰值 + 位移回正 + 零交叉 + 主轴纯度
+        let ready = tr.reversals >= minRev
+            && tr.returnedTowardCenter
             && !pausedTooLong
-            && tr.currentSegPeakRate >= minSegRate
-            && elapsed >= minDur
-            && elapsed <= maxDur
-            && amp >= ampThresh
-            && cumPrimary >= minCumPath
-            && tr.peakPrimaryRate >= rateThresh
-            && ratio >= normalDominance
-        let readyNow = tr.reversals >= minRev
-            && !pausedTooLong
-            && tr.maxPauseSec <= effMaxPause
-            && tr.currentSegPeakRate >= effMinSegRate
-            && elapsed >= minDur
-            && elapsed <= effMaxDur
-            && amp >= effAmpThresh
-            && cumPrimary >= effMinCumPath
-            && tr.peakPrimaryRate >= effRateThresh
-            && ratio >= effDominance
-            && prominenceOK
+            && elapsed >= config.minDurationSec
+            && elapsed <= config.maxDurationSec
+            && tr.peakPrimaryRate >= spec.peakRate
+            && amp >= spec.minAmplitude
+            && cumPrimary >= spec.minAmplitude * 1.5
+            && ratio >= spec.dominanceRatio
 
-        if readyNow {
-            saveTrack(nil)
+        if ready {
+            setTrack(nil, for: spec.kind)
             let durMs = Int((elapsed * 1000).rounded())
-            // 画圈触发后短冷却内抑制 shake（防止画圈收势余波误触摇头）
-            if kind == .shake, t <= suppressShakeAfterCircleUntil {
-                shakeBurstLastEndTime = t
-                out.rejections.append(HeadGestureRejection(
-                    candidate: kind, reason: .cooldown, timestamp: t,
-                    peakRateRadPerSec: tr.peakPrimaryRate, amplitudeRad: amp,
-                    durationMs: durMs, dominanceRatio: ratio, reversals: tr.reversals
-                ))
+
+            // 画圈后 1.5s 短冷却抑制 shake 收势余波
+            if spec.kind == .shake, t < suppressShakeAfterCircleUntil {
+                emitRejection(HeadGestureRejection(
+                    candidate: .shake,
+                    reason: .cooldown,
+                    timestamp: t,
+                    peakRateRadPerSec: tr.peakPrimaryRate,
+                    amplitudeRad: amp,
+                    durationMs: durMs,
+                    dominanceRatio: ratio,
+                    reversals: tr.reversals
+                ), out: &out)
                 return nil
             }
-            if let gate = gateRejectReason(at: t) {
-                switch kind {
-                case .nod: nodBurstLastEndTime = t
-                case .shake: shakeBurstLastEndTime = t
-                default: break
-                }
-                out.rejections.append(HeadGestureRejection(
-                    candidate: kind, reason: gate, timestamp: t,
-                    peakRateRadPerSec: tr.peakPrimaryRate, amplitudeRad: amp,
-                    durationMs: durMs, dominanceRatio: ratio, reversals: tr.reversals
-                ))
+
+            // 单一走路总开关：真走路时统一拦截全部头部手势
+            if isWalkingActive(at: t, preAnchor: tr.startTime) {
+                emitRejection(HeadGestureRejection(
+                    candidate: spec.kind,
+                    reason: .walkingGait,
+                    timestamp: t,
+                    peakRateRadPerSec: tr.peakPrimaryRate,
+                    amplitudeRad: amp,
+                    durationMs: durMs,
+                    dominanceRatio: ratio,
+                    reversals: tr.reversals
+                ), out: &out)
                 return nil
             }
-            let pauseMs = Int((tr.maxPauseSec * 1000).rounded())
+
             let detail = String(
-                format: "%@ rev=%d pause=%dms cumP=%.2f cumY=%.2f cumR=%.2f walk=%@",
-                tag, tr.reversals, pauseMs, tr.cumPitch, tr.cumYaw, tr.cumRoll, walkTag
+                format: "%@ rev=%d cumP=%.2f cumY=%.2f cumR=%.2f walk=否",
+                spec.label, tr.reversals, tr.cumNod, tr.cumShake, tr.cumWobble
             )
-            let event = HeadGestureEvent(
-                kind: kind, timestamp: t,
-                peakRateRadPerSec: tr.peakPrimaryRate, durationMs: durMs,
-                amplitudeRad: amp, dominanceRatio: ratio,
-                reversals: tr.reversals, detail: detail
+            let ev = HeadGestureEvent(
+                kind: spec.kind,
+                timestamp: t,
+                peakRateRadPerSec: tr.peakPrimaryRate,
+                durationMs: durMs,
+                amplitudeRad: amp,
+                dominanceRatio: ratio,
+                reversals: tr.reversals,
+                detail: detail
             )
-            return RepeatCandidate(event: event, cumPrimary: cumPrimary)
+            return AxisCandidate(event: ev, cumPrimary: cumPrimary)
         }
 
-        // 走路连续步态（非录音下 rev >= 3 仍未达走路刻意手势门槛）或超时/段间停顿 → 清零重来并记日志；
-        // 录音中点头不走 walkSustainedGait 整段禁用，允许连续多点直到达标
-        let walkSustainedGait = isWalking
-            && ((kind == .nod && !isRecording) || kind == .shake)
-            && tr.reversals >= minRev + 1
-        let walkTimedOut = isWalking && (kind == .nod || kind == .shake) && elapsed > effMaxDur
-        let subThresholdSettled = tr.reversals >= minRev && currentPause >= 0.16
-        if pausedTooLong || revGapExpired || timedOut || walkTimedOut || walkSustainedGait || subThresholdSettled {
-            saveTrack(nil)
-            switch kind {
-            case .nod: nodBurstLastEndTime = t
-            case .shake: shakeBurstLastEndTime = t
-            default: break
-            }
-            let durMs = Int((elapsed * 1000).rounded())
-            guard amp >= candAmp || tr.peakPrimaryRate >= candRate else { return nil }
-
-            let blockedByWalking = isWalking && (kind == .nod || kind == .shake) && (readyNormal || walkSustainedGait || !prominenceOK)
-            let reason: HeadGestureRejectReason
-            if let gate = gateRejectReason(at: t) {
-                reason = gate
-            } else if blockedByWalking {
-                reason = .walkingGait
-            } else if tr.reversals == 1
-                        && amp >= ampThresh
-                        && tr.peakPrimaryRate >= rateThresh
-                        && ratio >= config.axisDominanceRatio
-            {
-                // 单次往返后停顿（未连续做第三段）：记 single_nod / single_shake / single_wobble 并清零重来
-                reason = singleReason
-            } else if tr.reversals < minRev {
-                reason = .insufficientReversals
-            } else if ratio < effDominance {
-                reason = .lowDominance
-            } else if amp < effAmpThresh || cumPrimary < effMinCumPath {
-                reason = .lowAmplitude
-            } else if tr.peakPrimaryRate < effRateThresh || tr.currentSegPeakRate < effMinSegRate {
-                reason = .lowSpeed
-            } else {
-                reason = .timeout
-            }
-
-            let rej = HeadGestureRejection(
-                candidate: kind, reason: reason, timestamp: t,
-                peakRateRadPerSec: tr.peakPrimaryRate, amplitudeRad: amp,
-                durationMs: durMs, dominanceRatio: ratio, reversals: tr.reversals
-            )
-            if reason == .walkingGait {
-                emitRejection(rej, out: &out)
-            } else {
-                out.rejections.append(rej)
+        // 窗口超时或停顿过长 → 清理并在达到候选线时记一行被拒原因
+        if pausedTooLong || timedOut {
+            setTrack(nil, for: spec.kind)
+            let isCandidate = tr.peakPrimaryRate >= spec.peakRate * config.candidateLogRatio
+                || amp >= spec.minAmplitude * config.candidateLogRatio
+            if isCandidate {
+                let reason: HeadGestureRejectReason
+                if isWalkingActive(at: t, preAnchor: tr.startTime) {
+                    reason = .walkingGait
+                } else if tr.reversals < minRev || !tr.returnedTowardCenter {
+                    reason = .insufficientReversals
+                } else if amp < spec.minAmplitude || cumPrimary < spec.minAmplitude * 1.5 {
+                    reason = .lowAmplitude
+                } else if tr.peakPrimaryRate < spec.peakRate {
+                    reason = .lowSpeed
+                } else if ratio < spec.dominanceRatio {
+                    reason = .lowDominance
+                } else {
+                    reason = .timeout
+                }
+                emitRejection(HeadGestureRejection(
+                    candidate: spec.kind,
+                    reason: reason,
+                    timestamp: t,
+                    peakRateRadPerSec: tr.peakPrimaryRate,
+                    amplitudeRad: amp,
+                    durationMs: Int((elapsed * 1000).rounded()),
+                    dominanceRatio: ratio,
+                    reversals: tr.reversals
+                ), out: &out)
             }
             return nil
         }
 
-        saveTrack(tr)
+        setTrack(tr, for: spec.kind)
         return nil
     }
 
-    // MARK: - 单次模式·摇头 shake（至少 2 次反向；0.9s 合并）
-
-    private mutating func stepShake(
-        t: TimeInterval,
-        pitch: Double,
-        yaw: Double,
-        roll: Double,
-        rotZ: Double,
-        out: inout HeadGestureStepOutput
-    ) {
-        let absRz = abs(rotZ)
-
-        let candAmp = config.shakeMinAmplitudeRad * config.candidateLogRatio
-        let candRate = config.shakeRateThreshold * config.candidateLogRatio
-
-        if shakeTrack == nil {
-            // 必须由角速度触发入栈，严禁凭静态 yaw 偏角入栈锁死基线
-            guard absRz >= candRate else { return }
-            let dir: Double = rotZ >= 0 ? 1 : -1
-            shakeTrack = ShakeTrack(
-                startTime: t,
-                startPitch: pitch,
-                startYaw: yaw,
-                startRoll: roll,
-                lastDir: dir,
-                lastReversalTime: t,
-                reversals: 0,
-                peakRate: absRz,
-                maxYawPos: 0,
-                maxYawNeg: 0,
-                maxPitchAmp: 0,
-                maxRollAmp: 0,
-                settleSince: nil
-            )
-            return
-        }
-
-        var tr = shakeTrack!
-        let dp = Self.wrapAngle(pitch - tr.startPitch)
-        let dy = Self.wrapAngle(yaw - tr.startYaw)
-        let dr = Self.wrapAngle(roll - tr.startRoll)
-        let absDp = abs(dp)
-        let absDr = abs(dr)
-        let elapsed = t - tr.startTime
-        if elapsed < 0 {
-            shakeTrack = nil
-            return
-        }
-
-        tr.peakRate = max(tr.peakRate, absRz)
-        tr.maxYawPos = max(tr.maxYawPos, dy)
-        tr.maxYawNeg = max(tr.maxYawNeg, -dy)
-        tr.maxPitchAmp = max(tr.maxPitchAmp, absDp)
-        tr.maxRollAmp = max(tr.maxRollAmp, absDr)
-
-        // 统计有效反向次数（反方向角速度达到反向门槛且距上次反向 >= minReversalGapSec）
-        let reversalRate = config.shakeRateThreshold * config.shakeReversalRateRatio
-        if -tr.lastDir * rotZ >= reversalRate, t - tr.lastReversalTime >= config.minReversalGapSec {
-            tr.reversals += 1
-            tr.lastDir = -tr.lastDir
-            tr.lastReversalTime = t
-            tr.settleSince = nil
-        }
-
-        // 单程或双边最大幅度（取 max(单侧最大偏移, 峰峰一半) 以兼容不对称摇头）
-        let shakeAmp = max(max(tr.maxYawPos, tr.maxYawNeg), (tr.maxYawPos + tr.maxYawNeg) * 0.5)
-        let ratio = shakeAmp / max(max(tr.maxPitchAmp, tr.maxRollAmp), 1e-4)
-
-        // 达到 >= 2 次反向且角速度回落并静默 settleHoldSec → 判定完成
-        let isSlow = absRz <= config.shakeRateThreshold * config.shakeEndRateRatio
-        if isSlow {
-            if tr.settleSince == nil { tr.settleSince = t }
+    private mutating func commitTrigger(_ event: HeadGestureEvent, out: inout HeadGestureStepOutput) {
+        out.events.append(event)
+        nodTrack = nil
+        wobbleTrack = nil
+        shakeTrack = nil
+        if event.kind == .circleULDR {
+            lastTriggerTime = event.timestamp
+            circleTracker.reset()
+            lastCircleMergeUntil = event.timestamp + config.circleMergeWindowSec
+            suppressShakeAfterCircleUntil = event.timestamp + config.circlePostSuppressShakeSec
+        } else if event.kind == .circleURDL {
+            circleTracker.reset()
+            lastCircleMergeUntil = event.timestamp + config.circleMergeWindowSec
+            suppressShakeAfterCircleUntil = event.timestamp + config.circlePostSuppressShakeSec
         } else {
-            tr.settleSince = nil
+            lastTriggerTime = event.timestamp
+            circleTracker.reset()
         }
+    }
 
-        let settled = (tr.settleSince.map { t - $0 >= config.shakeSettleHoldSec } ?? false)
-        let timedOut = elapsed > config.shakeMaxDurationSec
-        let earlyValid = tr.reversals >= config.shakeMinReversals + 1
-            && elapsed >= config.shakeMinDurationSec
-            && shakeAmp >= config.shakeMinAmplitudeRad
-            && tr.peakRate >= config.shakeRateThreshold
-            && ratio >= config.axisDominanceRatio
-
-        // 若已经达到 >= 3 次反向且各项达标（不必等完全停稳，防连续摇头拖到超时），
-        // 或 >= 2 次反向并回稳，或超时收尾，结算本次候选
-        if earlyValid || (tr.reversals >= config.shakeMinReversals && settled) || (settled && elapsed >= 0.25) || timedOut {
-            shakeTrack = nil
-            let durMs = Int((elapsed * 1000).rounded())
-            guard shakeAmp >= candAmp || tr.peakRate >= candRate else { return }
-
-            if let gate = gateRejectReason(at: t) {
-                out.rejections.append(HeadGestureRejection(
-                    candidate: .shake, reason: gate, timestamp: t,
-                    peakRateRadPerSec: tr.peakRate, amplitudeRad: shakeAmp,
-                    durationMs: durMs, dominanceRatio: ratio, reversals: tr.reversals
-                ))
-                return
-            }
-            if timedOut && tr.reversals < config.shakeMinReversals {
-                out.rejections.append(HeadGestureRejection(
-                    candidate: .shake, reason: .timeout, timestamp: t,
-                    peakRateRadPerSec: tr.peakRate, amplitudeRad: shakeAmp,
-                    durationMs: durMs, dominanceRatio: ratio, reversals: tr.reversals
-                ))
-                return
-            }
-            if tr.reversals < config.shakeMinReversals {
-                out.rejections.append(HeadGestureRejection(
-                    candidate: .shake, reason: .insufficientReversals, timestamp: t,
-                    peakRateRadPerSec: tr.peakRate, amplitudeRad: shakeAmp,
-                    durationMs: durMs, dominanceRatio: ratio, reversals: tr.reversals
-                ))
-                return
-            }
-            if elapsed < config.shakeMinDurationSec {
-                out.rejections.append(HeadGestureRejection(
-                    candidate: .shake, reason: .timeout, timestamp: t,
-                    peakRateRadPerSec: tr.peakRate, amplitudeRad: shakeAmp,
-                    durationMs: durMs, dominanceRatio: ratio, reversals: tr.reversals
-                ))
-                return
-            }
-            if shakeAmp < config.shakeMinAmplitudeRad {
-                out.rejections.append(HeadGestureRejection(
-                    candidate: .shake, reason: .lowAmplitude, timestamp: t,
-                    peakRateRadPerSec: tr.peakRate, amplitudeRad: shakeAmp,
-                    durationMs: durMs, dominanceRatio: ratio, reversals: tr.reversals
-                ))
-                return
-            }
-            if tr.peakRate < config.shakeRateThreshold {
-                out.rejections.append(HeadGestureRejection(
-                    candidate: .shake, reason: .lowSpeed, timestamp: t,
-                    peakRateRadPerSec: tr.peakRate, amplitudeRad: shakeAmp,
-                    durationMs: durMs, dominanceRatio: ratio, reversals: tr.reversals
-                ))
-                return
-            }
-            if ratio < config.axisDominanceRatio {
-                out.rejections.append(HeadGestureRejection(
-                    candidate: .shake, reason: .lowDominance, timestamp: t,
-                    peakRateRadPerSec: tr.peakRate, amplitudeRad: shakeAmp,
-                    durationMs: durMs, dominanceRatio: ratio, reversals: tr.reversals
-                ))
-                return
-            }
-
-            commitTrigger(HeadGestureEvent(
-                kind: .shake, timestamp: t,
-                peakRateRadPerSec: tr.peakRate, durationMs: durMs,
-                amplitudeRad: shakeAmp, dominanceRatio: ratio,
-                reversals: tr.reversals, detail: "rev=\(tr.reversals)"
-            ), out: &out)
+    private mutating func emitRejection(_ rej: HeadGestureRejection, out: inout HeadGestureStepOutput) {
+        let key = "\(rej.candidate.rawValue):\(rej.reason.rawValue)"
+        if let prev = lastRejectLogTimes[key], rej.timestamp - prev < 0.35 {
             return
         }
-
-        shakeTrack = tr
-    }
-
-    // MARK: - 左右歪头并停住 tiltLeft / tiltRight
-
-    private mutating func stepTilt(
-        t: TimeInterval,
-        dp: Double,
-        dy: Double,
-        dr: Double,
-        rotY: Double,
-        out: inout HeadGestureStepOutput
-    ) {
-        let absDr = abs(dr)
-        let otherAmp = max(abs(dp), abs(dy))
-        let absRy = abs(rotY)
-
-        switch tiltState {
-        case .idle:
-            guard absDr >= config.tiltEnterRad else { return }
-            // 进入前若副轴已超限：记一次节流被拒但不进 holding，避免冻结基线并 50Hz 震荡刷屏
-            if otherAmp >= config.tiltMaxOtherAngleRad {
-                let kind: HeadGestureKind = dr < 0 ? .tiltLeft : .tiltRight
-                emitRejection(HeadGestureRejection(
-                    candidate: kind, reason: .lowDominance, timestamp: t,
-                    peakRateRadPerSec: absRy, amplitudeRad: absDr,
-                    durationMs: 0, dominanceRatio: absDr / max(otherAmp, 1e-4), reversals: 0
-                ), out: &out)
-                return
-            }
-            let dir: Double = dr < 0 ? -1 : 1
-            tiltState = .holding(
-                dir: dir,
-                startTime: t,
-                peakRollAmp: absDr,
-                peakRate: absRy,
-                maxOtherAmp: otherAmp
-            )
-
-        case let .holding(dir, startTime, peakRollAmp, peakRate, maxOtherAmp):
-            let kind: HeadGestureKind = dir < 0 ? .tiltLeft : .tiltRight
-            let elapsed = t - startTime
-            let newPeakRoll = max(peakRollAmp, absDr)
-            let newPeakRate = max(peakRate, absRy)
-            let newOther = max(maxOtherAmp, otherAmp)
-            let ratio = newPeakRoll / max(newOther, 1e-4)
-
-            // 期间 |pitch| 或 |yaw| 偏移超 12° → 作废
-            if newOther >= config.tiltMaxOtherAngleRad {
-                tiltState = .idle
-                out.rejections.append(HeadGestureRejection(
-                    candidate: kind, reason: .lowDominance, timestamp: t,
-                    peakRateRadPerSec: newPeakRate, amplitudeRad: newPeakRoll,
-                    durationMs: Int((max(0, elapsed) * 1000).rounded()),
-                    dominanceRatio: ratio, reversals: 0
-                ))
-                return
-            }
-
-            // 未满 350ms 就回正（退到退出阈值或反方向）→ 记被拒（超时/保持不足）
-            if dr * dir < config.tiltExitRad {
-                tiltState = .idle
-                if newPeakRoll >= config.tiltEnterRad {
-                    out.rejections.append(HeadGestureRejection(
-                        candidate: kind, reason: .timeout, timestamp: t,
-                        peakRateRadPerSec: newPeakRate, amplitudeRad: newPeakRoll,
-                        durationMs: Int((max(0, elapsed) * 1000).rounded()),
-                        dominanceRatio: ratio, reversals: 0
-                    ))
-                }
-                return
-            }
-
-            // 保持满 350ms 且仍 >= 20° → 触发并进入 latched（迟滞退出）
-            if elapsed >= config.tiltHoldMinSec, dr * dir >= config.tiltEnterRad {
-                if let gate = gateRejectReason(at: t, isPrimary: false) {
-                    tiltState = .latched(dir: dir)
-                    out.rejections.append(HeadGestureRejection(
-                        candidate: kind, reason: gate, timestamp: t,
-                        peakRateRadPerSec: newPeakRate, amplitudeRad: newPeakRoll,
-                        durationMs: Int((elapsed * 1000).rounded()),
-                        dominanceRatio: ratio, reversals: 0
-                    ))
-                    return
-                }
-                tiltState = .latched(dir: dir)
-                let deg = Int((dr * 180.0 / .pi).rounded())
-                commitTrigger(HeadGestureEvent(
-                    kind: kind, timestamp: t,
-                    peakRateRadPerSec: newPeakRate,
-                    durationMs: Int((elapsed * 1000).rounded()),
-                    amplitudeRad: newPeakRoll, dominanceRatio: ratio,
-                    reversals: 0, detail: "roll=\(deg)deg"
-                ), out: &out)
-                return
-            }
-
-            tiltState = .holding(
-                dir: dir,
-                startTime: startTime,
-                peakRollAmp: newPeakRoll,
-                peakRate: newPeakRate,
-                maxOtherAmp: newOther
-            )
-
-        case let .latched(dir):
-            // 迟滞退出：必须回正到 10° 以内（或反向）才解除锁存
-            if dr * dir <= config.tiltExitRad {
-                tiltState = .idle
-            }
-        }
-    }
-
-    // MARK: - 抬下巴再放回 chinUp（hareeshduro 状态机）
-
-    private mutating func stepChinUp(
-        t: TimeInterval,
-        dp: Double,
-        dy: Double,
-        dr: Double,
-        rotX: Double,
-        out: inout HeadGestureStepOutput
-    ) {
-        let absDy = abs(dy)
-        let absDr = abs(dr)
-        let absRx = abs(rotX)
-
-        switch chinUpState {
-        case .idle:
-            // 相对慢跟随基线向上抬起 >= 15°（+Δpitch）
-            guard dp >= config.chinUpEnterRad else { return }
-            if absDy > config.chinUpMaxYawRad || absDr > config.chinUpMaxRollRad {
-                let other = max(absDy, absDr)
-                emitRejection(HeadGestureRejection(
-                    candidate: .chinUp, reason: .lowDominance, timestamp: t,
-                    peakRateRadPerSec: absRx, amplitudeRad: dp,
-                    durationMs: 0, dominanceRatio: dp / max(other, 1e-4), reversals: 0
-                ), out: &out)
-                return
-            }
-            chinUpState = .holding(
-                startTime: t,
-                peakPitch: dp,
-                peakRate: absRx,
-                maxYawAmp: absDy,
-                maxRollAmp: absDr
-            )
-
-        case let .holding(startTime, peakPitch, peakRate, maxYawAmp, maxRollAmp):
-            let elapsed = t - startTime
-            let newPeak = max(peakPitch, dp)
-            let newRate = max(peakRate, absRx)
-            let newYaw = max(maxYawAmp, absDy)
-            let newRoll = max(maxRollAmp, absDr)
-            let other = max(newYaw, newRoll)
-            let ratio = newPeak / max(other, 1e-4)
-
-            if newYaw > config.chinUpMaxYawRad || newRoll > config.chinUpMaxRollRad {
-                chinUpState = .idle
-                out.rejections.append(HeadGestureRejection(
-                    candidate: .chinUp, reason: .lowDominance, timestamp: t,
-                    peakRateRadPerSec: newRate, amplitudeRad: newPeak,
-                    durationMs: Int((max(0, elapsed) * 1000).rounded()),
-                    dominanceRatio: ratio, reversals: 0
-                ))
-                return
-            }
-
-            if elapsed > config.chinUpHoldMaxSec {
-                chinUpState = .idle
-                out.rejections.append(HeadGestureRejection(
-                    candidate: .chinUp, reason: .timeout, timestamp: t,
-                    peakRateRadPerSec: newRate, amplitudeRad: newPeak,
-                    durationMs: Int((elapsed * 1000).rounded()),
-                    dominanceRatio: ratio, reversals: 0
-                ))
-                return
-            }
-
-            // 离开保持区（回落到峰值 75% 以下）
-            if dp < newPeak * config.chinUpLeaveHoldRatio {
-                if elapsed < config.chinUpHoldMinSec {
-                    // 停留不到 0.25s：不属于抬下巴，静默退回（快速动作交由 nod 处理）
-                    chinUpState = .idle
-                    return
-                }
-                // 已经一步回落到 45% 以内时直接结算，否则进 returning 等待 0.8s 内回落
-                if dp <= newPeak * config.returnToPeakRatio {
-                    chinUpState = .idle
-                    finalizeChinUp(
-                        t: t, totalDuration: elapsed, holdDuration: elapsed,
-                        peakPitch: newPeak, peakRate: newRate, ratio: ratio, out: &out
-                    )
-                    return
-                }
-                chinUpState = .returning(
-                    startTime: startTime,
-                    holdEndTime: t,
-                    holdDuration: elapsed,
-                    peakPitch: newPeak,
-                    peakRate: newRate,
-                    maxYawAmp: newYaw,
-                    maxRollAmp: newRoll
-                )
-                return
-            }
-
-            chinUpState = .holding(
-                startTime: startTime,
-                peakPitch: newPeak,
-                peakRate: newRate,
-                maxYawAmp: newYaw,
-                maxRollAmp: newRoll
-            )
-
-        case let .returning(startTime, holdEndTime, holdDuration, peakPitch, peakRate, maxYawAmp, maxRollAmp):
-            let retElapsed = t - holdEndTime
-            let totalElapsed = t - startTime
-            let newPeak = max(peakPitch, dp)
-            let newRate = max(peakRate, absRx)
-            let newYaw = max(maxYawAmp, absDy)
-            let newRoll = max(maxRollAmp, absDr)
-            let other = max(newYaw, newRoll)
-            let ratio = newPeak / max(other, 1e-4)
-
-            if newYaw > config.chinUpMaxYawRad || newRoll > config.chinUpMaxRollRad {
-                chinUpState = .idle
-                out.rejections.append(HeadGestureRejection(
-                    candidate: .chinUp, reason: .lowDominance, timestamp: t,
-                    peakRateRadPerSec: newRate, amplitudeRad: newPeak,
-                    durationMs: Int((max(0, totalElapsed) * 1000).rounded()),
-                    dominanceRatio: ratio, reversals: 0
-                ))
-                return
-            }
-
-            if retElapsed > config.chinUpReturnMaxSec {
-                chinUpState = .idle
-                out.rejections.append(HeadGestureRejection(
-                    candidate: .chinUp, reason: .timeout, timestamp: t,
-                    peakRateRadPerSec: newRate, amplitudeRad: newPeak,
-                    durationMs: Int((max(0, totalElapsed) * 1000).rounded()),
-                    dominanceRatio: ratio, reversals: 0
-                ))
-                return
-            }
-
-            if dp <= newPeak * config.returnToPeakRatio {
-                chinUpState = .idle
-                finalizeChinUp(
-                    t: t, totalDuration: totalElapsed, holdDuration: holdDuration,
-                    peakPitch: newPeak, peakRate: newRate, ratio: ratio, out: &out
-                )
-                return
-            }
-
-            chinUpState = .returning(
-                startTime: startTime,
-                holdEndTime: holdEndTime,
-                holdDuration: holdDuration,
-                peakPitch: newPeak,
-                peakRate: newRate,
-                maxYawAmp: newYaw,
-                maxRollAmp: newRoll
-            )
-        }
-    }
-
-    private mutating func finalizeChinUp(
-        t: TimeInterval,
-        totalDuration: Double,
-        holdDuration: Double,
-        peakPitch: Double,
-        peakRate: Double,
-        ratio: Double,
-        out: inout HeadGestureStepOutput
-    ) {
-        let durMs = Int((max(0, totalDuration) * 1000).rounded())
-        if let gate = gateRejectReason(at: t, isPrimary: false) {
-            out.rejections.append(HeadGestureRejection(
-                candidate: .chinUp, reason: gate, timestamp: t,
-                peakRateRadPerSec: peakRate, amplitudeRad: peakPitch,
-                durationMs: durMs, dominanceRatio: ratio, reversals: 1
-            ))
-            return
-        }
-        commitTrigger(HeadGestureEvent(
-            kind: .chinUp, timestamp: t,
-            peakRateRadPerSec: peakRate, durationMs: durMs,
-            amplitudeRad: peakPitch, dominanceRatio: ratio,
-            reversals: 1, detail: "hold=\(Int((holdDuration * 1000).rounded()))ms"
-        ), out: &out)
-    }
-
-    private static func wrapAngle(_ a: Double) -> Double {
-        var x = a
-        while x > .pi { x -= 2 * .pi }
-        while x < -.pi { x += 2 * .pi }
-        return x
+        lastRejectLogTimes[key] = rej.timestamp
+        out.rejections.append(rej)
     }
 }
 
@@ -3351,14 +2108,12 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
         _ = armer.setMode(HeadGestureMode.resolve(handsFreeMode1: hf1))
         applyRequireDoubleOnMotionQueue(dbl)
         log(
-            "启动(R2)：isDeviceMotionAvailable=\(avail) auth=\(auth) 手势模式=\(hf1 ? "无手模式一" : "选择题模式") 连续一次半模式=\(dbl ? "开" : "关") "
-            + "(停顿上限<=\(Int((config.repeatMaxPauseBetweenSegmentsSec * 1000).rounded()))ms "
-            + "点头>=\(fmt(config.repeatNodRateThreshold))/段>=\(fmt(config.repeatNodMinSegmentRate))rad/s/\(fmt(config.repeatNodMinAmplitudeRad))rad/rev>=\(config.repeatNodMinReversals)/<=\(fmt(config.repeatNodMaxDurationSec))s "
-            + "摆头>=\(fmt(config.repeatWobbleRateThreshold))/段>=\(fmt(config.repeatWobbleMinSegmentRate))rad/s/\(fmt(config.repeatWobbleMinAmplitudeRad))rad/rev>=\(config.repeatWobbleMinReversals)/<=\(fmt(config.repeatWobbleMaxDurationSec))s "
-            + "摇头>=\(fmt(config.repeatShakeRateThreshold))/段>=\(fmt(config.repeatShakeMinSegmentRate))rad/s/\(fmt(config.repeatShakeMinAmplitudeRad))rad/rev>=\(config.repeatShakeMinReversals)/<=\(fmt(config.repeatShakeMaxDurationSec))s) "
-            + "基线=慢跟随α=\(fmt(config.baselineAlpha)) "
-            + "单次nod(>=\(fmt(config.nodRateThreshold))/\(fmt(config.nodMinAmplitudeRad))) 单次shake(>=\(fmt(config.shakeRateThreshold))/\(fmt(config.shakeMinAmplitudeRad))) "
-            + "优势比>=\(fmt(config.axisDominanceRatio)) 冷却=\(fmt(config.cooldownSec))s+相对静止\(fmt(config.rearmStillSec))s(<\(fmt(config.stillRateXRadPerSec))/\(fmt(config.stillRateYRadPerSec))/\(fmt(config.stillRateZRadPerSec)))"
+            "启动(极简四步)：isDeviceMotionAvailable=\(avail) auth=\(auth) 手势模式=\(hf1 ? "无手模式一" : "选择题模式") 零交叉要求=\(dbl ? "2次" : "1次") "
+            + "1-Euro(fc=\(fmt(config.filterMinCutoffHz))Hz β=\(fmt(config.filterBeta))) "
+            + "点头(>=\(fmt(config.nodPeakRate))rad/s/\(fmt(config.nodMinAmplitudeRad))rad/r>=\(fmt(config.nodDominanceRatio))) "
+            + "摆头(>=\(fmt(config.wobblePeakRate))rad/s/\(fmt(config.wobbleMinAmplitudeRad))rad/r>=\(fmt(config.wobbleDominanceRatio))) "
+            + "摇头(>=\(fmt(config.shakePeakRate))rad/s/\(fmt(config.shakeMinAmplitudeRad))rad/r>=\(fmt(config.shakeDominanceRatio))) "
+            + "窗<=\(fmt(config.maxDurationSec))s 停顿<=\(Int((config.maxPauseSec * 1000).rounded()))ms 冷却=\(fmt(config.cooldownSec))s 走路=单一总开关"
         )
 
         let proxy = DelegateProxy(owner: self)
