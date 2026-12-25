@@ -1462,7 +1462,6 @@ do {
           "静止时轻幅摆头应与 e701ea2 一致首试命中，实际 \(rStillWob.events) / \(rStillWob.rejections)")
 }
 
-print("HeadGestureDetectorTests: \(passed) passed, \(failed) failed")
 // 35. 画圈识别（上→左→下→右 circleULDR / 反方向 circleURDL）与防串类回放（按 22:20 实测参数：0.68Hz, RMS 0.7-1.1 rad/s, +89°/-103°）
 do {
     func synthCircle(
@@ -1559,4 +1558,140 @@ do {
     check(HeadGestureEarconRules.makeWAV(for: .circleURDL) == nil, "反方向画圈不应有提示音")
 }
 
+// 36. 12-25 09:43 实证 shake 温和防误触与 DEBUG 气泡格式化：
+//     - 挡掉低纯度三轴混动 (ratio 1.51/1.82/1.83)、走路中低纯度/长停顿晃头 (09:31:59)、画圈后 1.5s 内余波 shake；
+//     - 放过 09:42:54 干脆短摇头 (dur=400ms, pause=20ms, ratio=3.82)、09:28:42 真摇头 (ratio=2.47) 及走路中干脆真摇头；
+//     - 验证 DEBUG 气泡文案包含时间戳、动作名、结果、peak/amp/dur/ratio/walk。
+do {
+    func synthShakeWithCoupling(
+        startT: Double = 1.0,
+        segDur: Double = 0.14,
+        yawAmp: Double = 0.30,
+        pitchCoupling: Double = 0.0,
+        rollCoupling: Double = 0.0,
+        pauseSec: Double = 0.0,
+        vertG: Double = 0.0
+    ) -> [HeadGestureSample] {
+        let dt = 0.02
+        var samples: [HeadGestureSample] = []
+        var t = startT
+        var y = 0.0
+        var p = 0.0
+        var r = 0.0
+        let segs: [Double] = [1.0, -1.0, 1.0]
+        for (idx, sign) in segs.enumerated() {
+            let steps = max(2, Int((segDur / dt).rounded()))
+            for i in 1 ... steps {
+                t += dt
+                let u = Double(i) / Double(steps)
+                let rate = sign * (yawAmp / segDur) * (.pi / 2.0) * sin(.pi * u)
+                let rz = rate
+                let rx = rate * pitchCoupling
+                let ry = rate * rollCoupling
+                y += rz * dt
+                p += rx * dt
+                r += ry * dt
+                let va = vertG * sin(2.0 * .pi * 2.0 * t)
+                samples.append(HeadGestureSample(timestamp: t, pitch: p, yaw: y, roll: r, rotX: rx, rotY: ry, rotZ: rz, verticalAccelG: va))
+            }
+            if idx < segs.count - 1, pauseSec > 0 {
+                let pSteps = Int((pauseSec / dt).rounded())
+                for _ in 0 ..< pSteps {
+                    t += dt
+                    let va = vertG * sin(2.0 * .pi * 2.0 * t)
+                    samples.append(HeadGestureSample(timestamp: t, pitch: p, yaw: y, roll: r, rotX: 0, rotY: 0, rotZ: 0, verticalAccelG: va))
+                }
+            }
+        }
+        return samples
+    }
+
+    // (a) 低纯度三轴混动（复现 09:32:06 ratio≈1.51 & 09:36:59 ratio≈1.83）→ 必须拦截
+    var cMix15 = HeadGestureClassifier()
+    prime(&cMix15, pitch: 0, yaw: 0, roll: 0)
+    let rMix15 = feed(&cMix15, synthShakeWithCoupling(segDur: 0.24, yawAmp: 0.45, pitchCoupling: 0.58, rollCoupling: 0.65))
+    check(rMix15.events.filter { $0.kind == .shake }.isEmpty, "三轴混动 ratio≈1.51 不应触发 shake，实际 \(rMix15.events)")
+
+    var cMix18 = HeadGestureClassifier()
+    prime(&cMix18, pitch: 0, yaw: 0, roll: 0)
+    let rMix18 = feed(&cMix18, synthShakeWithCoupling(segDur: 0.14, yawAmp: 0.31, pitchCoupling: 0.36, rollCoupling: 0.55))
+    check(rMix18.events.filter { $0.kind == .shake }.isEmpty, "急抖低纯度 ratio≈1.82 不应触发 shake，实际 \(rMix18.events)")
+
+    // (b) 09:42:54 干脆短真摇头 (dur≈400ms, pause=20ms, ratio≈3.82) → 必须放行！
+    var cCrisp = HeadGestureClassifier()
+    prime(&cCrisp, pitch: 0, yaw: 0, roll: 0)
+    let rCrisp = feed(&cCrisp, synthShakeWithCoupling(segDur: 0.13, yawAmp: 0.30, pitchCoupling: 0.08, rollCoupling: 0.24, pauseSec: 0.02))
+    check(rCrisp.events.count == 1 && rCrisp.events[0].kind == .shake,
+          "09:42:54 干脆短真摇头 (dur≈400ms, ratio≈3.8) 必须正常识别，实际 \(rCrisp.events) / \(rCrisp.rejections)")
+
+    // (c) 09:28:42 温和真摇头 (ratio≈2.47, dur≈840ms) → 必须放行！
+    var cNormalTrue = HeadGestureClassifier()
+    prime(&cNormalTrue, pitch: 0, yaw: 0, roll: 0)
+    let rNormalTrue = feed(&cNormalTrue, synthShakeWithCoupling(segDur: 0.24, yawAmp: 0.35, pitchCoupling: 0.40, rollCoupling: 0.34, pauseSec: 0.04))
+    check(rNormalTrue.events.count == 1 && rNormalTrue.events[0].kind == .shake,
+          "09:28:42 真摇头 (ratio≈2.5) 必须正常识别，实际 \(rNormalTrue.events) / \(rNormalTrue.rejections)")
+
+    // (d) 走路态中 09:31:59 类晃头 (walk=是, dur=700ms, ratio≈2.7, pause=100ms) → 拦截；
+    //     走路态中干脆真摇头 (dur≈420ms, ratio≈4.0, pause=20ms, peak≈3.6) → 仍可识别（不死锁）！
+    var cWalkFalse = HeadGestureClassifier()
+    prime(&cWalkFalse, pitch: 0, yaw: 0, roll: 0)
+    cWalkFalse.setOSWalking(true, source: .headphone, at: 1.0)
+    let rWalkFalse = feed(&cWalkFalse, synthShakeWithCoupling(startT: 1.0, segDur: 0.18, yawAmp: 0.36, pitchCoupling: 0.36, rollCoupling: 0.22, pauseSec: 0.10, vertG: 0.22))
+    check(rWalkFalse.events.filter { $0.kind == .shake }.isEmpty,
+          "走路中 09:31:59 类晃头 (dur=700ms, ratio≈2.7, pause=100ms) 不应误触 shake，实际 \(rWalkFalse.events)")
+
+    var cWalkTrue = HeadGestureClassifier()
+    prime(&cWalkTrue, pitch: 0, yaw: 0, roll: 0)
+    cWalkTrue.setOSWalking(true, source: .headphone, at: 1.0)
+    let rWalkTrue = feed(&cWalkTrue, synthShakeWithCoupling(startT: 1.0, segDur: 0.14, yawAmp: 0.34, pitchCoupling: 0.15, rollCoupling: 0.18, pauseSec: 0.02, vertG: 0.20))
+    check(rWalkTrue.events.count == 1 && rWalkTrue.events[0].kind == .shake,
+          "走路中干脆真摇头 (dur≈440ms, ratio≈4.5, peak>3) 应仍可识别，实际 \(rWalkTrue.events) / \(rWalkTrue.rejections)")
+
+    // (e) 画圈触发后 1.5s 短冷却内抑制 shake（防止画圈收势余波误触 shake），冷却结束后真摇头恢复正常
+    var cPostCircle = HeadGestureClassifier()
+    prime(&cPostCircle, pitch: 0, yaw: 0, roll: 0)
+    var circleSamples: [HeadGestureSample] = []
+    let omega = 2.0 * .pi * 0.68
+    var cp = 0.0, cy = 0.0, cr = 0.0
+    for i in 0 ... 80 {
+        let lt = Double(i) * 0.02
+        let rz = 0.90 * sqrt(2.0) * cos(omega * lt)
+        let rx = 0.90 * sqrt(2.0) * cos(omega * lt + 89.0 * .pi / 180.0)
+        let ry = 0.40 * sqrt(2.0) * sin(omega * lt)
+        if i > 0 { cp += rx * 0.02; cy += rz * 0.02; cr += ry * 0.02 }
+        circleSamples.append(HeadGestureSample(timestamp: 1.0 + lt, pitch: cp, yaw: cy, roll: cr, rotX: rx, rotY: ry, rotZ: rz))
+    }
+    let rCir = feed(&cPostCircle, circleSamples)
+    check(rCir.events.contains { $0.kind == .circleULDR }, "应先触发 circleULDR")
+    let circleAt = rCir.events.first(where: { $0.kind == .circleULDR })!.timestamp
+    // 紧跟画圈后 0.8s 内出现 shake 余波 → 必须被抑制
+    let rTailShake = feed(&cPostCircle, synthShakeWithCoupling(startT: circleAt + 0.50, segDur: 0.13, yawAmp: 0.32, pitchCoupling: 0.05, rollCoupling: 0.10))
+    check(rTailShake.events.filter { $0.kind == .shake }.isEmpty,
+          "画圈后 1.5s 冷却内不应触发 shake 余波，实际 \(rTailShake.events)")
+    // 静止满 0.5s 且过 1.5s 冷却后再做真摇头 → 恢复正常
+    var restSamples: [HeadGestureSample] = []
+    for i in 1 ... 30 {
+        restSamples.append(HeadGestureSample(timestamp: circleAt + 1.40 + Double(i) * 0.02, pitch: 0, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0))
+    }
+    _ = feed(&cPostCircle, restSamples)
+    let rAfterCool = feed(&cPostCircle, synthShakeWithCoupling(startT: circleAt + 2.10, segDur: 0.13, yawAmp: 0.32, pitchCoupling: 0.05, rollCoupling: 0.10))
+    check(rAfterCool.events.count == 1 && rAfterCool.events[0].kind == .shake,
+          "画圈冷却结束后真摇头应正常触发，实际 \(rAfterCool.events) / \(rAfterCool.rejections)")
+
+    // (f) DEBUG 气泡格式化：包含时间戳、动作名、执行结果、数值
+    let sampleEv = HeadGestureEvent(
+        kind: .shake, timestamp: 100.0, peakRateRadPerSec: 3.99, durationMs: 400,
+        amplitudeRad: 0.27, dominanceRatio: 3.82, reversals: 2,
+        detail: "repeat_shake rev=2 pause=20ms cumP=0.07 cumY=0.85 cumR=0.22 walk=否"
+    )
+    let outInfo = HeadGestureDebugLine.summarizeOutcome(kind: .shake, actions: [.skipAudio(room: "jarvis")], mode: .handsFree1)
+    check(outInfo.room == "jarvis" && outInfo.summary == "跳过音频", "应提取 skipAudio 结果，实际 \(outInfo)")
+    let dbgLine = HeadGestureDebugLine.format(event: sampleEv, outcome: outInfo.summary, timeText: "09:42:54")
+    check(dbgLine.contains("09:42:54") && dbgLine.contains("摇头(shake)") && dbgLine.contains("跳过音频")
+          && dbgLine.contains("peak=3.99") && dbgLine.contains("amp=0.27") && dbgLine.contains("dur=400ms")
+          && dbgLine.contains("ratio=3.82") && dbgLine.contains("walk=否"),
+          "DEBUG 气泡文案字段不完整：\(dbgLine)")
+}
+
+print("HeadGestureDetectorTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

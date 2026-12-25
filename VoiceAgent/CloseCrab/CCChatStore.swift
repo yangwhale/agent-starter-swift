@@ -193,6 +193,24 @@ final class CCChatStore {
         return id
     }
 
+    /// 插一条仅本机可见、可引用的提示/DEBUG 行（如头部动作调试记录）：
+    /// 立即落进已确认段（按时间顺序排，绝不钉死在待发尾段），长按/右键支持直接「引用」。
+    @discardableResult
+    func appendLocalNotice(id: String = "ccn-local-\(UUID().uuidString.lowercased())",
+                           text: String, now: Double = Date().timeIntervalSince1970) -> String {
+        if items[id] != nil { return id }
+        let ts = now + clockSkew
+        let o = Int(ts * 1000)
+        var it = CCChatItem(id: id, side: .notice, text: text, ts: ts)
+        it.oseq = o
+        it.key = max(o, maxKey + 1)
+        items[id] = it
+        let pos = firstPendingIndex(excluding: nil)
+        ids.insert(id, at: pos)
+        emit([.insert(id: id, index: pos)])
+        return id
+    }
+
     /// 一条本机行服务端那边永远不会有（老服务端没有 `cc.line.get`、服务端说 gone、没人声的语音老服务端不记）：
     /// 按它自己的时间放进已确认段（排序键 ＝ max(时间毫秒, 已确认最大键 ＋ 1)），之后来的行照常排在它下面。
     /// 不这样做它会一直留在待发尾段、钉在最底下（Chris 12-17 01:02「没听到声音」那一行）。

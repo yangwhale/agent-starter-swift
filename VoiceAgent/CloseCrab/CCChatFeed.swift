@@ -258,6 +258,14 @@ final class CCChatFeed {
 
     // MARK: - 发送
 
+    /// 本机插一条可引用的 DEBUG / 系统提示气泡（不发往服务端，仅留在本地聊天窗口供引用反馈）。
+    @discardableResult
+    func appendLocalNotice(_ text: String) -> String {
+        let id = store.appendLocalNotice(text: text)
+        scheduleSave()
+        return id
+    }
+
     /// 打字发送（回车 / 发送键里**同步**调，S10）：本机起 cid、上屏、再调 `cc.post`。空 / 太长 ⇒ false。
     @discardableResult
     func send(text: String, quote: CCQuoteRef?) -> Bool {

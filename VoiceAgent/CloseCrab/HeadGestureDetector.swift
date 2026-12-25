@@ -134,6 +134,8 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var repeatShakeMaxDurationSec: Double = 1.20
     /// 重复模式·摇头相邻两次反向最大间隔（秒；1.20→0.55s）。
     var repeatShakeMaxReversalGapSec: Double = 0.55
+    /// 重复模式·摇头专属主轴纯度下限（1.38 → 2.05：基于 12-25 09:43 实测挡掉 1.51/1.82/1.83 三轴混动误触，保留 2.47/3.82 真摇头；不影响 nod/wobble）。
+    var repeatShakeAxisDominanceRatio: Double = 2.05
 
     /// 重复模式·摆头（印度式点头，roll 轴）整体峰值角速度下限（rad/s；与点头/摇头一致，挡掉慢速活动脖子）。
     var repeatWobbleRateThreshold: Double = 0.85
@@ -188,12 +190,13 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var walkingRecordingNodMinAmplitudeRad: Double = 0.10
     var walkingRecordingNodMaxDurationSec: Double = 0.85
     var walkingRecordingNodAxisDominanceRatio: Double = 1.85
-    /// 走路态下摇头抬高门槛（防走路东张西望/转头误触）。
-    var walkingShakeRateThreshold: Double = 1.85
-    var walkingShakeMinSegmentRate: Double = 1.35
+    /// 走路态下摇头抬高门槛（防走路东张西望/转头误触；温和抬高不锁死，挡掉 09:31:59 walk=是 ratio=2.82 dur=700ms pause=100ms 误触，保留走路中干脆真摇头）。
+    var walkingShakeRateThreshold: Double = 2.20
+    var walkingShakeMinSegmentRate: Double = 1.60
     var walkingShakeMinAmplitudeRad: Double = 0.18
-    var walkingShakeMaxDurationSec: Double = 0.75
-    var walkingShakeAxisDominanceRatio: Double = 2.10
+    var walkingShakeMaxDurationSec: Double = 0.65
+    var walkingShakeMaxPauseSec: Double = 0.10
+    var walkingShakeAxisDominanceRatio: Double = 3.00
     var walkingShakeProminenceRatio: Double = 1.45
 
     // MARK: 画圈 circleULDR（上→左→下→右，重播）/ circleURDL（反方向，仅打日志）
@@ -215,6 +218,8 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var circleMinSweptAngleRad: Double = 4.2
     /// 触发画圈后的连续画圈吸收合并窗口（秒），防止连续画一圈半拆成两次触发。
     var circleMergeWindowSec: Double = 1.20
+    /// 画圈（circleULDR / circleURDL）触发后抑制 shake 的短冷却时长（秒），防止画圈收势余波误触摇头。
+    var circlePostSuppressShakeSec: Double = 1.50
 
     // MARK: 诊断与采样率核对
     /// 后台 / 锁屏采样心跳与 timestamp 采样率核对周期（秒）。
@@ -889,6 +894,8 @@ nonisolated struct HeadGestureClassifier: Sendable {
     private var gaitBuffer = HeadGestureGaitBuffer()
     private var circleTracker = HeadGestureCircleTracker()
     private var lastCircleMergeUntil: TimeInterval = -.infinity
+    /// 画圈触发后的短冷却截止时间（在此之前抑制 shake 防止收势余波误触）。
+    private var suppressShakeAfterCircleUntil: TimeInterval = -.infinity
     private(set) var isRecording: Bool = false
     private var nodBurstStartTime: TimeInterval?
     private var nodBurstLastEndTime: TimeInterval = -.infinity
@@ -949,6 +956,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
         gaitBuffer.reset()
         circleTracker.reset()
         lastCircleMergeUntil = -.infinity
+        suppressShakeAfterCircleUntil = -.infinity
         nodBurstStartTime = nil
         nodBurstLastEndTime = -.infinity
         shakeBurstStartTime = nil
@@ -1266,6 +1274,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
             if event.kind == .circleULDR {
                 lastShakeMergeUntil = event.timestamp + config.circleMergeWindowSec
                 lastCircleMergeUntil = event.timestamp + config.circleMergeWindowSec
+                suppressShakeAfterCircleUntil = event.timestamp + config.circlePostSuppressShakeSec
             } else if event.kind == .shake || event.kind == .wobble || (event.kind == .nod && config.requireDoubleGesture) {
                 lastShakeMergeUntil = event.timestamp + config.shakeMergeWindowSec
             } else {
@@ -1274,14 +1283,18 @@ nonisolated struct HeadGestureClassifier: Sendable {
             if case .holding = tiltState { tiltState = .idle }
         } else {
             // 纯日志的 tilt / chinUp / circleURDL 不锁死 nod / shake 的冷却与静止重武装；
-            // 但 chinUp 确认完成时清掉其回落段带起的 nodTrack，避免残留 startPitch 污染紧随其后的真 nod
+            // 但 chinUp 确认完成时清掉其回落段带起的 nodTrack，避免残留 startPitch 污染紧随其后的真 nod；
+            // circleURDL 完成后同样对 shake 加短冷却并清掉残留 shakeTrack，避免画圈收势余波误触 shake。
             lastAuxTriggerTime = event.timestamp
             if event.kind == .chinUp {
                 chinUpState = .idle
                 nodTrack = nil
             } else if event.kind == .circleURDL {
                 circleTracker.reset()
+                repeatShakeTrack = nil
+                shakeTrack = nil
                 lastCircleMergeUntil = event.timestamp + config.circleMergeWindowSec
+                suppressShakeAfterCircleUntil = event.timestamp + config.circlePostSuppressShakeSec
             }
         }
     }
@@ -1701,13 +1714,16 @@ nonisolated struct HeadGestureClassifier: Sendable {
         let effAmpThresh: Double
         let effMaxDur: Double
         let effDominance: Double
+        let effMaxPause: Double
         let prominenceOK: Bool
+        let normalDominance: Double = (kind == .shake) ? config.repeatShakeAxisDominanceRatio : config.axisDominanceRatio
         if isWalking, kind == .nod, isRecording {
             effRateThresh = config.walkingRecordingNodRateThreshold
             effMinSegRate = config.walkingRecordingNodMinSegmentRate
             effAmpThresh = config.walkingRecordingNodMinAmplitudeRad
             effMaxDur = config.walkingRecordingNodMaxDurationSec
             effDominance = config.walkingRecordingNodAxisDominanceRatio
+            effMaxPause = maxPause
             prominenceOK = true
         } else if isWalking, kind == .nod {
             effRateThresh = config.walkingNodRateThreshold
@@ -1715,6 +1731,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
             effAmpThresh = config.walkingNodMinAmplitudeRad
             effMaxDur = config.walkingNodMaxDurationSec
             effDominance = config.walkingNodAxisDominanceRatio
+            effMaxPause = maxPause
             prominenceOK = !preGait.pitchRhythmActive
                 || preGait.prePitchPeak < config.gaitCadenceRateThreshold
                 || tr.peakPrimaryRate >= preGait.prePitchPeak * config.walkingNodProminenceRatio
@@ -1724,6 +1741,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
             effAmpThresh = config.walkingShakeMinAmplitudeRad
             effMaxDur = config.walkingShakeMaxDurationSec
             effDominance = config.walkingShakeAxisDominanceRatio
+            effMaxPause = config.walkingShakeMaxPauseSec
             prominenceOK = !preGait.pitchRhythmActive
                 || preGait.preYawPeak < 0.45
                 || tr.peakPrimaryRate >= preGait.preYawPeak * config.walkingShakeProminenceRatio
@@ -1732,7 +1750,8 @@ nonisolated struct HeadGestureClassifier: Sendable {
             effMinSegRate = minSegRate
             effAmpThresh = ampThresh
             effMaxDur = maxDur
-            effDominance = config.axisDominanceRatio
+            effDominance = normalDominance
+            effMaxPause = maxPause
             prominenceOK = true
         }
 
@@ -1747,9 +1766,10 @@ nonisolated struct HeadGestureClassifier: Sendable {
             && amp >= ampThresh
             && cumPrimary >= minCumPath
             && tr.peakPrimaryRate >= rateThresh
-            && ratio >= config.axisDominanceRatio
+            && ratio >= normalDominance
         let readyNow = tr.reversals >= minRev
             && !pausedTooLong
+            && tr.maxPauseSec <= effMaxPause
             && tr.currentSegPeakRate >= effMinSegRate
             && elapsed >= minDur
             && elapsed <= effMaxDur
@@ -1762,6 +1782,16 @@ nonisolated struct HeadGestureClassifier: Sendable {
         if readyNow {
             saveTrack(nil)
             let durMs = Int((elapsed * 1000).rounded())
+            // 画圈触发后短冷却内抑制 shake（防止画圈收势余波误触摇头）
+            if kind == .shake, t <= suppressShakeAfterCircleUntil {
+                shakeBurstLastEndTime = t
+                out.rejections.append(HeadGestureRejection(
+                    candidate: kind, reason: .cooldown, timestamp: t,
+                    peakRateRadPerSec: tr.peakPrimaryRate, amplitudeRad: amp,
+                    durationMs: durMs, dominanceRatio: ratio, reversals: tr.reversals
+                ))
+                return nil
+            }
             if let gate = gateRejectReason(at: t) {
                 switch kind {
                 case .nod: nodBurstLastEndTime = t
@@ -2304,6 +2334,82 @@ nonisolated struct HeadGestureClassifier: Sendable {
         while x > .pi { x -= 2 * .pi }
         while x < -.pi { x += 2 * .pi }
         return x
+    }
+}
+
+/// 头部动作触发后写入聊天窗口的本地 DEBUG 气泡文案（纯 Foundation，离线可测）。
+/// 带时间戳、动作名、执行结果与关键数值，方便 Chris 直接在聊天框里长按/右键「引用」反馈误触发。
+nonisolated enum HeadGestureDebugLine {
+    static func displayName(for kind: HeadGestureKind) -> String {
+        switch kind {
+        case .nod: "点头(nod)"
+        case .wobble: "摆头(wobble)"
+        case .shake: "摇头(shake)"
+        case .circleULDR: "画圈·上左下右(circleULDR)"
+        case .circleURDL: "画圈·反方向(circleURDL)"
+        case .tiltLeft: "左歪头(tiltLeft)"
+        case .tiltRight: "右歪头(tiltRight)"
+        case .chinUp: "抬下巴(chinUp)"
+        }
+    }
+
+    static func summarizeOutcome(
+        kind: HeadGestureKind,
+        actions: [HeadGestureAnswerArmer.Action],
+        mode: HeadGestureMode
+    ) -> (room: String?, summary: String) {
+        for a in actions {
+            switch a {
+            case let .startTalking(room):
+                return (room, "开始说话")
+            case let .stopTalking(room):
+                return (room, "结束并发送语音")
+            case let .skipAudio(room):
+                return (room, "跳过音频")
+            case let .replay(room):
+                return (room, "重播")
+            case let .send(room, _, _, label):
+                return (room, "选「\(label)」")
+            case .log:
+                continue
+            }
+        }
+        // 没有执行动作时从日志说明简要原因（如无音频在播 / 无选项卡 / 录音中禁用 / 仅记录）
+        for a in actions {
+            if case let .log(msg) = a {
+                if msg.contains("录音中禁用") { return (nil, "忽略(录音中禁用)") }
+                if msg.contains("没有音频在播") { return (nil, "忽略(无音频在播)") }
+                if msg.contains("无选项卡") { return (nil, "忽略(无选项卡)") }
+                if msg.contains("仅打日志") { return (nil, "仅记录") }
+            }
+        }
+        if kind == .circleURDL { return (nil, "仅记录") }
+        return (nil, mode == .multipleChoice ? "仅记录(选择题未武装)" : "仅记录")
+    }
+
+    static func format(event: HeadGestureEvent, outcome: String, timeText: String) -> String {
+        let name = displayName(for: event.kind)
+        if event.kind == .circleULDR || event.kind == .circleURDL {
+            return String(
+                format: "🧪 [手势 %@] %@ → %@ | peak=%.2f dur=%dms (%@)",
+                timeText, name, outcome, event.peakRateRadPerSec, event.durationMs, event.detail
+            )
+        }
+        let walkPart = extractWalkField(from: event.detail)
+        return String(
+            format: "🧪 [手势 %@] %@ → %@ | peak=%.2f amp=%.2f dur=%dms ratio=%.2f walk=%@",
+            timeText, name, outcome, event.peakRateRadPerSec, event.amplitudeRad,
+            event.durationMs, event.dominanceRatio, walkPart
+        )
+    }
+
+    static func extractWalkField(from detail: String) -> String {
+        guard let r = detail.range(of: "walk=") else { return "-" }
+        let tail = detail[r.upperBound...]
+        if let sp = tail.firstIndex(of: " ") {
+            return String(tail[..<sp])
+        }
+        return String(tail)
     }
 }
 
@@ -3148,7 +3254,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
     }
 
     @MainActor
-    private func handleDetectedGestureOnMain(_ kind: HeadGestureKind) {
+    private func handleDetectedGestureOnMain(_ event: HeadGestureEvent) {
         guard started else { return }
         let states = snapshotRoomStates()
         let now = Date().timeIntervalSinceReferenceDate
@@ -3158,8 +3264,25 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
             now: now
         )
         executeAnswerActions(reconcileActions)
-        let actions = armer.handleGesture(kind, rooms: states, now: now)
+        let actions = armer.handleGesture(event.kind, rooms: states, now: now)
         executeAnswerActions(actions)
+        appendGestureDebugNotice(event: event, actions: actions)
+    }
+
+    @MainActor
+    private func appendGestureDebugNotice(event: HeadGestureEvent, actions: [HeadGestureAnswerArmer.Action]) {
+        guard CCChatPipeline.enabled, let rooms else { return }
+        let outcome = HeadGestureDebugLine.summarizeOutcome(kind: event.kind, actions: actions, mode: armer.mode)
+        let targetSlot = outcome.room.flatMap { name in rooms.slots.first(where: { $0.name == name }) }
+            ?? rooms.active
+            ?? rooms.slots.first(where: { $0.session.isConnected })
+            ?? rooms.slots.first
+        guard let slot = targetSlot else { return }
+        let cal = Calendar.current
+        let comps = cal.dateComponents([.hour, .minute, .second], from: Date())
+        let timeText = String(format: "%02d:%02d:%02d", comps.hour ?? 0, comps.minute ?? 0, comps.second ?? 0)
+        let line = HeadGestureDebugLine.format(event: event, outcome: outcome.summary, timeText: timeText)
+        slot.feed.appendLocalNotice(line)
     }
 
     @MainActor
@@ -3602,9 +3725,9 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
             if event.kind == .nod || event.kind == .shake || event.kind == .wobble
                 || event.kind == .circleULDR || event.kind == .circleURDL
             {
-                let kind = event.kind
+                let detectedEvent = event
                 Task { @MainActor [weak self] in
-                    self?.handleDetectedGestureOnMain(kind)
+                    self?.handleDetectedGestureOnMain(detectedEvent)
                 }
             }
         }
