@@ -167,6 +167,11 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var gaitVerticalAccelThreshold: Double = 0.14
     var gaitVerticalAccelMinRms: Double = 0.09
     var gaitMinVerticalStepReversals: Int = 4
+    /// 原地高速甩头离心伪影防护：|ω| >= 2.50 rad/s 或水平摇头 |ω_shake| >= 2.00 rad/s 的帧由耳机偏心旋转主导线性加速度，
+    /// 不计入脚步竖直冲击；窗口内高转速帧占比 >= 22% 判为原地旋转伪影，不误判竖直步频走路。
+    var gaitHighSpinRateRadPerSec: Double = 2.50
+    var gaitHighYawSpinRateRadPerSec: Double = 2.00
+    var gaitHighSpinArtifactRatio: Double = 0.22
     /// 步态节律辅助判定（仅在已有独立走路证据时生效）：前窗 pitch 交替反向角速度门槛（rad/s）、单半周间隔范围（秒）、最少交替次数。
     var gaitCadenceRateThreshold: Double = 0.35
     var gaitMinHalfPeriodSec: Double = 0.14
@@ -237,6 +242,96 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     }
 }
 
+/// 基于 CMDeviceMotion.gravity 的世界竖直轴正交投影（纯 Foundation，离线可测）。
+///
+/// CoreMotion 右手系（AirPods 平视戴正时）：+X=右耳（nod），+Y=前方（wobble），+Z=头顶（shake），gravity ≈ (0, 0, -1)。
+/// - 世界竖直向上单位轴：û = -g / ‖g‖
+/// - 左右摇头轴：ω_shake = ω · û（平视、低头 30°/45°/60° 看桌面手机、仰头时，水平摇头 100% 落在世界竖直轴，不再与 roll 劈半）
+/// - 水平分量 ω_perp = ω - (ω · û)û 正交分离 nod / wobble：
+///   - 常规姿态（‖e_x_perp‖ >= 0.25，覆盖平视及低头/仰头直至 90°）：ê_nod = normalize(e_x - (e_x·û)û)，ê_wobble = û × ê_nod
+///   - 奇异点保护（侧躺耳朵几乎竖直朝下 >75°，‖e_x_perp‖ < 0.25）：改把前向轴 e_y 投到水平面 ê_wobble = normalize(e_y - (e_y·û)û)，ê_nod = ê_wobble × û
+///   - 若无有效重力（‖g‖ < 0.2 或未提供），直接安全退回原始局部 (rotX, rotY, rotZ)。
+nonisolated enum HeadGestureGravityProjection {
+    struct Result: Sendable, Equatable {
+        let omegaNod: Double
+        let omegaWobble: Double
+        let omegaShake: Double
+        let usedGravity: Bool
+    }
+
+    static func project(
+        rotX: Double,
+        rotY: Double,
+        rotZ: Double,
+        gravityX: Double?,
+        gravityY: Double?,
+        gravityZ: Double?
+    ) -> Result {
+        guard let gx = gravityX, let gy = gravityY, let gz = gravityZ,
+              gx.isFinite, gy.isFinite, gz.isFinite else {
+            return Result(omegaNod: rotX, omegaWobble: rotY, omegaShake: rotZ, usedGravity: false)
+        }
+        let gNorm = sqrt(gx * gx + gy * gy + gz * gz)
+        guard gNorm >= 0.2 else {
+            return Result(omegaNod: rotX, omegaWobble: rotY, omegaShake: rotZ, usedGravity: false)
+        }
+
+        // 世界竖直向上单位向量 û = -g / ‖g‖
+        let ux = -gx / gNorm
+        let uy = -gy / gNorm
+        let uz = -gz / gNorm
+
+        // 水平左右摇头：绕世界竖直轴 û
+        let wShake = rotX * ux + rotY * uy + rotZ * uz
+
+        // 水平分量 ω_perp = ω - (ω · û)û
+        let px = rotX - wShake * ux
+        let py = rotY - wShake * uy
+        let pz = rotZ - wShake * uz
+
+        // 优先把头左右轴 e_x = (1, 0, 0) 投到水平面并正交化
+        let xpx = 1.0 - ux * ux
+        let xpy = -ux * uy
+        let xpz = -ux * uz
+        let xpNorm = sqrt(xpx * xpx + xpy * xpy + xpz * xpz)
+
+        let nx: Double, ny: Double, nz: Double
+        let wx: Double, wy: Double, wz: Double
+
+        if xpNorm >= 0.25 {
+            nx = xpx / xpNorm
+            ny = xpy / xpNorm
+            nz = xpz / xpNorm
+            // 右手系 ê_wobble = û × ê_nod（平视 û=(0,0,1), ê_nod=(1,0,0) ⇒ ê_wobble=(0,1,0)）
+            wx = uy * nz - uz * ny
+            wy = uz * nx - ux * nz
+            wz = ux * ny - uy * nx
+        } else {
+            // 侧躺奇异点退化保护（|u_x| > 0.968）：改把前向轴 e_y = (0, 1, 0) 投到水平面
+            let ypx = -uy * ux
+            let ypy = 1.0 - uy * uy
+            let ypz = -uy * uz
+            let ypNorm = sqrt(ypx * ypx + ypy * ypy + ypz * ypz)
+            guard ypNorm >= 0.25 else {
+                return Result(omegaNod: rotX, omegaWobble: rotY, omegaShake: rotZ, usedGravity: false)
+            }
+            wx = ypx / ypNorm
+            wy = ypy / ypNorm
+            wz = ypz / ypNorm
+            nx = wy * uz - wz * uy
+            ny = wz * ux - wx * uz
+            nz = wx * uy - wy * ux
+        }
+
+        let wNod = px * nx + py * ny + pz * nz
+        let wWobble = px * wx + py * wy + pz * wz
+        guard wNod.isFinite, wWobble.isFinite, wShake.isFinite else {
+            return Result(omegaNod: rotX, omegaWobble: rotY, omegaShake: rotZ, usedGravity: false)
+        }
+        return Result(omegaNod: wNod, omegaWobble: wWobble, omegaShake: wShake, usedGravity: true)
+    }
+}
+
 /// 一帧耳机运动采样（与 CoreMotion 解耦，方便离线单元测试）。
 nonisolated struct HeadGestureSample: Sendable, Equatable {
     let timestamp: TimeInterval
@@ -248,6 +343,10 @@ nonisolated struct HeadGestureSample: Sendable, Equatable {
     let rotZ: Double
     /// 沿重力竖直方向的用户线性加速度（单位 g，向上为正），用于独立判定步行脚步冲击。
     let verticalAccelG: Double
+    /// 可选设备坐标系重力向量（来自 `CMDeviceMotion.gravity`，单位 g）；提供时启用世界竖直轴正交投影。
+    let gravityX: Double?
+    let gravityY: Double?
+    let gravityZ: Double?
 
     init(
         timestamp: TimeInterval,
@@ -257,7 +356,10 @@ nonisolated struct HeadGestureSample: Sendable, Equatable {
         rotX: Double,
         rotY: Double,
         rotZ: Double,
-        verticalAccelG: Double = 0
+        verticalAccelG: Double = 0,
+        gravityX: Double? = nil,
+        gravityY: Double? = nil,
+        gravityZ: Double? = nil
     ) {
         self.timestamp = timestamp
         self.pitch = pitch
@@ -267,6 +369,9 @@ nonisolated struct HeadGestureSample: Sendable, Equatable {
         self.rotY = rotY
         self.rotZ = rotZ
         self.verticalAccelG = verticalAccelG
+        self.gravityX = gravityX
+        self.gravityY = gravityY
+        self.gravityZ = gravityZ
     }
 }
 
@@ -371,6 +476,10 @@ nonisolated struct HeadGestureGaitBuffer: Sendable {
         let preRmsTotal: Double
         let preActiveRatio: Double
         let pitchRhythmActive: Bool
+        /// 窗口由高速原地转头（|ω| >= 2.5 rad/s 或 |ω_shake| >= 2.0 rad/s）主导，线性加速度受耳机偏心离心伪影污染，不是真实走路。
+        let rotationalArtifact: Bool
+        /// 窗口内高速水平摇头帧（|ω_shake| >= 2.0 rad/s）占比，用于精准拦截耳机 CMHeadphoneActivityManager 上升沿误报 walking=true。
+        let highYawSpinRatio: Double
     }
 
     private var entries: [Entry] = []
@@ -394,9 +503,22 @@ nonisolated struct HeadGestureGaitBuffer: Sendable {
     func analyzePreWindow(before anchorTime: TimeInterval, config: HeadGestureConfig) -> Summary {
         let lo = anchorTime - config.gaitPreWindowSec
         let hi = anchorTime - config.gaitPreGuardSec
+        return analyzeRange(lo: lo, hi: hi, config: config)
+    }
+
+    /// 检查最近窗口 `[t - 3.0s, t]` 是否由高速原地水平甩头主导且缺乏低转速竖直脚步冲击（用于拦截耳机活动分类器上升沿误报 walking=true）。
+    func isRecentHighSpinArtifact(at t: TimeInterval, config: HeadGestureConfig) -> Bool {
+        let s = analyzeRange(lo: t - 3.0, hi: t, config: config)
+        return s.rotationalArtifact && !s.verticalStepActive && s.highYawSpinRatio >= 0.15
+    }
+
+    private func analyzeRange(lo: TimeInterval, hi: TimeInterval, config: HeadGestureConfig) -> Summary {
         var count = 0
+        var lowSpinCount = 0
+        var highSpinCount = 0
+        var highYawSpinCount = 0
         var sumSq = 0.0
-        var sumVertSq = 0.0
+        var sumLowSpinVertSq = 0.0
         var activeCount = 0
         var maxPitch = 0.0
         var maxYaw = 0.0
@@ -409,6 +531,8 @@ nonisolated struct HeadGestureGaitBuffer: Sendable {
         var lastVertPeakTime: TimeInterval = -.infinity
         var vertReversals = 0
 
+        let highSpinSq = config.gaitHighSpinRateRadPerSec * config.gaitHighSpinRateRadPerSec
+
         for e in entries {
             guard e.t >= lo else { continue }
             if e.t > hi { break }
@@ -420,24 +544,34 @@ nonisolated struct HeadGestureGaitBuffer: Sendable {
             if az > maxYaw { maxYaw = az }
             let magSq = e.rotX * e.rotX + e.rotY * e.rotY + e.rotZ * e.rotZ
             sumSq += magSq
-            sumVertSq += e.verticalAccelG * e.verticalAccelG
             if magSq >= config.gaitTurbulenceActiveRate * config.gaitTurbulenceActiveRate {
                 activeCount += 1
             }
-            if av >= config.gaitVerticalAccelThreshold {
-                let sign = e.verticalAccelG >= 0 ? 1 : -1
-                if lastVertSign == 0 {
-                    lastVertSign = sign
-                    lastVertPeakTime = e.t
-                } else if sign != lastVertSign {
-                    let dt = e.t - lastVertPeakTime
-                    if dt >= config.gaitMinHalfPeriodSec && dt <= config.gaitMaxHalfPeriodSec {
-                        vertReversals += 1
+            let isHighYaw = az >= config.gaitHighYawSpinRateRadPerSec
+            if isHighYaw {
+                highYawSpinCount += 1
+            }
+            if magSq >= highSpinSq || isHighYaw {
+                highSpinCount += 1
+            } else {
+                // 仅在低/中角速度帧统计竖直步频冲击，避免 4–6 rad/s 原地甩头离心加速度伪装成脚步冲击
+                lowSpinCount += 1
+                sumLowSpinVertSq += e.verticalAccelG * e.verticalAccelG
+                if av >= config.gaitVerticalAccelThreshold {
+                    let sign = e.verticalAccelG >= 0 ? 1 : -1
+                    if lastVertSign == 0 {
                         lastVertSign = sign
                         lastVertPeakTime = e.t
-                    } else if dt > config.gaitMaxHalfPeriodSec {
-                        lastVertSign = sign
-                        lastVertPeakTime = e.t
+                    } else if sign != lastVertSign {
+                        let dt = e.t - lastVertPeakTime
+                        if dt >= config.gaitMinHalfPeriodSec && dt <= config.gaitMaxHalfPeriodSec {
+                            vertReversals += 1
+                            lastVertSign = sign
+                            lastVertPeakTime = e.t
+                        } else if dt > config.gaitMaxHalfPeriodSec {
+                            lastVertSign = sign
+                            lastVertPeakTime = e.t
+                        }
                     }
                 }
             }
@@ -462,9 +596,13 @@ nonisolated struct HeadGestureGaitBuffer: Sendable {
         }
 
         let rms = count > 0 ? sqrt(sumSq / Double(count)) : 0
-        let vertRms = count > 0 ? sqrt(sumVertSq / Double(count)) : 0
+        let vertRms = lowSpinCount > 0 ? sqrt(sumLowSpinVertSq / Double(lowSpinCount)) : 0
         let activeRatio = count > 0 ? Double(activeCount) / Double(count) : 0
-        let verticalStepActive = count >= 25
+        let highSpinRatio = count > 0 ? Double(highSpinCount) / Double(count) : 0
+        let highYawSpinRatio = count > 0 ? Double(highYawSpinCount) / Double(count) : 0
+        let rotationalArtifact = count >= 15 && highSpinRatio >= config.gaitHighSpinArtifactRatio
+        let verticalStepActive = !rotationalArtifact
+            && lowSpinCount >= 20
             && vertReversals >= config.gaitMinVerticalStepReversals
             && vertRms >= config.gaitVerticalAccelMinRms
         let pitchRhythm = cadenceReversals >= config.gaitMinCadenceReversals
@@ -479,7 +617,9 @@ nonisolated struct HeadGestureGaitBuffer: Sendable {
             preYawPeak: maxYaw,
             preRmsTotal: rms,
             preActiveRatio: activeRatio,
-            pitchRhythmActive: pitchRhythm
+            pitchRhythmActive: pitchRhythm,
+            rotationalArtifact: rotationalArtifact,
+            highYawSpinRatio: highYawSpinRatio
         )
     }
 }
@@ -805,6 +945,8 @@ nonisolated struct HeadGestureClassifier: Sendable {
         var cumPitch: Double
         var cumYaw: Double
         var cumRoll: Double
+        /// 启用重力投影时，用投影角速度积分得到的主轴净位移（避免低头时 Euler 姿态角 roll/yaw 耦合）。
+        var integratedPrimary: Double = 0
         var settleSince: TimeInterval?
         var maxPauseSec: Double
     }
@@ -910,9 +1052,28 @@ nonisolated struct HeadGestureClassifier: Sendable {
         self.config = config
     }
 
-    mutating func setOSWalking(_ walking: Bool, source: HeadGestureActivitySource, at t: TimeInterval? = nil) {
+    var isPhoneWalking: Bool {
+        walkingState.phoneWalking
+    }
+
+    func isRecentHighSpinArtifact(at t: TimeInterval? = nil) -> Bool {
         let ts = t ?? lastSample?.timestamp ?? 0
+        return gaitBuffer.isRecentHighSpinArtifact(at: ts, config: config)
+    }
+
+    /// 更新 OS 活动状态；若耳机单方在原地高速水平甩头期间触发 walking=true 上升沿误报，则忽略并返回 false。
+    @discardableResult
+    mutating func setOSWalking(_ walking: Bool, source: HeadGestureActivitySource, at t: TimeInterval? = nil) -> Bool {
+        let ts = t ?? lastSample?.timestamp ?? 0
+        if source == .headphone,
+           walking,
+           !walkingState.headphoneWalking,
+           !walkingState.phoneWalking,
+           gaitBuffer.isRecentHighSpinArtifact(at: ts, config: config) {
+            return false
+        }
         walkingState.update(source: source, walking: walking, at: ts)
+        return true
     }
 
     mutating func setRecording(_ recording: Bool) {
@@ -996,17 +1157,18 @@ nonisolated struct HeadGestureClassifier: Sendable {
 
         // 2. 野值过滤：单帧角度跳变（pitch 超 60° / yaw 超 90°）或极端角速度（>15 rad/s）丢弃。
         //    不拿相对慢基线的绝对偏角判野值，避免正常转身 >90° 被误杀并锁死基线。
-        let stepDp = lastSample.map { Self.wrapAngle(s.pitch - $0.pitch) } ?? 0
-        let stepDy = lastSample.map { Self.wrapAngle(s.yaw - $0.yaw) } ?? 0
-        let stepDr = lastSample.map { Self.wrapAngle(s.roll - $0.roll) } ?? 0
+        let dt = lastSample.map { max(0.0, min(0.1, t - $0.timestamp)) } ?? 0.02
+        let rawStepDp = lastSample.map { Self.wrapAngle(s.pitch - $0.pitch) } ?? 0
+        let rawStepDy = lastSample.map { Self.wrapAngle(s.yaw - $0.yaw) } ?? 0
+        let rawStepDr = lastSample.map { Self.wrapAngle(s.roll - $0.roll) } ?? 0
         let extremeRate = max(abs(s.rotX), max(abs(s.rotY), abs(s.rotZ))) > 15.0
-        if abs(stepDp) > config.outlierMaxPitchRad || abs(stepDy) > config.outlierMaxYawRad || extremeRate {
+        if abs(rawStepDp) > config.outlierMaxPitchRad || abs(rawStepDy) > config.outlierMaxYawRad || extremeRate {
             if t - lastOutlierLogTime >= 0.5 {
                 lastOutlierLogTime = t
-                let cand: HeadGestureKind = abs(stepDy) > config.outlierMaxYawRad ? .shake : .nod
-                let amp = cand == .shake ? abs(stepDy) : abs(stepDp)
+                let cand: HeadGestureKind = abs(rawStepDy) > config.outlierMaxYawRad ? .shake : .nod
+                let amp = cand == .shake ? abs(rawStepDy) : abs(rawStepDp)
                 let rate = cand == .shake ? abs(s.rotZ) : abs(s.rotX)
-                let other = cand == .shake ? max(abs(stepDp), 1e-4) : max(abs(stepDy), 1e-4)
+                let other = cand == .shake ? max(abs(rawStepDp), 1e-4) : max(abs(rawStepDy), 1e-4)
                 out.rejections.append(HeadGestureRejection(
                     candidate: cand,
                     reason: .outlier,
@@ -1022,38 +1184,55 @@ nonisolated struct HeadGestureClassifier: Sendable {
         }
         lastSample = s
         walkingState.tick(at: t)
+
+        // 基于 CMDeviceMotion.gravity 投影到世界竖直轴坐标系（û=世界向上 → shake；水平面正交分离 nod / wobble）
+        let proj = HeadGestureGravityProjection.project(
+            rotX: s.rotX,
+            rotY: s.rotY,
+            rotZ: s.rotZ,
+            gravityX: s.gravityX,
+            gravityY: s.gravityY,
+            gravityZ: s.gravityZ
+        )
+        let wNod = proj.omegaNod
+        let wWobble = proj.omegaWobble
+        let wShake = proj.omegaShake
+        let stepDp = proj.usedGravity ? (wNod * dt) : rawStepDp
+        let stepDy = proj.usedGravity ? (wShake * dt) : rawStepDy
+        let stepDr = proj.usedGravity ? (wWobble * dt) : rawStepDr
+
         let vertAcc = s.verticalAccelG.isFinite ? s.verticalAccelG : 0
-        gaitBuffer.append(t: t, rotX: s.rotX, rotY: s.rotY, rotZ: s.rotZ, verticalAccelG: vertAcc)
+        gaitBuffer.append(t: t, rotX: wNod, rotY: wWobble, rotZ: wShake, verticalAccelG: vertAcc)
 
         let dp = Self.wrapAngle(s.pitch - base.pitch)
         let dy = Self.wrapAngle(s.yaw - base.yaw)
         let dr = Self.wrapAngle(s.roll - base.roll)
 
         // 3. 更新静止重武装状态（冷却过期后，连续静止满 0.3s 才重新武装）
-        updateArming(t: t, rotX: s.rotX, rotY: s.rotY, rotZ: s.rotZ)
+        updateArming(t: t, rotX: wNod, rotY: wWobble, rotZ: wShake)
 
         // 4. 0.9s 内的连续动作合并窗口：触发后若仍在同轴摆动则吸收尾段，避免一次连动拆成两次
         if let kind = lastTriggerKind, t <= lastShakeMergeUntil {
             if kind == .shake {
                 let mergeRate = (config.requireDoubleGesture ? config.repeatShakeRateThreshold : config.shakeRateThreshold) * config.candidateLogRatio
-                if abs(s.rotZ) >= mergeRate {
+                if abs(wShake) >= mergeRate {
                     stillSince = nil
                     return out
                 }
             } else if kind == .nod, config.requireDoubleGesture {
                 let mergeRate = config.repeatNodRateThreshold * config.candidateLogRatio
-                if abs(s.rotX) >= mergeRate {
+                if abs(wNod) >= mergeRate {
                     stillSince = nil
                     return out
                 }
             } else if kind == .wobble {
                 let mergeRate = config.repeatWobbleRateThreshold * config.candidateLogRatio
-                if abs(s.rotY) >= mergeRate {
+                if abs(wWobble) >= mergeRate {
                     stillSince = nil
                     return out
                 }
             } else if kind == .circleULDR || kind == .circleURDL {
-                let pyRate = sqrt(s.rotX * s.rotX + s.rotZ * s.rotZ)
+                let pyRate = sqrt(wNod * wNod + wShake * wShake)
                 if pyRate >= config.circleMinAxisRms {
                     stillSince = nil
                     return out
@@ -1062,9 +1241,9 @@ nonisolated struct HeadGestureClassifier: Sendable {
         }
 
         // 4.5 画圈检测（上→左→下→右 circleULDR / 反方向 circleURDL）：
-        // 仅在不在画圈合并期内更新，避免一次连续多圈重复触发
+        // 仅在不在画圈合并期内更新，避免一次连续多圈重复触发；使用重力投影后的 (wNod, wWobble, wShake)，低头画圈同样稳定
         if t > lastCircleMergeUntil {
-            if let det = circleTracker.appendAndEvaluate(t: t, rotX: s.rotX, rotY: s.rotY, rotZ: s.rotZ, config: config) {
+            if let det = circleTracker.appendAndEvaluate(t: t, rotX: wNod, rotY: wWobble, rotZ: wShake, config: config) {
                 let isULDR = det.kind == .circleULDR
                 if let gate = gateRejectReason(at: t, isPrimary: isULDR) {
                     emitRejection(HeadGestureRejection(
@@ -1097,7 +1276,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
                 }
             }
         } else {
-            let pyRate = sqrt(s.rotX * s.rotX + s.rotZ * s.rotZ)
+            let pyRate = sqrt(wNod * wNod + wShake * wShake)
             if pyRate >= config.circleMinAxisRms {
                 stillSince = nil
             }
@@ -1124,9 +1303,10 @@ nonisolated struct HeadGestureClassifier: Sendable {
                 stepDp: stepDp,
                 stepDy: stepDy,
                 stepDr: stepDr,
-                rotX: s.rotX,
-                rotY: s.rotY,
-                rotZ: s.rotZ,
+                rotX: wNod,
+                rotY: wWobble,
+                rotZ: wShake,
+                useIntegratedPrimary: proj.usedGravity,
                 out: &out
             )
             let nodCand = stepRepeatAxis(
@@ -1138,9 +1318,10 @@ nonisolated struct HeadGestureClassifier: Sendable {
                 stepDp: stepDp,
                 stepDy: stepDy,
                 stepDr: stepDr,
-                rotX: s.rotX,
-                rotY: s.rotY,
-                rotZ: s.rotZ,
+                rotX: wNod,
+                rotY: wWobble,
+                rotZ: wShake,
+                useIntegratedPrimary: proj.usedGravity,
                 out: &out
             )
             let wobbleCand = stepRepeatAxis(
@@ -1152,9 +1333,10 @@ nonisolated struct HeadGestureClassifier: Sendable {
                 stepDp: stepDp,
                 stepDy: stepDy,
                 stepDr: stepDr,
-                rotX: s.rotX,
-                rotY: s.rotY,
-                rotZ: s.rotZ,
+                rotX: wNod,
+                rotY: wWobble,
+                rotZ: wShake,
+                useIntegratedPrimary: proj.usedGravity,
                 out: &out
             )
             // 三轴候选同时满足时，按累计位移选主轴最大的；若另一轴在途中且累计位移明显占优，不让副轴抢跑
@@ -1169,11 +1351,11 @@ nonisolated struct HeadGestureClassifier: Sendable {
             repeatNodTrack = nil
             repeatShakeTrack = nil
             let beforePrimary = out.events.count
-            stepShake(t: t, pitch: s.pitch, yaw: s.yaw, roll: s.roll, rotZ: s.rotZ, out: &out)
+            stepShake(t: t, pitch: s.pitch, yaw: s.yaw, roll: s.roll, rotZ: wShake, out: &out)
             if out.events.count > beforePrimary {
                 return out
             }
-            stepNod(t: t, pitch: s.pitch, yaw: s.yaw, roll: s.roll, rotX: s.rotX, rotZ: s.rotZ, out: &out)
+            stepNod(t: t, pitch: s.pitch, yaw: s.yaw, roll: s.roll, rotX: wNod, rotZ: wShake, out: &out)
             if out.events.count > beforePrimary {
                 return out
             }
@@ -1186,9 +1368,10 @@ nonisolated struct HeadGestureClassifier: Sendable {
                 stepDp: stepDp,
                 stepDy: stepDy,
                 stepDr: stepDr,
-                rotX: s.rotX,
-                rotY: s.rotY,
-                rotZ: s.rotZ,
+                rotX: wNod,
+                rotY: wWobble,
+                rotZ: wShake,
+                useIntegratedPrimary: proj.usedGravity,
                 out: &out
             ) {
                 commitTrigger(wobbleCand.event, out: &out)
@@ -1489,6 +1672,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
         rotX: Double,
         rotY: Double,
         rotZ: Double,
+        useIntegratedPrimary: Bool = false,
         out: inout HeadGestureStepOutput
     ) -> RepeatCandidate? {
         let rateThresh: Double
@@ -1589,6 +1773,12 @@ nonisolated struct HeadGestureClassifier: Sendable {
             default:
                 break
             }
+            let initStepPrimary: Double = switch kind {
+            case .nod: stepDp
+            case .shake: stepDy
+            case .wobble: stepDr
+            default: 0
+            }
             saveTrack(RepeatTrack(
                 startTime: t,
                 startPitch: pitch,
@@ -1600,11 +1790,12 @@ nonisolated struct HeadGestureClassifier: Sendable {
                 peakPrimaryRate: absPrimary,
                 peakOtherRate: absOther,
                 currentSegPeakRate: absPrimary,
-                maxPrimaryPos: 0,
-                maxPrimaryNeg: 0,
+                maxPrimaryPos: max(0, initStepPrimary),
+                maxPrimaryNeg: max(0, -initStepPrimary),
                 cumPitch: abs(stepDp),
                 cumYaw: abs(stepDy),
                 cumRoll: abs(stepDr),
+                integratedPrimary: initStepPrimary,
                 settleSince: nil,
                 maxPauseSec: 0
             ))
@@ -1618,14 +1809,27 @@ nonisolated struct HeadGestureClassifier: Sendable {
             return nil
         }
 
-        let dp = Self.wrapAngle(pitch - tr.startPitch)
-        let dy = Self.wrapAngle(yaw - tr.startYaw)
-        let dr = Self.wrapAngle(roll - tr.startRoll)
-        let primaryDelta: Double = switch kind {
-        case .nod: dp
-        case .shake: dy
-        case .wobble: dr
+        let stepPrimary: Double = switch kind {
+        case .nod: stepDp
+        case .shake: stepDy
+        case .wobble: stepDr
         default: 0
+        }
+        tr.integratedPrimary += stepPrimary
+
+        let primaryDelta: Double
+        if useIntegratedPrimary {
+            primaryDelta = tr.integratedPrimary
+        } else {
+            let dp = Self.wrapAngle(pitch - tr.startPitch)
+            let dy = Self.wrapAngle(yaw - tr.startYaw)
+            let dr = Self.wrapAngle(roll - tr.startRoll)
+            primaryDelta = switch kind {
+            case .nod: dp
+            case .shake: dy
+            case .wobble: dr
+            default: 0
+            }
         }
 
         tr.peakPrimaryRate = max(tr.peakPrimaryRate, absPrimary)
@@ -3522,7 +3726,13 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
         if isMovingOnFoot && activity.confidence == .low { return }
         if !isMovingOnFoot && !activity.stationary && activity.confidence == .low { return }
 
-        classifier.setOSWalking(isMovingOnFoot, source: source)
+        // 原地猛烈甩头（4–6 rad/s）会骗过耳机 CMHeadphoneActivityManager 上升沿误报 walking=true（12-25 10:23 实测）；
+        // 统一由 classifier.setOSWalking 在手机未报走路且近期为高速水平甩头伪影时拦截。
+        let accepted = classifier.setOSWalking(isMovingOnFoot, source: source)
+        if !accepted {
+            log("活动状态变化[耳机]：walking=\(activity.walking) running=\(activity.running) 忽略（疑似原地高速甩头伪影）")
+            return
+        }
         let prev = lastLoggedOSWalking
         let next: (headphone: Bool, phone: Bool) = switch source {
         case .headphone: (isMovingOnFoot, prev.phone)
@@ -3652,7 +3862,10 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
             rotX: m.rotationRate.x,
             rotY: m.rotationRate.y,
             rotZ: m.rotationRate.z,
-            verticalAccelG: verticalAccelG
+            verticalAccelG: verticalAccelG,
+            gravityX: g.x,
+            gravityY: g.y,
+            gravityZ: g.z
         )
 
         if !loggedFirstFrame {

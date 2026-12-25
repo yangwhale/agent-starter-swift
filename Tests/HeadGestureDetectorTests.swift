@@ -1693,5 +1693,197 @@ do {
           "DEBUG 气泡文案字段不完整：\(dbgLine)")
 }
 
+// 37. 重力世界竖直轴投影 + 原地快速摇头不误触走路抑制（12-25 10:23 低头看手机实证）：
+//     - 低头 30° / 45° / 60° 静态俯仰下绕世界竖直轴纯左右摇头：未投影时 yaw/roll 劈半 (ratio≈1.0)，
+//       投影后稳稳识别 shake 且 ratio >> 2.05，nod/wobble 0 串类；
+//     - 低头 45° 下纯点头 / 纯摆头 / 画圈照常准确识别不串类；
+//     - 奇异点保护（侧躺 85° 耳朵朝下 / 低头 89° / 无效重力 0）无 NaN 且保持正交；
+//     - 原地 4–6 rad/s 快速连续摇头产生的偏心离心加速度 + 耳机误报 walking=true 不再误触走路抑制，
+//       而真实低角速度走路步态抑制保持完好。
+do {
+    // (a) 纯投影正交性与奇异点退化保护验证
+    for deg in [0.0, 30.0, 45.0, 60.0, 88.0] {
+        let th = deg * .pi / 180.0
+        // 低头 th 弧度：重力在耳机局部坐标系下 g = (0, sin(th), -cos(th))，世界向上 û = (0, -sin(th), cos(th))
+        let gx = 0.0, gy = sin(th), gz = -cos(th)
+        let omega = 4.0
+        // 绕世界竖直轴纯水平摇头：局部陀螺读数 ω = omega * û
+        let pShake = HeadGestureGravityProjection.project(
+            rotX: 0.0, rotY: -omega * sin(th), rotZ: omega * cos(th),
+            gravityX: gx, gravityY: gy, gravityZ: gz
+        )
+        check(pShake.usedGravity, "低头 \(Int(deg))° 应启用重力投影")
+        check(abs(pShake.omegaShake - omega) < 1e-6 && abs(pShake.omegaNod) < 1e-6 && abs(pShake.omegaWobble) < 1e-6,
+              "低头 \(Int(deg))° 纯水平摇头投影应 100% 落在 shake 轴，实际 \(pShake)")
+
+        // 低头 th 下的纯点头（绕耳机局部 +X 轴）
+        let pNod = HeadGestureGravityProjection.project(
+            rotX: 2.5, rotY: 0.0, rotZ: 0.0,
+            gravityX: gx, gravityY: gy, gravityZ: gz
+        )
+        check(abs(pNod.omegaNod - 2.5) < 1e-6 && abs(pNod.omegaShake) < 1e-6 && abs(pNod.omegaWobble) < 1e-6,
+              "低头 \(Int(deg))° 纯点头应 100% 落在 nod 轴，实际 \(pNod)")
+
+        // 低头 th 下的纯水平前向摆头（绕水平面 ê_wobble = (0, cos(th), sin(th))）
+        let pWob = HeadGestureGravityProjection.project(
+            rotX: 0.0, rotY: 2.0 * cos(th), rotZ: 2.0 * sin(th),
+            gravityX: gx, gravityY: gy, gravityZ: gz
+        )
+        check(abs(pWob.omegaWobble - 2.0) < 1e-6 && abs(pWob.omegaShake) < 1e-6 && abs(pWob.omegaNod) < 1e-6,
+              "低头 \(Int(deg))° 纯摆头应 100% 落在 wobble 轴，实际 \(pWob)")
+    }
+
+    // 侧躺耳朵朝下（85° / 90°，|u_x| > 0.99）奇异点退化保护
+    let pSide = HeadGestureGravityProjection.project(
+        rotX: 3.0, rotY: 0.5, rotZ: -0.2,
+        gravityX: -0.996, gravityY: 0.0, gravityZ: -0.087
+    )
+    check(pSide.usedGravity && pSide.omegaShake.isFinite && pSide.omegaNod.isFinite && pSide.omegaWobble.isFinite,
+          "侧躺奇异点投影必须有限且不崩溃，实际 \(pSide)")
+    check(abs(pSide.omegaShake - (3.0 * 0.996 - 0.2 * 0.087)) < 1e-3,
+          "侧躺时 ω_shake 仍应严格等于 ω · û，实际 \(pSide)")
+
+    // 无效重力（‖g‖ < 0.2）安全退回原始局部坐标
+    let pZeroG = HeadGestureGravityProjection.project(rotX: 1.1, rotY: 2.2, rotZ: 3.3, gravityX: 0.01, gravityY: 0.0, gravityZ: 0.0)
+    check(!pZeroG.usedGravity && pZeroG.omegaNod == 1.1 && pZeroG.omegaWobble == 2.2 && pZeroG.omegaShake == 3.3,
+          "无效重力应安全退回原始角速度，实际 \(pZeroG)")
+
+    // (b) 端到端分类器：低头 30° / 45° / 60° 静态俯仰下纯左右摇头（含耦合进局部 roll 的真实陀螺读数）
+    func synthTiltedWorldShake(pitchDownDeg: Double, startT: Double = 1.0, segDur: Double = 0.14, worldAmp: Double = 0.35, vertG: Double = 0.0) -> [HeadGestureSample] {
+        let th = pitchDownDeg * .pi / 180.0
+        let gx = 0.0, gy = sin(th), gz = -cos(th)
+        let dt = 0.02
+        var samples: [HeadGestureSample] = []
+        var t = startT
+        var p = -th, y = 0.0, r = 0.0
+        for sign in [1.0, -1.0, 1.0] {
+            let steps = max(2, Int((segDur / dt).rounded()))
+            for i in 1 ... steps {
+                t += dt
+                let u = Double(i) / Double(steps)
+                let wWorld = sign * (worldAmp / segDur) * (.pi / 2.0) * sin(.pi * u)
+                // 局部陀螺读数被静态低头角劈成 rotZ = w*cos(th), rotY = -w*sin(th)
+                let rx = 0.08 * wWorld // 模拟真实轻微点头抖动
+                let ry = -wWorld * sin(th)
+                let rz = wWorld * cos(th)
+                p += rx * dt
+                y += rz * dt
+                r += ry * dt
+                let va = vertG * sin(2.0 * .pi * 2.5 * t)
+                samples.append(HeadGestureSample(
+                    timestamp: t, pitch: p, yaw: y, roll: r,
+                    rotX: rx, rotY: ry, rotZ: rz,
+                    verticalAccelG: va,
+                    gravityX: gx, gravityY: gy, gravityZ: gz
+                ))
+            }
+        }
+        return samples
+    }
+
+    for deg in [30.0, 45.0, 60.0] {
+        var cTilt = HeadGestureClassifier()
+        let th = deg * .pi / 180.0
+        let gx = 0.0, gy = sin(th), gz = -cos(th)
+        for i in 0 ..< 15 {
+            _ = cTilt.process(HeadGestureSample(
+                timestamp: 0.02 * Double(i), pitch: -th, yaw: 0, roll: 0,
+                rotX: 0, rotY: 0, rotZ: 0,
+                gravityX: gx, gravityY: gy, gravityZ: gz
+            ))
+        }
+        let res = feed(&cTilt, synthTiltedWorldShake(pitchDownDeg: deg, startT: 1.0, segDur: 0.14, worldAmp: 0.35))
+        check(res.events.count == 1 && res.events[0].kind == .shake,
+              "低头 \(Int(deg))° 纯左右摇头应稳稳识别 shake（无 wobble/nod 串类），实际 \(res.events) / \(res.rejections)")
+        if let ev = res.events.first {
+            check(ev.dominanceRatio > 5.0,
+                  "低头 \(Int(deg))° 投影后 shake ratio 应远高于 2.05，实际 \(ev.dominanceRatio)")
+        }
+    }
+
+    // (c) 低头 45° 下纯点头与纯摆头均正常识别且不串类 shake
+    do {
+        let deg = 45.0
+        let th = deg * .pi / 180.0
+        let gx = 0.0, gy = sin(th), gz = -cos(th)
+        let dt = 0.02
+
+        var cTiltNod = HeadGestureClassifier()
+        for i in 0 ..< 15 {
+            _ = cTiltNod.process(HeadGestureSample(timestamp: 0.02 * Double(i), pitch: -th, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0, gravityX: gx, gravityY: gy, gravityZ: gz))
+        }
+        var nodSamples: [HeadGestureSample] = []
+        var t = 1.0, p = -th
+        for sign in [-1.0, 1.0, -1.0] {
+            for i in 1 ... 8 {
+                t += dt
+                let rx = sign * (0.20 / 0.16) * (.pi / 2.0) * sin(.pi * Double(i) / 8.0)
+                p += rx * dt
+                nodSamples.append(HeadGestureSample(timestamp: t, pitch: p, yaw: 0, roll: 0, rotX: rx, rotY: 0, rotZ: 0, gravityX: gx, gravityY: gy, gravityZ: gz))
+            }
+        }
+        let rNod = feed(&cTiltNod, nodSamples)
+        check(rNod.events.count == 1 && rNod.events[0].kind == .nod, "低头 45° 纯点头应识别 nod，实际 \(rNod.events)")
+
+        var cTiltWob = HeadGestureClassifier()
+        for i in 0 ..< 15 {
+            _ = cTiltWob.process(HeadGestureSample(timestamp: 0.02 * Double(i), pitch: -th, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0, gravityX: gx, gravityY: gy, gravityZ: gz))
+        }
+        var wobSamples: [HeadGestureSample] = []
+        t = 1.0
+        var y = 0.0, r = 0.0
+        for sign in [1.0, -1.0, 1.0] {
+            for i in 1 ... 8 {
+                t += dt
+                let wW = sign * (0.22 / 0.16) * (.pi / 2.0) * sin(.pi * Double(i) / 8.0)
+                let ry = wW * cos(th), rz = wW * sin(th)
+                y += rz * dt; r += ry * dt
+                wobSamples.append(HeadGestureSample(timestamp: t, pitch: -th, yaw: y, roll: r, rotX: 0, rotY: ry, rotZ: rz, gravityX: gx, gravityY: gy, gravityZ: gz))
+            }
+        }
+        let rWob = feed(&cTiltWob, wobSamples)
+        check(rWob.events.count == 1 && rWob.events[0].kind == .wobble, "低头 45° 纯摆头应识别 wobble，实际 \(rWob.events)")
+    }
+
+    // (d) 原地快速连续猛烈摇头（4–6 rad/s）伴随偏心离心加速度 (0.25g) + 耳机误报 walking=true → 不误触走路抑制！
+    do {
+        var cSpin = HeadGestureClassifier()
+        let th = 45.0 * .pi / 180.0
+        let gx = 0.0, gy = sin(th), gz = -cos(th)
+        for i in 0 ..< 15 {
+            _ = cSpin.process(HeadGestureSample(timestamp: 0.02 * Double(i), pitch: -th, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0, gravityX: gx, gravityY: gy, gravityZ: gz))
+        }
+        // 先连续猛烈甩头 2.2s（模拟 10:23:14–10:23:17 高速 4.5 rad/s 伴 0.24g 离心加速度），期间耳机误报 walking=true
+        var spinPre: [HeadGestureSample] = []
+        var t = 1.0
+        for i in 1 ... 110 {
+            t = 1.0 + Double(i) * 0.02
+            let wWorld = 4.8 * sin(2.0 * .pi * 2.2 * (t - 1.0))
+            let va = 0.24 * sin(2.0 * .pi * 2.2 * (t - 1.0))
+            spinPre.append(HeadGestureSample(
+                timestamp: t, pitch: -th, yaw: 0, roll: 0,
+                rotX: 0.1, rotY: -wWorld * sin(th), rotZ: wWorld * cos(th),
+                verticalAccelG: va,
+                gravityX: gx, gravityY: gy, gravityZ: gz
+            ))
+        }
+        _ = feed(&cSpin, spinPre)
+        check(cSpin.isRecentHighSpinArtifact(at: t), "高速原地甩头窗口应被识别为旋转伪影")
+        // 模拟耳机活动分类器上升沿误报 walking=true（手机未报）→ 必须被忽略
+        let accepted = cSpin.setOSWalking(true, source: .headphone, at: t)
+        check(!accepted, "高速原地甩头期间耳机单方 walking=true 上升沿误报必须被拦截")
+        // 短暂停顿 0.35s 重武装后再做一次干净的 45° 低头摇头 → 绝不应被走路抑制拦截！
+        for i in 1 ... 22 {
+            t += 0.02
+            _ = cSpin.process(HeadGestureSample(timestamp: t, pitch: -th, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0, gravityX: gx, gravityY: gy, gravityZ: gz))
+        }
+        let rAfterSpin = feed(&cSpin, synthTiltedWorldShake(pitchDownDeg: 45.0, startT: t, segDur: 0.14, worldAmp: 0.35, vertG: 0.20))
+        check(rAfterSpin.events.contains { $0.kind == .shake },
+              "原地快速甩头后即使耳机误报 walking=true 也不应被走路抑制锁死，实际 \(rAfterSpin.events) / \(rAfterSpin.rejections)")
+        check(!rAfterSpin.rejections.contains { $0.reason == .walkingGait },
+              "原地甩头伪影不应产生 walkingGait 拒因，实际 \(rAfterSpin.rejections)")
+    }
+}
+
 print("HeadGestureDetectorTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
