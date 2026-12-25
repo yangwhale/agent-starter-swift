@@ -302,6 +302,58 @@ do {
     ))
     check(rWob.events.count == 1 && rWob.events[0].kind == .wobble,
           "低头 45° 摆头应识别 wobble，实际 \(rWob.events) / \(rWob.rejections)")
+
+    // 5b. wobble 收紧实证：300–700ms 真摆头通过（含 12:35 滤波真样本 2.87 rad/s / 520ms），
+    //     18:56 / 18:59 两条停步慢歪误触（peak=1.00/0.86, dur=1140/1060ms）及单独超低速/超时慢歪均拒绝
+    for (label, d, segDur, amp, coupling) in [
+        ("11:57滤波真摆头(dur≈0.38s, amp=0.23)", 0.0, 0.16, 0.23, 0.22),
+        ("12:35滤波真摆头(dur≈0.52s, amp=0.38)", 25.0, 0.22, 0.38, 0.18),
+        ("温和真摆头(dur≈0.64s, amp=0.28)", 0.0, 0.28, 0.28, 0.20),
+    ] {
+        var cTrueWob = HeadGestureClassifier()
+        prime(&cTrueWob, pitchDownDeg: d)
+        let rTrueWob = feed(&cTrueWob, synthTiltedAxisGesture(
+            axis: .wobble, pitchDownDeg: d, startT: 1.0, segDur: segDur, worldAmp: amp, otherCoupling: coupling
+        ))
+        check(rTrueWob.events.count == 1 && rTrueWob.events[0].kind == .wobble,
+              "\(label) 必须稳稳通过 wobble，实际 \(rTrueWob.events) / \(rTrueWob.rejections)")
+    }
+
+    // 误触 1：18:56:13 类（peak≈1.00 rad/s, amp=0.23, dur≈1140ms, ratio≈1.77）→ 拒绝
+    var cFalseWob1 = HeadGestureClassifier()
+    prime(&cFalseWob1)
+    let rFW1 = feed(&cFalseWob1, synthTiltedAxisGesture(
+        axis: .wobble, startT: 1.0, segDur: 0.50, worldAmp: 0.32, otherCoupling: 0.45
+    ))
+    check(rFW1.events.filter { $0.kind == .wobble }.isEmpty,
+          "18:56 误触 1 (peak≈1.00, dur≈1140ms) 必须被拒，实际 \(rFW1.events)")
+
+    // 误触 2：18:59:44 类（peak≈0.86 rad/s, amp=0.32, dur≈1060ms, ratio≈2.16）→ 拒绝
+    var cFalseWob2 = HeadGestureClassifier()
+    prime(&cFalseWob2)
+    let rFW2 = feed(&cFalseWob2, synthTiltedAxisGesture(
+        axis: .wobble, startT: 1.0, segDur: 0.48, worldAmp: 0.27, otherCoupling: 0.35
+    ))
+    check(rFW2.events.filter { $0.kind == .wobble }.isEmpty,
+          "18:59 误触 2 (peak≈0.86, dur≈1060ms) 必须被拒，实际 \(rFW2.events)")
+
+    // 单独卡峰值：快但低速（dur≈0.60s <= 0.85s，peak≈0.96 < 1.10）→ 拒绝
+    var cLowPeakWob = HeadGestureClassifier()
+    prime(&cLowPeakWob)
+    let rLPW = feed(&cLowPeakWob, synthTiltedAxisGesture(
+        axis: .wobble, startT: 1.0, segDur: 0.28, worldAmp: 0.17, otherCoupling: 0.20
+    ))
+    check(rLPW.events.filter { $0.kind == .wobble }.isEmpty,
+          "低速摆头 (peak<1.10 rad/s) 必须被拒，实际 \(rLPW.events)")
+
+    // 单独卡时长：峰够高但拖长（peak≈1.30 >= 1.10，但两段耗时 ~1.00s > 0.85s）→ 拒绝
+    var cSlowWob = HeadGestureClassifier()
+    prime(&cSlowWob)
+    let rSW = feed(&cSlowWob, synthTiltedAxisGesture(
+        axis: .wobble, startT: 1.0, segDur: 0.48, worldAmp: 0.40, otherCoupling: 0.20
+    ))
+    check(rSW.events.filter { $0.kind == .wobble }.isEmpty,
+          "超时慢摆头 (dur>0.85s) 必须被拒，实际 \(rSW.events)")
 }
 
 // 6. 误触拦截：扭头看一眼再回（仅 1 次零交叉）、段间停顿 >0.40s、单向偏头不回正、慢拧脖子、低纯度三轴混动、60s 说话轻晃
