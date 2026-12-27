@@ -772,12 +772,6 @@ struct CCChatMenu: View {
                 Label("诊断", systemImage: "waveform.badge.magnifyingglass")
             }
             #endif
-            Divider()
-            Button(role: .destructive) {
-                Task { await rooms.endAll() }
-            } label: {
-                Label("挂断全部", systemImage: "phone.down.fill")
-            }
         } label: {
             // 原来 label 就是这一个没给 frame 的符号：ellipsis 的外框只包住三个点（扁扁一长条），
             // 标题栏又是 `.buttonStyle(.plain)` ＋ `.fixedSize()` ⇒ 必须点中点点本身（Chris 12-15 12:48）。
