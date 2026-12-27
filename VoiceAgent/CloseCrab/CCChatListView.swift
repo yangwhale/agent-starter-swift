@@ -714,22 +714,48 @@ struct CCChatMenu: View {
                 }
             }
             #if os(iOS)
-            // 「语音常开」与「点头说话」只有 iOS 有（`CCAudioSessionPolicy` / CoreMotion 为 iOS 能力），Mac 按实际能力不显示。
-            Section {
-                Button {
-                    policy.setHeadsetControl(!policy.headsetControl)
-                } label: {
-                    Label(policy.headsetControl ? "语音常开：开" : "语音常开：关",
-                          systemImage: policy.headsetControl ? "checkmark.circle.fill" : "circle")
+            // 三档语音模式（默认模式 / 语音常开 / 头部控制）仅 iOS 具备音频会话常开与耳机头部姿态能力；Mac 菜单不显示。
+            Section("语音模式") {
+                ForEach(CCVoiceMode.allCases) { mode in
+                    Button {
+                        policy.setVoiceMode(mode)
+                    } label: {
+                        Label(
+                            mode.label,
+                            systemImage: policy.voiceMode == mode ? "checkmark.circle.fill" : "circle"
+                        )
+                    }
                 }
-                Button {
-                    policy.setHandsFreeMode1(!policy.handsFreeMode1)
-                } label: {
-                    Label(policy.handsFreeMode1 ? "点头说话：开" : "点头说话：关",
-                          systemImage: policy.handsFreeMode1 ? "checkmark.circle.fill" : "circle")
+                if policy.voiceMode == .headControl {
+                    Menu {
+                        Button {
+                            policy.setHeadGesture(nod: !policy.headGestureNod)
+                        } label: {
+                            Label("点头（说话 / 发送）", systemImage: policy.headGestureNod ? "checkmark.circle.fill" : "circle")
+                        }
+                        Button {
+                            policy.setHeadGesture(shake: !policy.headGestureShake)
+                        } label: {
+                            Label("摇头（跳过音频）", systemImage: policy.headGestureShake ? "checkmark.circle.fill" : "circle")
+                        }
+                        Button {
+                            policy.setHeadGesture(wobble: !policy.headGestureWobble)
+                        } label: {
+                            Label("摆头（选推荐项）", systemImage: policy.headGestureWobble ? "checkmark.circle.fill" : "circle")
+                        }
+                        Button {
+                            policy.setHeadGesture(circle: !policy.headGestureCircle)
+                        } label: {
+                            Label("画圈（重播）", systemImage: policy.headGestureCircle ? "checkmark.circle.fill" : "circle")
+                        }
+                    } label: {
+                        Label(
+                            "头部手势（\(policy.headGestureToggles.enabledCount)/4）",
+                            systemImage: "slider.horizontal.3"
+                        )
+                    }
                 }
-                .disabled(!policy.headsetControl)
-                Text(verbatim: CCAudioSessionPolicy.voiceAlwaysOnShortNote)
+                Text(verbatim: policy.voiceMode.shortNote)
             }
             #endif
             Button {

@@ -1,5 +1,44 @@
 import Foundation
 
+/// 三档语音模式（Chris 2026-12-27 17:08 定，递进关系：后一档包含前一档全部行为）：
+/// 1. `defaultMode`（默认模式）：不常开麦，按住屏幕用手机麦说话；头部手势仅记日志。
+/// 2. `voiceAlwaysOn`（语音常开）：麦一直待命（未插外接麦走耳机麦 HFP，插外接麦走外接麦且耳机留 A2DP 出声、静音键即说话键）；头部手势仅记日志。
+/// 3. `headControl`（头部控制）：包含语音常开的全部行为，再加上四个独立勾选的头部手势（点头/摇头/摆头/画圈）。
+nonisolated enum CCVoiceMode: String, CaseIterable, Identifiable, Sendable, Equatable {
+    case defaultMode = "default"
+    case voiceAlwaysOn = "voiceAlwaysOn"
+    case headControl = "headControl"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .defaultMode: "默认模式"
+        case .voiceAlwaysOn: "语音常开"
+        case .headControl: "头部控制"
+        }
+    }
+
+    /// 分段选择器下方的一行短说明，随当前档位切换（不含任何 HFP 限制说法）。
+    var shortNote: String {
+        switch self {
+        case .defaultMode: "按住屏幕用手机麦说话，头部手势仅记日志"
+        case .voiceAlwaysOn: "麦一直待命，插外接麦时静音键即说话，手势仅记日志"
+        case .headControl: "语音常开，并启用下方勾选的头部手势"
+        }
+    }
+
+    /// 是否启用语音常开（独占持麦 + 耳机/外接麦常开待命）。
+    var keepsVoiceAlwaysOn: Bool {
+        self != .defaultMode
+    }
+
+    /// 是否允许响应头部手势（仅「头部控制」档生效；默认模式与语音常开仅记日志）。
+    var enablesHeadControl: Bool {
+        self == .headControl
+    }
+}
+
 /// 音频会话自愈退避、后台挂麦重试与「挂断全部」音频释放的纯逻辑规则（零 UIKit / AVFAudio / LiveKit 依赖，可离线单测）。
 ///
 /// 覆盖 2026-12-27 11:28/11:33 报的两个音频 bug：
@@ -102,65 +141,98 @@ nonisolated enum CCAudioRecoveryRules {
         }
     }
 
-    // MARK: - 开关合并迁移（2026-12-27：「独占音频」+「无手模式一」→「语音常开」+「点头说话」子开关）
+    // MARK: - 三档语音模式一次性迁移（2026-12-27 17:08：默认模式 / 语音常开 / 头部控制 + 四个独立手势勾选）
 
-    enum VoiceAlwaysOnMigration {
-        /// 新用户的「点头说话」默认关：避免未显式开启时说话/日常点头误触发开始录音，且插外接麦自动开「语音常开」时不干扰外接麦静音键。
-        static let defaultNodToTalk = false
-        /// 新用户的「语音常开」默认关（沿用省电默认）。
-        static let defaultVoiceAlwaysOn = false
+    enum VoiceModeMigration {
+        /// 新用户默认进「默认模式」；进入「头部控制」时四个手势默认全部勾上。
+        static let defaultMode: CCVoiceMode = .defaultMode
+        static let defaultGestureEnabled = true
 
         struct Result: Sendable, Equatable {
-            let voiceAlwaysOn: Bool
-            let nodToTalk: Bool
+            let mode: CCVoiceMode
+            let nodEnabled: Bool
+            let shakeEnabled: Bool
+            let wobbleEnabled: Bool
+            let circleEnabled: Bool
             let didMigrate: Bool
         }
 
-        /// 老用户一次性迁移规则（Chris 12-27 16:35）：
-        /// - 只要原来开着「独占音频」或「无手模式一」任意一个，升级后「语音常开」= 开；
-        /// - 原来开着「无手模式一」的，「点头说话」= 开；
-        /// - 已迁移过（`alreadyMigrated == true`）不再重复合并，尊重用户迁移后的手动开关操作。
+        /// 老用户一次性迁移规则（Chris 12-27 17:08）：
+        /// - 已有持久化三档 `savedModeRaw` ⇒ 不再迁移，保留当前档位与各手势单独勾选状态；
+        /// - 原来开着「无手模式一」（`legacyHandsFree1 == true`）⇒ 升级后进「头部控制」，四个手势全勾；
+        /// - 只开了「独占音频 / 语音常开」（`legacyExclusive == true && legacyHandsFree1 != true`）⇒ 进「语音常开」，四个手势默认全勾；
+        /// - 两个都没开（或新用户）⇒ 进「默认模式」，四个手势默认全勾。
         static func migrate(
-            alreadyMigrated: Bool,
+            savedModeRaw: String?,
             legacyExclusive: Bool?,
-            legacyHandsFree1: Bool?
+            legacyHandsFree1: Bool?,
+            savedNod: Bool? = nil,
+            savedShake: Bool? = nil,
+            savedWobble: Bool? = nil,
+            savedCircle: Bool? = nil
         ) -> Result {
-            let oldExcl = legacyExclusive ?? defaultVoiceAlwaysOn
-            let oldHF1 = legacyHandsFree1 ?? defaultNodToTalk
-            guard !alreadyMigrated else {
-                return Result(voiceAlwaysOn: oldExcl, nodToTalk: oldHF1, didMigrate: false)
+            if let raw = savedModeRaw, let existing = CCVoiceMode(rawValue: raw) {
+                return Result(
+                    mode: existing,
+                    nodEnabled: savedNod ?? defaultGestureEnabled,
+                    shakeEnabled: savedShake ?? defaultGestureEnabled,
+                    wobbleEnabled: savedWobble ?? defaultGestureEnabled,
+                    circleEnabled: savedCircle ?? defaultGestureEnabled,
+                    didMigrate: false
+                )
+            }
+            let oldExcl = legacyExclusive ?? false
+            let oldHF1 = legacyHandsFree1 ?? false
+            let mode: CCVoiceMode
+            if oldHF1 {
+                mode = .headControl
+            } else if oldExcl {
+                mode = .voiceAlwaysOn
+            } else {
+                mode = .defaultMode
             }
             return Result(
-                voiceAlwaysOn: oldExcl || oldHF1,
-                nodToTalk: oldHF1,
+                mode: mode,
+                nodEnabled: defaultGestureEnabled,
+                shakeEnabled: defaultGestureEnabled,
+                wobbleEnabled: defaultGestureEnabled,
+                circleEnabled: defaultGestureEnabled,
                 didMigrate: true
             )
+        }
+
+        /// 外接麦插拔时的三档切档规则（配合 `CCExternalMicRules.Mode`）：
+        /// - 插上外接麦：若当前是「默认模式」自动切到「语音常开」；已在「语音常开」或「头部控制」则保持不动；
+        /// - 拔掉外接麦（且插着期间用户未手动改档）：若插之前是「默认模式」则恢复「默认模式」，否则保持不动。
+        static func applyExternalMicAuto(current: CCVoiceMode, setExclusive: Bool) -> CCVoiceMode {
+            if setExclusive {
+                return current == .defaultMode ? .voiceAlwaysOn : current
+            }
+            return .defaultMode
         }
     }
 
     // MARK: - Bug 2：挂断全部 / 闲置休眠音频释放闸门
 
     struct SessionGate: Sendable, Equatable {
-        /// 用户「语音常开」开关（内部持久化键沿用 `CCStore.headsetControl`）。
-        var headsetControl: Bool = false
-        /// 用户「点头说话」小开关（内部持久化键沿用 `CCStore.handsFreeMode1`，仅在「语音常开」开时生效）。
-        var handsFreeMode1: Bool = false
+        /// 当前三档语音模式（默认模式 / 语音常开 / 头部控制）。
+        var voiceMode: CCVoiceMode = .defaultMode
         /// 后台闲置休眠挂起。
         var idleSuspended: Bool = false
-        /// 用户主动「挂断全部」挂起（保留开关配置，重连时自动恢复）。
+        /// 用户主动「挂断全部」挂起（保留模式与勾选配置，重连时自动恢复）。
         var disconnected: Bool = false
 
         /// 会话是否处于主动释放态（闲置休眠或用户挂断全部）。
         var isSessionSuspended: Bool { idleSuspended || disconnected }
 
-        /// 实际是否处于语音常开（独占持麦）态：「语音常开」开着 且 未处于挂断/休眠释放态。
+        /// 实际是否处于语音常开（独占持麦）态：「语音常开」或「头部控制」且未处于挂断/休眠释放态。
         var effectiveExclusive: Bool {
-            !isSessionSuspended && headsetControl
+            !isSessionSuspended && voiceMode.keepsVoiceAlwaysOn
         }
 
-        /// 实际是否启用「点头说话」：「语音常开」开 且「点头说话」开 且 未处于挂断/休眠释放态。
-        var effectiveNodToTalk: Bool {
-            !isSessionSuspended && headsetControl && handsFreeMode1
+        /// 实际是否启用头部控制：仅「头部控制」档 且 未处于挂断/休眠释放态。
+        var effectiveHeadControl: Bool {
+            !isSessionSuspended && voiceMode.enablesHeadControl
         }
 
         /// 中断结束 / 回前台 / 设备拔掉时是否允许自愈重新 `setActive(true)`。

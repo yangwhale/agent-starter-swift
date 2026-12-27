@@ -213,70 +213,95 @@ final class CCAudioSessionPolicy {
     /// 外设输入日志（`CCInputProbe.sessionSummary`）只读它，所以是 `private(set)`。
     private(set) var isReleased = false
 
-    /// 「语音常开」开着没有（`CCStore.headsetControl` 的运行时镜像；2026-12-27 合并原「独占音频」与「无手模式一」）。
-    private(set) var headsetControl = CCStore.headsetControl
-    /// 「点头说话」小开关开着没有（`CCStore.handsFreeMode1` 的运行时镜像；仅在「语音常开」开时生效）。
-    private(set) var handsFreeMode1 = CCStore.handsFreeMode1
-    /// 用户主动「挂断全部」期间的会话挂起态（保留用户开关配置，重连时按开关自动恢复）。
+    /// 当前三档语音模式：默认模式 / 语音常开 / 头部控制（`CCStore.voiceMode` 的运行时镜像）。
+    private(set) var voiceMode: CCVoiceMode = CCStore.voiceMode
+    /// 「头部控制」档下的四个独立手势勾选（全部默认开，各自独立持久化）。
+    private(set) var headGestureNod: Bool = CCStore.headGestureNod
+    private(set) var headGestureShake: Bool = CCStore.headGestureShake
+    private(set) var headGestureWobble: Bool = CCStore.headGestureWobble
+    private(set) var headGestureCircle: Bool = CCStore.headGestureCircle
+    /// 兼容访问：当前档位是否处于语音常开（「语音常开」或「头部控制」）。
+    var headsetControl: Bool { voiceMode.keepsVoiceAlwaysOn }
+    /// 用户主动「挂断全部」期间的会话挂起态（保留模式与勾选配置，重连时按原配置自动恢复）。
     private(set) var disconnected = false
     /// 音频会话是否处于主动释放态（后台闲置休眠 或 用户点「挂断全部」）。
     var isSessionSuspended: Bool {
         sessionGate.isSessionSuspended
     }
-    /// 音频会话实际是否处于语音常开（独占持麦）态：「语音常开」开着 且 未处于挂断/休眠释放态。
+    /// 音频会话实际是否处于语音常开（独占持麦）态：「语音常开」或「头部控制」且未处于挂断/休眠释放态。
     var isExclusiveActive: Bool {
         sessionGate.effectiveExclusive
     }
-    /// 「点头说话」实际是否生效：「语音常开」开 且「点头说话」开 且 未处于挂断/休眠释放态。
-    var isNodToTalkActive: Bool {
-        sessionGate.effectiveNodToTalk
+    /// 头部控制实际是否生效：仅「头部控制」档 且 未处于挂断/休眠释放态。
+    var isHeadControlActive: Bool {
+        sessionGate.effectiveHeadControl
+    }
+    /// 四个独立手势勾选快照。
+    var headGestureToggles: HeadGestureToggles {
+        HeadGestureToggles(
+            nod: headGestureNod,
+            shake: headGestureShake,
+            wobble: headGestureWobble,
+            circle: headGestureCircle
+        )
+    }
+    /// 四个独立手势勾选的紧凑日志/诊断串。
+    var gestureTogglesSummary: String {
+        headGestureToggles.logSummary
     }
     private var sessionGate: CCAudioRecoveryRules.SessionGate {
         CCAudioRecoveryRules.SessionGate(
-            headsetControl: headsetControl,
-            handsFreeMode1: handsFreeMode1,
+            voiceMode: voiceMode,
             idleSuspended: idleSuspended,
             disconnected: disconnected
         )
     }
 
-    /// 切「语音常开」（内部方法名沿用 `setHeadsetControl`，控制栏与房间菜单共用）。**立刻生效**。
-
-    /// 开关下方短说明（不含任何 HFP 限制说法）。
-    static let voiceAlwaysOnShortNote = "麦一直待命；插外接麦时用外接麦，静音键即说话键"
-
-    /// 两种模式给用户看的完整说明。控制栏长按菜单、无障碍提示共用这一份。
-    static let exclusiveExplanation = """
-    开（语音常开）：麦一直待命，锁屏卡片与耳机按键可用；没插外接麦时用耳机麦，插外接麦时用外接麦且静音键即说话键，耳机留在 A2DP 负责出声。打开后可额外开启「点头说话」。
-    关（共享）：不占锁屏卡片，与别的 App 混音，不打断其他音频；摆头选推荐、摇头跳过、画圈重播照常可用。
-    """
-    ///
-    /// ⚠️ 19:06 起「关」也常驻（`voiceNoteTransient`，混音），见 Observer.apply；下面「关」那条是旧行为。
-    /// - 开（语音常开）：会话**常驻** `voiceNoteResident`（playAndRecord，不混音）——
-    ///   放音、闲着都不释放。不混音才有资格当锁屏卡片、收耳机按键；同时它本来就占着音频槽，
-    ///   按住说话按下时零切换，只剩 `record()`（Chris 12-07 16:32 定的绑定）。
-    /// - 关（共享）：带混音、不打断别的 App。
+    /// 切三档语音模式（默认模式 / 语音常开 / 头部控制）。**立刻生效**。
     ///
     /// - Parameter auto: 是外接麦模式替用户切的（`CCExternalMic`），不是用户自己点的。
-    ///   用户自己切的要告诉 `CCExternalMic`：模式里切过，拔掉时就不再改回插之前的值。
-    func setHeadsetControl(_ on: Bool, auto: Bool = false) {
+    ///   用户自己切的要告诉 `CCExternalMic`：插着外接麦期间手动切过档，拔掉时就不再改回插之前的值。
+    func setVoiceMode(_ mode: CCVoiceMode, auto: Bool = false) {
         #if os(iOS)
             if !auto { CCExternalMic.shared.userSetExclusive() }
         #endif
-        headsetControl = on
-        CCStore.headsetControl = on
-        syncExclusiveAudio(reason: "语音常开\(on ? "开" : "关")")
-        log("语音常开 → \(on ? "开" : "关")\(auto ? "（外接麦自动）" : "")（语音常开=\(headsetControl ? "开" : "关") 点头说话=\(handsFreeMode1 ? "开" : "关") 生效常开=\(isExclusiveActive ? "开" : "关") 生效点头=\(isNodToTalkActive ? "开" : "关")）")
+        voiceMode = mode
+        CCStore.voiceMode = mode
+        syncExclusiveAudio(reason: "语音模式→\(mode.label)")
+        log("语音模式 → \(mode.label)\(auto ? "（外接麦自动）" : "")（生效常开=\(isExclusiveActive ? "开" : "关") 生效头控=\(isHeadControlActive ? "开" : "关") 手势(\(gestureTogglesSummary))）")
     }
 
-    /// 切「点头说话」小开关（内部方法名沿用 `setHandsFreeMode1`；仅在「语音常开」开时生效，不改变「语音常开」本身）。
-    func setHandsFreeMode1(_ on: Bool) {
-        handsFreeMode1 = on
-        CCStore.handsFreeMode1 = on
+    /// 兼容外接麦模式自动切档入口：
+    /// - `on == true`：若当前是「默认模式」则自动切到「语音常开」，已在「语音常开」或「头部控制」则保持不动；
+    /// - `on == false`：恢复「默认模式」。
+    func setHeadsetControl(_ on: Bool, auto: Bool = false) {
+        let next = CCAudioRecoveryRules.VoiceModeMigration.applyExternalMicAuto(current: voiceMode, setExclusive: on)
+        guard next != voiceMode else { return }
+        setVoiceMode(next, auto: auto)
+    }
+
+    /// 单独切「头部控制」档下的某个手势勾选（每个勾选独立持久化，立即同步至识别器）。
+    func setHeadGesture(nod: Bool? = nil, shake: Bool? = nil, wobble: Bool? = nil, circle: Bool? = nil) {
+        if let v = nod {
+            headGestureNod = v
+            CCStore.headGestureNod = v
+        }
+        if let v = shake {
+            headGestureShake = v
+            CCStore.headGestureShake = v
+        }
+        if let v = wobble {
+            headGestureWobble = v
+            CCStore.headGestureWobble = v
+        }
+        if let v = circle {
+            headGestureCircle = v
+            CCStore.headGestureCircle = v
+        }
         #if os(iOS)
-            HeadGestureDetector.shared.setHandsFreeMode1(isNodToTalkActive)
+            HeadGestureDetector.shared.setVoiceMode(HeadGestureMode(voiceMode), toggles: headGestureToggles)
         #endif
-        log("点头说话 → \(on ? "开" : "关")（语音常开=\(headsetControl ? "开" : "关") 点头说话=\(handsFreeMode1 ? "开" : "关") 生效点头=\(isNodToTalkActive ? "开" : "关")）")
+        log("头部手势勾选 → 模式=\(voiceMode.label) 生效头控=\(isHeadControlActive ? "开" : "关") 手势(\(gestureTogglesSummary))")
     }
 
     private func syncExclusiveAudio(reason: String) {
@@ -286,10 +311,10 @@ final class CCAudioSessionPolicy {
             // 关：撤卡片 ＋ 禁掉远程命令（只清信息的话系统会留一张空白卡，见 setSystemControls）。
             // 开：重新启用，在播时的进度轮询会把卡片画回来。
             CCNowPlaying.shared.setSystemControls(active)
-            // 关了：后台挂麦（场景那份）也不该再挂着 —— 外接麦拔掉、语音常开关的时候走到这里。
+            // 关了：后台挂麦（场景那份）也不该再挂着 —— 外接麦拔掉、回到默认模式时走到这里。
             CCBackgroundMic.shared.exclusiveChanged(active)
             CCHeadsetMute.shared.evaluate(reason)
-            HeadGestureDetector.shared.setHandsFreeMode1(isNodToTalkActive)
+            HeadGestureDetector.shared.setVoiceMode(HeadGestureMode(voiceMode), toggles: headGestureToggles)
         #endif
     }
 
@@ -527,7 +552,7 @@ final class CCAudioSessionPolicy {
         disconnectReleaseTask = nil
         cancelRecoveryRetry(clearBanner: true)
         disconnected = true
-        log("挂断全部 → 暂停语音常开效果（保留开关：语音常开=\(headsetControl ? "开" : "关") 点头说话=\(handsFreeMode1 ? "开" : "关")）")
+        log("挂断全部 → 暂停语音常开与头部控制效果（保留配置：模式=\(voiceMode.label) 手势(\(gestureTogglesSummary))）")
         #if os(iOS)
             // 先退耳机静音手势模式（取消系统静音、停后台挂麦的耳机模式）
             CCHeadsetMute.shared.evaluate("挂断全部")
@@ -581,7 +606,7 @@ final class CCAudioSessionPolicy {
         disconnectReleaseTask?.cancel()
         disconnectReleaseTask = nil
         disconnected = false
-        log("重新连接 → 按开关恢复音频会话（语音常开=\(headsetControl ? "开" : "关") 点头说话=\(handsFreeMode1 ? "开" : "关") 生效常开=\(isExclusiveActive ? "开" : "关") 生效点头=\(isNodToTalkActive ? "开" : "关")）")
+        log("重新连接 → 按原模式恢复音频会话（模式=\(voiceMode.label) 生效常开=\(isExclusiveActive ? "开" : "关") 生效头控=\(isHeadControlActive ? "开" : "关") 手势(\(gestureTogglesSummary))）")
         if installed {
             observer.setSessionSuspended(isSessionSuspended, label: "闲置休眠")
         }

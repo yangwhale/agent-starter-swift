@@ -171,10 +171,10 @@ App 自己打点，后台每分钟均值：
   - 代价：上面实测的 ~2.9–3.4 个百分点 `audiomxd` 不省了 —— 按下零等待优先。
 - **状态**：12-20 撤回切类别，会话回到常驻 PlayAndRecord；按住说话时暂停、松手继续（12-20 09:20）。
 
-### 9. 语音常开（原「独占音频」）：后台挂着麦克风 ✅ 正式通宵实测确认
+### 9. 语音常开 / 头部控制（原「独占音频」）：后台挂着麦克风 ✅ 正式通宵实测确认
 
-- **2026-12-27 说明**：原「独占音频」与「无手模式一」已合并为「**语音常开**」（仍默认关），另设附属小开关「点头说话」（仅在语音常开打开时可用，默认关）。
-- **现象**：「语音常开」开着时，`CCBackgroundMic`（`VoiceAgent/CloseCrab/CCBackgroundMic.swift:105`）会在进后台时再起第二套 `AVAudioEngine` 挂 `inputNode.installTap(bufferSize: 2048)`，为的是后台也能按住说话。
+- **2026-12-27 17:08 说明**：设置改用三档递进选择器「**默认模式 / 语音常开 / 头部控制**」（默认「默认模式」，即不常开麦、不挂后台麦）；选「语音常开」或「头部控制」时常开麦待命（仅「头部控制」档额外启用四个独立勾选的头部手势）。
+- **现象**：处于「语音常开」或「头部控制」档时，`CCBackgroundMic`（`VoiceAgent/CloseCrab/CCBackgroundMic.swift:105`）会在进后台时再起第二套 `AVAudioEngine` 挂 `inputNode.installTap(bufferSize: 2048)`，为的是后台也能按住说话。
 - **通宵实测代价**（`S7-headset-on` 4 分钟干净窗口 `power-meter-S7-headset-on.jsonl` & `S7-headset-on-power.trace` `sysmon-process`，`bg_mic_running=True`，对比 `S7-lock` / `S7-all-muted` `bg_mic_running=False`）：
   - `VoiceAgent` **空闲唤醒直接翻倍**：**4,239–4,273 → 8,432 次/分（+4,193 次/分 / +99%）**；
   - `VoiceAgent` CPU：干净打点 **3.06%–3.26% → 3.69%**（`sysmon-process` 全窗 4.28%），`audiomxd` `mach_sc/s` 从 365 升至 **419.5/s**。

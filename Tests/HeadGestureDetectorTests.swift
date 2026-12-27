@@ -639,14 +639,21 @@ do {
     check(rAfter.events.count == 1 && rAfter.events[0].kind == .shake, "画圈冷却结束后 shake 应恢复，实际 \(rAfter.events) / \(rAfter.rejections)")
 }
 
-// 10. 保留模块回归：语音常开 / 点头说话开关组合映射、DEBUG 引用气泡、提示音、采样率审计
+// 10. 三档语音模式（默认模式 / 语音常开 / 头部控制）+ 四手势独立勾选 + DEBUG 引用气泡、提示音、采样率审计
 do {
-    check(HeadGestureMode.resolve(voiceAlwaysOn: false, nodToTalk: false) == .standard, "语音常开关、点头关 → 默认模式")
-    check(HeadGestureMode.resolve(voiceAlwaysOn: false, nodToTalk: true) == .standard, "语音常开关、点头已存开（置灰）→ 点头不生效")
-    check(HeadGestureMode.resolve(voiceAlwaysOn: true, nodToTalk: false) == .standard, "语音常开开、点头关 → 点头不生效")
-    check(HeadGestureMode.resolve(voiceAlwaysOn: true, nodToTalk: true) == .handsFree1, "语音常开开、点头开 → 启用点头说话")
-    check(HeadGestureMode.effectiveExclusive(voiceAlwaysOn: false) == false, "语音常开关不持麦")
-    check(HeadGestureMode.effectiveExclusive(voiceAlwaysOn: true) == true, "语音常开开持麦")
+    func hasSideEffect(_ actions: [HeadGestureAnswerArmer.Action]) -> Bool {
+        actions.contains { action in
+            switch action {
+            case .send, .startTalking, .stopTalking, .skipAudio, .replay: return true
+            case .log: return false
+            }
+        }
+    }
+
+    check(!HeadGestureMode.defaultMode.enablesHeadControl && HeadGestureMode.defaultMode.displayName == "默认模式", "默认模式不响应手势")
+    check(!HeadGestureMode.voiceAlwaysOn.enablesHeadControl && HeadGestureMode.voiceAlwaysOn.displayName == "语音常开", "语音常开不响应手势")
+    check(HeadGestureMode.headControl.enablesHeadControl && HeadGestureMode.headControl.displayName == "头部控制", "头部控制响应勾选手势")
+    check(HeadGestureToggles().enabledCount == 4, "四个手势默认应全部勾上")
 
     let withCard3 = HeadGestureAnswerRoomState(
         room: "tiemu", isActiveRoom: true, connected: true, botOn: false,
@@ -669,107 +676,96 @@ do {
         logID: "std-1", voicePlaying: true, holdingToTalk: true
     )
 
-    // (a) 默认模式（音频独占关 & 无手模式一关，或音频独占开 & 无手模式一关）统一映射
-    var stdArmer = HeadGestureAnswerArmer(mode: .standard)
-    _ = stdArmer.reconcile(rooms: [withCard3], now: 100.0)
-    check(stdArmer.isArmed, "默认模式有选项卡时应武装")
-
-    // 点头在默认模式下不触发任何动作（不选选项、不开麦、不解除武装）
-    let stdNod = stdArmer.handleGesture(.nod, rooms: [withCard3], now: 101.0)
-    check(!stdNod.contains { action in
-        switch action {
-        case .send, .startTalking, .stopTalking, .skipAudio, .replay: return true
-        case .log: return false
+    // (a) 默认模式 & 语音常开：所有手势一律只记日志，不武装选项卡，不触发任何动作
+    for passiveMode in [HeadGestureMode.defaultMode, HeadGestureMode.voiceAlwaysOn] {
+        var passiveArmer = HeadGestureAnswerArmer(mode: passiveMode, toggles: .allOn)
+        _ = passiveArmer.reconcile(rooms: [withCard3], now: 100.0)
+        check(!passiveArmer.isArmed, "\(passiveMode.displayName)下不应武装选项卡")
+        for g in [HeadGestureKind.nod, .shake, .wobble, .circleULDR, .circleURDL] {
+            let res = passiveArmer.handleGesture(g, rooms: [withCard3], now: 101.0)
+            check(!hasSideEffect(res), "\(passiveMode.displayName)下 \(g.rawValue) 必须仅记日志，实际 \(res)")
+            check(HeadGestureDebugLine.summarizeOutcome(kind: g, actions: res, mode: passiveMode).summary == "仅记录",
+                  "\(passiveMode.displayName)下 \(g.rawValue) DEBUG 摘要应为仅记录")
         }
-    }, "默认模式点头不应触发任何动作，实际 \(stdNod)")
-    check(stdArmer.isArmed, "默认模式点头不应解除或消费选项卡武装")
-    check(HeadGestureDebugLine.summarizeOutcome(kind: .nod, actions: stdNod, mode: .standard).summary == "仅记录",
-          "默认模式点头 DEBUG 摘要应为仅记录")
+        let recNod = passiveArmer.handleGesture(.nod, rooms: [recordingCard], now: 102.0)
+        check(!hasSideEffect(recNod), "\(passiveMode.displayName)下录音中点头也不应触发 stopTalking")
+    }
 
-    // 录音中点头在默认模式下也不应触发 stopTalking
-    let stdRecNod = stdArmer.handleGesture(.nod, rooms: [recordingCard], now: 101.5)
-    check(!stdRecNod.contains { if case .stopTalking = $0 { return true }; return false },
-          "默认模式录音中点头不应触发 stopTalking，实际 \(stdRecNod)")
+    // (b) 头部控制（四项全勾）：点头说话/发送、摇头跳过、摆头选推荐项 opts[0]、画圈重播
+    var armer = HeadGestureAnswerArmer(mode: .headControl, toggles: .allOn)
+    _ = armer.reconcile(rooms: [withCard3], now: 100.0)
+    check(armer.isArmed, "头部控制+摆头勾选时有选项卡应武装")
+    check(armer.handleGesture(.nod, rooms: [withCard3], now: 101.0).contains(.startTalking(room: "tiemu")), "头部控制点头应开始说话")
+    check(armer.handleGesture(.shake, rooms: [withCard3], now: 102.0).contains(.skipAudio(room: "tiemu")), "头部控制摇头播放中应跳过音频")
+    check(!hasSideEffect(armer.handleGesture(.shake, rooms: [silentWithCard1], now: 102.5)), "头部控制无音频在播时摇头应忽略")
+    check(armer.handleGesture(.circleULDR, rooms: [withCard3], now: 103.0).contains(.replay(room: "tiemu")), "头部控制画圈(上左下右)应重播")
+    check(!hasSideEffect(armer.handleGesture(.circleURDL, rooms: [withCard3], now: 103.5)), "头部控制反方向画圈应仅记日志")
+    check(armer.handleGesture(.wobble, rooms: [withCard3], now: 104.0).contains(.send(room: "tiemu", gesture: .wobble, text: "按推荐继续", label: "继续")),
+          "头部控制摆头应选推荐项 opts[0]")
+    check(!armer.isArmed, "摆头发送后应解除武装")
+    _ = armer.reconcile(rooms: [withCard3], now: 104.5)
+    check(!armer.isArmed, "同一 waitKey 摆头发送后不应重复武装")
 
-    // 摇头：播放中跳过音频（不再选 opts[1]/opts[2]），无播放时仅打日志
-    let stdShake = stdArmer.handleGesture(.shake, rooms: [withCard3], now: 102.0)
-    check(stdShake.contains(.skipAudio(room: "tiemu")) && !stdShake.contains { if case .send = $0 { return true }; return false },
-          "默认模式摇头有播放时应跳过音频而非选选项，实际 \(stdShake)")
-    let stdShakeSilent = stdArmer.handleGesture(.shake, rooms: [silentWithCard1], now: 102.5)
-    check(!stdShakeSilent.contains { if case .skipAudio = $0 { return true }; if case .send = $0 { return true }; return false },
-          "默认模式无音频播放时摇头应仅打日志，实际 \(stdShakeSilent)")
+    // 录音中：点头发送，其余禁用
+    check(armer.handleGesture(.nod, rooms: [recordingCard], now: 105.0).contains(.stopTalking(room: "tiemu")), "头部控制录音中点头应结束发送")
+    check(!hasSideEffect(armer.handleGesture(.shake, rooms: [recordingCard], now: 105.5)), "头部控制录音中禁用摇头")
+    check(!hasSideEffect(armer.handleGesture(.wobble, rooms: [recordingCard], now: 105.6)), "头部控制录音中禁用摆头")
+    check(!hasSideEffect(armer.handleGesture(.circleULDR, rooms: [recordingCard], now: 105.7)), "头部控制录音中禁用画圈")
 
-    // 画圈：上左下右重播；反方向仅打日志
-    check(stdArmer.handleGesture(.circleULDR, rooms: [withCard3], now: 103.0).contains(.replay(room: "tiemu")),
-          "默认模式画圈(上左下右)应重播")
-    let stdRevCircle = stdArmer.handleGesture(.circleURDL, rooms: [withCard3], now: 103.5)
-    check(!stdRevCircle.contains { if case .replay = $0 { return true }; return false },
-          "默认模式反方向画圈应仅打日志")
+    // 无选项卡时摆头忽略
+    _ = armer.reconcile(rooms: [noCardPlaying], now: 106.0)
+    check(!hasSideEffect(armer.handleGesture(.wobble, rooms: [noCardPlaying], now: 106.5)), "头部控制无选项卡时摆头应忽略")
 
-    // 录音中禁用摆头/摇头/画圈
-    check(!stdArmer.handleGesture(.wobble, rooms: [recordingCard], now: 103.6).contains { if case .send = $0 { return true }; return false },
-          "默认模式录音中禁用摆头")
-    check(!stdArmer.handleGesture(.shake, rooms: [recordingCard], now: 103.7).contains { if case .skipAudio = $0 { return true }; return false },
-          "默认模式录音中禁用摇头")
-    check(!stdArmer.handleGesture(.circleULDR, rooms: [recordingCard], now: 103.8).contains { if case .replay = $0 { return true }; return false },
-          "默认模式录音中禁用画圈")
-
-    // 摆头：有选项卡时选推荐项 opts[0]（cc.gesture=wobble），且只发一次
-    let stdWobble = stdArmer.handleGesture(.wobble, rooms: [withCard3], now: 104.0)
-    check(stdWobble.contains(.send(room: "tiemu", gesture: .wobble, text: "按推荐继续", label: "继续")),
-          "默认模式摆头应选推荐项 opts[0]，实际 \(stdWobble)")
-    check(!stdArmer.isArmed, "默认模式摆头发送后应解除武装")
-    _ = stdArmer.reconcile(rooms: [withCard3], now: 104.5)
-    check(!stdArmer.isArmed, "同一 waitKey 摆头发送后不应重复武装")
-
-    // 单选项选项卡也应支持摆头选 opts[0]；无选项卡时摆头忽略
-    _ = stdArmer.reconcile(rooms: [silentWithCard1], now: 105.0)
-    check(stdArmer.handleGesture(.wobble, rooms: [silentWithCard1], now: 105.5).contains(.send(room: "tiemu", gesture: .wobble, text: "按推荐办", label: "推荐办")),
-          "默认模式单选项卡片摆头应选 opts[0]")
-    _ = stdArmer.reconcile(rooms: [noCardPlaying], now: 106.0)
-    check(!stdArmer.handleGesture(.wobble, rooms: [noCardPlaying], now: 106.5).contains { if case .send = $0 { return true }; return false },
-          "默认模式无选项卡时摆头应忽略")
-
-    // (b) 无手模式一：摆头/摇头/画圈与默认模式一致，另加点头开始/结束说话
-    var armer = HeadGestureAnswerArmer(mode: .handsFree1)
-    let withCard = HeadGestureAnswerRoomState(
+    // (c) 四个手势各自独立开关：取消勾的仅记日志，其余仍生效
+    let toggleCard = HeadGestureAnswerRoomState(
         room: "tiemu", isActiveRoom: true, connected: true, botOn: false,
-        wait: "继续吗？", opts: ["按推荐继续", "先停一下"], optl: ["继续", "先停"],
-        logID: "hf-1", voicePlaying: true, holdingToTalk: false
+        wait: "独立开关测试？", opts: ["推荐项", "另一项"], optl: ["推荐", "另一"],
+        logID: "tg-1", voicePlaying: true, holdingToTalk: false
     )
-    let recording = HeadGestureAnswerRoomState(
-        room: "tiemu", isActiveRoom: true, connected: true, botOn: false,
-        wait: "继续吗？", opts: ["按推荐继续", "先停一下"], optl: ["继续", "先停"],
-        logID: "hf-1", voicePlaying: true, holdingToTalk: true
-    )
-    _ = armer.reconcile(rooms: [withCard], now: 100.0)
-    check(armer.handleGesture(.nod, rooms: [withCard], now: 101.0).contains(.startTalking(room: "tiemu")), "无手模式一点头应开始说话")
-    check(armer.handleGesture(.shake, rooms: [withCard], now: 102.0).contains(.skipAudio(room: "tiemu")), "无手模式一摇头应跳过播放")
-    check(armer.handleGesture(.circleULDR, rooms: [withCard], now: 103.0).contains(.replay(room: "tiemu")), "无手模式一画圈应重播")
-    check(armer.handleGesture(.wobble, rooms: [withCard], now: 104.0).contains(.send(room: "tiemu", gesture: .wobble, text: "按推荐继续", label: "继续")), "无手模式一摆头应选推荐项")
-    check(armer.handleGesture(.nod, rooms: [recording], now: 105.0).contains(.stopTalking(room: "tiemu")), "录音中点头应结束发送")
-    check(!armer.handleGesture(.shake, rooms: [recording], now: 106.0).contains { if case .skipAudio = $0 { return true }; return false }, "录音中禁用摇头")
+    var tgArmer = HeadGestureAnswerArmer(mode: .headControl, toggles: .allOn)
+    _ = tgArmer.reconcile(rooms: [toggleCard], now: 110.0)
+    check(tgArmer.isArmed, "独立开关测试前应已武装")
 
-    // (c) 模式切换不消费未答选项卡
-    let switchCard = HeadGestureAnswerRoomState(
-        room: "tiemu", isActiveRoom: true, connected: true, botOn: false,
-        wait: "切换测试？", opts: ["推荐项", "另一项"], optl: ["推荐", "另一"],
-        logID: "sw-1", voicePlaying: false, holdingToTalk: false
-    )
-    _ = armer.reconcile(rooms: [switchCard], now: 110.0)
-    check(armer.isArmed, "切换前应已武装")
-    _ = armer.setMode(.standard)
-    _ = armer.reconcile(rooms: [switchCard], now: 110.5)
-    check(armer.isArmed, "切回默认模式后未答选项卡应继续武装")
-    check(armer.handleGesture(.wobble, rooms: [switchCard], now: 111.0).contains(.send(room: "tiemu", gesture: .wobble, text: "推荐项", label: "推荐")),
-          "切回默认模式后摆头应正常选中推荐项")
+    // 关掉点头：点头仅记日志（含录音中），摇头/画圈照常
+    _ = tgArmer.setToggles(HeadGestureToggles(nod: false, shake: true, wobble: true, circle: true))
+    let nodOff = tgArmer.handleGesture(.nod, rooms: [toggleCard], now: 111.0)
+    check(!hasSideEffect(nodOff), "取消勾选点头后点头应仅记日志")
+    check(HeadGestureDebugLine.summarizeOutcome(kind: .nod, actions: nodOff, mode: .headControl).summary == "仅记录(未勾选)",
+          "未勾选手势 DEBUG 摘要应标明未勾选")
+    check(!hasSideEffect(tgArmer.handleGesture(.nod, rooms: [recordingCard], now: 111.2)), "取消勾选点头后录音中点头也不应触发")
+    check(tgArmer.handleGesture(.shake, rooms: [toggleCard], now: 111.4).contains(.skipAudio(room: "tiemu")), "仅关点头时摇头仍应生效")
+
+    // 关掉摇头、画圈：摇头/画圈仅记日志
+    _ = tgArmer.setToggles(HeadGestureToggles(nod: true, shake: false, wobble: true, circle: false))
+    check(!hasSideEffect(tgArmer.handleGesture(.shake, rooms: [toggleCard], now: 112.0)), "取消勾选摇头后摇头应仅记日志")
+    check(!hasSideEffect(tgArmer.handleGesture(.circleULDR, rooms: [toggleCard], now: 112.2)), "取消勾选画圈后画圈应仅记日志")
+    check(tgArmer.handleGesture(.nod, rooms: [toggleCard], now: 112.4).contains(.startTalking(room: "tiemu")), "关摇头画圈时点头仍应生效")
+
+    // 关掉摆头：撤武装但不消费 waitKey，摆头仅记日志；重新勾上后同一张卡恢复武装并可发
+    _ = tgArmer.setToggles(HeadGestureToggles(nod: true, shake: true, wobble: false, circle: true))
+    check(!tgArmer.isArmed, "取消勾选摆头应立即撤掉卡片武装")
+    check(!hasSideEffect(tgArmer.handleGesture(.wobble, rooms: [toggleCard], now: 113.0)), "取消勾选摆头后摆头应仅记日志")
+    _ = tgArmer.setToggles(.allOn)
+    _ = tgArmer.reconcile(rooms: [toggleCard], now: 113.5)
+    check(tgArmer.isArmed, "重新勾选摆头后未答选项卡应重新武装")
+
+    // (d) 切离头部控制再切回来，不消费未答选项卡
+    _ = tgArmer.setMode(.voiceAlwaysOn)
+    check(!tgArmer.isArmed, "切到语音常开后应撤掉武装")
+    _ = tgArmer.setMode(.defaultMode)
+    check(!tgArmer.isArmed, "切到默认模式后仍不武装")
+    _ = tgArmer.setMode(.headControl)
+    _ = tgArmer.reconcile(rooms: [toggleCard], now: 114.0)
+    check(tgArmer.isArmed, "切回头部控制后未答选项卡应恢复武装")
+    check(tgArmer.handleGesture(.wobble, rooms: [toggleCard], now: 114.5).contains(.send(room: "tiemu", gesture: .wobble, text: "推荐项", label: "推荐")),
+          "切回头部控制后摆头应正常选中推荐项")
 
     let dbgEv = HeadGestureEvent(
         kind: .shake, timestamp: 100.0, peakRateRadPerSec: 1.65, durationMs: 920,
         amplitudeRad: 0.42, dominanceRatio: 3.85, reversals: 2,
         detail: "摇头 rev=2 cumP=0.14 cumY=0.82 cumR=0.21 walk=否"
     )
-    let outInfo = HeadGestureDebugLine.summarizeOutcome(kind: .shake, actions: [.skipAudio(room: "tiemu")], mode: .standard)
+    let outInfo = HeadGestureDebugLine.summarizeOutcome(kind: .shake, actions: [.skipAudio(room: "tiemu")], mode: .headControl)
     let line = HeadGestureDebugLine.format(event: dbgEv, outcome: outInfo.summary, timeText: "11:25:00")
     check(line.contains("11:25:00") && line.contains("摇头(shake)") && line.contains("跳过音频") && line.contains("ratio=3.85") && line.contains("walk=否"),
           "DEBUG 引用气泡格式不完整：\(line)")

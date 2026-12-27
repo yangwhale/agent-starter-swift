@@ -34,7 +34,11 @@ nonisolated enum CCStore {
         static let mutedRooms = "cc.mutedRooms"
         static let headsetControl = "cc.audio.headsetControl"
         static let handsFreeMode1 = "cc.audio.handsFreeMode1"
-        static let voiceAlwaysOnMigrated = "cc.audio.voiceAlwaysOnMigrated.v1"
+        static let voiceMode = "cc.audio.voiceMode"
+        static let headGestureNod = "cc.headGesture.nod"
+        static let headGestureShake = "cc.headGesture.shake"
+        static let headGestureWobble = "cc.headGesture.wobble"
+        static let headGestureCircle = "cc.headGesture.circle"
         static let externalMicPriorExclusive = "cc.audio.externalMicPriorExclusive"
         static let voiceProcessing = "cc.voiceProcessing"
         static let backdrop = "cc.backdrop"
@@ -207,53 +211,113 @@ nonisolated enum CCStore {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: Key.voiceProcessing) }
     }
 
-    /// 一次性迁移（2026-12-27）：合并「独占音频」+「无手模式一」→「语音常开」+「点头说话」小开关。
-    /// 在首次读取 `headsetControl` / `handsFreeMode1` 前自动执行且只执行一次。
-    private static let voiceAlwaysOnMigrationOnce: Void = {
+    /// 一次性迁移（2026-12-27 17:08）：旧「独占音频」/「无手模式一」→ 三档「默认模式 / 语音常开 / 头部控制」+ 四个独立手势勾选。
+    /// 在首次读取三档或手势勾选前自动执行且只执行一次。
+    private static let voiceModeMigrationOnce: Void = {
         let defaults = UserDefaults.standard
-        let migrated = defaults.bool(forKey: Key.voiceAlwaysOnMigrated)
-        let res = CCAudioRecoveryRules.VoiceAlwaysOnMigration.migrate(
-            alreadyMigrated: migrated,
+        let res = CCAudioRecoveryRules.VoiceModeMigration.migrate(
+            savedModeRaw: defaults.string(forKey: Key.voiceMode),
             legacyExclusive: defaults.object(forKey: Key.headsetControl) as? Bool,
-            legacyHandsFree1: defaults.object(forKey: Key.handsFreeMode1) as? Bool
+            legacyHandsFree1: defaults.object(forKey: Key.handsFreeMode1) as? Bool,
+            savedNod: defaults.object(forKey: Key.headGestureNod) as? Bool,
+            savedShake: defaults.object(forKey: Key.headGestureShake) as? Bool,
+            savedWobble: defaults.object(forKey: Key.headGestureWobble) as? Bool,
+            savedCircle: defaults.object(forKey: Key.headGestureCircle) as? Bool
         )
         if res.didMigrate, !CCPowerTest.current.freezesSettings {
-            defaults.set(res.voiceAlwaysOn, forKey: Key.headsetControl)
-            defaults.set(res.nodToTalk, forKey: Key.handsFreeMode1)
-            defaults.set(true, forKey: Key.voiceAlwaysOnMigrated)
+            defaults.set(res.mode.rawValue, forKey: Key.voiceMode)
+            defaults.set(res.nodEnabled, forKey: Key.headGestureNod)
+            defaults.set(res.shakeEnabled, forKey: Key.headGestureShake)
+            defaults.set(res.wobbleEnabled, forKey: Key.headGestureWobble)
+            defaults.set(res.circleEnabled, forKey: Key.headGestureCircle)
+            defaults.set(res.mode.keepsVoiceAlwaysOn, forKey: Key.headsetControl)
+            defaults.set(res.mode.enablesHeadControl, forKey: Key.handsFreeMode1)
         }
     }()
 
-    /// 「语音常开」开关（内部变量与存储键沿用 `headsetControl`，2026-12-27 合并原「独占音频」与「无手模式一」）。
-    /// 开 ＝ 麦一直待命（未插外接麦走 AirPods HFP，插外接麦走外接麦且耳机留 A2DP、静音键即说话键；锁屏卡片 / 后台挂麦可用）；
-    /// 关 ＝ 共享混音模式。**默认关**（省电；老用户若原开着独占或无手模式一，升级后自动迁移为开）。
-    static var headsetControl: Bool {
+    /// 三档语音模式：默认模式 / 语音常开 / 头部控制（默认 `.defaultMode`，老用户按原开关一次性迁移）。
+    static var voiceMode: CCVoiceMode {
         get {
-            _ = voiceAlwaysOnMigrationOnce
-            if let ov = CCPowerTest.current.headsetControl { return ov }
-            return UserDefaults.standard.object(forKey: Key.headsetControl) as? Bool
-                ?? CCAudioRecoveryRules.VoiceAlwaysOnMigration.defaultVoiceAlwaysOn
+            _ = voiceModeMigrationOnce
+            if let ov = CCPowerTest.current.headsetControl {
+                return ov ? .voiceAlwaysOn : .defaultMode
+            }
+            if let raw = UserDefaults.standard.string(forKey: Key.voiceMode),
+               let mode = CCVoiceMode(rawValue: raw) {
+                return mode
+            }
+            return CCAudioRecoveryRules.VoiceModeMigration.defaultMode
         }
         set {
-            _ = voiceAlwaysOnMigrationOnce
+            _ = voiceModeMigrationOnce
             guard !CCPowerTest.current.freezesSettings else { return }
-            UserDefaults.standard.set(newValue, forKey: Key.headsetControl)
+            UserDefaults.standard.set(newValue.rawValue, forKey: Key.voiceMode)
+            UserDefaults.standard.set(newValue.keepsVoiceAlwaysOn, forKey: Key.headsetControl)
+            UserDefaults.standard.set(newValue.enablesHeadControl, forKey: Key.handsFreeMode1)
         }
     }
 
-    /// 「点头说话」小开关（内部变量与存储键沿用 `handsFreeMode1`，仅在「语音常开」开时生效，默认关）。
-    /// 开 ＝ 语音常开下点头开始说话、录音中再点头发送；关 ＝ 点头仅记日志。
-    /// 老用户原开着「无手模式一」的，升级后自动迁移为开。
-    static var handsFreeMode1: Bool {
+    /// 兼容访问：当前档位是否启用了语音常开（`语音常开` 或 `头部控制`）。
+    static var headsetControl: Bool {
+        get { voiceMode.keepsVoiceAlwaysOn }
+        set {
+            voiceMode = CCAudioRecoveryRules.VoiceModeMigration.applyExternalMicAuto(
+                current: voiceMode,
+                setExclusive: newValue
+            )
+        }
+    }
+
+    /// 「头部控制」档下的四个独立手势勾选（全部默认开，各自单独持久化）。
+    static var headGestureNod: Bool {
         get {
-            _ = voiceAlwaysOnMigrationOnce
-            return UserDefaults.standard.object(forKey: Key.handsFreeMode1) as? Bool
-                ?? CCAudioRecoveryRules.VoiceAlwaysOnMigration.defaultNodToTalk
+            _ = voiceModeMigrationOnce
+            return UserDefaults.standard.object(forKey: Key.headGestureNod) as? Bool
+                ?? CCAudioRecoveryRules.VoiceModeMigration.defaultGestureEnabled
         }
         set {
-            _ = voiceAlwaysOnMigrationOnce
+            _ = voiceModeMigrationOnce
             guard !CCPowerTest.current.freezesSettings else { return }
-            UserDefaults.standard.set(newValue, forKey: Key.handsFreeMode1)
+            UserDefaults.standard.set(newValue, forKey: Key.headGestureNod)
+        }
+    }
+
+    static var headGestureShake: Bool {
+        get {
+            _ = voiceModeMigrationOnce
+            return UserDefaults.standard.object(forKey: Key.headGestureShake) as? Bool
+                ?? CCAudioRecoveryRules.VoiceModeMigration.defaultGestureEnabled
+        }
+        set {
+            _ = voiceModeMigrationOnce
+            guard !CCPowerTest.current.freezesSettings else { return }
+            UserDefaults.standard.set(newValue, forKey: Key.headGestureShake)
+        }
+    }
+
+    static var headGestureWobble: Bool {
+        get {
+            _ = voiceModeMigrationOnce
+            return UserDefaults.standard.object(forKey: Key.headGestureWobble) as? Bool
+                ?? CCAudioRecoveryRules.VoiceModeMigration.defaultGestureEnabled
+        }
+        set {
+            _ = voiceModeMigrationOnce
+            guard !CCPowerTest.current.freezesSettings else { return }
+            UserDefaults.standard.set(newValue, forKey: Key.headGestureWobble)
+        }
+    }
+
+    static var headGestureCircle: Bool {
+        get {
+            _ = voiceModeMigrationOnce
+            return UserDefaults.standard.object(forKey: Key.headGestureCircle) as? Bool
+                ?? CCAudioRecoveryRules.VoiceModeMigration.defaultGestureEnabled
+        }
+        set {
+            _ = voiceModeMigrationOnce
+            guard !CCPowerTest.current.freezesSettings else { return }
+            UserDefaults.standard.set(newValue, forKey: Key.headGestureCircle)
         }
     }
 
@@ -373,7 +437,7 @@ nonisolated enum CCStore {
     static func persistedSnapshot() -> String {
         let d = Bundle.main.bundleIdentifier.flatMap { UserDefaults.standard.persistentDomain(forName: $0) } ?? [:]
         func v(_ k: String) -> String { d[k].map { "\($0)" } ?? "-" }
-        return "online=\(v(Key.onlineRooms));room=\(v(Key.room));idle=\(v(Key.idleSleepMinutes));muted=\(v(Key.mutedRooms));headset=\(v(Key.headsetControl));handsfree1=\(v(Key.handsFreeMode1))"
+        return "online=\(v(Key.onlineRooms));room=\(v(Key.room));idle=\(v(Key.idleSleepMinutes));muted=\(v(Key.mutedRooms));voiceMode=\(v(Key.voiceMode));gestures=\(v(Key.headGestureNod)),\(v(Key.headGestureShake)),\(v(Key.headGestureWobble)),\(v(Key.headGestureCircle))"
     }
 
     // MARK: - 共享密钥（Keychain）

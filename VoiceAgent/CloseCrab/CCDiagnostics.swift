@@ -293,24 +293,23 @@ struct CCDiagnosticsView: View {
                         Text(verbatim: "静音模式")
                     }
                     LabeledContent {
-                        Text(verbatim: CCAudioSessionPolicy.shared.headsetControl ? "开（麦常开待命；插外接麦走外接麦）" : "关（共享）")
+                        Text(verbatim: {
+                            let p = CCAudioSessionPolicy.shared
+                            return "\(p.voiceMode.label)（生效常开=\(p.isExclusiveActive ? "开" : "关")，生效头控=\(p.isHeadControlActive ? "开" : "关")）"
+                        }())
                             .font(.caption).multilineTextAlignment(.trailing)
                     } label: {
-                        Text(verbatim: "语音常开")
+                        Text(verbatim: "语音模式")
                     }
                     LabeledContent {
                         Text(verbatim: {
                             let p = CCAudioSessionPolicy.shared
-                            if !p.headsetControl {
-                                return "未启用（需先开语音常开；已存=\(p.handsFreeMode1 ? "开" : "关")）"
-                            }
-                            return p.handsFreeMode1
-                                ? "开（点头开始/发送说话；摆头/摇头/画圈始终可用）"
-                                : "关（点头仅记录；摆头/摇头/画圈始终可用）"
+                            let base = p.gestureTogglesSummary
+                            return p.voiceMode == .headControl ? base : "\(base)（仅头部控制档生效）"
                         }())
                             .font(.caption).multilineTextAlignment(.trailing)
                     } label: {
-                        Text(verbatim: "点头说话")
+                        Text(verbatim: "头部手势")
                     }
                     // 带毫秒的音频事件流。「按语音输入法要等几秒」那种问题看这一行：
                     // 打断开始到别人拿到设备之间夹着什么，一目了然。

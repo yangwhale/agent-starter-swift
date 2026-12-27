@@ -1390,6 +1390,7 @@ nonisolated enum HeadGestureDebugLine {
         for a in actions {
             if case let .log(msg) = a {
                 if msg.contains("录音中禁用") { return (nil, "忽略(录音中禁用)") }
+                if msg.contains("未勾选") { return (nil, "仅记录(未勾选)") }
                 if msg.contains("没有音频在播") { return (nil, "忽略(无音频在播)") }
                 if msg.contains("无选项卡") { return (nil, "忽略(无选项卡)") }
                 if msg.contains("仅打日志") { return (nil, "仅记录") }
@@ -1439,52 +1440,69 @@ nonisolated struct HeadGestureAnswerRoomState: Sendable, Equatable {
     let holdingToTalk: Bool
 }
 
-/// 头部手势模式（2026-12-27 16:35 合并「语音常开」+「点头说话」小开关）：
-/// 所有模式下摆头 / 摇头 / 画圈行为完全一致，唯一区别在「点头说话」是否生效：
-/// - `standard`（默认模式，或「语音常开」开但「点头说话」关）：摆头(roll)=有选项卡时选推荐项 `opts[0]`（`cc.gesture=wobble`）、
-///   摇头(yaw)=跳过当前音频、画圈上左下右=重播、点头=不绑动作仅打日志、反方向画圈=仅打日志；录音中禁摆头/摇头/画圈。
-/// - `handsFree1`（语音常开 + 点头说话）：完全沿用上述摆头/摇头/画圈，外加点头=开始/结束说话。
-nonisolated enum HeadGestureMode: String, Sendable, Equatable {
-    case standard
-    case handsFree1
+/// 「头部控制」档下的四个独立手势开关（Chris 2026-12-27 17:08 定，默认全部勾上，各自单独持久化）。
+nonisolated struct HeadGestureToggles: Sendable, Equatable {
+    var nod: Bool = true
+    var shake: Bool = true
+    var wobble: Bool = true
+    var circle: Bool = true
 
-    /// 「语音常开」开 且「点头说话」开 ⇒ `.handsFree1`（启用点头说话）；其余 ⇒ `.standard`（点头仅打日志）。
-    static func resolve(voiceAlwaysOn: Bool, nodToTalk: Bool) -> HeadGestureMode {
-        (voiceAlwaysOn && nodToTalk) ? .handsFree1 : .standard
-    }
+    static let allOn = HeadGestureToggles(nod: true, shake: true, wobble: true, circle: true)
+    static let allOff = HeadGestureToggles(nod: false, shake: false, wobble: false, circle: false)
 
-    /// 兼容旧调用点：传入的布尔表示「点头说话是否生效」。
-    static func resolve(handsFreeMode1: Bool) -> HeadGestureMode {
-        handsFreeMode1 ? .handsFree1 : .standard
-    }
-
-    /// 实际语音常开（持麦）态（合并后只看「语音常开」总开关）。
-    static func effectiveExclusive(voiceAlwaysOn: Bool) -> Bool {
-        voiceAlwaysOn
-    }
-
-    var displayName: String {
-        switch self {
-        case .standard: "默认模式"
-        case .handsFree1: "语音常开"
+    func isEnabled(_ kind: HeadGestureKind) -> Bool {
+        switch kind {
+        case .nod: nod
+        case .shake: shake
+        case .wobble: wobble
+        case .circleULDR: circle
+        case .circleURDL, .tiltLeft, .tiltRight, .chinUp: false
         }
+    }
+
+    var enabledCount: Int {
+        [nod, shake, wobble, circle].filter { $0 }.count
+    }
+
+    var logSummary: String {
+        "点头=\(nod ? "开" : "关"),摇头=\(shake ? "开" : "关"),摆头=\(wobble ? "开" : "关"),画圈=\(circle ? "开" : "关")"
     }
 }
 
-/// 头部手势回答武装状态机与统一动作路由器（纯逻辑，零 CoreMotion / LiveKit 依赖）。
+/// 三档语音模式（Chris 2026-12-27 17:08 最终规格，递进关系）：
+/// - `defaultMode`（默认模式）：不常开麦；头部手势不触发任何动作，仅记日志。
+/// - `voiceAlwaysOn`（语音常开）：麦一直待命（未插外接麦走耳机麦 HFP，插外接麦走外接麦且静音键即说话键）；头部手势同样仅记日志。
+/// - `headControl`（头部控制）：包含语音常开的全部行为，再加上四个独立勾选的头部手势（点头/摇头/摆头/画圈）。
+nonisolated enum HeadGestureMode: String, Sendable, Equatable {
+    case defaultMode = "default"
+    case voiceAlwaysOn = "voiceAlwaysOn"
+    case headControl = "headControl"
+
+    var displayName: String {
+        switch self {
+        case .defaultMode: "默认模式"
+        case .voiceAlwaysOn: "语音常开"
+        case .headControl: "头部控制"
+        }
+    }
+
+    /// 只有「头部控制」档才响应头部手势；「默认模式」与「语音常开」一律仅记日志。
+    var enablesHeadControl: Bool {
+        self == .headControl
+    }
+}
+
+/// 头部手势回答武装状态机与动作路由器（纯逻辑，零 CoreMotion / LiveKit 依赖）。
 ///
-/// 规则（默认 / 音频独占 / 无手模式一 三种模式统一）：
-/// - 武装只看选项卡在不在：`wait` 非空且有效 `opts` >= 1 即武装；无窗口、无倒计时；
-/// - 任何外部操作（发语音/打字/点别的）均不消费武装（按住说话期间仅暂避，松手卡还在就继续武装）；
-/// - 唯一消费条件：同一个 `waitKey` 已通过手势发出过一次，防止重复发送；
-/// - 耳机断开时暂停武装（不消费），重戴继续；
-/// - 统一动作映射（旧「点头左/摆头中/摇头右」选择题映射已移除）：
-///   - 摆头（roll，印度式认可）：未录音且有选项卡 ⇒ 发推荐项 `opts[0]`（`cc.gesture=wobble`，`cc.optl=optl[0]`）；无选项卡只打日志；
-///   - 摇头（yaw）：未录音且有音频在播 ⇒ 跳过当前音频（`.skipAudio`）；没音频在播只打日志；
-///   - 画圈（上→左→下→右 `circleULDR`）：未录音 ⇒ 重播当前/最近一段回复（`.replay`）；
-///   - 反方向画圈（`circleURDL`）：所有模式下只打日志、不绑功能；
-///   - 点头（pitch）：仅无手模式一绑定说话（未录音 `.startTalking`、录音中 `.stopTalking`）；默认/音频独占模式下不绑任何动作、只打日志；
-///   - 录音中所有模式均禁用摇头、摆头、画圈（只打日志，防说话晃头误触）。
+/// 规则（2026-12-27 17:08 三档递进规格）：
+/// - 「默认模式」与「语音常开」两档：头部手势不触发任何动作、不武装选项卡，一律仅记日志；
+/// - 「头部控制」档：四项手势（点头 / 摇头 / 摆头 / 画圈）各自勾选才生效，未勾选仅记日志；
+///   - 点头（pitch）：未录音 → 开始说话（`.startTalking`），录音中 → 结束并发送（`.stopTalking`）；
+///   - 摇头（yaw）：未录音且有音频在播 → 跳过当前音频（`.skipAudio`）；无音频在播只打日志；
+///   - 摆头（roll）：未录音且有选项卡 → 选推荐项 `opts[0]`（`cc.gesture=wobble`，`cc.optl=optl[0]`）；无选项卡只打日志；
+///   - 画圈（上→左→下→右 `circleULDR`）：未录音 → 重播（`.replay`）；反方向画圈 `circleURDL` 始终仅打日志；
+///   - 录音中照旧禁用摇头、摆头、画圈（防说话晃头误触）；
+/// - 选项卡武装：仅在「头部控制」且「摆头」勾选时看选项卡（`wait` 非空且有效 `opts` >= 1），同一 `waitKey` 只发一次，耳机断开暂停不消费。
 nonisolated struct HeadGestureAnswerArmer: Sendable {
     struct Target: Sendable, Equatable {
         let room: String
@@ -1511,13 +1529,19 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
 
     let config: HeadGestureConfig
     private(set) var mode: HeadGestureMode
+    private(set) var toggles: HeadGestureToggles
     private(set) var phase: Phase = .idle
     private var consumedKeys: [String] = []
     private let maxConsumedKeys = 64
 
-    init(config: HeadGestureConfig = .round2, mode: HeadGestureMode = .standard) {
+    init(
+        config: HeadGestureConfig = .round2,
+        mode: HeadGestureMode = .defaultMode,
+        toggles: HeadGestureToggles = .allOn
+    ) {
         self.config = config
         self.mode = mode
+        self.toggles = toggles
     }
 
     var isArmed: Bool {
@@ -1525,16 +1549,37 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
         return false
     }
 
-    /// 切换手势模式（不消费未答选项卡；若当前处于武装态则清回 idle，等待紧随其后的 reconcile 按新模式重武装）。
+    private var isWobbleArmedAllowed: Bool {
+        mode == .headControl && toggles.wobble
+    }
+
+    /// 切换模式或四个独立手势勾选（不消费未答选项卡；若离开可武装态则清回 idle）。
     @discardableResult
-    mutating func setMode(_ next: HeadGestureMode) -> [Action] {
-        guard next != mode else { return [] }
-        mode = next
-        var actions: [Action] = [.log("手势模式切换：\(next == .handsFree1 ? "语音常开（点头说话开/摆头选推荐/摇头跳过/画圈重播）" : "默认模式（摆头选推荐/摇头跳过/画圈重播，点头仅打日志）")")]
-        if case let .armed(target) = phase {
-            disarm(target: target, reason: "手势模式切换", consume: false, actions: &actions)
+    mutating func setConfig(mode nextMode: HeadGestureMode, toggles nextToggles: HeadGestureToggles) -> [Action] {
+        guard nextMode != mode || nextToggles != toggles else { return [] }
+        let modeChanged = nextMode != mode
+        mode = nextMode
+        toggles = nextToggles
+        var actions: [Action] = []
+        if modeChanged {
+            actions.append(.log("模式切换：\(nextMode.displayName) 手势(\(nextToggles.logSummary))"))
+        } else {
+            actions.append(.log("手势勾选更新：模式=\(nextMode.displayName) 手势(\(nextToggles.logSummary))"))
+        }
+        if case let .armed(target) = phase, !isWobbleArmedAllowed {
+            disarm(target: target, reason: modeChanged ? "模式切换(\(nextMode.displayName))" : "摆头手势已取消勾选", consume: false, actions: &actions)
         }
         return actions
+    }
+
+    @discardableResult
+    mutating func setMode(_ next: HeadGestureMode) -> [Action] {
+        setConfig(mode: next, toggles: toggles)
+    }
+
+    @discardableResult
+    mutating func setToggles(_ next: HeadGestureToggles) -> [Action] {
+        setConfig(mode: mode, toggles: next)
     }
 
     private var minOptionCount: Int { 1 }
@@ -1547,7 +1592,15 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
         _ = now
         var actions: [Action] = []
 
-        // 1. 检查当前已武装目标是否仍有效（所有非手势原因均不消费 waitKey）
+        // 1. 若当前不在「头部控制 + 摆头已勾选」，撤掉武装（不消费 waitKey）
+        if !isWobbleArmedAllowed {
+            if case let .armed(target) = phase {
+                disarm(target: target, reason: "当前档位或摆头未启用", consume: false, actions: &actions)
+            }
+            return actions
+        }
+
+        // 2. 检查当前已武装目标是否仍有效（所有非手势原因均不消费 waitKey）
         if case let .armed(target) = phase {
             if let reason = invalidationReason(target: target, rooms: rooms) {
                 disarm(target: target, reason: reason, consume: false, actions: &actions)
@@ -1556,7 +1609,7 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
             }
         }
 
-        // 2. 空闲且耳机连着时，只要有房间挂着选项卡就立刻武装（不管语音是否在播）
+        // 3. 空闲且耳机连着时，只要有房间挂着选项卡就立刻武装（不管语音是否在播）
         if case .idle = phase, headphoneConnected {
             let minOpts = minOptionCount
             let candidates: [(HeadGestureAnswerRoomState, Target)] = rooms.compactMap { st in
@@ -1589,13 +1642,24 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
         guard kind == .nod || kind == .shake || kind == .wobble || kind == .circleULDR || kind == .circleURDL else { return [] }
         let tag = mode.displayName
 
-        // 录音中：摇头、摆头、画圈在所有模式下全部禁用；点头仅无手模式一用于结束并发送
+        // 默认模式 & 语音常开：所有头部手势一律不触发动作，只记日志
+        guard mode == .headControl else {
+            return [.log("\(tag)：\(Self.shortChineseName(kind))（仅打日志，不触发动作）")]
+        }
+
+        if kind == .circleURDL {
+            return [.log("\(tag)：反方向画圈（仅打日志，不触发动作）")]
+        }
+
+        // 未勾选该手势：仅打日志，不触发动作
+        guard toggles.isEnabled(kind) else {
+            return [.log("\(tag)：\(Self.shortChineseName(kind))未勾选（仅打日志，不触发动作）")]
+        }
+
+        // 录音中：摇头、摆头、画圈禁用（防说话晃头误触）；点头用于结束并发送
         if let recordingRoom = rooms.first(where: { $0.holdingToTalk })?.room {
             switch kind {
             case .nod:
-                guard mode == .handsFree1 else {
-                    return [.log("\(tag)：点头（仅打日志，不触发动作）")]
-                }
                 return [
                     .log("\(tag)：录音中点头 → 结束并发送（房间=\(recordingRoom)）"),
                     .stopTalking(room: recordingRoom),
@@ -1613,9 +1677,6 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
 
         switch kind {
         case .nod:
-            guard mode == .handsFree1 else {
-                return [.log("\(tag)：点头（仅打日志，不触发动作）")]
-            }
             guard let room = rooms.first(where: { $0.isActiveRoom })?.room
                 ?? rooms.first(where: { $0.connected })?.room
                 ?? rooms.first?.room
@@ -1667,11 +1728,21 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
                 .replay(room: room),
             ]
 
-        case .circleURDL:
-            return [.log("\(tag)：反方向画圈（仅打日志，不触发动作）")]
-
         default:
             return []
+        }
+    }
+
+    private static func shortChineseName(_ kind: HeadGestureKind) -> String {
+        switch kind {
+        case .nod: "点头"
+        case .shake: "摇头"
+        case .wobble: "摆头"
+        case .circleULDR: "画圈"
+        case .circleURDL: "反方向画圈"
+        case .tiltLeft: "左歪头"
+        case .tiltRight: "右歪头"
+        case .chinUp: "抬下巴"
         }
     }
 
@@ -1984,7 +2055,7 @@ private final class HeadGestureEarcon {
     private init() {}
 
     func prepare() {
-        for kind in [HeadGestureKind.nod, HeadGestureKind.wobble, HeadGestureKind.shake] {
+        for kind in [HeadGestureKind.nod, HeadGestureKind.wobble, HeadGestureKind.shake, HeadGestureKind.circleULDR] {
             _ = player(for: kind)
         }
     }
@@ -2078,11 +2149,10 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
         }
     }
 
-    /// 「无手模式一」开关切换时实时生效：开启切到无手模式一，关闭切回默认模式。
+    /// 三档语音模式或四个独立手势勾选变化时实时生效。
     @MainActor
-    func setHandsFreeMode1(_ enabled: Bool) {
-        let mode = HeadGestureMode.resolve(handsFreeMode1: enabled)
-        let actions = armer.setMode(mode)
+    func setVoiceMode(_ mode: HeadGestureMode, toggles: HeadGestureToggles) {
+        let actions = armer.setConfig(mode: mode, toggles: toggles)
         executeAnswerActions(actions)
         if started {
             reconcileAnswerArmer()
@@ -2098,14 +2168,19 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
         let avail = motionManager.isDeviceMotionAvailable
         let auth = Self.authDescription(CMHeadphoneMotionManager.authorizationStatus())
         let dbl = CCStore.headGestureRequireDouble
-        let voiceOn = CCStore.headsetControl
-        let nodOn = CCStore.handsFreeMode1
-        let mode = HeadGestureMode.resolve(voiceAlwaysOn: voiceOn, nodToTalk: nodOn)
-        _ = armer.setMode(mode)
+        let voiceMode = CCStore.voiceMode
+        let mode = HeadGestureMode(voiceMode)
+        let toggles = HeadGestureToggles(
+            nod: CCStore.headGestureNod,
+            shake: CCStore.headGestureShake,
+            wobble: CCStore.headGestureWobble,
+            circle: CCStore.headGestureCircle
+        )
+        _ = armer.setConfig(mode: mode, toggles: toggles)
         applyRequireDoubleOnMotionQueue(dbl)
         log(
-            "启动(极简四步)：isDeviceMotionAvailable=\(avail) auth=\(auth) 手势模式=\(mode == .handsFree1 ? "语音常开(点头说话)" : (voiceOn ? "语音常开(点头关)" : "默认模式")) "
-            + "开关(语音常开=\(voiceOn ? "开" : "关"),点头说话=\(nodOn ? "开" : "关")) 零交叉要求=\(dbl ? "2次" : "1次") "
+            "启动(极简四步)：isDeviceMotionAvailable=\(avail) auth=\(auth) 模式=\(mode.displayName) "
+            + "手势(\(toggles.logSummary)) 零交叉要求=\(dbl ? "2次" : "1次") "
             + "1-Euro(fc=\(fmt(config.filterMinCutoffHz))Hz β=\(fmt(config.filterBeta))) "
             + "点头(>=\(fmt(config.nodPeakRate))rad/s/\(fmt(config.nodMinAmplitudeRad))–\(fmt(config.nodMaxAmplitudeRad))rad/r>=\(fmt(config.nodDominanceRatio))/<=\(fmt(config.nodMaxDurationSec))s) "
             + "摆头(>=\(fmt(config.wobblePeakRate))rad/s/\(fmt(config.wobbleMinAmplitudeRad))rad/r>=\(fmt(config.wobbleDominanceRatio))/<=\(fmt(config.wobbleMaxDurationSec))s) "
@@ -2292,18 +2367,18 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
                 }
             case let .startTalking(roomName):
                 guard !CCAudioSessionPolicy.shared.isSessionSuspended else {
-                    log("语音常开：已挂断或休眠，忽略点头开始说话")
+                    log("头部控制：已挂断或休眠，忽略点头开始说话")
                     continue
                 }
                 guard let slot = rooms?.slots.first(where: { $0.name == roomName && $0.session.isConnected }) else {
-                    log("⚠️ 语音常开：开始说话失败，房间未连接 \(roomName)")
+                    log("⚠️ 头部控制：开始说话失败，房间未连接 \(roomName)")
                     continue
                 }
                 CCIdleSleep.shared.touch(.remoteCommand)
                 slot.voiceNote.press(micAlwaysOn: slot.localMedia.isMicrophoneEnabled)
             case let .stopTalking(roomName):
                 guard let slot = rooms?.slots.first(where: { $0.name == roomName }) else {
-                    log("⚠️ 语音常开：结束说话失败，找不到房间 \(roomName)")
+                    log("⚠️ 头部控制：结束说话失败，找不到房间 \(roomName)")
                     continue
                 }
                 CCIdleSleep.shared.touch(.remoteCommand)
@@ -2794,6 +2869,16 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
 
         nonisolated func headphoneMotionManagerDidDisconnect(_ manager: CMHeadphoneMotionManager) {
             owner?.handleDisconnected()
+        }
+    }
+}
+
+nonisolated extension HeadGestureMode {
+    init(_ mode: CCVoiceMode) {
+        switch mode {
+        case .defaultMode: self = .defaultMode
+        case .voiceAlwaysOn: self = .voiceAlwaysOn
+        case .headControl: self = .headControl
         }
     }
 }

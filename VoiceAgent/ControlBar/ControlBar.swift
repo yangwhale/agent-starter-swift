@@ -156,52 +156,69 @@ struct ControlBar: View {
     }
 
     #if os(iOS)
-        /// 「独占音频」开关（原名「耳机控制」，12-07 18:51 改名；代码名没改）。Chris 2026-10-05：「下边那排按钮再加一个，
-        /// 一个是退回去的样子，一个是现在的样子，按一下切换。」
-        ///
-        /// 亮着 ＝ 耳机控制（AirPods 按键、锁屏卡片可用，音频独占）；
-        /// 灭着 ＝ 混音（不独占，语音输入法不用先打断我们，耳机按键不管用）。
-        /// 做饭腾不出手时开着，手机在手边时关掉。
+        /// 三档语音模式按钮（默认模式 / 语音常开 / 头部控制）。
+        /// 点一下在「默认模式 ↔ 语音常开」之间快切（若已在头部控制则切回默认模式）；长按可选全部三档并单独勾选四个手势。
         private func headsetControlButton() -> some View {
-            let on = CCAudioSessionPolicy.shared.headsetControl
+            let policy = CCAudioSessionPolicy.shared
+            let mode = policy.voiceMode
+            let active = mode.keepsVoiceAlwaysOn
+            let icon: String = switch mode {
+            case .defaultMode: "play.circle"
+            case .voiceAlwaysOn: "play.circle.fill"
+            case .headControl: "waveform.circle.fill"
+            }
             return Button {
-                CCAudioSessionPolicy.shared.setHeadsetControl(!on)
+                policy.setVoiceMode(active ? .defaultMode : .voiceAlwaysOn)
             } label: {
-                // 播放三角：亮 ＝ 用系统播放控件（锁屏卡片＋耳机按键），灰 ＝ 不用。
-                // ⚠️ 别用喇叭：旁边「从哪儿播」那颗就是喇叭，Chris 10-05 说两颗太像。
-                Image(systemName: on ? "play.circle.fill" : "play.circle")
-                    .foregroundStyle(on ? Color.fg1 : Color.fg4)
+                Image(systemName: icon)
+                    .foregroundStyle(active ? Color.fg1 : Color.fg4)
                     .frame(width: Constants.buttonWidth, height: Constants.buttonHeight)
                     .contentShape(Rectangle())
                     .glassEffect(.identity.interactive(), in: .capsule)
             }
             .buttonStyle(
                 ControlBarButtonStyle(
-                    isToggled: on,
+                    isToggled: active,
                     foregroundColor: .fg1,
                     backgroundColor: .bg2,
                     borderColor: .separator1
                 )
             )
-            .accessibilityLabel(Text(verbatim: on ? "语音常开：开" : "语音常开：关（共享）"))
-            .accessibilityHint(Text(verbatim: CCAudioSessionPolicy.exclusiveExplanation))
-            // 长按看说明：两种模式各是什么、外接麦与点头说话怎么配合。
+            .accessibilityLabel(Text(verbatim: "语音模式：\(mode.label)"))
+            .accessibilityHint(Text(verbatim: mode.shortNote))
             .contextMenu {
-                Button {
-                    CCAudioSessionPolicy.shared.setHeadsetControl(!on)
-                } label: {
-                    Label(on ? "关闭语音常开（共享）" : "开启语音常开", systemImage: on ? "play.circle" : "play.circle.fill")
+                ForEach(CCVoiceMode.allCases) { item in
+                    Button {
+                        policy.setVoiceMode(item)
+                    } label: {
+                        Label(item.label, systemImage: mode == item ? "checkmark.circle.fill" : "circle")
+                    }
                 }
-                Button {
-                    CCAudioSessionPolicy.shared.setHandsFreeMode1(!CCAudioSessionPolicy.shared.handsFreeMode1)
-                } label: {
-                    Label(CCAudioSessionPolicy.shared.handsFreeMode1 ? "点头说话：开" : "点头说话：关",
-                          systemImage: CCAudioSessionPolicy.shared.handsFreeMode1 ? "checkmark.circle.fill" : "circle")
+                if mode == .headControl {
+                    Divider()
+                    Button {
+                        policy.setHeadGesture(nod: !policy.headGestureNod)
+                    } label: {
+                        Label("点头（说话 / 发送）", systemImage: policy.headGestureNod ? "checkmark.circle.fill" : "circle")
+                    }
+                    Button {
+                        policy.setHeadGesture(shake: !policy.headGestureShake)
+                    } label: {
+                        Label("摇头（跳过音频）", systemImage: policy.headGestureShake ? "checkmark.circle.fill" : "circle")
+                    }
+                    Button {
+                        policy.setHeadGesture(wobble: !policy.headGestureWobble)
+                    } label: {
+                        Label("摆头（选推荐项）", systemImage: policy.headGestureWobble ? "checkmark.circle.fill" : "circle")
+                    }
+                    Button {
+                        policy.setHeadGesture(circle: !policy.headGestureCircle)
+                    } label: {
+                        Label("画圈（重播）", systemImage: policy.headGestureCircle ? "checkmark.circle.fill" : "circle")
+                    }
                 }
-                .disabled(!on)
-                Text(verbatim: "语音常开：\(on ? "开" : "关")")
-                Text(verbatim: CCAudioSessionPolicy.voiceAlwaysOnShortNote)
-                Text(verbatim: CCAudioSessionPolicy.exclusiveExplanation)
+                Divider()
+                Text(verbatim: mode.shortNote)
             }
         }
     #endif

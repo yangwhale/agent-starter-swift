@@ -307,7 +307,7 @@ final class CCInputProbe {
         let mode = s.mode.rawValue.replacingOccurrences(of: "AVAudioSessionMode", with: "")
         let likely = CCInputLogRules.nowPlayingLikely(released: p.isReleased, idleSuspended: p.idleSuspended, mixWithOthers: mix)
         let card = MPNowPlayingInfoCenter.default().nowPlayingInfo != nil
-        return "\(cat)/\(mode) 混音=\(mix ? "是" : "否") 语音常开=\(p.headsetControl ? "开" : "关") 点头说话=\(p.handsFreeMode1 ? "开" : "关") 生效点头=\(p.isNodToTalkActive ? "开" : "关") 已交还=\(p.isReleased ? "是" : "否")"
+        return "\(cat)/\(mode) 混音=\(mix ? "是" : "否") 模式=\(p.voiceMode.label) 生效常开=\(p.isExclusiveActive ? "开" : "关") 生效头控=\(p.isHeadControlActive ? "开" : "关") 手势(\(p.gestureTogglesSummary)) 已交还=\(p.isReleased ? "是" : "否")"
             + " 闲置休眠=\(p.idleSuspended ? "是" : "否") 别人在放=\(s.isOtherAudioPlaying ? "是" : "否")"
             + " 卡片=\(card ? "挂着" : "没挂") 推断NowPlaying=\(likely ? "是" : "否")"
             + " 前台=\(UIApplication.shared.applicationState == .active ? "是" : "否")"

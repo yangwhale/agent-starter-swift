@@ -116,7 +116,7 @@ final class CCExternalMic {
         case .startCapture:
             active = true
             gateState = .waitingForSignal
-            CCPTTTrace.mark("外接麦模式：进（语音常开 \(CCAudioSessionPolicy.shared.headsetControl ? "开" : "关")，常开采集，开麦即说）")
+            CCPTTTrace.mark("外接麦模式：进（模式=\(CCAudioSessionPolicy.shared.voiceMode.label)，常开采集，开麦即说）")
             Self.monitor.setEnabled(true)
             CCBackgroundMic.shared.setExternal(true)
             CCIdleSleep.shared.externalMicChanged(true)
