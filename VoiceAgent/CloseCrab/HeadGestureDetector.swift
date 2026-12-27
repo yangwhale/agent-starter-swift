@@ -17,7 +17,7 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var filterDerivativeCutoffHz: Double = 1.0
 
     // MARK: 2. 三主手势门槛（点头 nod / 摆头 wobble / 摇头 shake）
-    /// 是否要求一去一回翻转 2 次（默认开；App 设置「手势需连做两次」关闭时降为 1 次）。
+    /// 是否要求一去一回完整动作（minRev=2，默认开；「手势要做完整」关闭时降为 1 次，半个动作即触发）。
     var requireDoubleGesture: Bool = true
     /// 峰值角速度下限（rad/s；wobble 0.85→1.10 挡掉停步转身 0.86–1.00 慢歪误触，12-25 滤波真样本 2.87–3.35 余量充足）。
     var nodPeakRate: Double = 0.85
@@ -2134,7 +2134,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
         self.rateAudit = HeadGestureRateAudit(intervalSec: initial.heartbeatIntervalSec)
     }
 
-    /// 设置页开关切换「手势需连做两次」时实时生效（绝不在 MainActor 闭包里直接入队 motionQueue）。
+    /// 设置开关切换「手势要做完整」时实时生效（绝不在 MainActor 闭包里直接入队 motionQueue）。
     @MainActor
     func setRequireDoubleGesture(_ enabled: Bool) {
         applyRequireDoubleOnMotionQueue(enabled)
@@ -2145,7 +2145,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
             guard let self else { return }
             self.classifier.config.requireDoubleGesture = enabled
             self.classifier.reset()
-            self.log("模式切换：手势需连做两次=\(enabled ? "开（双次触发）" : "关（单次触发）")")
+            self.log("设置切换：手势要做完整=\(enabled ? "开（一去一回完整触发）" : "关（半个动作即触发）")")
         }
     }
 

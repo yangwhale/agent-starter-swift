@@ -118,6 +118,7 @@ func synthCircle(
     rmsYaw: Double,
     rmsRoll: Double,
     pitchPhaseLeadDeg: Double,
+    startPhaseDeg: Double = 0.0,
     startT: Double = 1.0,
     vertG: Double = 0.0
 ) -> [HeadGestureSample] {
@@ -128,14 +129,16 @@ func synthCircle(
     let ampRateY = rmsYaw * sqrt(2.0)
     let ampRateR = rmsRoll * sqrt(2.0)
     let leadRad = deg(pitchPhaseLeadDeg)
+    let startPhaseRad = deg(startPhaseDeg)
     var pitch = 0.0, yaw = 0.0, roll = 0.0
     var out: [HeadGestureSample] = []
     for i in 0 ... steps {
         let lt = Double(i) * dt
         let t = startT + lt
-        let rz = ampRateY * cos(omega * lt)
-        let rx = ampRateP * cos(omega * lt + leadRad)
-        let ry = ampRateR * sin(omega * lt)
+        let phase = omega * lt + startPhaseRad
+        let rz = ampRateY * cos(phase)
+        let rx = ampRateP * cos(phase + leadRad)
+        let ry = ampRateR * sin(phase)
         if i > 0 { pitch += rx * dt; yaw += rz * dt; roll += ry * dt }
         let va = vertG * sin(2.0 * .pi * 2.0 * t)
         out.append(HeadGestureSample(
@@ -637,6 +640,79 @@ do {
     }
     let rAfter = feed(&cPost, synthTiltedAxisGesture(axis: .shake, startT: circleAt + 1.86, segDur: 0.14, worldAmp: 0.34))
     check(rAfter.events.count == 1 && rAfter.events[0].kind == .shake, "画圈冷却结束后 shake 应恢复，实际 \(rAfter.events) / \(rAfter.rejections)")
+
+    // (e) 方向对称性钉死（Chris 12-27 19:05）：
+    // - 点头先抬头(+)与先低头(-)、摇头先左(+)与先右(-)、摆头先左(+)与先右(-)，均需一视同仁触发且不串类；
+    // - 画圈从上/左/下/右四个起笔点（0° / 90° / 180° / 270°）画满一圈，同一旋转方向均能准确识别。
+    let axisSpecs: [(HeadGestureKind, Double, Double, String)] = [
+        (.nod,    0.13, 0.14, "点头"),
+        (.shake,  0.34, 0.15, "摇头"),
+        (.wobble, 0.24, 0.15, "摆头"),
+    ]
+    for (axis, amp, segDur, name) in axisSpecs {
+        for (segs, dirLabel) in [([1.0, -1.0, 1.0], "正向起笔"), ([-1.0, 1.0, -1.0], "反向起笔")] {
+            var cSym = HeadGestureClassifier()
+            prime(&cSym)
+            let rSym = feed(&cSym, synthTiltedAxisGesture(axis: axis, startT: 1.0, segDur: segDur, worldAmp: amp, segments: segs))
+            check(rSym.events.count == 1 && rSym.events[0].kind == axis,
+                  "\(name)（\(dirLabel)）应准确触发 \(axis.rawValue)，实际 \(rSym.events) / \(rSym.rejections)")
+        }
+    }
+
+    // 同一套对称性在「手势要做完整=关」(minRev=1) 下也成立
+    for (axis, amp, segDur, name) in axisSpecs {
+        for (segs, dirLabel) in [([1.0, -1.0], "半动正向"), ([-1.0, 1.0], "半动反向")] {
+            var cHalf = HeadGestureClassifier(config: .singleMode)
+            prime(&cHalf)
+            let rHalf = feed(&cHalf, synthTiltedAxisGesture(axis: axis, startT: 1.0, segDur: segDur, worldAmp: amp, segments: segs))
+            check(rHalf.events.count == 1 && rHalf.events[0].kind == axis,
+                  "\(name)（完整关/\(dirLabel)）应准确触发 \(axis.rawValue)，实际 \(rHalf.events) / \(rHalf.rejections)")
+        }
+    }
+
+    // 画圈 4 个起点（上 / 左 / 下 / 右：startPhaseDeg = 0° / 90° / 180° / 270°），正向画一圈均识别 circleULDR，反方向均识别 circleURDL
+    let startPoints: [(Double, String)] = [(0.0, "上起点"), (90.0, "左起点"), (180.0, "下起点"), (270.0, "右起点")]
+    for (phaseDeg, label) in startPoints {
+        var cUldr = HeadGestureClassifier()
+        prime(&cUldr, durationSec: 3.0)
+        var seqUldr = synthCircle(
+            durationSec: 1.05 / 0.68, freqHz: 0.68,
+            rmsPitch: 0.88, rmsYaw: 0.88, rmsRoll: 0.40,
+            pitchPhaseLeadDeg: 89.0, startPhaseDeg: phaseDeg, startT: 3.0
+        )
+        let lastU = seqUldr.last!
+        for i in 1 ... 18 {
+            seqUldr.append(HeadGestureSample(
+                timestamp: lastU.timestamp + Double(i) * 0.02,
+                pitch: lastU.pitch, yaw: lastU.yaw, roll: lastU.roll,
+                rotX: 0, rotY: 0, rotZ: 0, gravityX: 0, gravityY: 0, gravityZ: -1
+            ))
+        }
+        let rU = feed(&cUldr, seqUldr)
+        let wrongU = rU.events.filter { $0.kind != .circleULDR }
+        check(rU.events.filter { $0.kind == .circleULDR }.count == 1 && wrongU.isEmpty,
+              "画圈正向（\(label) \(Int(phaseDeg))°）应唯一识别 circleULDR，实际 \(rU.events)")
+
+        var cUrdl = HeadGestureClassifier()
+        prime(&cUrdl, durationSec: 3.0)
+        var seqUrdl = synthCircle(
+            durationSec: 1.05 / 0.68, freqHz: 0.68,
+            rmsPitch: 0.90, rmsYaw: 0.90, rmsRoll: 0.40,
+            pitchPhaseLeadDeg: -103.0, startPhaseDeg: phaseDeg, startT: 3.0
+        )
+        let lastR = seqUrdl.last!
+        for i in 1 ... 18 {
+            seqUrdl.append(HeadGestureSample(
+                timestamp: lastR.timestamp + Double(i) * 0.02,
+                pitch: lastR.pitch, yaw: lastR.yaw, roll: lastR.roll,
+                rotX: 0, rotY: 0, rotZ: 0, gravityX: 0, gravityY: 0, gravityZ: -1
+            ))
+        }
+        let rR = feed(&cUrdl, seqUrdl)
+        let wrongR = rR.events.filter { $0.kind != .circleURDL }
+        check(rR.events.filter { $0.kind == .circleURDL }.count == 1 && wrongR.isEmpty,
+              "画圈反向（\(label) \(Int(phaseDeg))°）应唯一识别 circleURDL，实际 \(rR.events)")
+    }
 }
 
 // 10. 三档语音模式（默认模式 / 语音常开 / 头部控制）+ 四手势独立勾选 + DEBUG 引用气泡、提示音、采样率审计
