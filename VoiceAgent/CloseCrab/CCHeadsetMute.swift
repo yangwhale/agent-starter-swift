@@ -50,7 +50,7 @@ final class CCHeadsetMute {
     /// 路由 / 独占开关 / 外接麦变了，回前台，或挂断全部 / 闲置休眠：重新判一次该不该在模式里。
     func evaluate(_ why: String) {
         guard started else { return }
-        let suspended = CCAudioSessionPolicy.shared.isSessionSuspended || CCAudioSessionPolicy.shared.screenLocalMicActive
+        let suspended = CCAudioSessionPolicy.shared.isSessionSuspended
         let route = AVAudioSession.sharedInstance().currentRoute
         let bt = route.inputs.contains { $0.portType == .bluetoothHFP }
         let want = !suspended && CCHeadsetMuteRules.shouldBeActive(
@@ -87,9 +87,7 @@ final class CCHeadsetMute {
             settleTask?.cancel()
             settleTask = nil
             log("出模式（\(why)）")
-            // 界面按钮按住说话暂离 HFP 时，正在按住的是界面按钮本身，不能替它调 note.release()（否则按下 +22ms 就被误松手）。
-            let shouldReleaseHeld = !CCAudioSessionPolicy.shared.screenLocalMicActive && (note?.phase.isHeld ?? false)
-            run(state.exit(held: shouldReleaseHeld))
+            run(state.exit(held: note?.phase.isHeld ?? false))
             active = false
             CCBackgroundMic.shared.setHeadset(false)
             CCIdleSleep.shared.externalMicChanged(CCExternalMic.shared.active)

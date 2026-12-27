@@ -103,9 +103,6 @@ final class CCAudioSessionPolicy {
     @ObservationIgnored private var recoveryState = CCAudioRecoveryRules.Backoff.State()
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var disconnectReleaseTask: Task<Void, Never>?
-    @ObservationIgnored private var screenLocalMicRestoreTask: Task<Void, Never>?
-    /// 手机界面按住按钮说话期间，临时强制用机身麦（或外接有线/USB 麦）并让蓝牙耳机暂退 A2DP；松手后恢复。
-    private(set) var screenLocalMicActive = false
 
     /// 静音模式设成了什么。
     ///
@@ -309,8 +306,8 @@ final class CCAudioSessionPolicy {
     private(set) var externalMic = false
 
     /// 常驻会话三选一（规则在 `CCInputPickRules.session`，有测试）。
-    nonisolated static func residentConfig(exclusive: Bool, externalMic: Bool, preferLocalMic: Bool = false) -> AudioSessionConfiguration {
-        switch CCInputPickRules.session(exclusive: exclusive, externalMic: externalMic, preferLocalMic: preferLocalMic) {
+    nonisolated static func residentConfig(exclusive: Bool, externalMic: Bool) -> AudioSessionConfiguration {
+        switch CCInputPickRules.session(exclusive: exclusive, externalMic: externalMic) {
         case .resident: voiceNoteResident
         case .residentExternalMic: voiceNoteExternalMic
         case .transient: voiceNoteTransient
@@ -388,8 +385,6 @@ final class CCAudioSessionPolicy {
     /// 主线程（路由变化）和音频线程（`Observer.apply`）都会调，用锁隔开。
     nonisolated(unsafe) private static let inputLock = NSLock()
     nonisolated(unsafe) private static var inputGuard = CCInputPickRules.Guard()
-    /// 界面按钮按住说话期间强制走本机/外接麦（与 `inputGuard` 共用 `inputLock`，供主线程与音频线程读取）。
-    nonisolated(unsafe) private static var screenLocalMicOverride = false
     /// 上一条「本来想推外接麦但没推」的原因：变了才记，路由变化一多不刷屏。
     nonisolated(unsafe) private static var lastKeepReason: String?
 
@@ -419,8 +414,7 @@ final class CCAudioSessionPolicy {
                                       output: outPort,
                                       current: route.inputs.first.map { kind($0.portType) },
                                       available: inputs.map { kind($0.portType) },
-                                      shared: shared,
-                                      preferLocalMic: screenLocalMicOverride)
+                                      shared: shared)
             var changed = false
             if case let .keep(r) = d {
                 changed = r != nil && r != lastKeepReason
@@ -467,52 +461,11 @@ final class CCAudioSessionPolicy {
     ///
     /// **接管了会话时不自己 setCategory**，而是告诉观察者「现在要录」—— 让唯一管类别的那个人
     /// 知道这件事，比两个人抢着设可靠。
-    /// `beginVoiceNote` 的结果：是否可录、是否切过路由、耗时毫秒以及落定后的实际输入 / 输出描述。
-    struct VoiceNoteSessionResult: Sendable {
-        let ok: Bool
-        let routeSwitched: Bool
-        let routeSwitchMs: Int
-        let actualInput: String
-        let actualOutput: String
-    }
-
-    private static func portLabel(_ port: AVAudioSessionPortDescription?) -> String {
-        guard let port else { return "无" }
-        let t = port.portType.rawValue.replacingOccurrences(of: "AVAudioSessionPort", with: "")
-        return "\(t)「\(port.portName)」"
-    }
-
-    /// 开始录一段之前调。
-    /// - Parameters:
-    ///   - preferLocalMic: 来自手机 App 界面按住按钮（Chris 12-27 16:15）：一律用机身麦，仅插了外接麦（有线/USB）时用外接麦；
-    ///     若当前处于蓝牙 HFP（独占音频 / 无手模式一），临时切到不带 HFP 的会话（输出留在 AirPods A2DP），并等输入路由落定再开录以防丢开头。
-    ///   - shouldContinue: 等待路由落定期间的取消判据（手指已松手或新一轮按下时提前结束等待）。
-    func beginVoiceNote(
-        preferLocalMic: Bool = false,
-        shouldContinue: @escaping () -> Bool = { true }
-    ) async -> VoiceNoteSessionResult {
+    func beginVoiceNote() async -> Bool {
         let session = AVAudioSession.sharedInstance()
-        let startUptime = ProcessInfo.processInfo.systemUptime
-        let beforeInput = session.currentRoute.inputs.first
-        let beforeInputKind = beforeInput.map { Self.inputKind($0.portType) }
-        let beforeWasHFP = beforeInputKind == .bluetooth
-            || session.currentRoute.outputs.contains { $0.portType == .bluetoothHFP }
-
-        CCPTTTrace.mark("会话：开始确认可录（当前 \(session.category.rawValue)/\(session.mode.rawValue)，界面按钮=\(preferLocalMic ? "是" : "否")）")
-
-        if preferLocalMic {
-            screenLocalMicRestoreTask?.cancel()
-            screenLocalMicRestoreTask = nil
-            screenLocalMicActive = true
-            Self.inputLock.withLock { Self.screenLocalMicOverride = true }
-            #if os(iOS)
-                // 若正在 HFP 耳机静音待命模式，先退出（取消系统静音并停 HFP 后台挂麦引擎），避免切路由打架或录进静音。
-                CCHeadsetMute.shared.evaluate("界面按钮切本机麦")
-            #endif
-        }
-
+        CCPTTTrace.mark("会话：开始确认可录（当前 \(session.category.rawValue)/\(session.mode.rawValue)）")
         if installed {
-            observer.setVoiceNote(true, preferLocalMic: preferLocalMic)
+            observer.setVoiceNote(true)
         } else {
             let c = CCAudioSessionPolicy.voiceNoteTransient
             do {
@@ -523,85 +476,19 @@ final class CCAudioSessionPolicy {
                 CCPTTTrace.mark("⚠️ 按住说话：配会话失败 \(error.localizedDescription)")
             }
         }
-
-        var didRequestSwitch = beforeWasHFP && preferLocalMic
-        if preferLocalMic {
-            let avail = session.availableInputs ?? []
-            let targetKind = CCInputPickRules.screenPressPreferredInput(available: avail.map { Self.inputKind($0.portType) })
-            if let targetKind, let targetPort = avail.first(where: { Self.inputKind($0.portType) == targetKind }) {
-                let curKind = session.currentRoute.inputs.first.map { Self.inputKind($0.portType) }
-                if curKind != targetKind || session.preferredInput?.uid != targetPort.uid {
-                    didRequestSwitch = true
-                    do {
-                        try session.setPreferredInput(targetPort)
-                        CCPTTTrace.mark("界面按钮：首选入设为 \(Self.portLabel(targetPort))")
-                    } catch {
-                        CCPTTTrace.mark("⚠️ 界面按钮：设首选入失败 \(error.localizedDescription)")
-                    }
-                }
-                // HFP → A2DP + 机身麦/外接麦切路由需要一小段稳定时间：等到目标输入真正落定再开录，避免丢开头几百毫秒。
-                let deadline = startUptime + 0.80
-                while shouldContinue() {
-                    let liveKind = session.currentRoute.inputs.first.map { Self.inputKind($0.portType) }
-                    if liveKind == targetKind { break }
-                    if ProcessInfo.processInfo.systemUptime >= deadline {
-                        CCPTTTrace.mark("⚠️ 界面按钮：等目标输入超时（当前 \(Self.portLabel(session.currentRoute.inputs.first))）")
-                        break
-                    }
-                    try? await Task.sleep(for: .milliseconds(25))
-                }
-                if didRequestSwitch, shouldContinue() {
-                    // 路由刚落定留 50ms 缓冲让硬件采样率/通道切换完成，防止开录前几帧静音。
-                    try? await Task.sleep(for: .milliseconds(50))
-                }
-            }
-        }
-
-        let afterInput = session.currentRoute.inputs.first
-        let afterOutput = session.currentRoute.outputs.first
-        let afterInputKind = afterInput.map { Self.inputKind($0.portType) }
-        let routeSwitched = didRequestSwitch || (beforeInputKind != afterInputKind)
-        let elapsedMs = Int(((ProcessInfo.processInfo.systemUptime - startUptime) * 1000).rounded())
         let ok = session.category == .playAndRecord
-        let inLabel = Self.portLabel(afterInput)
-        let outLabel = Self.portLabel(afterOutput)
-        CCPTTTrace.mark("会话：确认完（\(ok ? "可录" : "⚠️ 不可录 \(session.category.rawValue)")，入=\(inLabel) 出=\(outLabel) 耗时=\(elapsedMs)ms）")
-        return VoiceNoteSessionResult(
-            ok: ok,
-            routeSwitched: routeSwitched,
-            routeSwitchMs: elapsedMs,
-            actualInput: inLabel,
-            actualOutput: outLabel
-        )
+        CCPTTTrace.mark("会话：确认完（\(ok ? "可录" : "⚠️ 不可录 \(session.category.rawValue)")）")
+        return ok
     }
 
-    /// 录完（或放弃）之后调。接管时由观察者按引擎当下的状态重算一遍；
-    /// 若本次是界面按钮临时切到本机麦，松开后清除首选输入偏好、恢复原会话（如 HFP）与无手模式一静音待命。
+    /// 录完（或放弃）之后调。接管时由观察者按引擎当下的状态重算一遍（两种模式都常驻，
+    /// 一般什么都不用做）；没接管时退回 SDK 那份只放音配置。
     func endVoiceNote() {
-        let wasScreenLocal = screenLocalMicActive
-        if wasScreenLocal {
-            screenLocalMicActive = false
-            Self.inputLock.withLock { Self.screenLocalMicOverride = false }
-            try? AVAudioSession.sharedInstance().setPreferredInput(nil)
-        }
         if installed {
-            observer.setVoiceNote(false, preferLocalMic: false)
+            observer.setVoiceNote(false)
         } else {
             let c = AudioSessionConfiguration.playback
             try? AVAudioSession.sharedInstance().setCategory(c.category, mode: c.mode, options: c.categoryOptions)
-        }
-        if wasScreenLocal {
-            CCPTTTrace.mark("界面按钮松开：恢复原音频路由与模式（生效独占=\(isExclusiveActive ? "开" : "关")）")
-            #if os(iOS)
-                CCHeadsetMute.shared.evaluate("界面按钮松开恢复")
-                screenLocalMicRestoreTask?.cancel()
-                screenLocalMicRestoreTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .milliseconds(400))
-                    guard let self, !Task.isCancelled, !self.screenLocalMicActive, !self.isSessionSuspended else { return }
-                    Self.followOutputForInput(why: "界面按钮松开恢复兜底")
-                    CCHeadsetMute.shared.evaluate("界面按钮松开恢复兜底")
-                }
-            #endif
         }
         CCPTTTrace.mark("会话：交还")
     }
@@ -639,12 +526,6 @@ final class CCAudioSessionPolicy {
     func prepareDisconnect() {
         disconnectReleaseTask?.cancel()
         disconnectReleaseTask = nil
-        screenLocalMicRestoreTask?.cancel()
-        screenLocalMicRestoreTask = nil
-        if screenLocalMicActive {
-            screenLocalMicActive = false
-            Self.inputLock.withLock { Self.screenLocalMicOverride = false }
-        }
         cancelRecoveryRetry(clearBanner: true)
         disconnected = true
         log("挂断全部 → 暂停独占/无手模式一效果（保留开关：独占=\(headsetControl ? "开" : "关") 无手一=\(handsFreeMode1 ? "开" : "关")）")
@@ -1178,8 +1059,6 @@ final class CCAudioSessionPolicy {
         private var headsetControl = true
         /// 正在录一段按住说话（`CCVoiceNote`）。为真时就算引擎没在录，也要能录的类别。
         private var voiceNote = false
-        /// 界面按钮按住说话期间强制切不带 HFP 的会话（耳机留 A2DP，输入走机身麦 / 外接麦）。
-        private var preferLocalMic = false
         /// App 在前台（只用于日志；会话不跟前后台变）。
         private var foreground = false
         /// 最近一次 setActive(true) 用的配置。同一套已经激活着就不再碰会话。释放时清空。
@@ -1202,10 +1081,9 @@ final class CCAudioSessionPolicy {
         /// 按住说话开始 / 结束。跟 `setHeadsetControl` 同一个做法：记下、清去重键、按引擎
         /// 最近一次的状态立刻重算。引擎还没报过状态时按「两边都不要」算 ——
         /// 开始时于是会激活一个能录的会话，结束时把它释放掉。
-        func setVoiceNote(_ on: Bool, preferLocalMic: Bool = false) {
+        func setVoiceNote(_ on: Bool) {
             lock.lock()
             voiceNote = on
-            self.preferLocalMic = on && preferLocalMic
             lastKey = nil
             let state = last ?? (playout: false, recording: false)
             lock.unlock()
@@ -1282,7 +1160,7 @@ final class CCAudioSessionPolicy {
             last = (isPlayoutEnabled, isRecordingEnabled)
             // 去重键带上模式：同一个放音状态、模式变了，也要重设。
             // 前后台**不进**去重键：会话只跟「耳机控制」开关绑定，不跟前后台绑定（Chris 12-07 18:40）。
-            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)-\(preferLocalMic)-\(sessionSuspended)-\(externalMic)"
+            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)-\(sessionSuspended)-\(externalMic)"
             guard key != lastKey else { return }   // 同一个状态别反复 setCategory
             lastKey = key
 
@@ -1314,7 +1192,7 @@ final class CCAudioSessionPolicy {
                 ? (AudioManager.shared.audioSession.isSpeakerOutputPreferred
                     ? .playAndRecordSpeaker : .playAndRecordReceiver)
                 : (CCPowerTest.current.noVP && !voiceNote) ? AudioSessionConfiguration.playback
-                : CCAudioSessionPolicy.residentConfig(exclusive: headsetControl, externalMic: externalMic, preferLocalMic: preferLocalMic)
+                : CCAudioSessionPolicy.residentConfig(exclusive: headsetControl, externalMic: externalMic)
 
             do {
                 // 类别 / 模式 / 选项都没变就不再 setCategory —— 运行中的引擎被重设一次类别

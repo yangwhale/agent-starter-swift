@@ -167,11 +167,7 @@ final class CCVoiceNote {
         // 只记账 ＋ 异步发 RPC，不挡开麦。
         CCPTTPause.shared.press(room: roomName)
         #if os(iOS)
-            // 界面按钮按下时由 `beginVoiceNote(preferLocalMic: true)` 统一退出 HFP 耳机模式并取消静音；
-            // 非界面入口（捏耳机 / 无手模式一点头 / 手表等）沿用原路先解除静音。
-            if !onScreen {
-                CCHeadsetMute.shared.recordingWillStart()      // 耳机模式下平时是静音的：先解除，不然录到的是空的
-            }
+            CCHeadsetMute.shared.recordingWillStart()      // 耳机模式下平时是静音的：先解除，不然录到的是空的
         #endif
         // 手指一接触：同一帧变绿 ＋ 震（Chris 17:17 / 17:45），不等录音机起来。
         CCHaptics.pttLive()
@@ -263,22 +259,10 @@ final class CCVoiceNote {
             return
         }
 
-        var forceFreshRecorder = false
         #if os(iOS) || os(visionOS)
             holdsSession = true
-            // 界面按住按钮时强制走本机麦（仅插外接有线/USB 麦时走外接麦），HFP 下先切到 A2DP 并等输入路由落定再开录。
-            let sessionRes = await CCAudioSessionPolicy.shared.beginVoiceNote(
-                preferLocalMic: pressOnScreen,
-                shouldContinue: { [weak self] in
-                    guard let self else { return false }
-                    return self.generation == gen && self.phase == .starting && !self.releasedEarly
-                }
-            )
-            if pressOnScreen {
-                let routeMsg = "按钮按下，入口=界面按钮，实际输入=\(sessionRes.actualInput)，输出=\(sessionRes.actualOutput)，切路由耗时=\(sessionRes.routeSwitchMs)ms"
-                CCDiagLog.log("CCVoiceNote", routeMsg)
-                CCPTTTrace.mark(routeMsg)
-            }
+            // 两种模式都常驻，这里一般只是确认一下会话已就绪（主线程同步，真要重设就等它设好）。
+            let sessionOK = await CCAudioSessionPolicy.shared.beginVoiceNote()
             guard gen == generation, phase == .starting else { return }   // 期间被取消 / 又按了一次
             if releasedEarly {
                 // 会话还没切好手指就松了：作废这一次，不录 0 秒（tommy 12-07 16:57:26 那次）。
@@ -288,20 +272,20 @@ final class CCVoiceNote {
                 flash(.tooShort, for: CCVoiceNoteRules.flashFail)
                 return
             }
-            guard sessionRes.ok else {
+            guard sessionOK else {
                 releaseSession()
                 fail("音频会话切不到录音")
                 return
             }
-            forceFreshRecorder = sessionRes.routeSwitched
         #endif
 
         #if os(iOS)
             // App 在后台：系统不让新开录音（`record()` 直接返回 false），改用退后台前就挂好的麦（独占音频开着时才挂）。
+            // 原来这里还有一道「手机在后台：打开独占音频才能用」的拦截，Chris 12-20 11:24 拍板整个删掉：
+            // 屏幕按钮按得到就一定在前台；手表自己录音不走这里；耳机按键只在独占音频开着（麦已挂好）时才到得了 App。
+            // 真碰上后台开不了录音，下面录音机会报「起不来」，不会让人以为在录。
             // 外接麦模式（Chris 12-21，`CCExternalMic`）：常开引擎前台也挂着，任何来源的按下都从它写，不再另起录音机。
-            // 界面按钮按下且没插外接麦时，绝不走 HFP 耳机挂麦引擎，必须走下方 `AVAudioRecorder` 从机身麦录。
             let viaExternal = CCBackgroundMic.shared.capturesForExternal
-                && (!pressOnScreen || CCExternalMic.shared.active)
             if viaExternal || (!pressOnScreen && UIApplication.shared.applicationState == .background
                 && CCBackgroundMic.shared.isArmed) {
                 let url = FileManager.default.temporaryDirectory
@@ -331,8 +315,8 @@ final class CCVoiceNote {
 
         do {
             // 录音机提前建好（`prepareNext`），按下这里只剩 record()。
-            // 若刚做过 HFP → 机身麦/外接麦路由切换，弃掉旧路由下预建的录音机并现建，避免格式失配或丢开头。
-            let (rec, url) = try takeRecorder(forceFresh: forceFreshRecorder)
+            // 不提前 prepareToRecord：那一步会把输入链路备好，可能让麦克风橙点常亮。
+            let (rec, url) = try takeRecorder()
             CCPTTTrace.mark("录音机：record() 开始")
             let started = rec.record()
             CCPTTTrace.mark("录音机：record() 返回 \(started)")
@@ -419,17 +403,13 @@ final class CCVoiceNote {
         }
     }
 
-    private func takeRecorder(forceFresh: Bool = false) throws -> (AVAudioRecorder, URL) {
-        if !forceFresh, let s = spare {
+    private func takeRecorder() throws -> (AVAudioRecorder, URL) {
+        if let s = spare {
             spare = nil
             CCPTTTrace.mark("录音机：用预建的")
             return s
         }
-        if forceFresh, let stale = spare {
-            spare = nil
-            try? FileManager.default.removeItem(at: stale.1)
-        }
-        CCPTTTrace.mark(forceFresh ? "录音机：切路由后现建" : "录音机：现建")
+        CCPTTTrace.mark("录音机：现建")
         return try Self.makeRecorder()
     }
 
@@ -490,19 +470,15 @@ final class CCVoiceNote {
 
     private func releaseSession() {
         CCPTTPause.shared.release()      // 没录成（会话没就绪就松手 / 录音机起不来）也要继续
-        let wasScreen = pressOnScreen
-        pressOnScreen = false
+        #if os(iOS)
+            CCHeadsetMute.shared.recordingDidEnd()         // 耳机模式：回到静音，下一次捏才是「开始说」
+            HeadGestureDetector.shared.botOrAudioStateChanged()
+        #endif
         #if os(iOS) || os(visionOS)
             if holdsSession {
                 holdsSession = false
                 CCAudioSessionPolicy.shared.endVoiceNote()
             }
-        #endif
-        #if os(iOS)
-            if !wasScreen {
-                CCHeadsetMute.shared.recordingDidEnd()         // 耳机模式：回到静音，下一次捏才是「开始说」
-            }
-            HeadGestureDetector.shared.botOrAudioStateChanged()
         #endif
     }
 
