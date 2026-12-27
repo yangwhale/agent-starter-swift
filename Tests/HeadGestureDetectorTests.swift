@@ -670,7 +670,14 @@ do {
         }
     }
 
-    // 画圈 4 个起点（上 / 左 / 下 / 右：startPhaseDeg = 0° / 90° / 180° / 270°），正向画一圈均识别 circleULDR，反方向均识别 circleURDL
+    // 画圈 4 个起点（上 / 左 / 下 / 右：startPhaseDeg = 0° / 90° / 180° / 270°）：
+    // - 正向（上→左→下→右）从任意起点开始均唯一识别 circleULDR，并在头部控制档触发重播；
+    // - 反方向从任意起点开始均唯一识别 circleURDL，并在头部控制档只记日志、绝不触发任何动作（Chris 12-27 19:16 确认）。
+    let circleRoom = HeadGestureAnswerRoomState(
+        room: "jarvis", isActiveRoom: true, connected: true, botOn: false,
+        wait: "", opts: [], optl: [],
+        logID: "cir-1", voicePlaying: false, holdingToTalk: false
+    )
     let startPoints: [(Double, String)] = [(0.0, "上起点"), (90.0, "左起点"), (180.0, "下起点"), (270.0, "右起点")]
     for (phaseDeg, label) in startPoints {
         var cUldr = HeadGestureClassifier()
@@ -692,6 +699,10 @@ do {
         let wrongU = rU.events.filter { $0.kind != .circleULDR }
         check(rU.events.filter { $0.kind == .circleULDR }.count == 1 && wrongU.isEmpty,
               "画圈正向（\(label) \(Int(phaseDeg))°）应唯一识别 circleULDR，实际 \(rU.events)")
+        var armerU = HeadGestureAnswerArmer(mode: .headControl, toggles: .allOn)
+        let actsU = rU.events.flatMap { armerU.handleGesture($0.kind, rooms: [circleRoom], now: $0.timestamp) }
+        check(actsU.contains(.replay(room: "jarvis")),
+              "画圈正向（\(label) \(Int(phaseDeg))°）在头部控制档应触发重播，实际 \(actsU)")
 
         var cUrdl = HeadGestureClassifier()
         prime(&cUrdl, durationSec: 3.0)
@@ -712,6 +723,14 @@ do {
         let wrongR = rR.events.filter { $0.kind != .circleURDL }
         check(rR.events.filter { $0.kind == .circleURDL }.count == 1 && wrongR.isEmpty,
               "画圈反向（\(label) \(Int(phaseDeg))°）应唯一识别 circleURDL，实际 \(rR.events)")
+        var armerR = HeadGestureAnswerArmer(mode: .headControl, toggles: .allOn)
+        let actsR = rR.events.flatMap { armerR.handleGesture($0.kind, rooms: [circleRoom], now: $0.timestamp) }
+        let hasActionR = actsR.contains { act in
+            if case .log = act { return false }
+            return true
+        }
+        check(!hasActionR && !actsR.isEmpty,
+              "画圈反向（\(label) \(Int(phaseDeg))°）在头部控制档必须只记日志不触发动作，实际 \(actsR)")
     }
 }
 
