@@ -504,9 +504,8 @@ struct CCMacChatHeader: View {
                 .help(Text(verbatim: localMedia.isMicrophoneEnabled ? "挂断语音通话" : "语音通话"))
             }
 
-            // 点击区在 label 上撑（`inHeader`）：Menu 外面套 frame / contentShape 管不到 plain 风格按钮的点击区。
+            // 点击区在 label 上撑（`inHeader`）：plain 风格按钮外层 frame / contentShape 管不到点击区。
             CCChatMenu(rooms: rooms, slot: slot, localMedia: localMedia, inHeader: true)
-                .menuStyle(.button)
                 .buttonStyle(.plain)
                 .fixedSize()
             if sidebarButton { CCSidebarToggleButton(slot: slot) }

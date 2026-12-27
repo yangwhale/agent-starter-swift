@@ -684,10 +684,9 @@ private struct CCMiniTile: View {
     }
 }
 
-/// 聊天页右上角「⋯」：就地往下弹的菜单（原来控制栏上的几样开关）。
+/// 聊天页右上角「⋯」：就地弹出的持久 popover（点里面任何选项都当场刷新、不收起；只有点外部才收起）。
 ///
-/// 单独拆成一个视图，是为了用 `@ObservedObject` 订阅 `LocalMedia` —— 麦克风开没开
-/// 要在菜单里打勾，不订阅的话菜单里会是旧状态。
+/// iPhone 上加 `.presentationCompactAdaptation(.popover)` 防止退化成整屏 sheet，Mac 与 iPhone 行为一致。
 struct CCChatMenu: View {
     let rooms: CCRooms
     let slot: CCRoomSlot
@@ -695,74 +694,15 @@ struct CCChatMenu: View {
     /// 放在宽屏标题栏（`CCMacChatHeader`，Mac ＋ iPad）里：label 撑成标题栏图标的点击区（`CCHitRules.Header`）。
     /// 手机导航栏那颗交给系统的工具栏按钮管点击区，不撑。
     var inHeader = false
-    #if os(iOS)
-        private var policy: CCAudioSessionPolicy { .shared }
-    #endif
+    @State private var showPopover = false
     #if os(macOS)
-        /// Mac 没有标题栏工具按钮了，诊断窗口（⌘⌥D）的鼠标入口放这个菜单里。
+        /// Mac 没有标题栏工具按钮了，诊断窗口（⌘⌥D）的鼠标入口放这个弹出层里。
         @Environment(\.openWindow) private var openDiagWindow
     #endif
 
     var body: some View {
-        Menu {
-            if CCFeatures.voiceCall {
-                Button {
-                    Task { await localMedia.toggleMicrophone() }
-                } label: {
-                    Label(localMedia.isMicrophoneEnabled ? "挂断语音通话" : "语音通话",
-                          systemImage: localMedia.isMicrophoneEnabled ? "phone.down" : "phone")
-                }
-            }
-            #if os(iOS)
-            // 三档语音模式（默认模式 / 语音常开 / 头部控制）仅 iOS 具备音频会话常开与耳机头部姿态能力；Mac 菜单不显示。
-            // 静音走顶部头像双击、挂断全部走主界面右下角，这里只留三档模式、头部控制四手势勾选和一行说明。
-            Section("语音模式") {
-                ForEach(CCVoiceMode.allCases) { mode in
-                    Button {
-                        policy.setVoiceMode(mode)
-                    } label: {
-                        Label(
-                            mode.label,
-                            systemImage: policy.voiceMode == mode ? "checkmark.circle.fill" : "circle"
-                        )
-                    }
-                }
-            }
-            if policy.voiceMode == .headControl {
-                Section("头部手势") {
-                    Button {
-                        policy.setHeadGesture(nod: !policy.headGestureNod)
-                    } label: {
-                        Label("点头（说话 / 发送）", systemImage: policy.headGestureNod ? "checkmark.circle.fill" : "circle")
-                    }
-                    Button {
-                        policy.setHeadGesture(shake: !policy.headGestureShake)
-                    } label: {
-                        Label("摇头（跳过音频）", systemImage: policy.headGestureShake ? "checkmark.circle.fill" : "circle")
-                    }
-                    Button {
-                        policy.setHeadGesture(wobble: !policy.headGestureWobble)
-                    } label: {
-                        Label("摆头（选推荐项）", systemImage: policy.headGestureWobble ? "checkmark.circle.fill" : "circle")
-                    }
-                    Button {
-                        policy.setHeadGesture(circle: !policy.headGestureCircle)
-                    } label: {
-                        Label("画圈（重播）", systemImage: policy.headGestureCircle ? "checkmark.circle.fill" : "circle")
-                    }
-                }
-            }
-            Section {
-                Text(verbatim: policy.voiceMode.shortNote)
-            }
-            #endif
-            #if os(macOS)
-            Button {
-                openDiagWindow(id: CCWindowID.diagnostics)
-            } label: {
-                Label("诊断", systemImage: "waveform.badge.magnifyingglass")
-            }
-            #endif
+        Button {
+            showPopover.toggle()
         } label: {
             // 原来 label 就是这一个没给 frame 的符号：ellipsis 的外框只包住三个点（扁扁一长条），
             // 标题栏又是 `.buttonStyle(.plain)` ＋ `.fixedSize()` ⇒ 必须点中点点本身（Chris 12-15 12:48）。
@@ -778,10 +718,52 @@ struct CCChatMenu: View {
             }
         }
         #if os(macOS)
-        .menuIndicator(.hidden)
         .help(Text(verbatim: "更多"))
         #endif
         .accessibilityLabel(Text(verbatim: "更多"))
+        .popover(isPresented: $showPopover, arrowEdge: .top) {
+            popoverContent
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+
+    private var popoverContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if CCFeatures.voiceCall {
+                Button {
+                    Task { await localMedia.toggleMicrophone() }
+                } label: {
+                    Label(localMedia.isMicrophoneEnabled ? "挂断语音通话" : "语音通话",
+                          systemImage: localMedia.isMicrophoneEnabled ? "phone.down" : "phone")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                Divider()
+            }
+
+            // 静音走顶部头像双击（iOS）/ 右键（Mac）、挂断全部走主界面右下角，
+            // 这里只留三档模式选择器、头部控制四手势勾选和一行说明；每点一下就地刷新、不收起。
+            CCVoiceModeControl()
+
+            #if os(macOS)
+            Divider()
+            Button {
+                showPopover = false
+                openDiagWindow(id: CCWindowID.diagnostics)
+            } label: {
+                Label("诊断", systemImage: "waveform.badge.magnifyingglass")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+            #endif
+        }
+        .padding(14)
+        #if os(macOS)
+        .frame(width: 248)
+        #else
+        .frame(width: 300)
+        #endif
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

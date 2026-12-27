@@ -133,60 +133,8 @@ struct CCSoundSection: View {
                 }
             }
             #if os(iOS)
-                let audioPolicy = CCAudioSessionPolicy.shared
-                VStack(alignment: .leading, spacing: 10) {
-                    Picker(selection: Binding(
-                        get: { audioPolicy.voiceMode },
-                        set: { audioPolicy.setVoiceMode($0) }
-                    )) {
-                        ForEach(CCVoiceMode.allCases) { mode in
-                            Text(verbatim: mode.label).tag(mode)
-                        }
-                    } label: {
-                        Text(verbatim: "语音模式")
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-
-                    Text(verbatim: audioPolicy.voiceMode.shortNote)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    if audioPolicy.voiceMode == .headControl {
-                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                            CCGestureCheckChip(
-                                title: "点头",
-                                subtitle: "说话 / 发送",
-                                isOn: audioPolicy.headGestureNod
-                            ) {
-                                audioPolicy.setHeadGesture(nod: !audioPolicy.headGestureNod)
-                            }
-                            CCGestureCheckChip(
-                                title: "摇头",
-                                subtitle: "跳过音频",
-                                isOn: audioPolicy.headGestureShake
-                            ) {
-                                audioPolicy.setHeadGesture(shake: !audioPolicy.headGestureShake)
-                            }
-                            CCGestureCheckChip(
-                                title: "摆头",
-                                subtitle: "选推荐项",
-                                isOn: audioPolicy.headGestureWobble
-                            ) {
-                                audioPolicy.setHeadGesture(wobble: !audioPolicy.headGestureWobble)
-                            }
-                            CCGestureCheckChip(
-                                title: "画圈",
-                                subtitle: "重播",
-                                isOn: audioPolicy.headGestureCircle
-                            ) {
-                                audioPolicy.setHeadGesture(circle: !audioPolicy.headGestureCircle)
-                            }
-                        }
-                        .padding(.top, 2)
-                    }
-                }
-                .padding(.vertical, 4)
+                CCVoiceModeControl()
+                    .padding(.vertical, 4)
                 Toggle(isOn: $config.headGestureRequireDouble) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: "手势需连做两次")
@@ -204,23 +152,90 @@ struct CCSoundSection: View {
                     }
                 }
             #elseif os(macOS)
-                // Mac 没有外接麦物理静音键和耳机头部姿态接口，只展示实际可用的「默认模式」并一行说明原因，避免放两个永远不可点的灰档。
-                VStack(alignment: .leading, spacing: 4) {
-                    LabeledContent {
-                        Text(verbatim: CCVoiceMode.defaultMode.label)
-                            .foregroundStyle(.primary)
-                    } label: {
-                        Text(verbatim: "语音模式")
-                    }
-                    Text(verbatim: "按住按钮说话；语音常开与头部控制仅支持 iPhone / iPad")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 2)
+                CCVoiceModeControl()
+                    .padding(.vertical, 2)
             #endif
         } header: {
             Text(verbatim: "声音与触感")
         }
+    }
+}
+
+/// 三档语音模式选择器（默认模式 / 语音常开 / 头部控制）+ 一行动态说明 + 头部控制四手势独立勾选。
+/// 设置页「声音与触感」与聊天页右上角弹出层（`CCChatMenu`）共用同一份视图，点击选项当场刷新状态且不自动收起。
+struct CCVoiceModeControl: View {
+    var body: some View {
+        #if os(iOS)
+            let audioPolicy = CCAudioSessionPolicy.shared
+            VStack(alignment: .leading, spacing: 10) {
+                Picker(selection: Binding(
+                    get: { audioPolicy.voiceMode },
+                    set: { audioPolicy.setVoiceMode($0) }
+                )) {
+                    ForEach(CCVoiceMode.allCases) { mode in
+                        Text(verbatim: mode.label).tag(mode)
+                    }
+                } label: {
+                    Text(verbatim: "语音模式")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                Text(verbatim: audioPolicy.voiceMode.shortNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if audioPolicy.voiceMode == .headControl {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                        CCGestureCheckChip(
+                            title: "点头",
+                            subtitle: "说话 / 发送",
+                            isOn: audioPolicy.headGestureNod
+                        ) {
+                            audioPolicy.setHeadGesture(nod: !audioPolicy.headGestureNod)
+                        }
+                        CCGestureCheckChip(
+                            title: "摇头",
+                            subtitle: "跳过音频",
+                            isOn: audioPolicy.headGestureShake
+                        ) {
+                            audioPolicy.setHeadGesture(shake: !audioPolicy.headGestureShake)
+                        }
+                        CCGestureCheckChip(
+                            title: "摆头",
+                            subtitle: "选推荐项",
+                            isOn: audioPolicy.headGestureWobble
+                        ) {
+                            audioPolicy.setHeadGesture(wobble: !audioPolicy.headGestureWobble)
+                        }
+                        CCGestureCheckChip(
+                            title: "画圈",
+                            subtitle: "重播",
+                            isOn: audioPolicy.headGestureCircle
+                        ) {
+                            audioPolicy.setHeadGesture(circle: !audioPolicy.headGestureCircle)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .animation(.easeInOut(duration: 0.18), value: audioPolicy.voiceMode)
+        #elseif os(macOS)
+            // Mac 没有外接麦物理静音键和耳机头部姿态接口，只展示实际可用的「默认模式」并一行说明原因。
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(verbatim: "语音模式")
+                    Spacer()
+                    Text(verbatim: CCVoiceMode.defaultMode.label)
+                        .foregroundStyle(.secondary)
+                }
+                Text(verbatim: "按住按钮说话；语音常开与头部控制仅支持 iPhone / iPad")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        #endif
     }
 }
 
