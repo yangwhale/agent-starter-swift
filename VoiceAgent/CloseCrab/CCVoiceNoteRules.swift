@@ -130,17 +130,14 @@ public nonisolated enum CCVoiceNoteRules {
         case skip               // 跳过本段：这段结束、下一段立刻开播（Chris 12-14 22:49）
     }
 
-    /// 耳机按键映射到具体动作：
-    /// - `exclusive == true`（语音常开 / 头部控制）：捏一下 = 开始/结束说话，两下 = 跳过，三下 = 重播；
-    /// - `exclusive == false`（默认模式，只放音不占麦）：捏一下 = 暂停/继续 bot 声音（先 refresh 查服务端真实状态），两下 = 跳过，三下 = 重播。
-    public static func headsetAction(_ press: HeadsetPress, talking: Bool, exclusive: Bool = true) -> HeadsetAction {
+    /// - Parameter talking: 现在是不是正在按住说话（准备中或在录）。
+    public static func headsetAction(_ press: HeadsetPress, talking: Bool) -> HeadsetAction {
         switch press {
-        case .single:
-            return exclusive ? (talking ? .stopTalking : .startTalking) : .togglePlayback
-        case .double:
-            return .skip
-        case .triple:
-            return .replay
+        case .single: talking ? .stopTalking : .startTalking
+        // 捏两下（系统发「下一曲」）＝ 跳过本段（Chris 12-14 22:49：耳机「下一曲」或 AirPods 双击等同跳过本段）。
+        // ⚠️ 代价：捏一下是按住说话、捏三下是重播，耳机上从此**没有暂停 / 继续**的手势了 —— 要换回来改这一行。
+        case .double: .skip
+        case .triple: .replay
         }
     }
 

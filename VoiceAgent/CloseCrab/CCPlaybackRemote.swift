@@ -189,11 +189,6 @@ final class CCPlaybackRemote {
                                                     paused: isPaused, played: played)
 
         #if os(iOS)
-            CCAudioSessionPolicy.shared.setBotAudioSource(
-                "room:\(roomName):playback",
-                active: isActive && !isPaused,
-                immediate: isPaused
-            )
             // ⭐ 顺手把锁屏那张卡片和耳机按键同步上。
             //
             // **挂在 `refresh()` 里而不是各个按钮里**：状态的唯一来源是服务端，
@@ -217,11 +212,6 @@ final class CCPlaybackRemote {
         if shelved != v.shelved { shelved = v.shelved }
         reachable = true
         #if os(iOS)
-            CCAudioSessionPolicy.shared.setBotAudioSource(
-                "room:\(roomName):playback",
-                active: isActive && !isPaused,
-                immediate: isPaused
-            )
             CCNowPlaying.shared.publish(from: self)
         #endif
     }

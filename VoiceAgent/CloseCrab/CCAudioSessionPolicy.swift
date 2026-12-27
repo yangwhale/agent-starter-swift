@@ -222,18 +222,6 @@ final class CCAudioSessionPolicy {
     private(set) var headGestureCircle: Bool = CCStore.headGestureCircle
     /// 兼容访问：当前档位是否处于语音常开（「语音常开」或「头部控制」）。
     var headsetControl: Bool { voiceMode.keepsVoiceAlwaysOn }
-    /// 当前是否至少有一个房间处于已连接状态（默认模式下有房间连着且无其他 App 在放时占住 Now Playing，全部断开则释放）。
-    private(set) var hasConnectedRooms = false
-    /// 任一房间 bot 当前是否正在出声（远程 speaker / agent / 本地回放 / 直播时移）。
-    private(set) var isBotAudioActive = false
-    /// 默认模式下当前是否让出给正在播放的其他 App（如 YouTube Music）。
-    private(set) var isYieldedToOtherAudio = false
-    /// 当前是否正在按住说话录一段（`CCVoiceNote`）。
-    @ObservationIgnored private var isVoiceNoteActive = false
-    /// 正在出声的来源集合（跨房间/本地回放/时移，不依赖 SwiftUI 视图刷新，锁屏后台同样准确）。
-    @ObservationIgnored private var activeBotAudioSources: Set<String> = []
-    @ObservationIgnored private var botAudioIdleTask: Task<Void, Never>?
-    @ObservationIgnored private var coexistence = CCAudioRecoveryRules.DefaultAudioCoexistence.State()
     /// 用户主动「挂断全部」期间的会话挂起态（保留模式与勾选配置，重连时按原配置自动恢复）。
     private(set) var disconnected = false
     /// 音频会话是否处于主动释放态（后台闲置休眠 或 用户点「挂断全部」）。
@@ -247,10 +235,6 @@ final class CCAudioSessionPolicy {
     /// 头部控制实际是否生效：仅「头部控制」档 且 未处于挂断/休眠释放态。
     var isHeadControlActive: Bool {
         sessionGate.effectiveHeadControl
-    }
-    /// 当前是否允许占住系统 Now Playing：有房间在线、未挂起、且未主动让出给正在播放的其他 App（如 YouTube Music）。
-    var allowsNowPlaying: Bool {
-        sessionGate.allowsSystemControls && !isYieldedToOtherAudio
     }
     /// 四个独立手势勾选快照。
     var headGestureToggles: HeadGestureToggles {
@@ -268,7 +252,6 @@ final class CCAudioSessionPolicy {
     private var sessionGate: CCAudioRecoveryRules.SessionGate {
         CCAudioRecoveryRules.SessionGate(
             voiceMode: voiceMode,
-            hasConnectedRooms: hasConnectedRooms,
             idleSuspended: idleSuspended,
             disconnected: disconnected
         )
@@ -291,24 +274,6 @@ final class CCAudioSessionPolicy {
     nonisolated private static let switchQueue = DispatchQueue(label: "cc.audio.policy.switch", qos: .userInitiated)
     nonisolated private static let switchTokenLock = NSLock()
     nonisolated(unsafe) private static var latestSwitchToken: UInt64 = 0
-    nonisolated(unsafe) private static var lastEngineAvailable: Bool? = nil
-
-    nonisolated private static func applyEngineAvailability(_ available: Bool) {
-        switchTokenLock.lock()
-        let unchanged = (lastEngineAvailable == available)
-        if !unchanged { lastEngineAvailable = available }
-        switchTokenLock.unlock()
-        guard !unchanged else { return }
-        do {
-            try AudioManager.shared.setEngineAvailability(available ? .default : .none)
-            CCDiagLog.log("CCAudioSessionPolicy", "WebRTC 音频引擎可用性 → \(available ? "启用(.default)" : "停用(.none，零静音输出)")")
-        } catch {
-            switchTokenLock.lock()
-            lastEngineAvailable = nil
-            switchTokenLock.unlock()
-            CCDiagLog.log("CCAudioSessionPolicy", "⚠️ 设置 WebRTC 音频引擎可用性(\(available))失败：\(error.localizedDescription)")
-        }
-    }
 
     nonisolated private static func writeLatestSwitchToken(_ token: UInt64) {
         switchTokenLock.lock()
@@ -325,27 +290,13 @@ final class CCAudioSessionPolicy {
 
     /// ⚠️ 必须保持 `nonisolated`：Swift 6 (-default-isolation=MainActor) 下若在 `@MainActor` 方法里直接写
     /// `switchQueue.async { ... }`，闭包会被推断为 MainActor 隔离导致后台队列 SIGTRAP。
-    nonisolated private static func dispatchSwitch(
-        observer: Observer,
-        active: Bool,
-        engineAvailable: Bool,
-        yieldToOther: Bool,
-        token: UInt64,
-        invalidateFirst: Bool
-    ) {
+    nonisolated private static func dispatchSwitch(observer: Observer, active: Bool, token: UInt64, invalidateFirst: Bool) {
         switchQueue.async {
             guard readLatestSwitchToken() == token else { return }
-            if !engineAvailable {
-                applyEngineAvailability(false)
-            }
             if invalidateFirst {
                 observer.invalidateActive()
             }
-            observer.updateCoexistenceFlags(botAudioActive: active ? false : nil, yieldToOther: yieldToOther)
             let result = observer.setHeadsetControl(active)
-            if engineAvailable && result.ok {
-                applyEngineAvailability(true)
-            }
             guard readLatestSwitchToken() == token else { return }
             Task { @MainActor in
                 CCAudioSessionPolicy.shared.finishSwitchApply(
@@ -355,160 +306,6 @@ final class CCAudioSessionPolicy {
                 )
             }
         }
-    }
-
-    /// ⚠️ 同上必须 `nonisolated`：在后台串行队列按共存策略启停 WebRTC 引擎并配置/让出/归还 `AVAudioSession`。
-    nonisolated private static func dispatchCoexistence(
-        observer: Observer,
-        connected: Bool,
-        botAudioActive: Bool,
-        yieldToOther: Bool,
-        engineAvailable: Bool,
-        releaseWithNotify: Bool
-    ) {
-        switchQueue.async {
-            if !engineAvailable {
-                applyEngineAvailability(false)
-            }
-            observer.applyCoexistence(
-                connected: connected,
-                botAudioActive: botAudioActive,
-                yieldToOther: yieldToOther,
-                releaseWithNotify: releaseWithNotify
-            )
-            if engineAvailable {
-                applyEngineAvailability(true)
-            }
-        }
-    }
-
-    /// 房间在线状态变化（至少 1 个房间连着 ↔ 全部房间断开）。
-    /// - 默认模式下遵循共存策略：别人在放音乐就让出不抢；无人在放时停掉 WebRTC playout 并保住待命 Now Playing 卡片；
-    /// - 全部房间断开时释放 Now Playing 并交还音频会话（`.notifyOthersOnDeactivation`）。
-    func setHasConnectedRooms(_ connected: Bool) {
-        guard connected != hasConnectedRooms else { return }
-        hasConnectedRooms = connected
-        if !connected {
-            botAudioIdleTask?.cancel()
-            botAudioIdleTask = nil
-            activeBotAudioSources.removeAll()
-            isBotAudioActive = false
-        }
-        log("房间连接态 → \(connected ? "有房间在线" : "全部房间已断开")（模式=\(voiceMode.label)）")
-        applyCoexistencePolicy(trigger: .connect, reason: connected ? "房间已连接" : "全部房间已断开")
-    }
-
-    /// 记录任一 bot 音频源的起止（远程说话 / 服务端播放态 / 本地回放 / 直播时移）。
-    /// - 任一来源开始出声：立刻取消静默宽限，激活不混音会话与 WebRTC playout；
-    /// - 全部来源停播：非手动暂停时留 1.2s 宽限吃掉句间停顿，之后停掉 playout；若本轮打断了其他 App 则归还续播。
-    func setBotAudioSource(_ source: String, active: Bool, immediate: Bool = false) {
-        if active {
-            botAudioIdleTask?.cancel()
-            botAudioIdleTask = nil
-            let inserted = activeBotAudioSources.insert(source).inserted
-            guard !isBotAudioActive else { return }
-            isBotAudioActive = true
-            if inserted {
-                applyCoexistencePolicy(trigger: .botSpeechStart, reason: "bot开始出声(\(source))")
-            }
-            return
-        }
-
-        activeBotAudioSources.remove(source)
-        guard activeBotAudioSources.isEmpty, isBotAudioActive else { return }
-
-        if immediate {
-            botAudioIdleTask?.cancel()
-            botAudioIdleTask = nil
-            isBotAudioActive = false
-            applyCoexistencePolicy(trigger: .botSpeechEnd, reason: "bot停播(\(source))")
-            return
-        }
-
-        botAudioIdleTask?.cancel()
-        let grace = CCAudioRecoveryRules.DefaultAudioCoexistence.botAudioIdleGraceSec
-        botAudioIdleTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(grace))
-            guard let self, !Task.isCancelled, self.activeBotAudioSources.isEmpty, self.isBotAudioActive else { return }
-            self.botAudioIdleTask = nil
-            self.isBotAudioActive = false
-            self.applyCoexistencePolicy(trigger: .botSpeechEnd, reason: "bot说完(\(source))")
-        }
-    }
-
-    /// 本地播放器（`CCLocalReplyPlayer`）在 `AVAudioPlayer.play()` 之前同步确保会话已激活（避免首帧被静音吞掉）。
-    func ensureBotPlaybackReady(source: String) {
-        botAudioIdleTask?.cancel()
-        botAudioIdleTask = nil
-        activeBotAudioSources.insert(source)
-        isBotAudioActive = true
-        applyCoexistencePolicy(trigger: .botSpeechStart, reason: "本地播放(\(source))", syncActivateForLocal: true)
-    }
-
-    /// 按共存纯规则执行一次决策并打印 `isOtherAudioPlaying` 与「抢占/让出/待命保卡/归还续播」日志。
-    @discardableResult
-    private func applyCoexistencePolicy(
-        trigger: CCAudioRecoveryRules.DefaultAudioCoexistence.Trigger,
-        reason: String,
-        syncActivateForLocal: Bool = false
-    ) -> CCAudioRecoveryRules.DefaultAudioCoexistence.Action {
-        let session = AVAudioSession.sharedInstance()
-        let isOther = session.isOtherAudioPlaying
-        let silenced = session.secondaryAudioShouldBeSilencedHint
-        let otherPlaying = isOther || silenced
-
-        let action = coexistence.decide(
-            trigger: trigger,
-            otherAudioPlaying: otherPlaying,
-            botAudioActive: isBotAudioActive,
-            voiceNote: isVoiceNoteActive,
-            isRecording: isCapturing,
-            isExclusive: isExclusiveActive,
-            hasConnectedRooms: hasConnectedRooms,
-            isSuspended: isSessionSuspended
-        )
-        isYieldedToOtherAudio = coexistence.yieldedToOtherAudio
-
-        log("音频会话决策：\(action.decision)（触发=\(trigger.rawValue) 原因=\(reason) isOtherAudioPlaying=\(isOther ? "是" : "否") secondarySilenced=\(silenced ? "是" : "否") bot出声=\(isBotAudioActive ? "是" : "否") 引擎=\(action.engineAvailable ? "开" : "停") NowPlaying=\(action.allowNowPlaying ? "开" : "关")）")
-
-        let releaseWithNotify: Bool
-        if case let .release(notifyOthers, _, _, _) = action {
-            releaseWithNotify = notifyOthers
-        } else {
-            releaseWithNotify = false
-        }
-
-        if installed {
-            if syncActivateForLocal, !isExclusiveActive {
-                // 本地 AVAudioPlayer 马上 play()：主线程立刻同步激活 nowPlayable，同时把状态同步给 observer。
-                do {
-                    let cfg = Self.nowPlayable
-                    if session.category != cfg.category || session.mode != cfg.mode || isReleased || isYieldedToOtherAudio {
-                        try session.setCategory(cfg.category, mode: cfg.mode, options: cfg.categoryOptions)
-                    }
-                    try session.setActive(true)
-                    observer.markActive(cfg)
-                    isReleased = false
-                } catch {
-                    log("⚠️ 本地播放前激活音频会话失败：\(error.localizedDescription)")
-                }
-            }
-            Self.dispatchCoexistence(
-                observer: observer,
-                connected: hasConnectedRooms,
-                botAudioActive: isBotAudioActive,
-                yieldToOther: isYieldedToOtherAudio,
-                engineAvailable: action.engineAvailable,
-                releaseWithNotify: releaseWithNotify
-            )
-        } else if releaseWithNotify {
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
-        }
-
-        #if os(iOS)
-            CCNowPlaying.shared.setSystemControls(allowsNowPlaying, reason: "\(action.decision)(\(reason))")
-        #endif
-        return action
     }
 
     /// 切三档语音模式（默认模式 / 语音常开 / 头部控制）。
@@ -560,31 +357,6 @@ final class CCAudioSessionPolicy {
         scheduleSwitchDispatch(token: token, active: isExclusiveActive, invalidateFirst: isRetry, waitStartedAt: now)
     }
 
-    private func dispatchSwitchForCurrentCoexistence(token: UInt64, active: Bool, invalidateFirst: Bool) {
-        let session = AVAudioSession.sharedInstance()
-        let otherPlaying = session.isOtherAudioPlaying || session.secondaryAudioShouldBeSilencedHint
-        let action = coexistence.decide(
-            trigger: .modeChanged,
-            otherAudioPlaying: otherPlaying,
-            botAudioActive: isBotAudioActive,
-            voiceNote: isVoiceNoteActive,
-            isRecording: isCapturing,
-            isExclusive: active,
-            hasConnectedRooms: hasConnectedRooms,
-            isSuspended: isSessionSuspended
-        )
-        isYieldedToOtherAudio = coexistence.yieldedToOtherAudio
-        log("音频会话决策：\(action.decision)（触发=切换模式 isOtherAudioPlaying=\(session.isOtherAudioPlaying ? "是" : "否") secondarySilenced=\(session.secondaryAudioShouldBeSilencedHint ? "是" : "否") 引擎=\(action.engineAvailable ? "开" : "停") NowPlaying=\(action.allowNowPlaying ? "开" : "关")）")
-        Self.dispatchSwitch(
-            observer: observer,
-            active: active,
-            engineAvailable: action.engineAvailable,
-            yieldToOther: isYieldedToOtherAudio,
-            token: token,
-            invalidateFirst: invalidateFirst
-        )
-    }
-
     private func scheduleSwitchDispatch(token: UInt64, active: Bool, invalidateFirst: Bool, waitStartedAt: Date) {
         transitionDispatchTask?.cancel()
         let initialDelay = CCAudioRecoveryRules.VoiceModeTransition.routeSettleDelay(
@@ -593,7 +365,7 @@ final class CCAudioSessionPolicy {
             waitStartedAt: waitStartedAt
         )
         guard initialDelay > 0 else {
-            dispatchSwitchForCurrentCoexistence(token: token, active: active, invalidateFirst: invalidateFirst)
+            Self.dispatchSwitch(observer: observer, active: active, token: token, invalidateFirst: invalidateFirst)
             return
         }
         let sinceMs = lastRouteChangeAt.map { max(0, Int((Date().timeIntervalSince($0) * 1000).rounded())) } ?? 0
@@ -613,7 +385,7 @@ final class CCAudioSessionPolicy {
             self.transitionDispatchTask = nil
             let waitedMs = max(0, Int((Date().timeIntervalSince(waitStartedAt) * 1000).rounded()))
             self.log("切档路由已稳定 #\(token)：共等待 \(waitedMs)ms，开始配置音频会话")
-            self.dispatchSwitchForCurrentCoexistence(token: token, active: active, invalidateFirst: invalidateFirst)
+            Self.dispatchSwitch(observer: self.observer, active: active, token: token, invalidateFirst: invalidateFirst)
         }
     }
 
@@ -637,7 +409,7 @@ final class CCAudioSessionPolicy {
         }
         let active = isExclusiveActive
         #if os(iOS)
-            CCNowPlaying.shared.setSystemControls(allowsNowPlaying, reason: "语音模式→\(voiceMode.label)")
+            CCNowPlaying.shared.setSystemControls(active)
             CCBackgroundMic.shared.exclusiveChanged(active)
             CCHeadsetMute.shared.evaluate("语音模式→\(voiceMode.label)")
             HeadGestureDetector.shared.setVoiceMode(HeadGestureMode(voiceMode), toggles: headGestureToggles)
@@ -768,7 +540,6 @@ final class CCAudioSessionPolicy {
     private func currentReadinessSnapshot(forToken token: UInt64) -> CCAudioRecoveryRules.VoiceModeTransition.ReadinessSnapshot {
         let s = AVAudioSession.sharedInstance()
         let mix = s.categoryOptions.contains(.mixWithOthers)
-        let isPlaybackOnly = (s.category == .playback && !mix)
         let outHFP = s.currentRoute.outputs.contains { $0.portType == .bluetoothHFP }
         let inHFP = s.currentRoute.inputs.contains { $0.portType == .bluetoothHFP }
         let inExt = s.currentRoute.inputs.contains { Self.inputKind($0.portType) == .external }
@@ -791,15 +562,12 @@ final class CCAudioSessionPolicy {
             inputIsExternalMic: inExt,
             headsetMuteActive: headsetActive,
             backgroundMicRunning: bgRunning,
-            sessionSuspended: isSessionSuspended,
-            isPlaybackOnly: isPlaybackOnly,
-            yieldedToOtherAudio: isYieldedToOtherAudio
+            sessionSuspended: isSessionSuspended
         )
     }
 
     private func currentRouteLogSummary() -> String {
         let s = AVAudioSession.sharedInstance()
-        let cat = s.category.rawValue.replacingOccurrences(of: "AVAudioSessionCategory", with: "")
         let outs = s.currentRoute.outputs.map { $0.portType.rawValue.replacingOccurrences(of: "AVAudioSessionPort", with: "") }.joined(separator: ",")
         let ins = s.currentRoute.inputs.map { $0.portType.rawValue.replacingOccurrences(of: "AVAudioSessionPort", with: "") }.joined(separator: ",")
         let mix = s.categoryOptions.contains(.mixWithOthers) ? "是" : "否"
@@ -807,9 +575,9 @@ final class CCAudioSessionPolicy {
             let hm = CCHeadsetMute.shared.active ? "开" : "关"
             let bg = CCBackgroundMic.shared.isRunning ? "跑" : "停"
             let ext = CCExternalMic.shared.active ? "开" : "关"
-            return "类别=\(cat) 出=\(outs.isEmpty ? "无" : outs) 入=\(ins.isEmpty ? "无" : ins) 混音=\(mix) CCHeadset=\(hm) bgMic=\(bg) extMic=\(ext)"
+            return "出=\(outs.isEmpty ? "无" : outs) 入=\(ins.isEmpty ? "无" : ins) 混音=\(mix) CCHeadset=\(hm) bgMic=\(bg) extMic=\(ext)"
         #else
-            return "类别=\(cat) 出=\(outs.isEmpty ? "无" : outs) 入=\(ins.isEmpty ? "无" : ins) 混音=\(mix)"
+            return "出=\(outs.isEmpty ? "无" : outs) 入=\(ins.isEmpty ? "无" : ins) 混音=\(mix)"
         #endif
     }
 
@@ -850,7 +618,9 @@ final class CCAudioSessionPolicy {
         let active = isExclusiveActive
         observer.setHeadsetControl(active)   // 主线程同步：真变了要重设就等它设好
         #if os(iOS)
-            CCNowPlaying.shared.setSystemControls(allowsNowPlaying, reason: reason)
+            // 关：撤卡片 ＋ 禁掉远程命令（只清信息的话系统会留一张空白卡，见 setSystemControls）。
+            // 开：重新启用，在播时的进度轮询会把卡片画回来。
+            CCNowPlaying.shared.setSystemControls(active)
             // 关了：后台挂麦（场景那份）也不该再挂着 —— 外接麦拔掉、回到默认模式时走到这里。
             CCBackgroundMic.shared.exclusiveChanged(active)
             CCHeadsetMute.shared.evaluate(reason)
@@ -919,15 +689,13 @@ final class CCAudioSessionPolicy {
         category: .playAndRecord,
         categoryOptions: [.defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay],
         mode: .default)
-    /// **默认模式按住说话临时录音配置**（Chris 2026-12-27 19:28）：
-    /// 默认模式平时走纯放音 `nowPlayable`（`.playback` 不混音，零占麦/无橙点/AirPods 留 A2DP/占住 Now Playing）；
-    /// 仅在手指按住屏幕说话期间临时切到本配置：`.playAndRecord` 但**不带 HFP、不带 `.mixWithOthers`** ——
-    /// 走机身麦（插了外接麦走外接麦），AirPods 留在 A2DP 且不丢 Now Playing；松手立刻切回 `nowPlayable`。
-    nonisolated static let voiceNoteDefaultRecord = AudioSessionConfiguration(
-        category: .playAndRecord,
-        categoryOptions: [.defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay],
-        mode: .default)
-    /// 旧共享混音配置（保留给静态参考；默认模式已改为 `nowPlayable` + `voiceNoteDefaultRecord`）。
+    /// **共享模式（独占音频关）只用手机自己的麦，耳机照常放**（Chris 2026-12-08 16:06）：
+    /// 「按一下就走手机麦克风采集，不打断耳机上的播放，飞书语音输入法的问题是它会把播放也抢走」。
+    ///
+    /// 做法是**不带 `.allowBluetoothHFP` / `.bluetoothHighQualityRecording`**：只允许 A2DP 的话，
+    /// 蓝牙耳机只能当输出（A2DP 是单向的），输入自然落到机身麦；耳机一直待在 A2DP 高音质上，
+    /// 不会为了录音切到通话模式（那一切就是「播放被抢走 / 变窄带」）。再加 `.mixWithOthers`：
+    /// 别的 App 的声音照放。独占模式（`voiceNoteResident`）不变，仍从正在听的设备（AirPods）录。
     nonisolated static let voiceNoteTransient = AudioSessionConfiguration(
         category: .playAndRecord,
         categoryOptions: [.defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay, .mixWithOthers],
@@ -973,7 +741,6 @@ final class CCAudioSessionPolicy {
         let route = session.currentRoute
         let inputs = session.availableInputs ?? []
         let shared = session.categoryOptions.contains(.mixWithOthers)
-            || !session.categoryOptions.contains(.allowBluetoothHFP)
         let outPort = route.outputs.first.map { CCInputPickRules.Port(output($0.portType), $0.uid) }
         let outName = route.outputs.first.map { "\($0.portType.rawValue)「\($0.portName)」" } ?? "?"
         let (decision, keepChanged): (CCInputPickRules.Decision, Bool) = inputLock.withLock {
@@ -1030,25 +797,11 @@ final class CCAudioSessionPolicy {
     /// 知道这件事，比两个人抢着设可靠。
     func beginVoiceNote() async -> Bool {
         let session = AVAudioSession.sharedInstance()
-        let otherPlaying = session.isOtherAudioPlaying || session.secondaryAudioShouldBeSilencedHint
-        isVoiceNoteActive = true
-        let action = coexistence.decide(
-            trigger: .voiceNoteStart,
-            otherAudioPlaying: otherPlaying,
-            botAudioActive: isBotAudioActive,
-            voiceNote: true,
-            isRecording: isCapturing,
-            isExclusive: isExclusiveActive,
-            hasConnectedRooms: hasConnectedRooms,
-            isSuspended: isSessionSuspended
-        )
-        isYieldedToOtherAudio = coexistence.yieldedToOtherAudio
-        log("音频会话决策：\(action.decision)（触发=按住说话开始 isOtherAudioPlaying=\(session.isOtherAudioPlaying ? "是" : "否") secondarySilenced=\(session.secondaryAudioShouldBeSilencedHint ? "是" : "否")）")
         CCPTTTrace.mark("会话：开始确认可录（当前 \(session.category.rawValue)/\(session.mode.rawValue)）")
         if installed {
             observer.setVoiceNote(true)
         } else {
-            let c = CCAudioSessionPolicy.voiceNoteDefaultRecord
+            let c = CCAudioSessionPolicy.voiceNoteTransient
             do {
                 try session.setCategory(c.category, mode: c.mode, options: c.categoryOptions)
                 try session.setActive(true)
@@ -1062,14 +815,11 @@ final class CCAudioSessionPolicy {
         return ok
     }
 
-    /// 录完（或放弃）之后调。若按住说话打断了正在放的音乐且 bot 没在说话，归还会话让对方续播。
+    /// 录完（或放弃）之后调。接管时由观察者按引擎当下的状态重算一遍（两种模式都常驻，
+    /// 一般什么都不用做）；没接管时退回 SDK 那份只放音配置。
     func endVoiceNote() {
-        isVoiceNoteActive = false
         if installed {
             observer.setVoiceNote(false)
-            if !isExclusiveActive {
-                applyCoexistencePolicy(trigger: .voiceNoteEnd, reason: "按住说话结束")
-            }
         } else {
             let c = AudioSessionConfiguration.playback
             try? AVAudioSession.sharedInstance().setCategory(c.category, mode: c.mode, options: c.categoryOptions)
@@ -1091,7 +841,6 @@ final class CCAudioSessionPolicy {
         log("闲置休眠 → \(on ? "进（交还音频会话）" : "出（恢复常驻会话）")")
         #if os(iOS)
             CCHeadsetMute.shared.evaluate(on ? "闲置休眠进" : "闲置休眠出")
-            CCNowPlaying.shared.setSystemControls(allowsNowPlaying, reason: on ? "闲置休眠" : "退出闲置休眠")
         #endif
         guard installed else {
             if isSessionSuspended { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
@@ -1124,7 +873,7 @@ final class CCAudioSessionPolicy {
             // 停后台挂麦引擎（含外接麦/场景挂麦及重试）
             CCBackgroundMic.shared.suspendForDisconnect()
             // 撤 NowPlaying 卡片并禁用全部远程命令
-            CCNowPlaying.shared.setSystemControls(false, reason: "挂断全部")
+            CCNowPlaying.shared.setSystemControls(false)
         #endif
     }
 
@@ -1316,25 +1065,7 @@ final class CCAudioSessionPolicy {
             }
         }
 
-        let bootOther = AVAudioSession.sharedInstance().isOtherAudioPlaying
-            || AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint
-        if !isExclusiveActive && bootOther {
-            isYieldedToOtherAudio = true
-            observer.updateCoexistenceFlags(botAudioActive: false, yieldToOther: true)
-        }
-        observer.setHasConnectedRooms(hasConnectedRooms)
         observer.setHeadsetControl(isExclusiveActive)
-        // 默认模式启动时未发声前先停掉 WebRTC playout，避免连房订阅静默音轨后在后台持续输出静音帧或抢占正在放的音乐。
-        if !isExclusiveActive && !isBotAudioActive {
-            Self.dispatchCoexistence(
-                observer: observer,
-                connected: hasConnectedRooms,
-                botAudioActive: false,
-                yieldToOther: AVAudioSession.sharedInstance().isOtherAudioPlaying || AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint,
-                engineAvailable: false,
-                releaseWithNotify: false
-            )
-        }
         observer.onApply = { [weak self] text, capturing, released, config in
             Task { @MainActor in
                 self?.log("引擎 → \(text)")
@@ -1346,15 +1077,6 @@ final class CCAudioSessionPolicy {
                     if self?.recoveryState.isFailing == true {
                         self?.cancelRecoveryRetry(clearBanner: true)
                     }
-                    #if os(iOS)
-                        if self?.allowsNowPlaying == true, !config.categoryOptions.contains(.mixWithOthers) {
-                            CCNowPlaying.shared.noteOwnershipChange(true, reason: "会话激活(\(config.category.rawValue))")
-                        }
-                    #endif
-                } else if released {
-                    #if os(iOS)
-                        CCNowPlaying.shared.noteOwnershipChange(false, reason: text)
-                    #endif
                 }
                 self?.transitionSignalChanged()
             }
@@ -1426,17 +1148,12 @@ final class CCAudioSessionPolicy {
                     // 打断进行中暂停退避重试，避免跟来电 / Siri 抢会话；等打断结束再重新拉起。
                     self?.retryTask?.cancel()
                     self?.retryTask = nil
-                    // 系统把会话停了（如来电、Siri 或用户主动打开 YouTube Music 放歌）：
-                    // 观察者记的「已激活」作废，默认模式下主动让出 Now Playing 与耳机按键，不主动对抗抢回。
+                    // 系统把会话停了：观察者记的「已激活」作废，下一次 apply（含按住说话按下）要重新激活。
                     self?.observer.invalidateActive()
-                    if let self, !self.isExclusiveActive {
-                        self.applyCoexistencePolicy(trigger: .interruptionBegan, reason: "音频被打断\(detail)")
-                    } else {
-                        #if os(iOS)
-                            CCNowPlaying.shared.noteOwnershipChange(false, reason: "音频被打断\(detail)")
-                        #endif
-                    }
                 case .ended:
+                    // **不看 `.shouldResume`。** 那个标志是给「恢复播放一首歌」
+                    // 设计的；我们是一条随时可能来声音的实时连接，
+                    // 无论如何都得把 session 抢回来。
                     self?.recover(reason: "中断结束")
                 @unknown default:
                     self?.recover(reason: "未知中断类型")
@@ -1570,37 +1287,6 @@ final class CCAudioSessionPolicy {
             log("自愈：\(lastRecovery)")
             return
         }
-        // 默认模式且 bot 没在说话、没在录音：先走共存策略——
-        // 只要 isOtherAudioPlaying 或 secondaryAudioShouldBeSilencedHint 为真，或刚中断结束且处于让出态，
-        // 绝不激活会话、绝不抢占 YouTube Music！
-        let session = AVAudioSession.sharedInstance()
-        if !isExclusiveActive && !isBotAudioActive && !isCapturing && !isVoiceNoteActive
-            && !transitionState.phase.isSwitching && !transitionState.phase.isFailed(for: voiceMode)
-        {
-            let trigger: CCAudioRecoveryRules.DefaultAudioCoexistence.Trigger
-            if reason == "中断结束" {
-                trigger = .interruptionEnded
-            } else if reason == "回前台自检" {
-                trigger = .foreground
-            } else {
-                trigger = .recovery
-            }
-            let action = applyCoexistencePolicy(trigger: trigger, reason: "自愈(\(reason))")
-            switch action {
-            case .yieldToOther, .release:
-                lastRecovery = "\(reason) → \(action.decision)（不抢占其他App）"
-                log("自愈：\(lastRecovery)")
-                return
-            case .standbyNowPlaying:
-                // 确实没有其他 App 在放：待命保卡已由 applyCoexistencePolicy 异步切好，并保持 playout 停止。
-                lastRecovery = "\(reason) → \(action.decision)（引擎停，保住待命卡片）"
-                log("自愈：\(lastRecovery)")
-                return
-            case .activateBotPlayback, .activateExclusive, .activateVoiceNote:
-                break
-            }
-        }
-
         // **让出状态下什么都不做**（除非正处于激活失败退避重试中）。
         guard !isReleased || recoveryState.isFailing else {
             lastRecovery = "\(reason) → 跳过（当前是让出状态，没有东西要恢复）"
@@ -1615,13 +1301,8 @@ final class CCAudioSessionPolicy {
 
         // 主线程同步做（Chris 12-07 20:11：真要重设时没设好就该等，挪到后台反而状态不确定）。
         // 切档进行中或切档失败后自愈：一律按「当前目标档位」配，不用切档前残余的旧 `lastConfig`。
-        log("音频会话决策：自愈激活（原因=\(reason) isOtherAudioPlaying=\(session.isOtherAudioPlaying ? "是" : "否") secondarySilenced=\(session.secondaryAudioShouldBeSilencedHint ? "是" : "否") 模式=\(voiceMode.label)）")
-        let desiredConfig: AudioSessionConfiguration
-        if isExclusiveActive {
-            desiredConfig = Self.residentConfig(exclusive: true, externalMic: externalMic)
-        } else {
-            desiredConfig = Self.nowPlayable
-        }
+        let session = AVAudioSession.sharedInstance()
+        let desiredConfig = Self.residentConfig(exclusive: isExclusiveActive, externalMic: externalMic)
         let targetConfig = (transitionState.phase.isSwitching || transitionState.phase.isFailed(for: voiceMode))
             ? desiredConfig
             : (lastConfig ?? desiredConfig)
@@ -1657,10 +1338,8 @@ final class CCAudioSessionPolicy {
             // 激活恢复后同步外围音频状态（路由首选入、NowPlaying、耳机模式、后台挂麦）
             Self.followOutputForInput(session, why: "自愈(\(reason))")
             #if os(iOS)
-                if prevFailures > 0 || allowsNowPlaying {
-                    CCNowPlaying.shared.setSystemControls(allowsNowPlaying, reason: "音频自愈(\(reason))")
-                }
                 if prevFailures > 0 || transitionState.phase.isSwitching || transitionState.phase.isFailed(for: voiceMode) {
+                    CCNowPlaying.shared.setSystemControls(isExclusiveActive)
                     CCBackgroundMic.shared.exclusiveChanged(isExclusiveActive)
                     CCHeadsetMute.shared.evaluate("音频自愈恢复")
                     if isExclusiveActive {
@@ -1753,12 +1432,6 @@ final class CCAudioSessionPolicy {
         private var suspendLabel = "闲置休眠"
         /// 插着外接麦（`CCExternalMic`）：独占时用 `voiceNoteExternalMic`（不带 HFP）。
         private var externalMic = false
-        /// 至少有一个房间处于已连接状态（默认模式下有房在线才占 Now Playing，全断则释放音频会话）。
-        private var hasConnectedRoom = false
-        /// 默认模式下当前是否有 bot 真在出声（为 false 时绝不因静音 playout 抢占正在放音乐的其他 App）。
-        private var botAudioActive = false
-        /// 默认模式下当前是否让出给正在放音的其他 App（不激活会话，不发 setActive true）。
-        private var yieldToOther = false
 
         private let lock = NSLock()
 
@@ -1834,49 +1507,6 @@ final class CCAudioSessionPolicy {
             apply(isPlayoutEnabled: state.playout, isRecordingEnabled: state.recording)
         }
 
-        func updateCoexistenceFlags(botAudioActive: Bool?, yieldToOther: Bool) {
-            lock.lock()
-            if let botAudioActive { self.botAudioActive = botAudioActive }
-            self.yieldToOther = yieldToOther
-            lastKey = nil
-            lock.unlock()
-        }
-
-        func applyCoexistence(connected: Bool, botAudioActive: Bool, yieldToOther: Bool, releaseWithNotify: Bool) {
-            lock.lock()
-            hasConnectedRoom = connected
-            self.botAudioActive = botAudioActive
-            self.yieldToOther = yieldToOther
-            lastKey = nil
-            let state = last ?? (playout: false, recording: false)
-            if releaseWithNotify {
-                let session = AVAudioSession.sharedInstance()
-                activeKey = nil
-                do {
-                    try session.setActive(false, options: .notifyOthersOnDeactivation)
-                    lock.unlock()
-                    report("归还音频会话（setActive false + notifyOthers，通知其他 App 续播）", capturing: false, released: true)
-                    return
-                } catch {
-                    lock.unlock()
-                    report("⚠️ 归还音频会话失败 \(error.localizedDescription)", capturing: false, released: true)
-                    return
-                }
-            }
-            lock.unlock()
-            apply(isPlayoutEnabled: state.playout, isRecordingEnabled: state.recording)
-        }
-
-        func setHasConnectedRooms(_ on: Bool) {
-            lock.lock()
-            guard hasConnectedRoom != on else { lock.unlock(); return }
-            hasConnectedRoom = on
-            lastKey = nil
-            let state = last ?? (playout: false, recording: false)
-            lock.unlock()
-            apply(isPlayoutEnabled: state.playout, isRecordingEnabled: state.recording)
-        }
-
         @discardableResult
         func setHeadsetControl(_ on: Bool) -> (ok: Bool, errorText: String?) {
             lock.lock()
@@ -1896,61 +1526,40 @@ final class CCAudioSessionPolicy {
             last = (isPlayoutEnabled, isRecordingEnabled)
             // 去重键带上模式：同一个放音状态、模式变了，也要重设。
             // 前后台**不进**去重键：会话只跟「耳机控制」开关绑定，不跟前后台绑定（Chris 12-07 18:40）。
-            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)-\(sessionSuspended)-\(externalMic)-\(hasConnectedRoom)-\(botAudioActive)-\(yieldToOther)"
+            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)-\(sessionSuspended)-\(externalMic)"
             guard key != lastKey else { return (true, nil) }   // 同一个状态别反复 setCategory
             lastKey = key
 
             let session = AVAudioSession.sharedInstance()
 
-            // 挂断全部 / 闲置休眠 / 默认模式下全部房间断开：引擎闲着就交还会话（`.notifyOthersOnDeactivation`），把音频还给别的 App。
-            let shouldRelease = (sessionSuspended || (!headsetControl && !hasConnectedRoom))
-                && !isPlayoutEnabled && !isRecordingEnabled && !voiceNote
-            if shouldRelease {
-                let whyLabel = sessionSuspended ? suspendLabel : "全部房间已断开"
+            // 挂断全部 / 闲置休眠：引擎闲着就交还会话（`.notifyOthersOnDeactivation`），把音频还给别的 App。
+            // 引擎还在放 / 录（房间还没断干净）就等 `engineDidDisable` 带着「都不要」再进来，或由兜底重试触发。
+            if sessionSuspended, !isPlayoutEnabled, !isRecordingEnabled, !voiceNote {
                 do {
                     try session.setActive(false, options: .notifyOthersOnDeactivation)
                     activeKey = nil
-                    report("\(whyLabel) → 交还音频会话（setActive false）", capturing: false, released: true)
+                    report("\(suspendLabel) → 交还音频会话（setActive false）", capturing: false, released: true)
                     return (true, nil)
                 } catch {
                     // 多半是还有 I/O 在跑（别的播放器或 WebRTC 还没停净）。清去重键以便下一次回调或兜底重试再交还。
                     lastKey = nil
-                    report("⚠️ \(whyLabel)：交还音频会话失败 \(error.localizedDescription)", capturing: false, released: true)
+                    report("⚠️ \(suspendLabel)：交还音频会话失败 \(error.localizedDescription)", capturing: false, released: true)
                     return (false, "\(error)")
                 }
             }
 
-            // 默认模式且 bot 没在说话、没在录音、没按住说话：只要其他 App 在放音或已标记让出，
-            // 绝不调用 setCategory(.playback, []) / setActive(true) 去打断 YouTube Music！
-            if !headsetControl && !isRecordingEnabled && !voiceNote && !botAudioActive {
-                let isOther = session.isOtherAudioPlaying
-                let silenced = session.secondaryAudioShouldBeSilencedHint
-                if yieldToOther || isOther || silenced {
-                    activeKey = nil
-                    report("让出音频会话（isOtherAudioPlaying=\(isOther ? "是" : "否") secondarySilenced=\(silenced ? "是" : "否")，不抢占）",
-                           capturing: false, released: true)
-                    return (true, nil)
-                }
-            }
-
-            // 2026-12-27 19:28 三档音频会话策略：
-            // - 语音常开 / 头部控制（headsetControl=true）：常驻 playAndRecord（不混音），无外接麦走 HFP、有外接麦走 A2DP+外接麦；
-            // - 默认模式（headsetControl=false）：
-            //   - 平时只放音：nowPlayable（.playback，不混音）—— 占住 Now Playing 与锁屏卡片、零占麦/无橙点、AirPods 留 A2DP；
-            //   - 按住说话期间（voiceNote=true）：voiceNoteDefaultRecord（.playAndRecord，不带 HFP、不混音）—— 临时走手机麦，松手立刻回 nowPlayable。
-            let config: AudioSessionConfiguration
-            if isRecordingEnabled {
-                config = AudioManager.shared.audioSession.isSpeakerOutputPreferred
-                    ? .playAndRecordSpeaker : .playAndRecordReceiver
-            } else if headsetControl {
-                config = (CCPowerTest.current.noVP && !voiceNote)
-                    ? AudioSessionConfiguration.playback
-                    : CCAudioSessionPolicy.residentConfig(exclusive: true, externalMic: externalMic)
-            } else if voiceNote {
-                config = CCAudioSessionPolicy.voiceNoteDefaultRecord
-            } else {
-                config = CCAudioSessionPolicy.nowPlayable
-            }
+            // 2026-12-07 19:06 Chris 拍板：两种模式**都常驻**一个可录的 playAndRecord 会话，引擎闲着也不释放；
+            // 进后台 / 锁屏 / 回前台都不碰会话，只在「独占音频」开关切换那一刻换一次配置。
+            // 麦克风平时不采集（类别是 playAndRecord 不等于输入在跑，橙点只在 record() 后亮）。
+            //   开（独占）：voiceNoteResident —— 不混音，占 Now Playing / 耳机按键
+            //   关（共享）：voiceNoteTransient —— 带 mixWithOthers，不抢别的 App 的音频、不占 Now Playing
+            // 按住说话按下两种模式都只剩 record()。（原来「关」时放掉会话、按下才切，setCategory 要 4 秒。）
+            // 麦克风常开（连语音助手）时用 SDK 的通话配置；其余情况按「独占音频」开关二选一。
+            let config: AudioSessionConfiguration = isRecordingEnabled
+                ? (AudioManager.shared.audioSession.isSpeakerOutputPreferred
+                    ? .playAndRecordSpeaker : .playAndRecordReceiver)
+                : (CCPowerTest.current.noVP && !voiceNote) ? AudioSessionConfiguration.playback
+                : CCAudioSessionPolicy.residentConfig(exclusive: headsetControl, externalMic: externalMic)
 
             do {
                 // 类别 / 模式 / 选项都没变就不再 setCategory —— 运行中的引擎被重设一次类别
@@ -1989,7 +1598,7 @@ final class CCAudioSessionPolicy {
                     // 录音期间 iOS 默认压掉触感和系统声音 —— 按住说话变绿那一下就会不震。
                     try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
                 }
-                if config === CCAudioSessionPolicy.voiceNoteResident || config === CCAudioSessionPolicy.voiceNoteDefaultRecord
+                if config === CCAudioSessionPolicy.voiceNoteResident || config === CCAudioSessionPolicy.voiceNoteTransient
                     || config === CCAudioSessionPolicy.voiceNoteExternalMic
                 {
                     CCAudioSessionPolicy.followOutputForInput(session, why: "会话配好")
