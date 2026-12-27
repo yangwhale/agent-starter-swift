@@ -144,6 +144,14 @@ struct CCSoundSection: View {
                     }
                 }
                 .disabled(CCAudioSessionPolicy.shared.voiceMode != .headControl)
+                Toggle(isOn: $config.headGestureDebugBubble) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: "显示头部动作调试信息")
+                        Text(verbatim: "识别到头部动作时在聊天框写一条本地调试气泡；关掉不影响诊断日志")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Toggle(isOn: $config.motionCaptureMode) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: "运动采集模式")

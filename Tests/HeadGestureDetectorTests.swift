@@ -864,6 +864,9 @@ do {
     let line = HeadGestureDebugLine.format(event: dbgEv, outcome: outInfo.summary, timeText: "11:25:00")
     check(line.contains("11:25:00") && line.contains("摇头(shake)") && line.contains("跳过音频") && line.contains("ratio=3.85") && line.contains("walk=否"),
           "DEBUG 引用气泡格式不完整：\(line)")
+    check(HeadGestureDebugLine.shouldAppendBubble(debugBubbleEnabled: true, chatPipelineEnabled: true), "显示头部动作调试信息开时应写气泡")
+    check(!HeadGestureDebugLine.shouldAppendBubble(debugBubbleEnabled: false, chatPipelineEnabled: true), "显示头部动作调试信息关时不应写气泡")
+    check(!HeadGestureDebugLine.shouldAppendBubble(debugBubbleEnabled: true, chatPipelineEnabled: false), "聊天管线关时不应写气泡")
 
     check(HeadGestureEarconRules.makeWAV(for: .nod) != nil && HeadGestureEarconRules.makeWAV(for: .shake) != nil
           && HeadGestureEarconRules.makeWAV(for: .wobble) != nil && HeadGestureEarconRules.makeWAV(for: .circleULDR) != nil

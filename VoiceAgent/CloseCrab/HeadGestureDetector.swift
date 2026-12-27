@@ -1352,6 +1352,11 @@ nonisolated struct HeadGestureClassifier: Sendable {
 /// 头部动作触发后写入聊天窗口的本地 DEBUG 气泡文案（纯 Foundation，离线可测）。
 /// 带时间戳、动作名、执行结果与关键数值，方便 Chris 直接在聊天框里长按/右键「引用」反馈误触发。
 nonisolated enum HeadGestureDebugLine {
+    /// 是否向聊天窗口写入本地 DEBUG 气泡（受全局设置「显示头部动作调试信息」实时控制；不影响 `[CCHeadGesture]` 诊断日志）。
+    static func shouldAppendBubble(debugBubbleEnabled: Bool, chatPipelineEnabled: Bool) -> Bool {
+        debugBubbleEnabled && chatPipelineEnabled
+    }
+
     static func displayName(for kind: HeadGestureKind) -> String {
         switch kind {
         case .nod: "点头(nod)"
@@ -2323,7 +2328,10 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
 
     @MainActor
     private func appendGestureDebugNotice(event: HeadGestureEvent, actions: [HeadGestureAnswerArmer.Action]) {
-        guard CCChatPipeline.enabled, let rooms else { return }
+        guard HeadGestureDebugLine.shouldAppendBubble(
+            debugBubbleEnabled: CCStore.headGestureDebugBubble,
+            chatPipelineEnabled: CCChatPipeline.enabled
+        ), let rooms else { return }
         let outcome = HeadGestureDebugLine.summarizeOutcome(kind: event.kind, actions: actions, mode: armer.mode)
         let targetSlot = outcome.room.flatMap { name in rooms.slots.first(where: { $0.name == name }) }
             ?? rooms.active

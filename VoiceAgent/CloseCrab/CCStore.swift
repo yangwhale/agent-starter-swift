@@ -54,6 +54,8 @@ nonisolated enum CCStore {
         static let idleSleepMinutes = "cc.idleSleep.minutes"
         /// 头部手势是否切到单次模式（**存的是「关掉双次了吗」**，默认开双次模式）。
         static let headGestureSingleMode = "cc.headGesture.singleMode"
+        /// 是否关闭聊天窗口里的头部动作本地 DEBUG 气泡（**存的是「关掉了吗」**，默认开）。
+        static let headGestureDebugBubbleOff = "cc.headGesture.debugBubble.off"
         /// 运动采集模式开关（默认关，50Hz 原始运动数据采集）。
         static let motionCaptureMode = "cc.motionCapture.enabled"
     }
@@ -424,6 +426,12 @@ nonisolated enum CCStore {
     static var headGestureRequireDouble: Bool {
         get { !UserDefaults.standard.bool(forKey: Key.headGestureSingleMode) }
         set { UserDefaults.standard.set(!newValue, forKey: Key.headGestureSingleMode) }
+    }
+
+    /// 是否在聊天窗口显示头部动作本地 DEBUG 气泡（默认开；关闭不影响 `[CCHeadGesture]` 诊断日志）。
+    static var headGestureDebugBubble: Bool {
+        get { !UserDefaults.standard.bool(forKey: Key.headGestureDebugBubbleOff) }
+        set { UserDefaults.standard.set(!newValue, forKey: Key.headGestureDebugBubbleOff) }
     }
 
     /// 运动采集模式开关（默认关；开启后 50Hz 采集原始传感器数据，关掉即停止省电）。

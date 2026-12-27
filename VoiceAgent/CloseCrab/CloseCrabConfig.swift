@@ -72,6 +72,12 @@ final class CloseCrabConfig {
             #endif
         }
     }
+    /// 是否在聊天框写入头部动作本地 DEBUG 气泡（默认开，改后立即生效，不影响诊断日志）。
+    var headGestureDebugBubble: Bool {
+        didSet {
+            CCStore.headGestureDebugBubble = headGestureDebugBubble
+        }
+    }
     /// 运动采集模式开关（默认关，仅 iOS；改后实时启停采集与上传）。
     var motionCaptureMode: Bool {
         didSet {
@@ -103,6 +109,7 @@ final class CloseCrabConfig {
         haptics = CCStore.haptics
         faceChime = CCStore.faceChime
         headGestureRequireDouble = CCStore.headGestureRequireDouble
+        headGestureDebugBubble = CCStore.headGestureDebugBubble
         motionCaptureMode = CCStore.motionCaptureMode
         idleSleep = CCStore.idleSleep
     }
