@@ -161,90 +161,200 @@ struct CCSoundSection: View {
     }
 }
 
-/// 三档语音模式选择器（默认模式 / 语音常开 / 头部控制）+ 一行动态说明 + 头部控制四手势独立勾选。
-/// 设置页「声音与触感」与聊天页右上角弹出层（`CCChatMenu`）共用同一份视图，点击选项当场刷新状态且不自动收起。
+/// 竖排三档语音模式选择器（默认 / 语音常开 / 头部控制）+ 固定常驻的四手势独立勾选。
+///
+/// 设计要点（Chris 2026-12-27 17:55）：
+/// - 三档一行一档竖排，选中行高亮，其余两行普通样式；
+/// - 四个手势（点头 / 摇头 / 摆头 / 画圈）固定展示在「头部控制」下方，不随档位展开/收起；
+///   选「头部控制」时可勾选，选另两档时置灰不可点但保留原勾选状态可见；
+/// - 切档过程按真实音频路由 / `CCHeadsetMute` / 常开引擎状态显示转圈、已接通 ✓ / 已断开 ✓（1s）、或切换失败点此重试；
+/// - 设置页「声音与触感」与聊天页右上角持久 popover 共用同一份视图。
 struct CCVoiceModeControl: View {
     var body: some View {
         #if os(iOS)
             let audioPolicy = CCAudioSessionPolicy.shared
-            VStack(alignment: .leading, spacing: 10) {
-                Picker(selection: Binding(
-                    get: { audioPolicy.voiceMode },
-                    set: { audioPolicy.setVoiceMode($0) }
-                )) {
-                    ForEach(CCVoiceMode.allCases) { mode in
-                        Text(verbatim: mode.label).tag(mode)
+            let headControlOn = audioPolicy.voiceMode == .headControl
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(CCVoiceMode.allCases) { mode in
+                    CCVoiceModeRow(
+                        mode: mode,
+                        isSelected: audioPolicy.voiceMode == mode,
+                        transition: audioPolicy.transitionPhase
+                    ) {
+                        audioPolicy.setVoiceMode(mode)
                     }
-                } label: {
-                    Text(verbatim: "语音模式")
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
 
-                Text(verbatim: audioPolicy.voiceMode.shortNote)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if audioPolicy.voiceMode == .headControl {
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                        CCGestureCheckChip(
-                            title: "点头",
-                            subtitle: "说话 / 发送",
-                            isOn: audioPolicy.headGestureNod
+                    // 四个手势勾选框固定放在「头部控制」下方，永不折叠，非头部控制档置灰保留勾选状态。
+                    if mode == .headControl {
+                        LazyVGrid(
+                            columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                            spacing: 8
                         ) {
-                            audioPolicy.setHeadGesture(nod: !audioPolicy.headGestureNod)
+                            CCGestureCheckChip(
+                                title: "点头",
+                                subtitle: "说话 / 发送",
+                                isOn: audioPolicy.headGestureNod,
+                                enabled: headControlOn
+                            ) {
+                                audioPolicy.setHeadGesture(nod: !audioPolicy.headGestureNod)
+                            }
+                            CCGestureCheckChip(
+                                title: "摇头",
+                                subtitle: "跳过音频",
+                                isOn: audioPolicy.headGestureShake,
+                                enabled: headControlOn
+                            ) {
+                                audioPolicy.setHeadGesture(shake: !audioPolicy.headGestureShake)
+                            }
+                            CCGestureCheckChip(
+                                title: "摆头",
+                                subtitle: "选推荐项",
+                                isOn: audioPolicy.headGestureWobble,
+                                enabled: headControlOn
+                            ) {
+                                audioPolicy.setHeadGesture(wobble: !audioPolicy.headGestureWobble)
+                            }
+                            CCGestureCheckChip(
+                                title: "画圈",
+                                subtitle: "重播",
+                                isOn: audioPolicy.headGestureCircle,
+                                enabled: headControlOn
+                            ) {
+                                audioPolicy.setHeadGesture(circle: !audioPolicy.headGestureCircle)
+                            }
                         }
-                        CCGestureCheckChip(
-                            title: "摇头",
-                            subtitle: "跳过音频",
-                            isOn: audioPolicy.headGestureShake
-                        ) {
-                            audioPolicy.setHeadGesture(shake: !audioPolicy.headGestureShake)
-                        }
-                        CCGestureCheckChip(
-                            title: "摆头",
-                            subtitle: "选推荐项",
-                            isOn: audioPolicy.headGestureWobble
-                        ) {
-                            audioPolicy.setHeadGesture(wobble: !audioPolicy.headGestureWobble)
-                        }
-                        CCGestureCheckChip(
-                            title: "画圈",
-                            subtitle: "重播",
-                            isOn: audioPolicy.headGestureCircle
-                        ) {
-                            audioPolicy.setHeadGesture(circle: !audioPolicy.headGestureCircle)
-                        }
+                        .padding(.leading, 8)
+                        .padding(.top, 2)
                     }
-                    .padding(.top, 2)
                 }
             }
-            .animation(.easeInOut(duration: 0.18), value: audioPolicy.voiceMode)
         #elseif os(macOS)
-            // Mac 没有外接麦物理静音键和耳机头部姿态接口，只展示实际可用的「默认模式」并一行说明原因。
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(verbatim: "语音模式")
-                    Spacer()
-                    Text(verbatim: CCVoiceMode.defaultMode.label)
-                        .foregroundStyle(.secondary)
+            // Mac 没有 HFP 耳机静音手势与外接麦静音键，只展示实际可用的「默认」档并一行说明原因。
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(CCChatLook.brand)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: CCVoiceMode.defaultMode.rowTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(verbatim: "按住按钮说话；语音常开与头部控制仅支持 iPhone / iPad")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
                 }
-                Text(verbatim: "按住按钮说话；语音常开与头部控制仅支持 iPhone / iPad")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(CCChatLook.brand.opacity(0.12))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(CCChatLook.brand.opacity(0.55), lineWidth: 1.2)
+                )
             }
         #endif
     }
 }
 
 #if os(iOS)
-    /// 「头部控制」档下的单个可勾选手势按钮（点击即独立开关并持久化）。
+    /// 竖排三档里的单行按钮：选中高亮，右侧按真实音频切档状态显示转圈、已接通/已断开或失败重试。
+    private struct CCVoiceModeRow: View {
+        let mode: CCVoiceMode
+        let isSelected: Bool
+        let transition: CCAudioRecoveryRules.VoiceModeTransition.Phase
+        let action: () -> Void
+
+        private var isFailedHere: Bool {
+            if case let .failed(_, target, _, _) = transition { return target == mode }
+            return false
+        }
+
+        private var strokeColor: Color {
+            if isFailedHere { return .orange }
+            return isSelected ? CCChatLook.brand.opacity(0.75) : Color.secondary.opacity(0.22)
+        }
+
+        private var fillColor: Color {
+            if isFailedHere { return Color.orange.opacity(0.10) }
+            return isSelected ? CCChatLook.brand.opacity(0.14) : Color.secondary.opacity(0.06)
+        }
+
+        var body: some View {
+            Button(action: action) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(isFailedHere ? Color.orange : (isSelected ? CCChatLook.brand : Color.secondary))
+                        Text(verbatim: mode.rowTitle)
+                            .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 8)
+                        statusBadge
+                    }
+                    Text(verbatim: mode.shortNote)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 24)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(fillColor)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(strokeColor, lineWidth: isSelected || isFailedHere ? 1.3 : 0.8)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: "\(mode.rowTitle)：\(mode.shortNote)"))
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+        }
+
+        @ViewBuilder
+        private var statusBadge: some View {
+            switch transition {
+            case let .switching(_, _, target, label, _) where target == mode:
+                HStack(spacing: 5) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text(verbatim: label)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(CCChatLook.brand)
+                }
+            case let .succeeded(_, target, label, _) where target == mode:
+                Text(verbatim: label)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.green)
+            case let .failed(_, target, _, _) where target == mode:
+                HStack(spacing: 3) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                    Text(verbatim: "切换失败，点此重试")
+                        .font(.caption.weight(.medium))
+                }
+                .foregroundStyle(.orange)
+            default:
+                EmptyView()
+            }
+        }
+    }
+
+    /// 「头部控制」档下的单个可勾选手势按钮（固定常驻；非头部控制档置灰不可点，保留原勾选显示）。
     private struct CCGestureCheckChip: View {
         let title: String
         let subtitle: String
         let isOn: Bool
+        let enabled: Bool
         let action: () -> Void
 
         var body: some View {
@@ -252,11 +362,11 @@ struct CCVoiceModeControl: View {
                 HStack(spacing: 8) {
                     Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(isOn ? CCChatLook.brand : Color.secondary)
+                        .foregroundStyle(enabled ? (isOn ? CCChatLook.brand : Color.secondary) : Color.secondary)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(verbatim: title)
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(enabled ? .primary : .secondary)
                         Text(verbatim: subtitle)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -268,16 +378,21 @@ struct CCVoiceModeControl: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(isOn ? CCChatLook.brand.opacity(0.12) : Color.secondary.opacity(0.08))
+                        .fill(enabled && isOn ? CCChatLook.brand.opacity(0.12) : Color.secondary.opacity(0.07))
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(isOn ? CCChatLook.brand.opacity(0.55) : Color.secondary.opacity(0.22), lineWidth: 1)
+                        .strokeBorder(
+                            enabled && isOn ? CCChatLook.brand.opacity(0.55) : Color.secondary.opacity(0.20),
+                            lineWidth: 1
+                        )
                 )
+                .opacity(enabled ? 1.0 : 0.48)
             }
             .buttonStyle(.plain)
+            .disabled(!enabled)
             .accessibilityLabel(Text(verbatim: "\(title)（\(subtitle)）"))
-            .accessibilityValue(Text(verbatim: isOn ? "已勾选" : "未勾选"))
+            .accessibilityValue(Text(verbatim: isOn ? (enabled ? "已勾选" : "已勾选（仅头部控制生效）") : "未勾选"))
             .accessibilityAddTraits(isOn ? .isSelected : [])
         }
     }

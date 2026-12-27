@@ -257,18 +257,236 @@ final class CCAudioSessionPolicy {
         )
     }
 
-    /// 切三档语音模式（默认模式 / 语音常开 / 头部控制）。**立刻生效**。
-    ///
+    /// 切档过程实时状态（默认 / 语音常开 / 头部控制；以真实路由、CCHeadset 与常开引擎状态驱动，不用假定时器）。
+    private(set) var transitionPhase: CCAudioRecoveryRules.VoiceModeTransition.Phase = .idle
+    @ObservationIgnored private var transitionState = CCAudioRecoveryRules.VoiceModeTransition.State()
+    @ObservationIgnored private var transitionAppliedToken: UInt64 = 0
+    @ObservationIgnored private var transitionTimeoutTask: Task<Void, Never>?
+    @ObservationIgnored private var transitionPollTask: Task<Void, Never>?
+    @ObservationIgnored private var transitionBannerTask: Task<Void, Never>?
+
+    /// 专用串行切档队列：把耗时 2–4s 的 `AVAudioSession.setCategory` / `setActive` 移出主线程，
+    /// 让界面立刻渲染转圈与状态文案；同一时刻只跑一次切档，过期的旧点击自动跳过。
+    nonisolated private static let switchQueue = DispatchQueue(label: "cc.audio.policy.switch", qos: .userInitiated)
+    nonisolated private static let switchTokenLock = NSLock()
+    nonisolated(unsafe) private static var latestSwitchToken: UInt64 = 0
+
+    nonisolated private static func writeLatestSwitchToken(_ token: UInt64) {
+        switchTokenLock.lock()
+        latestSwitchToken = token
+        switchTokenLock.unlock()
+    }
+
+    nonisolated private static func readLatestSwitchToken() -> UInt64 {
+        switchTokenLock.lock()
+        let v = latestSwitchToken
+        switchTokenLock.unlock()
+        return v
+    }
+
+    /// ⚠️ 必须保持 `nonisolated`：Swift 6 (-default-isolation=MainActor) 下若在 `@MainActor` 方法里直接写
+    /// `switchQueue.async { ... }`，闭包会被推断为 MainActor 隔离导致后台队列 SIGTRAP。
+    nonisolated private static func dispatchSwitch(observer: Observer, active: Bool, token: UInt64, invalidateFirst: Bool) {
+        switchQueue.async {
+            guard readLatestSwitchToken() == token else { return }
+            if invalidateFirst {
+                observer.invalidateActive()
+            }
+            observer.setHeadsetControl(active)
+            guard readLatestSwitchToken() == token else { return }
+            Task { @MainActor in
+                CCAudioSessionPolicy.shared.finishSwitchApply(token: token)
+            }
+        }
+    }
+
+    /// 切三档语音模式（默认模式 / 语音常开 / 头部控制）。
+    /// - 同一档且已就绪时不重复切换；若该档上次切换失败，再次点击会立刻重试。
+    /// - 切换中途又点了别的档会自动递增 token 打断旧任务，以最后一次点击为准。
     /// - Parameter auto: 是外接麦模式替用户切的（`CCExternalMic`），不是用户自己点的。
-    ///   用户自己切的要告诉 `CCExternalMic`：插着外接麦期间手动切过档，拔掉时就不再改回插之前的值。
     func setVoiceMode(_ mode: CCVoiceMode, auto: Bool = false) {
+        let isRetry = transitionPhase.isFailed(for: mode)
+        if mode == voiceMode, !auto, !isRetry, !transitionPhase.isSwitching {
+            return
+        }
         #if os(iOS)
             if !auto { CCExternalMic.shared.userSetExclusive() }
         #endif
+        let from = voiceMode
+        let now = Date()
         voiceMode = mode
         CCStore.voiceMode = mode
-        syncExclusiveAudio(reason: "语音模式→\(mode.label)")
-        log("语音模式 → \(mode.label)\(auto ? "（外接麦自动）" : "")（生效常开=\(isExclusiveActive ? "开" : "关") 生效头控=\(isHeadControlActive ? "开" : "关") 手势(\(gestureTogglesSummary))）")
+
+        let btPresent = currentBluetoothHeadsetPresent()
+        let (token, label) = transitionState.begin(
+            from: from,
+            to: mode,
+            externalMicPresent: externalMic,
+            bluetoothHeadsetPresent: btPresent,
+            now: now
+        )
+        Self.writeLatestSwitchToken(token)
+        transitionPhase = transitionState.phase
+        cancelTransitionTasks()
+
+        log("切档开始 #\(token)：\(from.label) → \(mode.label)\(auto ? "（外接麦自动）" : "")\(isRetry ? "（重试）" : "") 提示=「\(label)」（\(currentRouteLogSummary()) 生效常开=\(isExclusiveActive ? "开" : "关") 生效头控=\(isHeadControlActive ? "开" : "关") 手势(\(gestureTogglesSummary))）")
+
+        #if os(iOS)
+            HeadGestureDetector.shared.setVoiceMode(HeadGestureMode(mode), toggles: headGestureToggles)
+        #endif
+
+        // 挂断 / 休眠中只保存目标档位，不强行唤醒音频会话。
+        if isSessionSuspended {
+            transitionAppliedToken = token
+            evaluateTransitionReadiness()
+            return
+        }
+
+        // 启动 8s 超时保护与 200ms 真实状态轮询（仅切换中运行，不假装完成）
+        startTransitionMonitors(token: token)
+
+        // 把耗时的 setCategory / setActive 放进专用串行后台队列，避免卡住主线程转圈动画
+        Self.dispatchSwitch(observer: observer, active: isExclusiveActive, token: token, invalidateFirst: isRetry)
+    }
+
+    private func finishSwitchApply(token: UInt64) {
+        guard token == transitionState.token else { return }
+        transitionAppliedToken = token
+        let active = isExclusiveActive
+        #if os(iOS)
+            CCNowPlaying.shared.setSystemControls(active)
+            CCBackgroundMic.shared.exclusiveChanged(active)
+            CCHeadsetMute.shared.evaluate("语音模式→\(voiceMode.label)")
+            HeadGestureDetector.shared.setVoiceMode(HeadGestureMode(voiceMode), toggles: headGestureToggles)
+        #endif
+        evaluateTransitionReadiness()
+    }
+
+    /// 路由变化、`CCHeadsetMute` 进出模式、`CCBackgroundMic` 启停或 `onApply` 后通知：立刻按真实状态核对切档是否就绪。
+    func transitionSignalChanged() {
+        guard transitionState.phase.isSwitching else { return }
+        evaluateTransitionReadiness()
+    }
+
+    private func failActiveTransition(reason: String) {
+        guard case let .switching(token, _, _, _, _) = transitionState.phase else { return }
+        failTransition(token: token, reason: reason)
+    }
+
+    private func evaluateTransitionReadiness() {
+        guard case let .switching(token, _, _, _, _) = transitionState.phase else { return }
+        let snap = currentReadinessSnapshot(forToken: token)
+        guard let done = transitionState.evaluate(token: token, snapshot: snap, now: Date()) else { return }
+        cancelTransitionTasks()
+        transitionPhase = transitionState.phase
+        log("切档就绪 #\(token)：\(done.from.label) → \(done.target.label) 耗时=\(done.durationMs)ms（\(done.label)，\(currentRouteLogSummary())）")
+
+        let settledDelay = CCAudioRecoveryRules.VoiceModeTransition.settledBannerSec
+        transitionBannerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(settledDelay))
+            guard let self, !Task.isCancelled else { return }
+            if self.transitionState.finishSuccessBanner(token: token) {
+                self.transitionPhase = self.transitionState.phase
+            }
+        }
+    }
+
+    private func failTransition(token: UInt64, reason: String) {
+        guard let info = transitionState.fail(token: token, reason: reason, now: Date()) else { return }
+        cancelTransitionTasks()
+        transitionPhase = transitionState.phase
+        log("⚠️ 切档失败 #\(token)：\(info.from.label) → \(info.target.label) 耗时=\(info.durationMs)ms 原因=\(reason)（\(currentRouteLogSummary())）")
+    }
+
+    private func startTransitionMonitors(token: UInt64) {
+        let timeoutSec = CCAudioRecoveryRules.VoiceModeTransition.timeoutSec
+        transitionTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(timeoutSec))
+            guard let self, !Task.isCancelled else { return }
+            self.evaluateTransitionReadiness()
+            guard case let .switching(activeToken, _, target, _, _) = self.transitionState.phase,
+                  activeToken == token else { return }
+            let snap = self.currentReadinessSnapshot(forToken: token)
+            let detail = CCAudioRecoveryRules.VoiceModeTransition.pendingReason(target: target, snapshot: snap)
+            self.failTransition(token: token, reason: "超时(\(Int(timeoutSec))s)：\(detail)")
+        }
+
+        // 仅在切换进行中按 200ms 轻扫真实系统路由/引擎态，防止偶发漏通知；就绪或被打断立刻取消。
+        transitionPollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self, !Task.isCancelled else { return }
+                guard case let .switching(activeToken, _, _, _, _) = self.transitionState.phase,
+                      activeToken == token else { return }
+                #if os(iOS)
+                    if self.transitionAppliedToken == token {
+                        CCHeadsetMute.shared.evaluate("切档核对")
+                    }
+                #endif
+                self.evaluateTransitionReadiness()
+            }
+        }
+    }
+
+    private func cancelTransitionTasks() {
+        transitionTimeoutTask?.cancel()
+        transitionTimeoutTask = nil
+        transitionPollTask?.cancel()
+        transitionPollTask = nil
+        transitionBannerTask?.cancel()
+        transitionBannerTask = nil
+    }
+
+    private func currentBluetoothHeadsetPresent() -> Bool {
+        let s = AVAudioSession.sharedInstance()
+        let btPorts: Set<AVAudioSession.Port> = [.bluetoothHFP, .bluetoothA2DP, .bluetoothLE]
+        let outHasBT = s.currentRoute.outputs.contains { btPorts.contains($0.portType) }
+        let inHasBT = (s.availableInputs ?? []).contains { btPorts.contains($0.portType) }
+        return outHasBT || inHasBT
+    }
+
+    private func currentReadinessSnapshot(forToken token: UInt64) -> CCAudioRecoveryRules.VoiceModeTransition.ReadinessSnapshot {
+        let s = AVAudioSession.sharedInstance()
+        let mix = s.categoryOptions.contains(.mixWithOthers)
+        let outHFP = s.currentRoute.outputs.contains { $0.portType == .bluetoothHFP }
+        let inHFP = s.currentRoute.inputs.contains { $0.portType == .bluetoothHFP }
+        let inExt = s.currentRoute.inputs.contains { Self.inputKind($0.portType) == .external }
+        #if os(iOS)
+            let extActive = CCExternalMic.shared.active
+            let headsetActive = CCHeadsetMute.shared.active
+            let bgRunning = CCBackgroundMic.shared.isRunning
+        #else
+            let extActive = false
+            let headsetActive = false
+            let bgRunning = false
+        #endif
+        return CCAudioRecoveryRules.VoiceModeTransition.ReadinessSnapshot(
+            sessionApplied: transitionAppliedToken == token,
+            mixWithOthers: mix,
+            bluetoothHeadsetPresent: currentBluetoothHeadsetPresent(),
+            outputIsHFP: outHFP,
+            inputIsHFP: inHFP,
+            externalMicActive: extActive,
+            inputIsExternalMic: inExt,
+            headsetMuteActive: headsetActive,
+            backgroundMicRunning: bgRunning,
+            sessionSuspended: isSessionSuspended
+        )
+    }
+
+    private func currentRouteLogSummary() -> String {
+        let s = AVAudioSession.sharedInstance()
+        let outs = s.currentRoute.outputs.map { $0.portType.rawValue.replacingOccurrences(of: "AVAudioSessionPort", with: "") }.joined(separator: ",")
+        let ins = s.currentRoute.inputs.map { $0.portType.rawValue.replacingOccurrences(of: "AVAudioSessionPort", with: "") }.joined(separator: ",")
+        let mix = s.categoryOptions.contains(.mixWithOthers) ? "是" : "否"
+        #if os(iOS)
+            let hm = CCHeadsetMute.shared.active ? "开" : "关"
+            let bg = CCBackgroundMic.shared.isRunning ? "跑" : "停"
+            let ext = CCExternalMic.shared.active ? "开" : "关"
+            return "出=\(outs.isEmpty ? "无" : outs) 入=\(ins.isEmpty ? "无" : ins) 混音=\(mix) CCHeadset=\(hm) bgMic=\(bg) extMic=\(ext)"
+        #else
+            return "出=\(outs.isEmpty ? "无" : outs) 入=\(ins.isEmpty ? "无" : ins) 混音=\(mix)"
+        #endif
     }
 
     /// 兼容外接麦模式自动切档入口：
@@ -550,6 +768,10 @@ final class CCAudioSessionPolicy {
     func prepareDisconnect() {
         disconnectReleaseTask?.cancel()
         disconnectReleaseTask = nil
+        cancelTransitionTasks()
+        transitionState.cancel()
+        Self.writeLatestSwitchToken(transitionState.token)
+        transitionPhase = .idle
         cancelRecoveryRetry(clearBanner: true)
         disconnected = true
         log("挂断全部 → 暂停语音常开与头部控制效果（保留配置：模式=\(voiceMode.label) 手势(\(gestureTogglesSummary))）")
@@ -764,10 +986,12 @@ final class CCAudioSessionPolicy {
                         self?.cancelRecoveryRetry(clearBanner: true)
                     }
                 }
+                self?.transitionSignalChanged()
             }
         }
         observer.onApplyFailure = { [weak self] errText in
             Task { @MainActor in
+                self?.failActiveTransition(reason: errText)
                 self?.handleApplyFailure(errorText: errText)
             }
         }
@@ -872,6 +1096,7 @@ final class CCAudioSessionPolicy {
                     CCExternalMic.shared.routeChanged()
                     CCHeadsetMute.shared.evaluate("路由变化 reason=\(raw)")
                 #endif
+                self?.transitionSignalChanged()
             }
         }
 

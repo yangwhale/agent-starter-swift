@@ -204,5 +204,107 @@ do {
     check(CCAudioRecoveryRules.disconnectReleaseFallbackDelays == [1.5, 3.0], "断房交还应保留 1.5s / 3.0s 兜底重试")
 }
 
+// 7. 切档真实就绪状态机（默认 / 语音常开 / 头部控制：HFP、外接麦、外放、断开、超时失败、切换中途打断）
+do {
+    typealias T = CCAudioRecoveryRules.VoiceModeTransition
+    typealias Snap = T.ReadinessSnapshot
+    check(CCVoiceMode.defaultMode.rowTitle == "默认" && CCVoiceMode.voiceAlwaysOn.rowTitle == "语音常开" && CCVoiceMode.headControl.rowTitle == "头部控制",
+          "竖排三档标题应为 默认 / 语音常开 / 头部控制")
+    check(T.timeoutSec == 8.0 && T.settledBannerSec == 1.0, "超时上限 8s、就绪提示停留 1s")
+
+    let t0 = Date(timeIntervalSince1970: 2_000_000)
+
+    // (a) AirPods 场景：默认 → 头部控制，必须等 sessionApplied + 非混音 + CCHeadset + bgMic + HFP 全部就绪
+    var st = T.State()
+    let s1 = st.begin(from: .defaultMode, to: .headControl, externalMicPresent: false, bluetoothHeadsetPresent: true, now: t0)
+    check(s1.label == "正在连接耳机…", "戴蓝牙耳机从默认升档应显示正在连接耳机…，实际 \(s1.label)")
+
+    // 仅会话切完但 HFP / CCHeadset / bgMic 未起 → 不可提前报就绪
+    let halfWay = Snap(
+        sessionApplied: true, mixWithOthers: false, bluetoothHeadsetPresent: true,
+        outputIsHFP: false, inputIsHFP: false, externalMicActive: false, inputIsExternalMic: false,
+        headsetMuteActive: false, backgroundMicRunning: false, sessionSuspended: false
+    )
+    check(st.evaluate(token: s1.token, snapshot: halfWay, now: t0.addingTimeInterval(1.2)) == nil,
+          "路由未切到 HFP 且 CCHeadset/引擎未就绪时不得假装完成")
+    check(T.pendingReason(target: .headControl, snapshot: halfWay).contains("HFP"), "未就绪原因应指出 HFP")
+
+    // HFP 就绪但引擎未起 → 仍不可就绪
+    let hfpOnly = Snap(
+        sessionApplied: true, mixWithOthers: false, bluetoothHeadsetPresent: true,
+        outputIsHFP: true, inputIsHFP: true, externalMicActive: false, inputIsExternalMic: false,
+        headsetMuteActive: true, backgroundMicRunning: false, sessionSuspended: false
+    )
+    check(st.evaluate(token: s1.token, snapshot: hfpOnly, now: t0.addingTimeInterval(2.0)) == nil,
+          "常开引擎未跑时不得报就绪")
+
+    // 全部就绪（2.85s）→ 已接通 ✓，1s 后回 idle
+    let hfpReady = Snap(
+        sessionApplied: true, mixWithOthers: false, bluetoothHeadsetPresent: true,
+        outputIsHFP: true, inputIsHFP: true, externalMicActive: false, inputIsExternalMic: false,
+        headsetMuteActive: true, backgroundMicRunning: true, sessionSuspended: false
+    )
+    let done1 = st.evaluate(token: s1.token, snapshot: hfpReady, now: t0.addingTimeInterval(2.85))
+    check(done1?.durationMs == 2850 && done1?.label == "已接通 ✓", "全部就绪后应返回已接通 ✓ 与准确耗时，实际 \(String(describing: done1))")
+    check(st.finishSuccessBanner(token: s1.token) && st.phase == .idle, "1s 后应切回普通高亮态")
+
+    // (b) 外接麦场景：默认 → 语音常开，以 externalMicActive + bgMic + inputIsExternalMic 为准（不要求 HFP）
+    let s2 = st.begin(from: .defaultMode, to: .voiceAlwaysOn, externalMicPresent: true, bluetoothHeadsetPresent: true, now: t0)
+    check(s2.label == "正在切换外接麦…", "插外接麦时应提示正在切换外接麦…")
+    let extReady = Snap(
+        sessionApplied: true, mixWithOthers: false, bluetoothHeadsetPresent: true,
+        outputIsHFP: false, inputIsHFP: false, externalMicActive: true, inputIsExternalMic: true,
+        headsetMuteActive: false, backgroundMicRunning: true, sessionSuspended: false
+    )
+    let done2 = st.evaluate(token: s2.token, snapshot: extReady, now: t0.addingTimeInterval(1.1))
+    check(done2?.durationMs == 1100 && done2?.label == "已接通 ✓", "外接麦就绪时即使输出为 A2DP 也应完成")
+
+    // (c) 无耳机机身外放场景：默认 → 语音常开，会话非混音即就绪（不卡等 HFP）
+    let s3 = st.begin(from: .defaultMode, to: .voiceAlwaysOn, externalMicPresent: false, bluetoothHeadsetPresent: false, now: t0)
+    let speakerReady = Snap(
+        sessionApplied: true, mixWithOthers: false, bluetoothHeadsetPresent: false,
+        outputIsHFP: false, inputIsHFP: false, externalMicActive: false, inputIsExternalMic: false,
+        headsetMuteActive: false, backgroundMicRunning: false, sessionSuspended: false
+    )
+    check(st.evaluate(token: s3.token, snapshot: speakerReady, now: t0.addingTimeInterval(0.2))?.label == "已接通 ✓",
+          "无蓝牙耳机时会话切非混音即应就绪")
+
+    // (d) 高档切回默认：显示正在断开…，必须等混音恢复 + CCHeadset 退出 + 离开 HFP
+    let s4 = st.begin(from: .headControl, to: .defaultMode, externalMicPresent: false, bluetoothHeadsetPresent: true, now: t0)
+    check(s4.label == "正在断开…", "切回默认应显示正在断开…")
+    let stillHFP = Snap(
+        sessionApplied: true, mixWithOthers: true, bluetoothHeadsetPresent: true,
+        outputIsHFP: true, inputIsHFP: false, externalMicActive: false, inputIsExternalMic: false,
+        headsetMuteActive: false, backgroundMicRunning: false, sessionSuspended: false
+    )
+    check(st.evaluate(token: s4.token, snapshot: stillHFP, now: t0.addingTimeInterval(0.5)) == nil,
+          "路由仍停在 HFP 时不得报断开完成")
+    let disconnectedReady = Snap(
+        sessionApplied: true, mixWithOthers: true, bluetoothHeadsetPresent: true,
+        outputIsHFP: false, inputIsHFP: false, externalMicActive: false, inputIsExternalMic: false,
+        headsetMuteActive: false, backgroundMicRunning: false, sessionSuspended: false
+    )
+    check(st.evaluate(token: s4.token, snapshot: disconnectedReady, now: t0.addingTimeInterval(1.4))?.label == "已断开 ✓",
+          "路由离开 HFP 且恢复混音后应报已断开 ✓")
+
+    // (e) 切换中途打断：以最后一次点击为准，旧 token 的就绪/失败/收尾回调必须被忽略
+    let oldClick = st.begin(from: .defaultMode, to: .voiceAlwaysOn, externalMicPresent: false, bluetoothHeadsetPresent: true, now: t0)
+    let newClick = st.begin(from: .voiceAlwaysOn, to: .defaultMode, externalMicPresent: false, bluetoothHeadsetPresent: true, now: t0.addingTimeInterval(0.5))
+    check(st.evaluate(token: oldClick.token, snapshot: hfpReady, now: t0.addingTimeInterval(0.8)) == nil,
+          "旧 token 就绪回调必须被忽略")
+    check(st.fail(token: oldClick.token, reason: "超时", now: t0.addingTimeInterval(8.0)) == nil,
+          "旧 token 失败回调必须被忽略")
+    check(st.evaluate(token: newClick.token, snapshot: disconnectedReady, now: t0.addingTimeInterval(1.2))?.target == .defaultMode,
+          "应以最后一次点击的默认档为准完成")
+    check(!st.finishSuccessBanner(token: oldClick.token), "旧 token 不得清掉新 token 的成功提示")
+
+    // (f) 8 秒超时失败：进入 failed 态，支持再次 begin 重试
+    let sFail = st.begin(from: .defaultMode, to: .headControl, externalMicPresent: false, bluetoothHeadsetPresent: true, now: t0)
+    let failRes = st.fail(token: sFail.token, reason: "路由未切到HFP", now: t0.addingTimeInterval(8.0))
+    check(failRes?.durationMs == 8000 && st.phase.isFailed(for: .headControl), "超时后应进入 failed 态并记录 8000ms")
+    let retry = st.begin(from: .headControl, to: .headControl, externalMicPresent: false, bluetoothHeadsetPresent: true, now: t0.addingTimeInterval(9.0))
+    check(st.phase.isSwitching && st.phase.activeTarget == .headControl && retry.token > sFail.token, "失败后点此重试应立刻进入新一次 switching")
+}
+
 print("CCAudioRecoveryRulesTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

@@ -198,6 +198,7 @@ final class CCBackgroundMic {
             engine = e
             cancelRetry()
             CCPTTTrace.mark("后台挂麦：开始（\(Int(format.sampleRate)) Hz × \(format.channelCount)）")
+            CCAudioSessionPolicy.shared.transitionSignalChanged()
         } catch {
             input.removeTap(onBus: 0)
             CCPTTTrace.mark("后台挂麦：起不来 \(error.localizedDescription)\(external ? "（外接麦模式：回前台再起）" : "")")
@@ -229,6 +230,7 @@ final class CCBackgroundMic {
         e.stop()
         engine = nil
         CCPTTTrace.mark("后台挂麦：停")
+        CCAudioSessionPolicy.shared.transitionSignalChanged()
         // 引擎停了：开关检测从头来（正在讲的那段按松手发出去；再起来时麦若开着，要先关一次才算按下）。
         CCExternalMic.monitor.restart()
     }

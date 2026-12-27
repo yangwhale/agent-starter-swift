@@ -19,6 +19,15 @@ nonisolated enum CCVoiceMode: String, CaseIterable, Identifiable, Sendable, Equa
         }
     }
 
+    /// 竖排三档选择器每行的标题（Chris 12-27 17:55：默认 / 语音常开 / 头部控制）。
+    var rowTitle: String {
+        switch self {
+        case .defaultMode: "默认"
+        case .voiceAlwaysOn: "语音常开"
+        case .headControl: "头部控制"
+        }
+    }
+
     /// 分段选择器下方的一行短说明，随当前档位切换（不含任何 HFP 限制说法）。
     var shortNote: String {
         switch self {
@@ -263,4 +272,200 @@ nonisolated enum CCAudioRecoveryRules {
 
     /// 挂断全部后交还音频会话的兜底重试时间点（秒），应对断房后 WebRTC 引擎异步停 I/O 的窗口。
     static let disconnectReleaseFallbackDelays: [TimeInterval] = [1.5, 3.0]
+
+    // MARK: - 切档真实就绪状态机（Chris 2026-12-27 17:55：以真实路由/耳机模式/引擎为准，不用假定时器）
+
+    enum VoiceModeTransition {
+        /// 超时上限（秒）：8 秒内路由或引擎未就绪即判失败，提示「切换失败，点此重试」。
+        static let timeoutSec: TimeInterval = 8.0
+        /// 就绪后「已接通 ✓ / 已断开 ✓」停留时长（秒），之后切回正常高亮态。
+        static let settledBannerSec: TimeInterval = 1.0
+
+        /// 真机音频路由、耳机静音模式与后台挂麦引擎的瞬时快照（纯值类型，离线可测）。
+        struct ReadinessSnapshot: Sendable, Equatable {
+            /// 目标档位对应的会话配置已完成一次 apply（未抛错）。
+            let sessionApplied: Bool
+            /// 当前会话是否带 `mixWithOthers`（默认=true，语音常开/头部控制=false）。
+            let mixWithOthers: Bool
+            /// 当前是否连着蓝牙耳机（输出或可用输入含 HFP / A2DP / BluetoothLE）。
+            let bluetoothHeadsetPresent: Bool
+            /// 当前输出路由是否为 BluetoothHFP。
+            let outputIsHFP: Bool
+            /// 当前输入路由是否为 BluetoothHFP。
+            let inputIsHFP: Bool
+            /// 外接麦模式是否已进入（`CCExternalMic.shared.active`）。
+            let externalMicActive: Bool
+            /// 当前输入路由是否为外接麦（USB / LineIn）。
+            let inputIsExternalMic: Bool
+            /// 耳机静音手势模式是否已进入（`CCHeadsetMute.shared.active`）。
+            let headsetMuteActive: Bool
+            /// 后台常开挂麦引擎是否在跑（`CCBackgroundMic.shared.isRunning`）。
+            let backgroundMicRunning: Bool
+            /// 音频会话是否处于挂断/休眠挂起态（挂断期间仅切配置，不强等 HFP）。
+            let sessionSuspended: Bool
+        }
+
+        enum Phase: Sendable, Equatable {
+            case idle
+            case switching(token: UInt64, from: CCVoiceMode, target: CCVoiceMode, label: String, startedAt: Date)
+            case succeeded(token: UInt64, target: CCVoiceMode, label: String, durationMs: Int)
+            case failed(token: UInt64, target: CCVoiceMode, reason: String, durationMs: Int)
+
+            var activeTarget: CCVoiceMode? {
+                switch self {
+                case .idle: nil
+                case let .switching(_, _, target, _, _): target
+                case let .succeeded(_, target, _, _): target
+                case let .failed(_, target, _, _): target
+                }
+            }
+
+            var isSwitching: Bool {
+                if case .switching = self { return true }
+                return false
+            }
+
+            func isFailed(for mode: CCVoiceMode) -> Bool {
+                if case let .failed(_, target, _, _) = self { return target == mode }
+                return false
+            }
+        }
+
+        /// 按真实硬件与音频引擎状态判断是否就绪：
+        /// - 切往「语音常开 / 头部控制」：
+        ///   - 插着外接麦：外接麦模式已进 + 常开引擎在跑 + 输入路由为外接麦 + 会话非混音；
+        ///   - 戴着蓝牙耳机（无外接麦）：`CCHeadsetMute` 已进模式 + 常开引擎在跑 + 路由已切到 HFP + 会话非混音；
+        ///   - 无蓝牙耳机也无外接麦（机身外放/有线）：会话已切非混音即就绪；
+        /// - 切回「默认」：会话已恢复混音 + `CCHeadsetMute` 已出模式 + 路由已离开 HFP。
+        static func isReady(target: CCVoiceMode, snapshot s: ReadinessSnapshot) -> Bool {
+            if s.sessionSuspended { return true }
+            guard s.sessionApplied else { return false }
+            if target.keepsVoiceAlwaysOn {
+                guard !s.mixWithOthers else { return false }
+                if s.externalMicActive || s.inputIsExternalMic {
+                    return s.externalMicActive && s.backgroundMicRunning && s.inputIsExternalMic
+                }
+                if s.bluetoothHeadsetPresent {
+                    return s.headsetMuteActive && s.backgroundMicRunning && (s.outputIsHFP || s.inputIsHFP)
+                }
+                return true
+            } else {
+                return s.mixWithOthers && !s.headsetMuteActive && !s.outputIsHFP && !s.inputIsHFP
+            }
+        }
+
+        /// 生成超时/未就绪时的诊断原因（写进 `[audio]` 日志）。
+        static func pendingReason(target: CCVoiceMode, snapshot s: ReadinessSnapshot) -> String {
+            var parts: [String] = []
+            if !s.sessionApplied { parts.append("会话未应用") }
+            if target.keepsVoiceAlwaysOn {
+                if s.mixWithOthers { parts.append("仍为混音会话") }
+                if s.externalMicActive || s.inputIsExternalMic {
+                    if !s.externalMicActive { parts.append("外接麦模式未进") }
+                    if !s.inputIsExternalMic { parts.append("输入未切到外接麦") }
+                    if !s.backgroundMicRunning { parts.append("常开引擎未跑") }
+                } else if s.bluetoothHeadsetPresent {
+                    if !s.outputIsHFP && !s.inputIsHFP { parts.append("路由未切到HFP") }
+                    if !s.headsetMuteActive { parts.append("CCHeadset未进模式") }
+                    if !s.backgroundMicRunning { parts.append("常开引擎未跑") }
+                }
+            } else {
+                if !s.mixWithOthers { parts.append("仍为非混音会话") }
+                if s.headsetMuteActive { parts.append("CCHeadset未退出") }
+                if s.outputIsHFP || s.inputIsHFP { parts.append("路由仍停在HFP") }
+            }
+            return parts.isEmpty ? "状态未就绪" : parts.joined(separator: "、")
+        }
+
+        static func switchingLabel(
+            from: CCVoiceMode,
+            to target: CCVoiceMode,
+            externalMicPresent: Bool,
+            bluetoothHeadsetPresent: Bool
+        ) -> String {
+            if !target.keepsVoiceAlwaysOn {
+                return "正在断开…"
+            }
+            if from.keepsVoiceAlwaysOn {
+                return "切换中…"
+            }
+            if externalMicPresent {
+                return "正在切换外接麦…"
+            }
+            if bluetoothHeadsetPresent {
+                return "正在连接耳机…"
+            }
+            return "切换中…"
+        }
+
+        struct State: Sendable, Equatable {
+            private(set) var token: UInt64 = 0
+            private(set) var phase: Phase = .idle
+
+            /// 开始一次切档；自增 token 自动打断上一次未完成的切档，以最后一次点击为准。
+            @discardableResult
+            mutating func begin(
+                from: CCVoiceMode,
+                to target: CCVoiceMode,
+                externalMicPresent: Bool,
+                bluetoothHeadsetPresent: Bool,
+                now: Date
+            ) -> (token: UInt64, label: String) {
+                token &+= 1
+                let label = VoiceModeTransition.switchingLabel(
+                    from: from,
+                    to: target,
+                    externalMicPresent: externalMicPresent,
+                    bluetoothHeadsetPresent: bluetoothHeadsetPresent
+                )
+                phase = .switching(token: token, from: from, target: target, label: label, startedAt: now)
+                return (token, label)
+            }
+
+            /// 核对真实就绪快照；仅当 token 匹配且满足就绪条件时推进到 `.succeeded`。
+            mutating func evaluate(
+                token expectedToken: UInt64,
+                snapshot: ReadinessSnapshot,
+                now: Date
+            ) -> (from: CCVoiceMode, target: CCVoiceMode, durationMs: Int, label: String)? {
+                guard case let .switching(t, from, target, _, startedAt) = phase, t == expectedToken else {
+                    return nil
+                }
+                guard VoiceModeTransition.isReady(target: target, snapshot: snapshot) else {
+                    return nil
+                }
+                let ms = max(0, Int((now.timeIntervalSince(startedAt) * 1000).rounded()))
+                let doneLabel = target.keepsVoiceAlwaysOn ? "已接通 ✓" : "已断开 ✓"
+                phase = .succeeded(token: t, target: target, label: doneLabel, durationMs: ms)
+                return (from, target, ms, doneLabel)
+            }
+
+            /// 失败或超时；旧 token 回调直接忽略。
+            mutating func fail(
+                token expectedToken: UInt64,
+                reason: String,
+                now: Date
+            ) -> (from: CCVoiceMode, target: CCVoiceMode, durationMs: Int)? {
+                guard case let .switching(t, from, target, _, startedAt) = phase, t == expectedToken else {
+                    return nil
+                }
+                let ms = max(0, Int((now.timeIntervalSince(startedAt) * 1000).rounded()))
+                phase = .failed(token: t, target: target, reason: reason, durationMs: ms)
+                return (from, target, ms)
+            }
+
+            /// 「已接通 ✓ / 已断开 ✓」停留结束回普通高亮；若期间已被新点击打断则忽略。
+            @discardableResult
+            mutating func finishSuccessBanner(token expectedToken: UInt64) -> Bool {
+                guard case let .succeeded(t, _, _, _) = phase, t == expectedToken else { return false }
+                phase = .idle
+                return true
+            }
+
+            mutating func cancel() {
+                token &+= 1
+                phase = .idle
+            }
+        }
+    }
 }

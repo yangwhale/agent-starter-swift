@@ -759,9 +759,9 @@ struct CCChatMenu: View {
         }
         .padding(14)
         #if os(macOS)
-        .frame(width: 248)
+        .frame(width: 260)
         #else
-        .frame(width: 300)
+        .frame(width: 316)
         #endif
         .fixedSize(horizontal: false, vertical: true)
     }

@@ -65,6 +65,7 @@ final class CCHeadsetMute {
             active = true
             CCBackgroundMic.shared.setHeadset(true)
             CCIdleSleep.shared.externalMicChanged(true)
+            CCAudioSessionPolicy.shared.transitionSignalChanged()
             log("进模式（\(why)）：入=\(route.inputs.map(\.portName)) 出=\(route.outputs.map { $0.portType.rawValue })"
                 + " \(Self.quality(route)) 引擎\(CCBackgroundMic.shared.isRunning ? "在跑" : "没起来")")
             run(state.enter(at: enteredAt))
@@ -91,6 +92,7 @@ final class CCHeadsetMute {
             active = false
             CCBackgroundMic.shared.setHeadset(false)
             CCIdleSleep.shared.externalMicChanged(CCExternalMic.shared.active)
+            CCAudioSessionPolicy.shared.transitionSignalChanged()
         }
     }
 
