@@ -326,6 +326,8 @@ nonisolated enum CCAudioRecoveryRules {
             let sessionSuspended: Bool
             /// 当前会话是否处于纯放音不混音（`.playback` + 无 `.mixWithOthers`，即默认模式占 Now Playing 态）。
             var isPlaybackOnly: Bool = false
+            /// 当前默认模式是否因其他 App 正在播放而主动让出音频会话与 Now Playing。
+            var yieldedToOtherAudio: Bool = false
         }
 
         enum Phase: Sendable, Equatable {
@@ -373,7 +375,7 @@ nonisolated enum CCAudioRecoveryRules {
                 }
                 return true
             } else {
-                return (s.isPlaybackOnly || s.mixWithOthers) && !s.headsetMuteActive && !s.outputIsHFP && !s.inputIsHFP
+                return (s.isPlaybackOnly || s.mixWithOthers || s.yieldedToOtherAudio) && !s.headsetMuteActive && !s.outputIsHFP && !s.inputIsHFP
             }
         }
 
@@ -549,6 +551,152 @@ nonisolated enum CCAudioRecoveryRules {
                 lastAttemptError = nil
                 startedAt = nil
                 phase = .idle
+            }
+        }
+    }
+
+    // MARK: - 默认模式与其他 App 音频共存策略（Chris 2026-12-27 20:16：不抢正在放的音乐 + 空闲保卡 + 说完续播）
+
+    enum DefaultAudioCoexistence {
+        /// bot 说完后的静默宽限（秒）：吃掉句间停顿，防止一句话中间反复切会话让 YouTube 闪播。
+        static let botAudioIdleGraceSec: TimeInterval = 1.2
+
+        enum Trigger: String, Sendable, Equatable {
+            case connect = "连房"
+            case foreground = "回前台"
+            case interruptionBegan = "音频被打断"
+            case interruptionEnded = "中断结束"
+            case recovery = "自愈"
+            case botSpeechStart = "bot开始出声"
+            case botSpeechEnd = "bot停止出声"
+            case voiceNoteStart = "按住说话开始"
+            case voiceNoteEnd = "按住说话结束"
+            case modeChanged = "切换模式"
+        }
+
+        enum Action: Sendable, Equatable {
+            /// 交还音频会话（`notifyOthers == true` 时带 `.notifyOthersOnDeactivation` 让 YouTube 续播）并停 WebRTC playout。
+            case release(notifyOthers: Bool, engineAvailable: Bool, allowNowPlaying: Bool, decision: String)
+            /// 让出给正在播放的其他 App：不激活会话、停 WebRTC playout、不占 Now Playing、耳机按键归对方。
+            case yieldToOther(engineAvailable: Bool, allowNowPlaying: Bool, decision: String)
+            /// 无其他 App 在放时的空闲待命：停 WebRTC playout（零静音输出，卡片显示暂停/可重播而非在播），保住 Now Playing 防捏耳机误拉起 YouTube。
+            case standbyNowPlaying(engineAvailable: Bool, allowNowPlaying: Bool, decision: String)
+            /// bot 真正出声：激活不混音 `.playback`、启用 WebRTC playout、拿 Now Playing（若别人正在放则暂压之）。
+            case activateBotPlayback(engineAvailable: Bool, allowNowPlaying: Bool, decision: String)
+            /// 语音常开 / 头部控制：常驻独占会话与引擎。
+            case activateExclusive(engineAvailable: Bool, allowNowPlaying: Bool, decision: String)
+            /// 默认模式临时按住说话：走手机麦 + A2DP。
+            case activateVoiceNote(engineAvailable: Bool, allowNowPlaying: Bool, decision: String)
+
+            var engineAvailable: Bool {
+                switch self {
+                case let .release(_, e, _, _),
+                     let .yieldToOther(e, _, _),
+                     let .standbyNowPlaying(e, _, _),
+                     let .activateBotPlayback(e, _, _),
+                     let .activateExclusive(e, _, _),
+                     let .activateVoiceNote(e, _, _):
+                    return e
+                }
+            }
+
+            var allowNowPlaying: Bool {
+                switch self {
+                case let .release(_, _, n, _),
+                     let .yieldToOther(_, n, _),
+                     let .standbyNowPlaying(_, n, _),
+                     let .activateBotPlayback(_, n, _),
+                     let .activateExclusive(_, n, _),
+                     let .activateVoiceNote(_, n, _):
+                    return n
+                }
+            }
+
+            var decision: String {
+                switch self {
+                case let .release(_, _, _, d),
+                     let .yieldToOther(_, _, d),
+                     let .standbyNowPlaying(_, _, d),
+                     let .activateBotPlayback(_, _, d),
+                     let .activateExclusive(_, _, d),
+                     let .activateVoiceNote(_, _, d):
+                    return d
+                }
+            }
+        }
+
+        struct State: Sendable, Equatable {
+            /// 本轮 bot 出声或按住说话开始前，是否打断了其他正在放音的 App（如 YouTube Music）。
+            private(set) var interruptedOtherAudio: Bool = false
+            /// 当前默认模式是否正处于让出状态（YouTube 正在放，或刚刚把音频归还给它续播）。
+            private(set) var yieldedToOtherAudio: Bool = false
+
+            mutating func decide(
+                trigger: Trigger,
+                otherAudioPlaying: Bool,
+                botAudioActive: Bool,
+                voiceNote: Bool,
+                isRecording: Bool,
+                isExclusive: Bool,
+                hasConnectedRooms: Bool,
+                isSuspended: Bool
+            ) -> Action {
+                if isSuspended {
+                    interruptedOtherAudio = false
+                    yieldedToOtherAudio = false
+                    return .release(notifyOthers: true, engineAvailable: false, allowNowPlaying: false, decision: "挂起释放")
+                }
+
+                if isExclusive {
+                    yieldedToOtherAudio = false
+                    return .activateExclusive(engineAvailable: true, allowNowPlaying: true, decision: "语音常开")
+                }
+
+                if isRecording || voiceNote {
+                    if otherAudioPlaying { interruptedOtherAudio = true }
+                    yieldedToOtherAudio = false
+                    return .activateVoiceNote(engineAvailable: isRecording, allowNowPlaying: false, decision: "按住说话")
+                }
+
+                if botAudioActive {
+                    if otherAudioPlaying { interruptedOtherAudio = true }
+                    yieldedToOtherAudio = false
+                    return .activateBotPlayback(
+                        engineAvailable: true,
+                        allowNowPlaying: true,
+                        decision: otherAudioPlaying ? "抢占" : "bot出声"
+                    )
+                }
+
+                if !hasConnectedRooms {
+                    interruptedOtherAudio = false
+                    yieldedToOtherAudio = false
+                    return .release(notifyOthers: true, engineAvailable: false, allowNowPlaying: false, decision: "全断释放")
+                }
+
+                if trigger == .interruptionBegan {
+                    interruptedOtherAudio = false
+                    yieldedToOtherAudio = true
+                    return .yieldToOther(engineAvailable: false, allowNowPlaying: false, decision: "让出(被打断)")
+                }
+
+                if interruptedOtherAudio && (trigger == .botSpeechEnd || trigger == .voiceNoteEnd) {
+                    interruptedOtherAudio = false
+                    yieldedToOtherAudio = true
+                    return .release(notifyOthers: true, engineAvailable: false, allowNowPlaying: false, decision: "归还续播")
+                }
+
+                if otherAudioPlaying {
+                    yieldedToOtherAudio = true
+                    return .yieldToOther(engineAvailable: false, allowNowPlaying: false, decision: "让出")
+                }
+
+                if trigger == .interruptionEnded && yieldedToOtherAudio {
+                    return .yieldToOther(engineAvailable: false, allowNowPlaying: false, decision: "让出(中断结束)")
+                }
+
+                yieldedToOtherAudio = false
+                return .standbyNowPlaying(engineAvailable: false, allowNowPlaying: true, decision: "待命保卡")
             }
         }
     }

@@ -138,8 +138,16 @@ final class CCLocalReplyPlayer {
         p.isMeteringEnabled = true      // 绿框 / 柱子用（`meterTick`）
         p.prepareToPlay()
         p.currentTime = max(0, min(offset, max(p.duration - 0.1, 0)))
+        #if os(iOS)
+            if !paused {
+                CCAudioSessionPolicy.shared.ensureBotPlaybackReady(source: "local:\(slot.name)")
+            }
+        #endif
         if !paused, !p.play() {
             print("[CCLocalReplyPlayer] play() 返回 false：\(fid)")
+            #if os(iOS)
+                CCAudioSessionPolicy.shared.setBotAudioSource("local:\(slot.name)", active: false, immediate: true)
+            #endif
             release(slot)          // 本地没起来：远程的声音别还压着
             return false
         }
@@ -170,6 +178,11 @@ final class CCLocalReplyPlayer {
         p.pause()
         isPlaying = false
         played = p.currentTime
+        #if os(iOS)
+            if let r = room {
+                CCAudioSessionPolicy.shared.setBotAudioSource("local:\(r)", active: false, immediate: true)
+            }
+        #endif
         if !keepDuck { slot?.setSpeakerDucked(false) }
         startTicker()                   // 收表头循环、「在说话」归零
     }
@@ -178,7 +191,17 @@ final class CCLocalReplyPlayer {
     func resumeLocal() {
         guard let p = player, !isPlaying else { return }
         if p.currentTime >= p.duration - 0.05 { p.currentTime = 0 }
+        #if os(iOS)
+            if let r = room {
+                CCAudioSessionPolicy.shared.ensureBotPlaybackReady(source: "local:\(r)")
+            }
+        #endif
         isPlaying = p.play()
+        #if os(iOS)
+            if !isPlaying, let r = room {
+                CCAudioSessionPolicy.shared.setBotAudioSource("local:\(r)", active: false, immediate: true)
+            }
+        #endif
         if isPlaying, ducks { slot?.setSpeakerDucked(true) }
         played = p.currentTime
         startTicker()
@@ -258,6 +281,11 @@ final class CCLocalReplyPlayer {
     /// 只拆本地播放器，不动远程音量。
     private func teardownPlayer() {
         let old = slot
+        #if os(iOS)
+            if let r = room {
+                CCAudioSessionPolicy.shared.setBotAudioSource("local:\(r)", active: false, immediate: true)
+            }
+        #endif
         ticker?.cancel()
         ticker = nil
         player?.delegate = nil

@@ -160,11 +160,15 @@
                 return
             }
 
-            // 只要房间连着（即使 bot 此刻空闲、未发声），锁屏卡片保持挂着，占住 Now Playing，
-            // 防止用户捏一下 AirPods 时 iOS 把 play 命令派给 YouTube Music 等上一个播放 App。
+            // 只有在允许占住 Now Playing 且未让出给其他 App 时才发布卡片。
+            // bot 未出声时 WebRTC playout 已停（AudioEngineAvailability.none），
+            // 速率固定写 0.0，系统会显示暂停/可重播而非「在播」。
+            let actuallyPlaying = remote.isActive && !remote.isPaused && CCAudioSessionPolicy.shared.isBotAudioActive
             let stateDesc: String
-            if remote.isActive {
-                stateDesc = remote.isPaused ? "暂停" : "在播"
+            if actuallyPlaying {
+                stateDesc = "在播"
+            } else if remote.isActive {
+                stateDesc = "暂停"
             } else if remote.canReplay {
                 stateDesc = "播完可重播"
             } else {
@@ -176,8 +180,8 @@
             var info: [String: Any] = [
                 MPMediaItemPropertyTitle: title,
                 MPMediaItemPropertyArtist: "CloseCrab",
-                // 暂停或待命时速率为 0，在播时为 1。
-                MPNowPlayingInfoPropertyPlaybackRate: (remote.isActive && !remote.isPaused) ? 1.0 : 0.0,
+                MPNowPlayingInfoPropertyPlaybackRate: actuallyPlaying ? 1.0 : 0.0,
+                MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
                 MPNowPlayingInfoPropertyElapsedPlaybackTime: remote.isActive ? remote.played : 0.0,
             ]
 

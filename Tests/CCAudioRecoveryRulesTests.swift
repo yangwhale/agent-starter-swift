@@ -357,5 +357,46 @@ do {
           "达到 1.5s 总上限时必须放行不得饿死")
 }
 
+// MARK: - 5. 默认模式与其他 App（YouTube Music）音频共存（场景 A / B / C / D）
+do {
+    typealias Co = CCAudioRecoveryRules.DefaultAudioCoexistence
+    var st = Co.State()
+
+    // 场景 A：YouTube 在放，重连房间 / 回前台 / 自愈 → 让出、不激活、停 WebRTC playout、不占 Now Playing
+    let a1 = st.decide(trigger: .connect, otherAudioPlaying: true, botAudioActive: false, voiceNote: false, isRecording: false, isExclusive: false, hasConnectedRooms: true, isSuspended: false)
+    check(a1 == .yieldToOther(engineAvailable: false, allowNowPlaying: false, decision: "让出"), "场景A 连房不得抢占 YouTube，实际 \(a1)")
+    let a2 = st.decide(trigger: .foreground, otherAudioPlaying: true, botAudioActive: false, voiceNote: false, isRecording: false, isExclusive: false, hasConnectedRooms: true, isSuspended: false)
+    check(a2 == .yieldToOther(engineAvailable: false, allowNowPlaying: false, decision: "让出"), "场景A 回前台不得抢占 YouTube，实际 \(a2)")
+    let a3 = st.decide(trigger: .recovery, otherAudioPlaying: true, botAudioActive: false, voiceNote: false, isRecording: false, isExclusive: false, hasConnectedRooms: true, isSuspended: false)
+    check(a3 == .yieldToOther(engineAvailable: false, allowNowPlaying: false, decision: "让出"), "场景A 自愈不得抢占 YouTube，实际 \(a3)")
+
+    // 场景 B：YouTube 在放，bot 开口 → 抢占并启用引擎；bot 说完 → 停引擎 + notifyOthers 归还让 YouTube 续播
+    let b1 = st.decide(trigger: .botSpeechStart, otherAudioPlaying: true, botAudioActive: true, voiceNote: false, isRecording: false, isExclusive: false, hasConnectedRooms: true, isSuspended: false)
+    check(b1 == .activateBotPlayback(engineAvailable: true, allowNowPlaying: true, decision: "抢占"), "场景B bot 开口应抢占并启用 playout，实际 \(b1)")
+    check(st.interruptedOtherAudio && !st.yieldedToOtherAudio, "场景B 应记录打断了其他 App")
+    let b2 = st.decide(trigger: .botSpeechEnd, otherAudioPlaying: false, botAudioActive: false, voiceNote: false, isRecording: false, isExclusive: false, hasConnectedRooms: true, isSuspended: false)
+    check(b2 == .release(notifyOthers: true, engineAvailable: false, allowNowPlaying: false, decision: "归还续播"), "场景B bot 说完必须停引擎并 notifyOthers 归还 YouTube 续播，实际 \(b2)")
+    check(!st.interruptedOtherAudio && st.yieldedToOtherAudio, "场景B 归还后应进入让出态避免立刻抢回")
+
+    // 场景 C：什么都没在放 → 连房 / bot 说完 → 待命保卡（停 WebRTC playout 零静音输出，但保住 Now Playing 不让捏耳机拉起 YouTube）
+    var stC = Co.State()
+    let c1 = stC.decide(trigger: .connect, otherAudioPlaying: false, botAudioActive: false, voiceNote: false, isRecording: false, isExclusive: false, hasConnectedRooms: true, isSuspended: false)
+    check(c1 == .standbyNowPlaying(engineAvailable: false, allowNowPlaying: true, decision: "待命保卡"), "场景C 无其他音频连房应待命保卡且停 playout，实际 \(c1)")
+    let c2 = stC.decide(trigger: .botSpeechStart, otherAudioPlaying: false, botAudioActive: true, voiceNote: false, isRecording: false, isExclusive: false, hasConnectedRooms: true, isSuspended: false)
+    check(c2 == .activateBotPlayback(engineAvailable: true, allowNowPlaying: true, decision: "bot出声"), "场景C bot 出声应启用 playout")
+    let c3 = stC.decide(trigger: .botSpeechEnd, otherAudioPlaying: false, botAudioActive: false, voiceNote: false, isRecording: false, isExclusive: false, hasConnectedRooms: true, isSuspended: false)
+    check(c3 == .standbyNowPlaying(engineAvailable: false, allowNowPlaying: true, decision: "待命保卡"), "场景C 未打断别人时 bot 说完应停 playout 并继续保卡，实际 \(c3)")
+
+    // 场景 D：空载保卡期间用户手动切去放 YouTube（触发打断开始）→ 立刻让出 Now Playing；中断结束也不抢回，捏耳机归 YouTube
+    let d1 = stC.decide(trigger: .interruptionBegan, otherAudioPlaying: true, botAudioActive: false, voiceNote: false, isRecording: false, isExclusive: false, hasConnectedRooms: true, isSuspended: false)
+    check(d1 == .yieldToOther(engineAvailable: false, allowNowPlaying: false, decision: "让出(被打断)"), "场景D 被 YouTube 打断必须让出 Now Playing，实际 \(d1)")
+    let d2 = stC.decide(trigger: .interruptionEnded, otherAudioPlaying: false, botAudioActive: false, voiceNote: false, isRecording: false, isExclusive: false, hasConnectedRooms: true, isSuspended: false)
+    check(d2 == .yieldToOther(engineAvailable: false, allowNowPlaying: false, decision: "让出(中断结束)"), "场景D 中断结束且 bot 未出声时不得抢回 Now Playing，实际 \(d2)")
+
+    // 语音常开 / 头部控制不受默认模式让出影响
+    let ex = st.decide(trigger: .modeChanged, otherAudioPlaying: true, botAudioActive: false, voiceNote: false, isRecording: false, isExclusive: true, hasConnectedRooms: true, isSuspended: false)
+    check(ex == .activateExclusive(engineAvailable: true, allowNowPlaying: true, decision: "语音常开"), "语音常开档应常驻独占与引擎")
+}
+
 print("CCAudioRecoveryRulesTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
