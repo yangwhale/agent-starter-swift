@@ -87,7 +87,9 @@ final class CCHeadsetMute {
             settleTask?.cancel()
             settleTask = nil
             log("出模式（\(why)）")
-            run(state.exit(held: note?.phase.isHeld ?? false))
+            // 界面按钮按住说话暂离 HFP 时，正在按住的是界面按钮本身，不能替它调 note.release()（否则按下 +22ms 就被误松手）。
+            let shouldReleaseHeld = !CCAudioSessionPolicy.shared.screenLocalMicActive && (note?.phase.isHeld ?? false)
+            run(state.exit(held: shouldReleaseHeld))
             active = false
             CCBackgroundMic.shared.setHeadset(false)
             CCIdleSleep.shared.externalMicChanged(CCExternalMic.shared.active)
