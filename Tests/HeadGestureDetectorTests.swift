@@ -354,6 +354,76 @@ do {
     ))
     check(rSW.events.filter { $0.kind == .wobble }.isEmpty,
           "超时慢摆头 (dur>0.85s) 必须被拒，实际 \(rSW.events)")
+
+    // 5c. 12-27 09:45–09:46 nod 收紧实证（时长 <= 450ms、幅度 <= 0.20 rad）：
+    //     第 5/6 次快速小幅真点头通过；第 1–4 次大幅/慢速误触拒绝并记「幅度过大 / 太慢」；wobble/shake/circle 参数不变
+    for (label, segDur, amp) in [
+        ("09:46:02真点头#5(dur≈280ms, amp=0.11)", 0.12, 0.11),
+        ("09:46:03真点头#6(dur≈260ms, amp=0.13)", 0.11, 0.13),
+        ("快速小幅点头上限内(dur≈380ms, amp=0.17)", 0.16, 0.17),
+    ] {
+        var cTrueNod = HeadGestureClassifier()
+        prime(&cTrueNod)
+        let rTN = feed(&cTrueNod, synthTiltedAxisGesture(
+            axis: .nod, startT: 1.0, segDur: segDur, worldAmp: amp, segments: [-1.0, 1.0, -1.0], otherCoupling: 0.15
+        ))
+        check(rTN.events.count == 1 && rTN.events[0].kind == .nod,
+              "\(label) 必须稳稳通过 nod，实际 \(rTN.events) / \(rTN.rejections)")
+    }
+
+    // 误触 #1–#3（慢且大幅：dur 780–1200ms, amp 0.22–0.60）→ 全部拒绝
+    for (label, segDur, amp) in [
+        ("09:45:09误触#1(dur≈1200ms, amp=0.60)", 0.52, 0.60),
+        ("09:45:14误触#2(dur≈780ms, amp=0.27)", 0.34, 0.27),
+        ("09:45:46误触#3(dur≈960ms, amp=0.22)", 0.42, 0.22),
+    ] {
+        var cFN = HeadGestureClassifier()
+        prime(&cFN)
+        var seq = synthTiltedAxisGesture(axis: .nod, startT: 1.0, segDur: segDur, worldAmp: amp, segments: [-1.0, 1.0, -1.0], otherCoupling: 0.15)
+        let end = seq.last!.timestamp
+        for i in 1 ... 30 {
+            seq.append(HeadGestureSample(timestamp: end + Double(i) * 0.02, pitch: 0, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0, gravityX: 0, gravityY: 0, gravityZ: -1))
+        }
+        let rFN = feed(&cFN, seq)
+        check(rFN.events.filter { $0.kind == .nod }.isEmpty,
+              "\(label) 必须被拒，实际 \(rFN.events)")
+    }
+
+    // 误触 #4（时长 <= 450ms 但幅度过大：dur≈420ms, amp=0.28 > 0.20）→ 拒绝并记「幅度过大」
+    var cWideNod = HeadGestureClassifier()
+    prime(&cWideNod)
+    var wideNodSeq = synthTiltedAxisGesture(axis: .nod, startT: 1.0, segDur: 0.18, worldAmp: 0.28, segments: [-1.0, 1.0, -1.0], otherCoupling: 0.15)
+    let wnEnd = wideNodSeq.last!.timestamp
+    for i in 1 ... 30 {
+        wideNodSeq.append(HeadGestureSample(timestamp: wnEnd + Double(i) * 0.02, pitch: 0, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0, gravityX: 0, gravityY: 0, gravityZ: -1))
+    }
+    let rWN = feed(&cWideNod, wideNodSeq)
+    check(rWN.events.filter { $0.kind == .nod }.isEmpty,
+          "09:45:56 误触#4 (dur≈420ms, amp=0.28 > 0.20) 必须被拒，实际 \(rWN.events)")
+    check(rWN.rejections.contains { $0.candidate == .nod && $0.reason == .excessiveAmplitude },
+          "超幅点头应记「幅度过大」，实际 \(rWN.rejections)")
+
+    // 单独卡时长：小幅够速但偏慢（amp=0.18 <= 0.20、peak>=0.85，但 dur≈660ms > 450ms）→ 拒绝并记「太慢」
+    var cSlowNod = HeadGestureClassifier()
+    prime(&cSlowNod)
+    var slowNodSeq = synthTiltedAxisGesture(axis: .nod, startT: 1.0, segDur: 0.28, worldAmp: 0.18, segments: [-1.0, 1.0, -1.0], otherCoupling: 0.15)
+    let snEnd = slowNodSeq.last!.timestamp
+    for i in 1 ... 30 {
+        slowNodSeq.append(HeadGestureSample(timestamp: snEnd + Double(i) * 0.02, pitch: 0, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0, gravityX: 0, gravityY: 0, gravityZ: -1))
+    }
+    let rSN = feed(&cSlowNod, slowNodSeq)
+    check(rSN.events.filter { $0.kind == .nod }.isEmpty,
+          "小幅慢点头 (dur>450ms) 必须被拒，实际 \(rSN.events)")
+    check(rSN.rejections.contains { $0.candidate == .nod && $0.reason == .tooSlow },
+          "超时慢点头应记「太慢」，实际 \(rSN.rejections)")
+
+    // 确认 wobble / shake / circle 门槛保持不变
+    let cfgCheck = HeadGestureConfig.round2
+    check(cfgCheck.nodMaxDurationSec == 0.45 && cfgCheck.nodMaxAmplitudeRad == 0.20
+          && cfgCheck.wobblePeakRate == 1.10 && cfgCheck.wobbleMaxDurationSec == 0.85
+          && cfgCheck.shakeMaxDurationSec == 0.95 && cfgCheck.shakeMaxAmplitudeRad == 0.78
+          && cfgCheck.circleMinSweptAngleRad == 6.15,
+          "收紧 nod 不应改动 wobble/shake/circle 门槛")
 }
 
 // 6. 误触拦截：扭头看一眼再回（仅 1 次零交叉）、段间停顿 >0.40s、单向偏头不回正、慢拧脖子、低纯度三轴混动、60s 说话轻晃
@@ -417,12 +487,18 @@ do {
     check(r1.events.count == 1 && r1.events[0].kind == .nod, "第一次点头应命中")
     let t1 = r1.events[0].timestamp
 
-    // 冷却期内（+0.20s）连做一次点头 → 被 0.80s 简单冷却吸收
-    let r2 = feed(&c, synthTiltedAxisGesture(axis: .nod, startT: t1 + 0.15, segDur: 0.14, worldAmp: 0.18, segments: [-1.0, 1.0, -1.0]))
+    // 冷却期内（+0.15s）连做一次点头 → 被 0.80s 简单冷却吸收
+    let seq2 = synthTiltedAxisGesture(axis: .nod, startT: t1 + 0.15, segDur: 0.14, worldAmp: 0.15, segments: [-1.0, 1.0, -1.0])
+    let r2 = feed(&c, seq2)
     check(r2.events.isEmpty, "0.80s 冷却期内不应重复触发，实际 \(r2.events)")
 
-    // 过 0.85s 冷却后直接再做一次点头 → 无需复杂静止重武装即可命中
-    let r3 = feed(&c, synthTiltedAxisGesture(axis: .nod, startT: t1 + 0.85, segDur: 0.14, worldAmp: 0.18, segments: [-1.0, 1.0, -1.0]))
+    // 补 50Hz 静止过渡帧到冷却结束（避免 280ms 时间戳跳变夸大首帧位移积分），再做一次快速小幅点头 → 立刻命中
+    var tFill = seq2.last!.timestamp
+    while tFill + 0.02 < t1 + 0.85 {
+        tFill += 0.02
+        _ = c.process(HeadGestureSample(timestamp: tFill, pitch: 0, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0, gravityX: 0, gravityY: 0, gravityZ: -1))
+    }
+    let r3 = feed(&c, synthTiltedAxisGesture(axis: .nod, startT: t1 + 0.85, segDur: 0.14, worldAmp: 0.15, segments: [-1.0, 1.0, -1.0]))
     check(r3.events.count == 1 && r3.events[0].kind == .nod, "0.80s 冷却结束后应立即恢复识别，实际 \(r3.events) / \(r3.rejections)")
 
     // 单次模式（requireDoubleGesture = false）：1 次零交叉 + 回正即可触发
@@ -439,7 +515,8 @@ do {
         var cw = HeadGestureClassifier()
         prime(&cw)
         cw.setOSWalking(true, source: .phone, at: 0.1)
-        let res = feed(&cw, synthTiltedAxisGesture(axis: kind, startT: 1.0, segDur: 0.14, worldAmp: 0.30))
+        let amp: Double = (kind == .nod) ? 0.14 : 0.30
+        let res = feed(&cw, synthTiltedAxisGesture(axis: kind, startT: 1.0, segDur: 0.14, worldAmp: amp))
         check(res.events.isEmpty, "OS 走路态总开关必须拦截 \(kind.rawValue)，实际 \(res.events)")
         check(res.rejections.contains { $0.candidate == kind && $0.reason == .walkingGait },
               "OS 走路态拦截 \(kind.rawValue) 应记 走路抑制，实际 \(res.rejections)")

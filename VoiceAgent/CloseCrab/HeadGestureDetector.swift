@@ -23,8 +23,11 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var nodPeakRate: Double = 0.85
     var wobblePeakRate: Double = 1.10
     var shakePeakRate: Double = 1.00
-    /// 积分单程最小/最大角位移（rad）：确认头部确实转够弧度；shake 另加单边幅度上限（0.78 rad ≈ 44.7°）防大幅转头看路误触。
+    /// 积分单程最小/最大角位移（rad）：确认头部确实转够弧度；
+    /// - nod 加单边幅度上限（0.20 rad ≈ 11.5°）挡掉低头抬头等大幅误触（Chris 12-27 09:46：快速小幅 0.11–0.13 rad，误触 0.22–0.60 rad）；
+    /// - shake 另加单边幅度上限（0.78 rad ≈ 44.7°）防大幅转头看路误触。
     var nodMinAmplitudeRad: Double = 0.07
+    var nodMaxAmplitudeRad: Double = 0.20
     var wobbleMinAmplitudeRad: Double = 0.08
     var shakeMinAmplitudeRad: Double = 0.12
     var shakeMaxAmplitudeRad: Double = 0.78
@@ -37,9 +40,13 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     var reversalRateRatio: Double = 0.45
     /// 回正比例：相对峰值位移至少回摆 45%，确认一去一回而非单向偏头。
     var returnToCenterRatio: Double = 0.45
-    /// 动作窗口最短/最长总时长（秒）；shake 收紧至 0.95s、wobble 收紧至 0.85s（挡掉 1060–1140ms 停步慢歪，真摆头 300–700ms），nod 保持 1.60s。
+    /// 动作窗口最短/最长总时长（秒）；
+    /// - nod 收紧至 0.45s（挡掉 780–1200ms 慢点头误触，Chris 12-27 09:46 真点头 260–280ms）；
+    /// - wobble 收紧至 0.85s（挡掉 1060–1140ms 停步慢歪，真摆头 300–700ms）；
+    /// - shake 收紧至 0.95s。
     var minDurationSec: Double = 0.16
     var maxDurationSec: Double = 1.60
+    var nodMaxDurationSec: Double = 0.45
     var wobbleMaxDurationSec: Double = 0.85
     var shakeMaxDurationSec: Double = 0.95
     /// 段间最长低速停顿（秒；超过 0.40s 清零重来，断续动作不凑数，同时不误杀 1s 慢摇）。
@@ -305,7 +312,9 @@ nonisolated enum HeadGestureKind: String, Sendable, Equatable {
 
 nonisolated enum HeadGestureRejectReason: String, Sendable, Equatable {
     case timeout = "超时"
+    case tooSlow = "太慢"
     case lowAmplitude = "幅度不够"
+    case excessiveAmplitude = "幅度过大"
     case lowSpeed = "速度不够"
     case cooldown = "冷却中"
     case notStill = "未静止"
@@ -994,8 +1003,8 @@ nonisolated struct HeadGestureClassifier: Sendable {
             kind: .nod,
             peakRate: config.nodPeakRate,
             minAmplitude: config.nodMinAmplitudeRad,
-            maxAmplitude: nil,
-            maxDuration: config.maxDurationSec,
+            maxAmplitude: config.nodMaxAmplitudeRad,
+            maxDuration: config.nodMaxDurationSec,
             dominanceRatio: config.nodDominanceRatio,
             label: "点头"
         )
@@ -1274,7 +1283,13 @@ nonisolated struct HeadGestureClassifier: Sendable {
                 if isWalkingActive(at: t, preAnchor: tr.startTime) {
                     reason = .walkingGait
                 } else if ampTooWide {
-                    reason = .outlier
+                    reason = spec.kind == .nod ? .excessiveAmplitude : .outlier
+                } else if spec.kind == .nod && timedOut && !pausedTooLong
+                    && tr.reversals >= 1
+                    && tr.peakPrimaryRate >= spec.peakRate
+                    && amp >= spec.minAmplitude
+                    && ratio >= spec.dominanceRatio {
+                    reason = .tooSlow
                 } else if tr.reversals < minRev || !tr.returnedTowardCenter {
                     reason = .insufficientReversals
                 } else if amp < spec.minAmplitude || cumPrimary < spec.minAmplitude * 1.5 {
@@ -1284,7 +1299,7 @@ nonisolated struct HeadGestureClassifier: Sendable {
                 } else if ratio < spec.dominanceRatio {
                     reason = .lowDominance
                 } else {
-                    reason = .timeout
+                    reason = (spec.kind == .nod && timedOut) ? .tooSlow : .timeout
                 }
                 emitRejection(HeadGestureRejection(
                     candidate: spec.kind,
@@ -2085,7 +2100,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
         log(
             "启动(极简四步)：isDeviceMotionAvailable=\(avail) auth=\(auth) 手势模式=\(hf1 ? "无手模式一" : "默认模式") 零交叉要求=\(dbl ? "2次" : "1次") "
             + "1-Euro(fc=\(fmt(config.filterMinCutoffHz))Hz β=\(fmt(config.filterBeta))) "
-            + "点头(>=\(fmt(config.nodPeakRate))rad/s/\(fmt(config.nodMinAmplitudeRad))rad/r>=\(fmt(config.nodDominanceRatio))) "
+            + "点头(>=\(fmt(config.nodPeakRate))rad/s/\(fmt(config.nodMinAmplitudeRad))–\(fmt(config.nodMaxAmplitudeRad))rad/r>=\(fmt(config.nodDominanceRatio))/<=\(fmt(config.nodMaxDurationSec))s) "
             + "摆头(>=\(fmt(config.wobblePeakRate))rad/s/\(fmt(config.wobbleMinAmplitudeRad))rad/r>=\(fmt(config.wobbleDominanceRatio))/<=\(fmt(config.wobbleMaxDurationSec))s) "
             + "摇头(>=\(fmt(config.shakePeakRate))rad/s/\(fmt(config.shakeMinAmplitudeRad))–\(fmt(config.shakeMaxAmplitudeRad))rad/r>=\(fmt(config.shakeDominanceRatio))/<=\(fmt(config.shakeMaxDurationSec))s) "
             + "窗<=\(fmt(config.maxDurationSec))s 停顿<=\(Int((config.maxPauseSec * 1000).rounded()))ms 冷却=\(fmt(config.cooldownSec))s 走路=单一总开关"
