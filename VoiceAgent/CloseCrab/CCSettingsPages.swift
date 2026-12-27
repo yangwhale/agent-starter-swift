@@ -135,6 +135,15 @@ struct CCSoundSection: View {
             #if os(iOS)
                 CCVoiceModeControl()
                     .padding(.vertical, 4)
+                Toggle(isOn: $config.headGestureRequireDouble) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: "低灵敏度")
+                        Text(verbatim: "开：点头、摇头、摆头要一去一回做完整才算，先往哪边都行，不容易误触；关：半个动作就触发，更灵敏但容易误触")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(CCAudioSessionPolicy.shared.voiceMode != .headControl)
                 Toggle(isOn: $config.motionCaptureMode) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: "运动采集模式")
@@ -162,10 +171,6 @@ struct CCSoundSection: View {
 /// - 切档过程按真实音频路由 / `CCHeadsetMute` / 常开引擎状态显示转圈、已接通 ✓ / 已断开 ✓（1s）、或切换失败点此重试；
 /// - 设置页「声音与触感」与聊天页右上角持久 popover 共用同一份视图。
 struct CCVoiceModeControl: View {
-    #if os(iOS)
-        @Bindable private var config = CloseCrabConfig.shared
-    #endif
-
     var body: some View {
         #if os(iOS)
             let audioPolicy = CCAudioSessionPolicy.shared
@@ -180,7 +185,7 @@ struct CCVoiceModeControl: View {
                         audioPolicy.setVoiceMode(mode)
                     }
 
-                    // 四个手势勾选框与「低灵敏度」开关固定放在「头部控制」下方，永不折叠，非头部控制档置灰保留原状态。
+                    // 四个手势勾选框固定放在「头部控制」下方，永不折叠，非头部控制档置灰保留原勾选状态。
                     if mode == .headControl {
                         LazyVGrid(
                             columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
@@ -221,32 +226,6 @@ struct CCVoiceModeControl: View {
                         }
                         .padding(.leading, 8)
                         .padding(.top, 2)
-
-                        Toggle(isOn: $config.headGestureRequireDouble) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(verbatim: "低灵敏度")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(headControlOn ? .primary : .secondary)
-                                Text(verbatim: "开：点头、摇头、摆头要一去一回做完整才算，先往哪边都行，不容易误触；关：半个动作就触发，更灵敏但容易误触")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        .tint(CCChatLook.brand)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color.secondary.opacity(0.06))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(Color.secondary.opacity(0.18), lineWidth: 0.8)
-                        )
-                        .opacity(headControlOn ? 1.0 : 0.48)
-                        .disabled(!headControlOn)
-                        .padding(.leading, 8)
                     }
                 }
             }
