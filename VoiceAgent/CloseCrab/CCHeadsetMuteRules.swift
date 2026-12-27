@@ -25,18 +25,23 @@ nonisolated enum CCHeadsetMuteRules {
     static let idleLabel = "耳机：捏一下说话，再捏发送"
     /// 静音手势之后这么久以内的「捏一下」遥控命令当成同一下，不重复响应。
     static let sameGesture: TimeInterval = 0.8
+    /// 刚进耳机静音模式时，iOS 在切 HFP 路由 + `setInputMuted(true)` 过程中会在 60–110ms 后发一对
+    /// 过渡回声（先「解除静音」再「静音」，12-27 11:19:51 / 11:34:55 实测复现）。此窗口内忽略系统静音通知，防止假按下/松开。
+    static let enterEchoWindow: TimeInterval = 0.6
 
     /// 账本。`muted` 是我们认为系统此刻的静音状态：**自己设之前先改它**，设完系统回来的同值通知就是回声，忽略。
     struct State: Equatable, Sendable {
         private(set) var active = false
         private(set) var muted = false
         private(set) var lastGestureAt: Date?
+        private(set) var enteredAt: Date?
 
-        /// 进模式：先静音，等捏。
-        mutating func enter() -> [Action] {
+        /// 进模式：先静音，等捏；记下进入时刻，短窗内忽略系统路由切换回声。
+        mutating func enter(at t: Date = Date()) -> [Action] {
             guard !active else { return [] }
             active = true
             lastGestureAt = nil
+            enteredAt = t
             return mute(true)
         }
 
@@ -45,14 +50,24 @@ nonisolated enum CCHeadsetMuteRules {
             guard active else { return [] }
             active = false
             lastGestureAt = nil
+            enteredAt = nil
             muted = false
             return (held ? [.release] : []) + [.setMuted(false)]
+        }
+
+        /// 当前是否处于进模式防回声短窗内（`0 <= dt < enterEchoWindow`）。
+        func isInEnterEchoWindow(at t: Date) -> Bool {
+            guard active, let e = enteredAt else { return false }
+            let d = t.timeIntervalSince(e)
+            return d >= 0 && d < CCHeadsetMuteRules.enterEchoWindow
         }
 
         /// 系统说静音状态变了。
         /// - Parameter held: 现在有没有在录（谁按的都算）。
         mutating func changed(muted now: Bool, held: Bool, at t: Date) -> [Action] {
-            guard active, now != muted else { return [] }      // 没变 ＝ 自己设的回声
+            guard active else { return [] }
+            if isInEnterEchoWindow(at: t) { return [] }         // 进模式 0.6s 过渡回声窗：忽略假「解除静音→静音」
+            guard now != muted else { return [] }               // 没变 ＝ 自己设的回声
             muted = now
             lastGestureAt = t
             if now { return held ? [.release] : [] }

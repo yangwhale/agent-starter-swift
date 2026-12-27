@@ -23,6 +23,7 @@ final class CCHeadsetMute {
     @ObservationIgnored private weak var note: CCVoiceNote?
     @ObservationIgnored private var micOn: () -> Bool = { false }
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var settleTask: Task<Void, Never>?
 
     private init() {}
 
@@ -60,13 +61,31 @@ final class CCHeadsetMute {
         )
         guard want != active else { return }
         if want {
+            let enteredAt = Date()
             active = true
             CCBackgroundMic.shared.setHeadset(true)
             CCIdleSleep.shared.externalMicChanged(true)
             log("进模式（\(why)）：入=\(route.inputs.map(\.portName)) 出=\(route.outputs.map { $0.portType.rawValue })"
                 + " \(Self.quality(route)) 引擎\(CCBackgroundMic.shared.isRunning ? "在跑" : "没起来")")
-            run(state.enter())
+            run(state.enter(at: enteredAt))
+            // 防回声窗结束后核对一次系统静音真值：若切换期间被系统重置成不静音，补设回去以免首捏反相。
+            settleTask?.cancel()
+            settleTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(CCHeadsetMuteRules.enterEchoWindow + 0.05))
+                guard let self, !Task.isCancelled, self.active, !(self.note?.phase.isHeld ?? false) else { return }
+                if self.state.muted && !AVAudioApplication.shared.isInputMuted {
+                    do {
+                        try AVAudioApplication.shared.setInputMuted(true)
+                        self.log("进模式稳定后补设静音 → 系统现在\(AVAudioApplication.shared.isInputMuted ? "静音" : "不静音")")
+                    } catch {
+                        self.log("⚠️ 进模式稳定后补设静音失败：\(error.localizedDescription)")
+                        self.state.sync(muted: AVAudioApplication.shared.isInputMuted)
+                    }
+                }
+            }
         } else {
+            settleTask?.cancel()
+            settleTask = nil
             log("出模式（\(why)）")
             run(state.exit(held: note?.phase.isHeld ?? false))
             active = false
@@ -76,9 +95,18 @@ final class CCHeadsetMute {
     }
 
     private func changed(_ muted: Bool?) {
+        let now = Date()
         let app = UIApplication.shared.applicationState == .active ? "前台" : "后台"
-        log("系统通知：\(muted.map { $0 ? "静音" : "解除静音" } ?? "没带状态")（\(app)，模式\(active ? "开" : "关")，账本\(state.muted ? "静音" : "没静音")）")
-        run(state.changed(muted: muted ?? AVAudioApplication.shared.isInputMuted, held: note?.phase.isHeld ?? false, at: Date()))
+        let inEcho = state.isInEnterEchoWindow(at: now)
+        let echoNote: String
+        if inEcho, let e = state.enteredAt {
+            let ms = Int((now.timeIntervalSince(e) * 1000).rounded())
+            echoNote = "，进模式回声窗内+\(ms)ms忽略"
+        } else {
+            echoNote = ""
+        }
+        log("系统通知：\(muted.map { $0 ? "静音" : "解除静音" } ?? "没带状态")（\(app)，模式\(active ? "开" : "关")，账本\(state.muted ? "静音" : "没静音")\(echoNote)）")
+        run(state.changed(muted: muted ?? AVAudioApplication.shared.isInputMuted, held: note?.phase.isHeld ?? false, at: now))
     }
 
     /// `CCVoiceNote` 接下了一次按下、还没开录（任何来源）。

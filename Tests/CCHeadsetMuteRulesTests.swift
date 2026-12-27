@@ -76,5 +76,22 @@ do {
     check("0.9 秒后算新的一下", !s.swallowsRemoteSingle(at: t0 + 0.9))
     check("时钟倒退不吞", !s.swallowsRemoteSingle(at: t0 - 1))
 }
+// 进模式 0.6s 防回声窗：复现 12-27 11:34:55.420（+64ms）与 11:19:51.662（+72ms/+108ms）假「解除静音→静音」
+do {
+    var s = R.State()
+    check("进模式设静音", s.enter(at: t0) == [.setMuted(true)])
+    check("窗内 +64ms 假解除静音 → 忽略，不触发按下", s.changed(muted: false, held: false, at: t0 + 0.064).isEmpty)
+    check("窗内 +64ms 后账本仍保持静音", s.muted == true)
+    check("窗内 +64ms 紧随的静音通知 → 忽略，不触发松开", s.changed(muted: true, held: false, at: t0 + 0.064).isEmpty)
+    check("窗内 +72ms/+108ms 同理全部忽略",
+          s.changed(muted: false, held: false, at: t0 + 0.072).isEmpty
+          && s.changed(muted: true, held: false, at: t0 + 0.108).isEmpty)
+    check("窗内仍在 isInEnterEchoWindow", s.isInEnterEchoWindow(at: t0 + 0.59))
+    check("出窗后不再处于防回声窗", !s.isInEnterEchoWindow(at: t0 + 0.60))
+    check("出窗后 +0.65s 真实捏耳机 → 正常按下", s.changed(muted: false, held: false, at: t0 + 0.65) == [.press])
+    check("再捏 → 正常松开发送", s.changed(muted: true, held: true, at: t0 + 2.0) == [.release])
+    _ = s.exit(held: false)
+    check("出模式后清掉 enteredAt", s.enteredAt == nil)
+}
 print("CCHeadsetMuteRules: \(passed) 通过, \(failed) 失败")
 exit(failed == 0 ? 0 : 1)

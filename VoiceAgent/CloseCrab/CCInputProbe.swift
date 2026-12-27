@@ -4,6 +4,7 @@ import AVFoundation
 import ExternalAccessory
 import Foundation
 import GameController
+import LiveKit
 import MediaPlayer
 import Observation
 import SwiftUI
@@ -42,6 +43,7 @@ final class CCInputProbe {
     private(set) var devices = "（还没列过）"
 
     @ObservationIgnored private var started = false
+    @ObservationIgnored private weak var rooms: CCRooms?
     @ObservationIgnored private var tokens: [NSObjectProtocol] = []
     @ObservationIgnored private var volumeKVO: NSKeyValueObservation?
     @ObservationIgnored private var scroll = CCInputLogRules.ScrollBatch()
@@ -77,7 +79,8 @@ final class CCInputProbe {
     // MARK: - 启动
 
     /// `VoiceAgentApp.init` 里调（音频会话接管之后）。幂等。
-    func start() {
+    func start(rooms: CCRooms? = nil) {
+        if let rooms { self.rooms = rooms }
         guard !started else { return }
         started = true
         let nc = NotificationCenter.default
@@ -313,13 +316,57 @@ final class CCInputProbe {
     // MARK: - 音量
 
     /// KVO 的回调不保证在主线程 —— 在 nonisolated 函数里造（理由同 `keyHandler`）。
+    /// 顺带抓取此刻出声路由与会话类别，再回主线程补齐远端 `RemoteAudioTrack.volume` 与 voice processing 状态后落盘。
     nonisolated private static func observeVolume() -> NSKeyValueObservation {
         AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.initial, .old, .new]) { session, change in
+            let old = change.oldValue
             let new = change.newValue ?? session.outputVolume
-            let line = CCInputLogRules.volume(old: change.oldValue, new: new)
-            persist(line)
-            Task { @MainActor in CCInputProbe.shared.push(line) }
+            let outs = session.currentRoute.outputs.map {
+                let t = $0.portType.rawValue.replacingOccurrences(of: "AVAudioSessionPort", with: "")
+                return "\(t)「\($0.portName)」"
+            }.joined(separator: "|")
+            let outDesc = outs.isEmpty ? "无" : outs
+            let cat = session.category.rawValue.replacingOccurrences(of: "AVAudioSessionCategory", with: "")
+            let mode = session.mode.rawValue.replacingOccurrences(of: "AVAudioSessionMode", with: "")
+            let catDesc = "\(cat)/\(mode)"
+            Task { @MainActor in
+                CCInputProbe.shared.recordVolume(old: old, new: new, outputRoute: outDesc, category: catDesc)
+            }
         }
+    }
+
+    private func recordVolume(old: Float?, new: Float, outputRoute: String, category: String) {
+        let trackVols = currentRemoteTrackVolumes()
+        let am = AudioManager.shared
+        let vp = "en=\(am.isVoiceProcessingEnabled)/bypass=\(am.isVoiceProcessingBypassed)"
+        let line = CCInputLogRules.volume(
+            old: old,
+            new: new,
+            outputRoute: outputRoute,
+            category: category,
+            trackVolumes: trackVols,
+            voiceProcessing: vp
+        )
+        record(line)
+    }
+
+    /// 采集当前房间（优先当前选中房间，否则所有连着的房间）远端音频轨实际 `track.volume`。
+    private func currentRemoteTrackVolumes() -> String {
+        guard let rooms else { return "未挂载rooms" }
+        var entries: [String] = []
+        let activeName = rooms.active?.name
+        let ordered = (rooms.active.map { [$0] } ?? []) + rooms.slots.filter { $0.name != activeName }
+        for slot in ordered where slot.session.isConnected {
+            for part in slot.session.room.remoteParticipants.values {
+                let id = part.identity?.stringValue ?? slot.name
+                for pub in part.audioTracks {
+                    if let t = pub.track as? RemoteAudioTrack {
+                        entries.append("\(id):\(String(format: "%.2f", t.volume))")
+                    }
+                }
+            }
+        }
+        return entries.isEmpty ? "无远端音轨" : entries.joined(separator: ",")
     }
 
     // MARK: - 路由

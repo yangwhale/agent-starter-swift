@@ -147,13 +147,29 @@ nonisolated enum CCInputLogRules {
         "遥控 \(name)（\(handled ? "已有处理" : "未处理→commandFailed")）\(detail.isEmpty ? "" : detail + " ")会话=\(session)"
     }
 
-    /// 系统音量：`音量 0.500 → 0.563（↑ +0.063）`。
-    static func volume(old: Float?, new: Float) -> String {
+    /// 系统音量：`音量 0.500 → 0.563（↑ +0.063）`；可选附带当前出声路由、会话类别、远端 track.volume 与 voice processing 状态。
+    static func volume(
+        old: Float?,
+        new: Float,
+        outputRoute: String? = nil,
+        category: String? = nil,
+        trackVolumes: String? = nil,
+        voiceProcessing: String? = nil
+    ) -> String {
         let n = String(format: "%.3f", new)
-        guard let old else { return "音量 初值 \(n)" }
-        let d = new - old
-        let arrow = d > 0 ? "↑" : d < 0 ? "↓" : "="
-        return "音量 \(String(format: "%.3f", old)) → \(n)（\(arrow) \(String(format: "%+.3f", d))）"
+        var s: String
+        if let old {
+            let d = new - old
+            let arrow = d > 0 ? "↑" : d < 0 ? "↓" : "="
+            s = "音量 \(String(format: "%.3f", old)) → \(n)（\(arrow) \(String(format: "%+.3f", d))）"
+        } else {
+            s = "音量 初值 \(n)"
+        }
+        if let outputRoute, !outputRoute.isEmpty { s += " 出=[\(outputRoute)]" }
+        if let category, !category.isEmpty { s += " 类别=\(category)" }
+        if let trackVolumes, !trackVolumes.isEmpty { s += " 远端trackVol=[\(trackVolumes)]" }
+        if let voiceProcessing, !voiceProcessing.isEmpty { s += " vp=\(voiceProcessing)" }
+        return s
     }
 
     /// 能不能当 Now Playing（**推断**，系统没有公开 API 问）：会话没交还、没闲置休眠、不混音。

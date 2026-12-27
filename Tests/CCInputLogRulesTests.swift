@@ -136,6 +136,13 @@ do {
     let dn = R.volume(old: 0.5, new: 0.4375)
     check("调小用 ↓ 带负号", dn.contains("↓") && dn.contains("-0.06"), dn)
     check("没变用 =", R.volume(old: 0.25, new: 0.25).contains("（= +0.000）"), R.volume(old: 0.25, new: 0.25))
+    let rich = R.volume(old: 0.8, new: 0.9, outputRoute: "BluetoothHFP「Chris的AirPods 5」",
+                        category: "PlayAndRecord/Default", trackVolumes: "jarvis-speaker:1.00",
+                        voiceProcessing: "en=false/bypass=false")
+    check("音量带路由与远端 trackVol", rich.contains("出=[BluetoothHFP「Chris的AirPods 5」]")
+          && rich.contains("类别=PlayAndRecord/Default")
+          && rich.contains("远端trackVol=[jarvis-speaker:1.00]")
+          && rich.contains("vp=en=false/bypass=false"), rich)
 }
 
 // MARK: - Now Playing 推断

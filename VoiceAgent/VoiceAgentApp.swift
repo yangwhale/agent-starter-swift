@@ -65,7 +65,7 @@ struct VoiceAgentApp: App {
         // 只戴 AirPods、独占开着：耳机静音手势 ＝ 按住说话（`CCHeadsetMute`，Chris 12-22 17:46）。
         CCHeadsetMute.shared.start()
         // 外设输入事件日志（Chris 12-22，WorkBuddy 小键盘）：键盘码 / 媒体键 / 音量 / 路由 / 配件只记不动，见 CCInputProbe。
-        CCInputProbe.shared.start()
+        CCInputProbe.shared.start(rooms: rooms)
         // AirPods 点头 / 摇头识别原型（Chris 12-22 21:17）：只打 [CCHeadGesture] 诊断日志，不触发任何动作。
         HeadGestureDetector.shared.start(rooms: rooms)
         // 运动采集模式（Chris 12-24 21:11）：注册 cc.label RPC，开关开着才采集，默认关不耗电。
