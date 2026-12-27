@@ -1062,6 +1062,7 @@ final class CCAudioSessionPolicy {
 
         let manager = AudioManager.shared
         manager.audioSession.isAutomaticConfigurationEnabled = false
+        manager.customConfigureAudioSessionFunc = nil
 
         // 链的顺序 = 调用顺序。我们排第一个，随后仍然把 SDK 原来那两个接上：
         //   audioSession —— 自动配置已关，它退化成透传，但仍在维护
@@ -1290,7 +1291,7 @@ final class CCAudioSessionPolicy {
 
     // MARK: - 「已让出」状态管理（不跟微信输入法 / 来电 / 其他 App 抢焦点）
 
-    /// 进入「已让出」态：停本地播放、停后台挂麦引擎、退耳机静音模式、取消退避重试与错误条。
+    /// 进入「已让出」态：暂停正在播的房间（发 cc.playback.pause reason=interrupt）、静音全部远端音轨、停后台挂麦引擎、退耳机静音模式、取消退避重试与错误条。
     private func enterYielded(reason: String, startPassiveProbe: Bool) {
         let now = Date()
         let newly = yieldState.beginYield(reason: reason, startPassiveProbe: startPassiveProbe, now: now)
@@ -1300,8 +1301,20 @@ final class CCAudioSessionPolicy {
         observer.setYielded(true)
         lastRecovery = "已让出（\(reason)）"
 
+        // 立刻静音所有房间的远端音轨（track.volume = 0），防止 WebRTC 直播流继续出声
+        CCPlaySyncDriver.shared.setYieldSilenced(true)
+        // 检查所有正在播的房间并发送 cc.playback.pause {reason:"interrupt"}，记下 fid 与位置以便 .shouldResume 续播
+        let pausedNow = CCPlaySyncDriver.shared.pausePlayingRoomsForYield()
+        if !pausedNow.isEmpty {
+            yieldState.recordPausedRooms(pausedNow)
+            let desc = pausedNow.map { "\($0.room) fid=\($0.fid) 位置=\(String(format: "%.2f", $0.pos))s" }.joined(separator: "; ")
+            log("让出暂停播放：\(desc)（已发 cc.playback.pause reason=interrupt，全部远端音轨已静音）")
+        } else if newly {
+            log("让出检查播放：当前无房间在播（全部远端音轨已静音）")
+        }
+
         #if os(iOS)
-            CCLocalReplyPlayer.shared.stop()
+            CCLocalReplyPlayer.shared.pauseLocal()
             CCHeadsetMute.shared.evaluate("已让出(\(reason))")
             CCBackgroundMic.shared.suspendForYield()
             CCNowPlaying.shared.setSystemControls(false)
@@ -1323,6 +1336,7 @@ final class CCAudioSessionPolicy {
 
     private func handleInterruptionEnded(shouldResume: Bool) {
         let now = Date()
+        let savedPaused = yieldState.pausedEntries
         let decision = yieldState.interruptionEnded(shouldResume: shouldResume, now: now)
         switch decision {
         case let .restoreNow(durationMs):
@@ -1331,8 +1345,17 @@ final class CCAudioSessionPolicy {
             isYielded = false
             yieldReason = nil
             observer.setYielded(false)
+            CCPlaySyncDriver.shared.setYieldSilenced(false)
             log("结束让出并恢复：触发来源=中断结束(shouldResume) 让出时长=\(durationMs)ms 模式=\(voiceMode.label)")
             recover(reason: "中断结束(shouldResume)", forceSyncPeripherals: true)
+            let willResume = CCAudioRecoveryRules.AudioYield.shouldAutoResumePlayback(trigger: .interruptionEndedShouldResume) && !savedPaused.isEmpty
+            if willResume {
+                let desc = savedPaused.map { "\($0.room) fid=\($0.fid) 位置=\(String(format: "%.2f", $0.pos))s" }.joined(separator: "; ")
+                log("恢复后自动续播=是（来源=中断结束(shouldResume)，\(desc)）")
+                CCPlaySyncDriver.shared.resumeRoomsAfterInterrupt(savedPaused)
+            } else {
+                log("恢复后自动续播=否（来源=中断结束(shouldResume)，让出前无在播房间）")
+            }
         case .stayYieldedStartProbe:
             isYielded = true
             log("中断结束未带 shouldResume：保持已让出，启动被动探测（每 2s 检查，双 false 持续 ≥2s 安静恢复）")
@@ -1362,6 +1385,7 @@ final class CCAudioSessionPolicy {
                 let s = AVAudioSession.sharedInstance()
                 let other = s.isOtherAudioPlaying
                 let silenced = s.secondaryAudioShouldBeSilencedHint
+                let savedPaused = self.yieldState.pausedEntries
                 let res = self.yieldState.pollPassive(
                     isOtherAudioPlaying: other,
                     secondarySilenced: silenced,
@@ -1375,8 +1399,18 @@ final class CCAudioSessionPolicy {
                     self.isYielded = false
                     self.yieldReason = nil
                     self.observer.setYielded(false)
+                    CCPlaySyncDriver.shared.setYieldSilenced(false)
                     self.log("结束让出并恢复：触发来源=被动探测(双false持续≥2s) 让出时长=\(durationMs)ms 模式=\(self.voiceMode.label)")
                     self.recover(reason: "被动探测恢复", forceSyncPeripherals: true)
+                    // 被动探测恢复绝不自动续播，保留暂停态并更新卡片为「已暂停，可继续」由用户决定
+                    let willResume = CCAudioRecoveryRules.AudioYield.shouldAutoResumePlayback(trigger: .passiveProbe)
+                    if !willResume, !savedPaused.isEmpty {
+                        let desc = savedPaused.map { "\($0.room) fid=\($0.fid)" }.joined(separator: "; ")
+                        self.log("恢复后自动续播=否（来源=被动探测，保持暂停由用户决定，已刷卡片为「已暂停，可继续」：\(desc)）")
+                        CCPlaySyncDriver.shared.publishPausedCardsForRooms(savedPaused)
+                    } else {
+                        self.log("恢复后自动续播=否（来源=被动探测）")
+                    }
                     return
                 }
             }
@@ -1387,11 +1421,16 @@ final class CCAudioSessionPolicy {
     private func clearYieldStateForUserAction(source: String) {
         passiveProbeTask?.cancel()
         passiveProbeTask = nil
+        let savedPaused = yieldState.pausedEntries
         let ms = yieldState.reclaimByUser(now: Date()) ?? 0
         isYielded = false
         yieldReason = nil
         observer.setYielded(false)
+        CCPlaySyncDriver.shared.setYieldSilenced(false)
         log("结束让出并恢复：触发来源=\(source) 让出时长=\(ms)ms 模式=\(voiceMode.label)")
+        if !savedPaused.isEmpty {
+            log("恢复后自动续播=否（来源=用户主动(\(source))，按现有交互逻辑处理）")
+        }
     }
 
     /// 用户主动操作（按住说话 / 点头说话 / 外接麦开麦）时主动把音频焦点接回。
@@ -1409,6 +1448,7 @@ final class CCAudioSessionPolicy {
         isYielded = false
         yieldReason = nil
         observer.setYielded(false)
+        CCPlaySyncDriver.shared.setYieldSilenced(false)
     }
 
     private func handleApplyFailure(errorText: String) {
@@ -1477,7 +1517,11 @@ final class CCAudioSessionPolicy {
             cancelRecoveryRetry(clearBanner: true)
             let stateLabel = disconnected ? "已挂断全部" : idleSuspended ? "闲置休眠中" : "已让给其他 App"
             lastRecovery = "\(reason) → 跳过（\(stateLabel)）"
-            log("自愈：\(lastRecovery)")
+            if isYielded {
+                log("让出期间拦截激活尝试：来源=自愈(\(reason)) → 已拦下")
+            } else {
+                log("自愈：\(lastRecovery)")
+            }
             return
         }
         // **让出状态下什么都不做**（除非正处于激活失败退避重试中）。
@@ -1738,7 +1782,7 @@ final class CCAudioSessionPolicy {
 
             // 已让给其他 App：除非用户主动按住说话（voiceNote），否则绝不自动 setCategory / setActive 抢焦点。
             if yielded, !voiceNote {
-                report("已让给其他 App（跳过自动配置）", capturing: false, released: true)
+                report("让出期间拦截激活尝试：来源=LiveKit引擎回调(playout=\(isPlayoutEnabled) rec=\(isRecordingEnabled)) → 已拦下", capturing: false, released: true)
                 return (true, nil)
             }
 

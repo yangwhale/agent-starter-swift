@@ -149,6 +149,12 @@
             guard remote === target else { return }
             // 闲置休眠了（`CCIdleSleep`）：卡片已经交还，别被残留的进度回调又画回来。
             guard !CCPlaybackRemote.idleSuspended else { return }
+            // 已让给其他 App（微信输入法 / 来电等）：不重写锁屏卡片，免得抢回 Now Playing。
+            guard !CCAudioSessionPolicy.shared.isYielded else {
+                traceCard("撤（已让给其他 App）")
+                clear()
+                return
+            }
             // 耳机控制关着（混音模式）：本来就当不了卡片主人，别往系统里写一张死卡片。
             guard CCAudioSessionPolicy.shared.isExclusiveActive else {
                 traceCard("撤（耳机控制关）")
@@ -169,7 +175,7 @@
 
             var info: [String: Any] = [
                 MPMediaItemPropertyTitle: room,
-                MPMediaItemPropertyArtist: "CloseCrab",
+                MPMediaItemPropertyArtist: remote.isPaused ? "已暂停，可继续" : "CloseCrab",
                 // 暂停时速率必须是 0。**这一位就是锁屏上那颗图标的朝向** ——
                 // 不给的话系统按 1 算，暂停之后卡片上还画着「正在播」。
                 MPNowPlayingInfoPropertyPlaybackRate: remote.isPaused ? 0.0 : 1.0,

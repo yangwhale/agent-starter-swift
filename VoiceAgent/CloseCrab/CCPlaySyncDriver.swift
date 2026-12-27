@@ -222,6 +222,37 @@ final class CCPlaySyncDriver {
                                         lead: Self.outputLatency(), takeover: r.takeover.active(s), tolerance: tol,
                                         explicitSeek: explicitSeek)
         guard !acts.isEmpty else { return }
+        #if os(iOS) || os(visionOS)
+            // 已让出给其他 App（如微信输入法 / 来电）：严禁本地播放器 load/resume 隐式激活 AVAudioSession 抢焦点！
+            if CCAudioSessionPolicy.shared.isYielded {
+                if local.isPlaying, local.room == name { local.pauseLocal() }
+                let filtered = acts.filter { action in
+                    switch action {
+                    case .stopLocal, .pauseLocal: return true
+                    case let .load(_, _, paused): return paused
+                    case .resumeLocal, .seekLocal, .fetch: return false
+                    }
+                }
+                if filtered.count < acts.count {
+                    CCAudioSessionPolicy.shared.log("让出期间拦截激活尝试：来源=CCPlaySync对齐(\(name) \(acts)) → 已拦下")
+                }
+                guard !filtered.isEmpty else { return }
+                for a in filtered {
+                    switch a {
+                    case .stopLocal:
+                        if local.isLoaded(room: name) { local.stop() }
+                    case let .pauseLocal(at):
+                        local.pauseLocal()
+                        local.setPosition(at)
+                    case let .load(fid, at, paused) where paused:
+                        _ = local.play(slot: slot, fid: fid, at: at, paused: true, duck: false)
+                    default:
+                        break
+                    }
+                }
+                return
+            }
+        #endif
         CCPTTTrace.mark("对齐 \(name)：\(acts)\(s.isLocal ? "" : (r.takeover.active(s) ? "（live 段，本机有文件、放本地）" : ""))")
         for a in acts {
             switch a {
@@ -401,6 +432,118 @@ final class CCPlaySyncDriver {
         }
         // 推送一般比这一步先到；没到的话拉一次，界面别等。
         if rooms[name]?.link.state?.ver ?? 0 == baseVer { await pull(slot) }
+    }
+
+    // MARK: - 音频「已让出」联动：静音远端音轨、暂停正在播的房间、shouldResume 时续播
+
+    /// 让出 / 恢复时统一把所有房间的远端音轨拧到 0 或还原，确保让出期间零出声。
+    func setYieldSilenced(_ on: Bool) {
+        for entry in rooms.values {
+            entry.slot?.setYieldSilenced(on)
+        }
+    }
+
+    /// 进入「已让出」时检查所有房间：对正在出声（`playing`）的房间立刻本地暂停并发送 `cc.playback.pause {fid, reason:"interrupt"}`。
+    /// 返回被暂停的房间列表（含 fid 与暂停位置），供日志记录及 `.shouldResume` 续播。
+    func pausePlayingRoomsForYield() -> [CCAudioRecoveryRules.AudioYield.PausedEntry] {
+        var pausedList: [CCAudioRecoveryRules.AudioYield.PausedEntry] = []
+        let local = CCLocalReplyPlayer.shared
+        let now = Self.nowMs()
+        for (name, r) in rooms {
+            guard let slot = r.slot else { continue }
+            let sn = r.link.clock.serverNow(local: now)
+            let s = effective(name)
+            let localPlayingHere = local.isPlaying && local.room == name
+            let statePlaying = (s?.st == .playing) && !(s?.fid.isEmpty ?? true)
+            let remotePlaying = slot.playback.isActive && !slot.playback.isPaused && !slot.playback.fid.isEmpty
+            guard localPlayingHere || statePlaying || remotePlaying else { continue }
+
+            let fid: String
+            if localPlayingHere, let lf = local.fid, !lf.isEmpty {
+                fid = lf
+            } else if let sf = s?.fid, !sf.isEmpty {
+                fid = sf
+            } else {
+                fid = slot.playback.fid
+            }
+            guard !fid.isEmpty else { continue }
+
+            let pos: Double
+            if localPlayingHere {
+                pos = local.currentPosition
+                local.pauseLocal()
+            } else if let s {
+                pos = CCPlaySync.position(s, serverNow: sn)
+            } else {
+                pos = slot.playback.played
+            }
+
+            // 立刻在本地把预测态翻成 paused，防止 1s ticker 或延迟包再把它当 playing 对齐起播。
+            if let s, let pred = CCPlaySync.predict(.pause(fid), s, serverNow: sn) {
+                let baseVer = r.link.state?.ver ?? 0
+                rooms[name]?.pending = CCPlaySync.Pending(
+                    predicted: pred,
+                    baseVer: baseVer,
+                    pressedAt: now,
+                    pressedServerMs: sn
+                )
+                rooms[name]?.skew = nil
+                if let v = view(name) { slot.playback.applySynced(v) }
+            }
+
+            pausedList.append(CCAudioRecoveryRules.AudioYield.PausedEntry(room: name, fid: fid, pos: pos))
+            let payload: [String: Any] = [
+                "fid": fid,
+                "reason": CCAudioRecoveryRules.AudioYield.interruptPauseReason,
+            ]
+            let p = slot.playback
+            let baseVer = r.link.state?.ver ?? 0
+            Task { @MainActor [weak self] in
+                let json = await p.command("pause", payload: payload, refresh: false)
+                guard let self else { return }
+                if self.rooms[name]?.pending?.pressedAt == now {
+                    if json == nil {
+                        self.rooms[name]?.pending?.offlineFallback = true
+                        self.rooms[name]?.pending?.rpcDone = true
+                    } else {
+                        self.rooms[name]?.pending?.rpcDone = true
+                        if let st = self.rooms[name]?.link.state, st.ver > baseVer {
+                            self.settlePending(name, by: st)
+                        }
+                    }
+                }
+            }
+        }
+        return pausedList
+    }
+
+    /// 收到 `interruptionEnded(.shouldResume)` 后，把因打断被暂停的房间从暂停位置自动续播（同 YouTube Music）。
+    func resumeRoomsAfterInterrupt(_ entries: [CCAudioRecoveryRules.AudioYield.PausedEntry]) {
+        for item in entries {
+            guard let r = rooms[item.room], let slot = r.slot else { continue }
+            let cur = effective(item.room)
+            // 只续播仍然停在同一段 fid 上的房间（若期间用户或新消息已切段/停掉则不强续）。
+            let stillPausedSameFid: Bool
+            if let cur {
+                stillPausedSameFid = (cur.st == .paused && cur.fid == item.fid)
+            } else {
+                stillPausedSameFid = (slot.playback.isPaused && slot.playback.fid == item.fid)
+            }
+            guard stillPausedSameFid else { continue }
+            Task { @MainActor in
+                await self.perform(.resume, slot: slot, fid: item.fid, refreshFirst: false, fromPTT: false)
+            }
+        }
+    }
+
+    /// 被动探测恢复时（不自动续播）：把被暂停房间的锁屏卡片刷新为「已暂停，可继续」，由用户自行决定。
+    func publishPausedCardsForRooms(_ entries: [CCAudioRecoveryRules.AudioYield.PausedEntry]) {
+        #if os(iOS)
+            for item in entries {
+                guard let slot = rooms[item.room]?.slot else { continue }
+                CCNowPlaying.shared.publish(from: slot.playback)
+            }
+        #endif
     }
 
     // MARK: - 报到

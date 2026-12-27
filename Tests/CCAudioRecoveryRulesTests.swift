@@ -408,6 +408,27 @@ do {
     let reclaimedMs = st.reclaimByUser(now: t0.addingTimeInterval(3.5))
     check(reclaimedMs == 3500 && !st.isYielded, "用户主动操作应立刻解除让出并返回 3500ms")
     check(Y.yieldedHintText == "已让给其他 App，说话时自动接回", "低调提示文案须准确")
+
+    // (f) 场景 E：bot 正在说话被打断 → 记录暂停房间与位置；仅 shouldResume 自动续播，被动探测与用户主动操作均不自动续播
+    check(Y.interruptPauseReason == "interrupt", "打断暂停 reason 应为 interrupt")
+    check(Y.shouldAutoResumePlayback(trigger: .interruptionEndedShouldResume),
+          "interruptionEnded(.shouldResume) 必须自动续播")
+    check(!Y.shouldAutoResumePlayback(trigger: .passiveProbe),
+          "被动探测恢复不得自动续播，保留已暂停卡片由用户决定")
+    check(!Y.shouldAutoResumePlayback(trigger: .userAction),
+          "用户主动操作接回不得自动续播")
+
+    _ = st.beginYield(reason: "音频被打断(reason=0)", startPassiveProbe: false, now: t0)
+    let paused = [Y.PausedEntry(room: "jarvis", fid: "1a2b7e6f376-5bf87dbc", pos: 5.7)]
+    st.recordPausedRooms(paused)
+    check(st.pausedEntries == paused, "让出时应记录被暂停的房间与进度")
+    // 同一轮让出里再次收到打断开始不覆盖原有记录
+    _ = st.beginYield(reason: "音频被打断(reason=0)", startPassiveProbe: false, now: t0.addingTimeInterval(6.0))
+    st.recordPausedRooms([Y.PausedEntry(room: "other", fid: "x", pos: 1.0)])
+    check(st.pausedEntries == paused, "重复打断开始不得覆盖首次暂停记录")
+    let resE = st.interruptionEnded(shouldResume: true, now: t0.addingTimeInterval(10.0))
+    check(resE == .restoreNow(durationMs: 10000) && st.pausedEntries.isEmpty,
+          "shouldResume 恢复后应清空暂停记录并给出总让出时长 10000ms")
 }
 
 print("CCAudioRecoveryRulesTests: \(passed) passed, \(failed) failed")

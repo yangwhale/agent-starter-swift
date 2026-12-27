@@ -94,6 +94,10 @@ final class CCBackgroundMic {
     }
 
     private func reconfigure() {
+        if CCAudioSessionPolicy.shared.isYielded {
+            CCAudioSessionPolicy.shared.log("让出期间拦截激活尝试：来源=CCBackgroundMic(路由/引擎配置变化) → 已拦下")
+            return
+        }
         guard shouldRun else { return }
         restart(reason: "引擎配置变了（路由切换）")
     }

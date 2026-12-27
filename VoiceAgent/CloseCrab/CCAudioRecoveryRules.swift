@@ -230,6 +230,32 @@ nonisolated enum CCAudioRecoveryRules {
         static let passiveClearHoldSec: TimeInterval = 2.0
         /// 界面低调提示（不弹失败）。
         static let yieldedHintText = "已让给其他 App，说话时自动接回"
+        /// 进入「已让出」时暂停当前播放带的 RPC reason（服务端不认识时按手动暂停处理，恢复时由 App 显式 resume）。
+        static let interruptPauseReason = "interrupt"
+
+        /// 让出时被暂停的房间与进度快照（用于收到 `.shouldResume` 后精确续播）。
+        struct PausedEntry: Sendable, Equatable {
+            let room: String
+            let fid: String
+            let pos: Double
+        }
+
+        /// 退出「已让出」态的三种恢复触发来源。
+        enum RestoreTrigger: Sendable, Equatable {
+            /// 系统发来 `interruptionEnded` 且带 `.shouldResume`（如来电挂断、微信输入法松手结束）。
+            case interruptionEndedShouldResume
+            /// 无 `.shouldResume` 结束或错误让出后，经每 2s 被动探测连续 ≥2s 静默安静恢复。
+            case passiveProbe
+            /// 用户主动操作（按住说话 / 点头说话 / 外接麦开麦 / 点击模式选择器）。
+            case userAction
+        }
+
+        /// 恢复音频会话后，是否应自动续播因打断被暂停的那段回复：
+        /// - 仅 `interruptionEnded(.shouldResume)` 自动续播（同 YouTube Music）；
+        /// - 被动探测恢复与用户主动操作均不自动续播（前者保留「已暂停，可继续」卡片由用户决定，后者按交互逻辑走）。
+        static func shouldAutoResumePlayback(trigger: RestoreTrigger) -> Bool {
+            trigger == .interruptionEndedShouldResume
+        }
 
         /// AVAudioSession.ErrorCode.insufficientPriority ('!pri')
         static let codeInsufficientPriority = 561_017_449
@@ -287,6 +313,16 @@ nonisolated enum CCAudioRecoveryRules {
             private(set) var awaitingPassiveProbe: Bool = false
             /// 被动探测中首次连续看到「双 false」的时刻。
             private(set) var clearSince: Date?
+            /// 本次让出时因正在出声而被自动暂停的房间列表（收到 `.shouldResume` 时按此续播）。
+            private(set) var pausedEntries: [PausedEntry] = []
+
+            /// 记录本次让出时被暂停的播放（若同一轮让出里再次收到打断开始，不覆盖已有记录）。
+            mutating func recordPausedRooms(_ entries: [PausedEntry]) {
+                guard !entries.isEmpty else { return }
+                if pausedEntries.isEmpty {
+                    pausedEntries = entries
+                }
+            }
 
             /// 进入「已让出」态。返回是否为新进入（之前未让出）。
             @discardableResult
@@ -354,6 +390,7 @@ nonisolated enum CCAudioRecoveryRules {
                 yieldedAt = nil
                 awaitingPassiveProbe = false
                 clearSince = nil
+                pausedEntries = []
             }
 
             private func elapsedMs(until now: Date) -> Int {

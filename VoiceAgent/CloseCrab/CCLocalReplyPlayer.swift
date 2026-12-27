@@ -115,6 +115,12 @@ final class CCLocalReplyPlayer {
     /// 那时服务端说 local 就不推流，没有要压的；压了反而会让直播时移把下一段的流攒起来晚放。
     @discardableResult
     func play(slot: CCRoomSlot, fid: String, at offset: Double = 0, paused: Bool = false, duck: Bool = true) -> Bool {
+        #if os(iOS) || os(visionOS)
+            if !paused, CCAudioSessionPolicy.shared.isYielded {
+                CCAudioSessionPolicy.shared.log("让出期间拦截激活尝试：来源=CCLocalReplyPlayer.play(\(slot.name) \(fid)) → 已拦下")
+                return false
+            }
+        #endif
         guard let url = CCReplyAudioStore.shared.url(room: slot.name, fid: fid) else { return false }
         // 整段读进内存再放：ALAC 约 43 KB/s，几分钟也就十来 MB，换来「文件被 20 段上限删掉也不影响正在放的」。
         guard let data = try? Data(contentsOf: url) else { return false }
@@ -176,6 +182,12 @@ final class CCLocalReplyPlayer {
 
     /// 本地继续。播到头了再按就从头放。
     func resumeLocal() {
+        #if os(iOS) || os(visionOS)
+            if CCAudioSessionPolicy.shared.isYielded {
+                CCAudioSessionPolicy.shared.log("让出期间拦截激活尝试：来源=CCLocalReplyPlayer.resume(\(room ?? "?") \(fid ?? "?")) → 已拦下")
+                return
+            }
+        #endif
         guard let p = player, !isPlaying else { return }
         if p.currentTime >= p.duration - 0.05 { p.currentTime = 0 }
         isPlaying = p.play()
