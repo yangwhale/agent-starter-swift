@@ -138,24 +138,11 @@ final class CCLocalReplyPlayer {
         p.isMeteringEnabled = true      // 绿框 / 柱子用（`meterTick`）
         p.prepareToPlay()
         p.currentTime = max(0, min(offset, max(p.duration - 0.1, 0)))
-        #if os(iOS)
-            if !paused {
-                CCAudioSessionPolicy.shared.prepareGentleLocalPlayback(room: slot.name)
-            }
-        #endif
         if !paused, !p.play() {
             print("[CCLocalReplyPlayer] play() 返回 false：\(fid)")
-            #if os(iOS)
-                CCAudioSessionPolicy.shared.onPlaybackStateChanged(room: slot.name, playing: false, via: "localFail")
-            #endif
             release(slot)          // 本地没起来：远程的声音别还压着
             return false
         }
-        #if os(iOS)
-            if !paused {
-                CCAudioSessionPolicy.shared.noteFirstAudioFrame(room: slot.name)
-            }
-        #endif
         player = p
         finishRelay = relay
         self.slot = slot
@@ -183,11 +170,6 @@ final class CCLocalReplyPlayer {
         p.pause()
         isPlaying = false
         played = p.currentTime
-        #if os(iOS)
-            if let r = room {
-                CCAudioSessionPolicy.shared.onPlaybackStateChanged(room: r, playing: false, via: "localPause")
-            }
-        #endif
         if !keepDuck { slot?.setSpeakerDucked(false) }
         startTicker()                   // 收表头循环、「在说话」归零
     }
@@ -196,21 +178,7 @@ final class CCLocalReplyPlayer {
     func resumeLocal() {
         guard let p = player, !isPlaying else { return }
         if p.currentTime >= p.duration - 0.05 { p.currentTime = 0 }
-        #if os(iOS)
-            if let r = room {
-                CCAudioSessionPolicy.shared.prepareGentleLocalPlayback(room: r)
-            }
-        #endif
         isPlaying = p.play()
-        #if os(iOS)
-            if let r = room {
-                if isPlaying {
-                    CCAudioSessionPolicy.shared.noteFirstAudioFrame(room: r)
-                } else {
-                    CCAudioSessionPolicy.shared.onPlaybackStateChanged(room: r, playing: false, via: "localResumeFail")
-                }
-            }
-        #endif
         if isPlaying, ducks { slot?.setSpeakerDucked(true) }
         played = p.currentTime
         startTicker()
@@ -290,11 +258,6 @@ final class CCLocalReplyPlayer {
     /// 只拆本地播放器，不动远程音量。
     private func teardownPlayer() {
         let old = slot
-        #if os(iOS)
-            if let r = room {
-                CCAudioSessionPolicy.shared.onPlaybackStateChanged(room: r, playing: false, via: "localEnd")
-            }
-        #endif
         ticker?.cancel()
         ticker = nil
         player?.delegate = nil

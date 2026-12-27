@@ -161,13 +161,6 @@ final class CCPlaySyncDriver {
         // 「推送 / 拉取」一起记：推送收不收得到，看这一栏就知道（13:27 那次查了半天才发现推送从没进来过）。
         CCPTTTrace.mark("播放状态 \(name) v\(s.ver)（\(via)）：\(s.fid.isEmpty ? "-" : s.fid) \(s.st.rawValue) \(s.mode)"
             + String(format: " @%.2fs", s.pos) + (s.hold ? " 下一段先停住" : "") + " 排着 \(s.queued)")
-        #if os(iOS)
-            if prev?.st != .playing && s.st == .playing {
-                CCAudioSessionPolicy.shared.onPlaybackStateChanged(room: name, playing: true, via: "playSync(\(via))")
-            } else if prev?.st == .playing && s.st != .playing {
-                CCAudioSessionPolicy.shared.onPlaybackStateChanged(room: name, playing: false, via: "playSync(\(via))")
-            }
-        #endif
         if let slot = rooms[name]?.slot {
             slot.playback.applySynced(view(name) ?? CCPlaySync.remoteView(s, serverNow: s.now))
             // 「待播」撤掉：轮到了 / 不播了的段（服务端队列里没有它了）

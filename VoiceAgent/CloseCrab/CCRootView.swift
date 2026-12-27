@@ -320,7 +320,7 @@ private struct CCShell: View {
         .onChange(of: "\(active.name)|\(active.isConnected)", initial: true) { _, _ in
             CCNowPlaying.shared.attach(active.isConnected ? active.playback : nil,
                                        room: active.name, slot: active.isConnected ? active : nil)
-            // 耳机捏一下：语音常开/头部控制＝按住说话；默认模式温和占位＝暂停/继续/重播
+            // 耳机捏一下 = 按住说话的开关（耳机控制开着时）
             let slot = active
             CCNowPlaying.shared.attachVoice(active.isConnected ? active.voiceNote : nil,
                                             micOn: { slot.localMedia.isMicrophoneEnabled })
@@ -330,11 +330,6 @@ private struct CCShell: View {
             // 只戴 AirPods：耳机静音手势 ＝ 按住说话（见 CCHeadsetMute）
             CCHeadsetMute.shared.attach(active.isConnected ? active.voiceNote : nil,
                                         micOn: { slot.localMedia.isMicrophoneEnabled })
-        }
-        .onChange(of: rooms.slots.contains(where: \.isConnected)) { _, anyConnected in
-            if !anyConnected {
-                CCAudioSessionPolicy.shared.onAllRoomsDisconnected()
-            }
         }
         #endif
         #if os(macOS)

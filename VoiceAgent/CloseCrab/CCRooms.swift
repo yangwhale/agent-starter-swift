@@ -620,9 +620,6 @@ final class CCRoomSlot: Identifiable {
             isSpeaking = sp
             #if os(iOS)
                 HeadGestureDetector.shared.botOrAudioStateChanged()
-                if sp {
-                    CCAudioSessionPolicy.shared.noteFirstAudioFrame(room: name)
-                }
             #endif
         }
         updateSpeakingShown()
