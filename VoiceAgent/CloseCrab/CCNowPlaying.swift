@@ -111,6 +111,18 @@
         /// 封面缓存。`publish` 每次拉完进度都会调（在播时一秒一次），
         /// **每次重画一张 600×600 的图是纯浪费** —— 只在换房间时重做。
         private var artwork: (room: String, art: MPMediaItemArtwork)?
+        /// 当前是否占着系统 Now Playing 归属（变化时记日志）。
+        private var ownsNowPlaying = false
+
+        func noteOwnershipChange(_ owned: Bool, reason: String) {
+            guard owned != ownsNowPlaying else { return }
+            ownsNowPlaying = owned
+            let mode = CCAudioSessionPolicy.shared.voiceMode.label
+            let roomDesc = room.isEmpty ? "无" : room
+            let msg = "Now Playing 归属 → \(owned ? "拿到" : "失去")（原因=\(reason)，模式=\(mode)，房间=\(roomDesc)）"
+            log(msg)
+            CCPTTTrace.mark(msg)
+        }
 
         // MARK: - 挂接
 
@@ -125,19 +137,16 @@
             self.slot = slot
             // 2026-12-08：耳机捏一下 20:20 以后一条命令都到不了，而 attach / publish / clear 原来
             // 都不写 console，「卡片建没建起来」从日志里看不出。这几处一律打进 CCPTTTrace（只在状态变了时）。
-            CCPTTTrace.mark("NowPlaying attach 房间=\(room) remote=\(remote != nil) 耳机控制=\(CCAudioSessionPolicy.shared.isExclusiveActive)")
-            // 开关关着（混音模式）：wireIfNeeded 刚把命令全 enable 了，按回去，
-            // 否则 app 一启动锁屏上又冒出那张空白卡片。
-            if !CCAudioSessionPolicy.shared.isExclusiveActive {
-                target = remote
-                self.room = room
-                setSystemControls(false)
-                return
-            }
+            let allowed = CCAudioSessionPolicy.shared.allowsNowPlaying
+            CCPTTTrace.mark("NowPlaying attach 房间=\(room) remote=\(remote != nil) allowed=\(allowed) 模式=\(CCAudioSessionPolicy.shared.voiceMode.label)")
             target = remote
             self.room = room
+            if !allowed {
+                setSystemControls(false, reason: "未占位(\(CCAudioSessionPolicy.shared.voiceMode.label))")
+                return
+            }
             // 换了房间就立刻按新房间的状态重画一次，别让卡片停在上一个房间上。
-            if let remote { publish(from: remote) } else { clear() }
+            if let remote { publish(from: remote) } else { clear(reason: "房间断开") }
         }
 
         /// 刷新卡片。**由 `CCPlaybackRemote.refresh()` 每次拉完进度调。**
@@ -149,40 +158,39 @@
             guard remote === target else { return }
             // 闲置休眠了（`CCIdleSleep`）：卡片已经交还，别被残留的进度回调又画回来。
             guard !CCPlaybackRemote.idleSuspended else { return }
-            // 耳机控制关着（混音模式）：本来就当不了卡片主人，别往系统里写一张死卡片。
-            guard CCAudioSessionPolicy.shared.isExclusiveActive else {
-                traceCard("撤（耳机控制关）")
-                clear()
+            // 温和占位保卡期间先检查是不是被其他 App（如用户手开 YouTube Music）接管了
+            CCAudioSessionPolicy.shared.checkExternalAudioTakeover(reason: "刷新卡片")
+
+            guard CCAudioSessionPolicy.shared.allowsNowPlaying else {
+                traceCard("撤（未占位）")
+                clear(reason: "未占NowPlaying")
                 return
             }
 
-            // 既没在播、也没有可重播的东西 ⇒ 让出卡片。
-            //
-            // **不赖着不走**：Now Playing 只有一张，我们占着它，用户的
-            // 音乐 app 就从锁屏上消失了。没东西可控的时候占着它是耍流氓。
-            guard remote.isActive || remote.canReplay else {
+            let gentleHeld = !CCAudioSessionPolicy.shared.isExclusiveActive
+                && CCAudioSessionPolicy.shared.gentlePhase == .heldAfterPlayback
+            // 温和占位播完保卡态：即使 remote.isActive 已变 false，仍保留「播完可重播」暂停态卡片。
+            guard remote.isActive || remote.canReplay || gentleHeld else {
                 traceCard("撤（没在播也没可重播）")
-                clear()
+                clear(reason: "无内容可播")
                 return
             }
-            traceCard("挂着（\(remote.isActive ? (remote.isPaused ? "暂停" : "在播") : "播完可重播")）")
+            let playingNow = !gentleHeld && remote.isActive && !remote.isPaused
+            let stateDesc = playingNow ? "在播" : (remote.isActive && remote.isPaused ? "暂停" : "播完可重播")
+            traceCard("挂着（\(stateDesc)）")
 
+            let title = room.isEmpty ? "CloseCrab" : CCBotName.display(room)
             var info: [String: Any] = [
-                MPMediaItemPropertyTitle: room,
+                MPMediaItemPropertyTitle: title,
                 MPMediaItemPropertyArtist: "CloseCrab",
-                // 暂停时速率必须是 0。**这一位就是锁屏上那颗图标的朝向** ——
-                // 不给的话系统按 1 算，暂停之后卡片上还画着「正在播」。
-                MPNowPlayingInfoPropertyPlaybackRate: remote.isPaused ? 0.0 : 1.0,
-                MPNowPlayingInfoPropertyElapsedPlaybackTime: remote.played,
+                MPNowPlayingInfoPropertyPlaybackRate: playingNow ? 1.0 : 0.0,
+                MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+                MPNowPlayingInfoPropertyElapsedPlaybackTime: remote.isActive ? remote.played : 0.0,
             ]
 
-            if let total = remote.total, total > 0 {
+            if remote.isActive, let total = remote.total, total > 0 {
                 info[MPMediaItemPropertyPlaybackDuration] = total
             } else {
-                // ⚠️ **不编一个分母。** 服务端在音频还没生成完时如实回 null，
-                //    这里跟着如实说「长度未知」。`IsLiveStream` 正是为这个存在的：
-                //    锁屏会把进度条换成一个走时的计数器，而不是一条
-                //    看起来「快播完了」的假进度。
                 info[MPNowPlayingInfoPropertyIsLiveStream] = true
             }
 
@@ -195,6 +203,34 @@
             }
 
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            noteOwnershipChange(true, reason: "发布卡片(\(stateDesc))")
+        }
+
+        /// bot 说完（playing → idle）立即把卡片切到「播完可重播」（速率 0.0），不依赖下一次轮询。
+        func publishHeldCard(reason: String) {
+            guard CCAudioSessionPolicy.shared.allowsNowPlaying else { return }
+            if let target {
+                publish(from: target)
+                return
+            }
+            traceCard("挂着（播完可重播）")
+            let title = room.isEmpty ? "CloseCrab" : CCBotName.display(room)
+            var info: [String: Any] = [
+                MPMediaItemPropertyTitle: title,
+                MPMediaItemPropertyArtist: "CloseCrab",
+                MPNowPlayingInfoPropertyPlaybackRate: 0.0,
+                MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+                MPNowPlayingInfoPropertyElapsedPlaybackTime: 0.0,
+                MPNowPlayingInfoPropertyIsLiveStream: true,
+            ]
+            if artwork?.room != room, let img = CCRoomIcons.shared.artwork(for: room) {
+                artwork = (room, Self.makeArtwork(img))
+            }
+            if let art = artwork?.art, artwork?.room == room {
+                info[MPMediaItemPropertyArtwork] = art
+            }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            noteOwnershipChange(true, reason: reason)
         }
 
         /// ⚠️ **必须是 `nonisolated`。** 这个闭包系统会在**后台线程**调来取图。
@@ -214,20 +250,13 @@
         }
 
         /// 交还卡片。断开连接、或者这个房间彻底没东西可播时调。
-        func clear() {
+        func clear(reason: String = "清空卡片") {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            noteOwnershipChange(false, reason: reason)
         }
 
-        /// 「系统播放控件」开关。关的时候**光清 nowPlayingInfo 不够**：
-        ///
-        /// Chris 2026-10-05 截图：关掉开关后锁屏上还挂着一张空白播放卡片
-        /// （没标题、`--:--`，按钮还能按），重启 app 才消失。因为远程命令
-        /// （播放 / 暂停 / 下一首…）还是 enabled、处理器也还挂着 —— 系统据此
-        /// 认为我们仍是「可被控制的播放 app」，就留着那张卡。
-        /// 所以关：清信息 ＋ 把注册过的命令全部 disable；开：重新 enable，
-        /// 下一次进度轮询的 `publish` 会把卡片画回来。
-        func setSystemControls(_ on: Bool) {
-            CCPTTTrace.mark("NowPlaying 系统控件 \(on ? "开" : "关")")
+        func setSystemControls(_ on: Bool, reason: String = "系统控件切换") {
+            CCPTTTrace.mark("NowPlaying 系统控件 \(on ? "开" : "关")（\(reason)）")
             if on { wireIfNeeded() }
             let c = MPRemoteCommandCenter.shared()
             for cmd in [c.togglePlayPauseCommand, c.playCommand, c.pauseCommand,
@@ -236,9 +265,11 @@
                 cmd.isEnabled = on
             }
             if !on {
-                clear()
+                clear(reason: reason)
             } else if let target {
                 publish(from: target)
+            } else {
+                noteOwnershipChange(true, reason: reason)
             }
         }
 
@@ -412,9 +443,12 @@
             CCIdleSleep.shared.touch(.remoteCommand)     // 锁屏卡片 / 耳机上的操作 ＝ 用户在关注
             if press == .single, CCHeadsetMute.shared.swallowsRemoteSingle() { return .success }
             let talking = voiceNote?.phase.isHeld ?? false
-            let action = CCVoiceNoteRules.headsetAction(press, talking: talking)
-            CCPTTTrace.mark("遥控命令 \(name)（\(press)）→ \(action)")
-            log("\(name) → \(action)")
+            let exclusive = CCAudioSessionPolicy.shared.isExclusiveActive
+            let modeLabel = CCAudioSessionPolicy.shared.voiceMode.label
+            let action = CCVoiceNoteRules.headsetAction(press, talking: talking, exclusive: exclusive)
+            let mapLine = "遥控映射[\(modeLabel)]：\(name)（\(press)）→ \(action)"
+            CCPTTTrace.mark(mapLine)
+            log(mapLine)
             switch action {
             case .startTalking:
                 guard let note = voiceNote else { return .noActionableNowPlayingItem }

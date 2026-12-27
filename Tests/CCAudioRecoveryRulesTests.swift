@@ -352,5 +352,46 @@ do {
           "达到 1.5s 总上限时必须放行不得饿死")
 }
 
+// MARK: - 5. 默认模式温和占住 Now Playing 试验（场景 A / B / C / D + 挂断清理）
+do {
+    typealias G = CCAudioRecoveryRules.GentleNowPlaying
+    var st = G.State()
+
+    // 场景 A：YouTube 在放，连房 / 回前台 / 中断结束 → 不抢，保持 idle，allowsNowPlaying=false
+    check(st.handle(.passiveLifecycle) == .noChange(logLabel: "不抢(保持idle)"), "场景A 连房/回前台绝不抢占")
+    check(!st.allowsNowPlaying && !st.wantsNonMixingPlayback, "场景A 初始保持混音且不占 NowPlaying")
+
+    // 场景 B：YouTube 在放（otherAudioPlaying=true），bot 开口 → 让出混音，不抢不发卡片；说完归回 idle
+    check(st.handle(.playbackStarted(otherAudioPlaying: true)) == .mixWithOther(logLabel: "让出混音"),
+          "场景B 别人在放时 bot 开口应走可混音不抢占")
+    check(!st.allowsNowPlaying && !st.wantsNonMixingPlayback, "场景B 混音播放不得抢 NowPlaying")
+    check(st.handle(.playbackStopped) == .noChange(logLabel: "混音播完归位") && st.phase == .idle,
+          "场景B 混音播完回到 idle")
+
+    // 场景 C：YouTube 不在放（otherAudioPlaying=false），bot 开口 → 切不混音占位并拿 NowPlaying；
+    // 说完（playing → idle）→ 停 playout + setActive(false, .notifyOthers) 并保卡（heldAfterPlayback）
+    check(st.handle(.playbackStarted(otherAudioPlaying: false)) == .claimPlayback(logLabel: "占位(不混音)"),
+          "场景C 无人放音时 bot 开口应切不混音占位")
+    check(st.allowsNowPlaying && st.wantsNonMixingPlayback, "场景C 播音期间占 NowPlaying 且不混音")
+    check(st.handle(.playbackStopped) == .finishAndHoldCard(logLabel: "播完停引擎交还保卡"),
+          "场景C 说完应停 playout 交还会话并保留可重播卡片")
+    check(st.phase == .heldAfterPlayback && st.allowsNowPlaying && !st.wantsNonMixingPlayback,
+          "场景C 播完保卡期仍允许收耳机捏一下重播，但不保持激活不混音")
+    // 保卡期间回前台/连房绝不再去抢激活
+    check(st.handle(.passiveLifecycle) == .noChange(logLabel: "不抢(保持heldAfterPlayback)"),
+          "场景C 保卡期间回前台不重新激活")
+
+    // 场景 D：C 之后用户手动开 YouTube → externalAudioTookOver → 让出位置、清卡回到 idle，不对抗
+    check(st.handle(.externalAudioTookOver) == .yieldOwnership(logLabel: "让出位置(其他App接管)"),
+          "场景D 用户手开 YouTube 必须立刻让出位置")
+    check(st.phase == .idle && !st.allowsNowPlaying, "场景D 让出后回到 idle 且不再占 NowPlaying")
+
+    // 挂断全部 / 全部房间断开：从占位或保卡态清卡释放
+    _ = st.handle(.playbackStarted(otherAudioPlaying: false))
+    _ = st.handle(.playbackStopped)
+    check(st.handle(.teardown) == .clearAndRelease(logLabel: "清卡释放"), "全部断开/挂断应清卡并交还会话")
+    check(st.phase == .idle && !st.allowsNowPlaying, "清卡后回到 idle")
+}
+
 print("CCAudioRecoveryRulesTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

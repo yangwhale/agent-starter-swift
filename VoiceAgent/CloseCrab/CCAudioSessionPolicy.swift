@@ -236,6 +236,16 @@ final class CCAudioSessionPolicy {
     var isHeadControlActive: Bool {
         sessionGate.effectiveHeadControl
     }
+    /// 默认模式温和占位试验状态（仅默认模式使用；语音常开 / 头部控制不受影响）。
+    private(set) var gentlePhase: CCAudioRecoveryRules.GentleNowPlaying.Phase = .idle
+    @ObservationIgnored private var gentleState = CCAudioRecoveryRules.GentleNowPlaying.State()
+    @ObservationIgnored private var gentlePlayingRooms: Set<String> = []
+    @ObservationIgnored private var gentleStartTrace: (room: String, arrivedAt: Date, sessionReadyMs: Int?, firstFrameLogged: Bool)?
+    /// 当前是否允许占住系统 Now Playing：语音常开 / 头部控制常驻，或默认模式温和占位处于「在播 / 播完保卡」态。
+    var allowsNowPlaying: Bool {
+        if isSessionSuspended { return false }
+        return isExclusiveActive || gentleState.allowsNowPlaying
+    }
     /// 四个独立手势勾选快照。
     var headGestureToggles: HeadGestureToggles {
         HeadGestureToggles(
@@ -274,6 +284,24 @@ final class CCAudioSessionPolicy {
     nonisolated private static let switchQueue = DispatchQueue(label: "cc.audio.policy.switch", qos: .userInitiated)
     nonisolated private static let switchTokenLock = NSLock()
     nonisolated(unsafe) private static var latestSwitchToken: UInt64 = 0
+    nonisolated(unsafe) private static var lastEngineAvailable: Bool? = nil
+
+    nonisolated private static func applyEngineAvailability(_ available: Bool) {
+        switchTokenLock.lock()
+        let unchanged = (lastEngineAvailable == available)
+        if !unchanged { lastEngineAvailable = available }
+        switchTokenLock.unlock()
+        guard !unchanged else { return }
+        do {
+            try AudioManager.shared.setEngineAvailability(available ? .default : .none)
+            CCDiagLog.log("CCAudioSessionPolicy", "WebRTC playout 引擎 → \(available ? "启用(.default)" : "停用(.none，零静音输出)")")
+        } catch {
+            switchTokenLock.lock()
+            lastEngineAvailable = nil
+            switchTokenLock.unlock()
+            CCDiagLog.log("CCAudioSessionPolicy", "⚠️ 设置 WebRTC playout(\(available))失败：\(error.localizedDescription)")
+        }
+    }
 
     nonisolated private static func writeLatestSwitchToken(_ token: UInt64) {
         switchTokenLock.lock()
@@ -293,6 +321,9 @@ final class CCAudioSessionPolicy {
     nonisolated private static func dispatchSwitch(observer: Observer, active: Bool, token: UInt64, invalidateFirst: Bool) {
         switchQueue.async {
             guard readLatestSwitchToken() == token else { return }
+            // 切档时先确保 WebRTC 引擎恢复可用，清除默认模式温和占位状态。
+            applyEngineAvailability(true)
+            observer.setGentleSession(nonMixing: false, heldDeactivated: false)
             if invalidateFirst {
                 observer.invalidateActive()
             }
@@ -306,6 +337,221 @@ final class CCAudioSessionPolicy {
                 )
             }
         }
+    }
+
+    /// ⚠️ 必须保持 `nonisolated`：后台串行执行温和占位（激活不混音 `.playback` / 保持混音 / 播完停 playout 并交还会话）。
+    nonisolated private static func dispatchGentleClaim(observer: Observer, room: String, arrivedAt: Date) {
+        switchQueue.async {
+            let res = observer.applyGentleNonMixingPlayback()
+            let readyMs = max(0, Int((Date().timeIntervalSince(arrivedAt) * 1000).rounded()))
+            applyEngineAvailability(true)
+            Task { @MainActor in
+                CCAudioSessionPolicy.shared.noteGentleSessionReady(room: room, readyMs: readyMs, ok: res.ok, errorText: res.errorText)
+            }
+        }
+    }
+
+    nonisolated private static func dispatchGentleMix(observer: Observer) {
+        switchQueue.async {
+            observer.setGentleSession(nonMixing: false, heldDeactivated: false)
+            applyEngineAvailability(true)
+        }
+    }
+
+    nonisolated private static func dispatchGentleFinishAndHold(observer: Observer) {
+        switchQueue.async {
+            // 规则 4：先停掉 playout 杜绝静音输出，再 setActive(false, .notifyOthersOnDeactivation)
+            applyEngineAvailability(false)
+            observer.deactivateGentleAndHold()
+        }
+    }
+
+    nonisolated private static func dispatchGentleTeardown(observer: Observer, restoreEngine: Bool, deactivate: Bool) {
+        switchQueue.async {
+            observer.setGentleSession(nonMixing: false, heldDeactivated: false)
+            if deactivate {
+                applyEngineAvailability(false)
+                observer.deactivateGentleRelease()
+            } else if restoreEngine {
+                applyEngineAvailability(true)
+            }
+        }
+    }
+
+    // MARK: - 默认模式温和占位（Chris 2026-12-27 20:46 试验）
+
+    /// 服务端播放状态变化（`idle/paused → playing` 或 `playing → idle/paused`）或本地回放停播时调用。
+    func onPlaybackStateChanged(room: String, playing: Bool, via: String) {
+        guard !isExclusiveActive, !isSessionSuspended else { return }
+        let session = AVAudioSession.sharedInstance()
+        let isOther = session.isOtherAudioPlaying
+        let silenced = session.secondaryAudioShouldBeSilencedHint
+        let otherPlaying = isOther || silenced
+
+        if playing {
+            gentlePlayingRooms.insert(room)
+            guard gentlePhase != .playingClaimed && gentlePhase != .playingMixed else { return }
+            let arrivedAt = Date()
+            let decision = gentleState.handle(.playbackStarted(otherAudioPlaying: otherPlaying))
+            gentlePhase = gentleState.phase
+            log("温和占位决策：\(decision.logLabel)（房间=\(room) 来源=\(via) isOtherAudioPlaying=\(isOther ? "是" : "否") secondarySilenced=\(silenced ? "是" : "否")）")
+            switch decision {
+            case .claimPlayback:
+                gentleStartTrace = (room: room, arrivedAt: arrivedAt, sessionReadyMs: nil, firstFrameLogged: false)
+                if installed {
+                    Self.dispatchGentleClaim(observer: observer, room: room, arrivedAt: arrivedAt)
+                }
+                #if os(iOS)
+                    CCNowPlaying.shared.setSystemControls(true, reason: "bot开口温和占位(\(room))")
+                #endif
+            case .mixWithOther:
+                gentleStartTrace = nil
+                if installed {
+                    Self.dispatchGentleMix(observer: observer)
+                }
+                #if os(iOS)
+                    CCNowPlaying.shared.setSystemControls(false, reason: "让出混音(\(room))")
+                #endif
+            default:
+                break
+            }
+            return
+        }
+
+        gentlePlayingRooms.remove(room)
+        guard gentlePlayingRooms.isEmpty else { return }
+        let decision = gentleState.handle(.playbackStopped)
+        gentlePhase = gentleState.phase
+        guard case .finishAndHoldCard = decision else {
+            if case let .noChange(label) = decision, label == "混音播完归位" {
+                log("温和占位决策：\(label)（房间=\(room) 来源=\(via) isOtherAudioPlaying=\(isOther ? "是" : "否") secondarySilenced=\(silenced ? "是" : "否")）")
+            }
+            return
+        }
+        log("温和占位决策：\(decision.logLabel)（房间=\(room) 来源=\(via) isOtherAudioPlaying=\(isOther ? "是" : "否") secondarySilenced=\(silenced ? "是" : "否") 卡片=播完可重播）")
+        if installed {
+            Self.dispatchGentleFinishAndHold(observer: observer)
+        } else {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        }
+        #if os(iOS)
+            CCNowPlaying.shared.publishHeldCard(reason: "bot说完保卡(\(room))")
+        #endif
+    }
+
+    /// 本地文件回放（`CCLocalReplyPlayer.play / resumeLocal`）前同步确保温和占位会话已激活，不吃首字。
+    func prepareGentleLocalPlayback(room: String) {
+        guard !isExclusiveActive, !isSessionSuspended else { return }
+        let session = AVAudioSession.sharedInstance()
+        let isOther = session.isOtherAudioPlaying
+        let silenced = session.secondaryAudioShouldBeSilencedHint
+        let otherPlaying = isOther || silenced
+        gentlePlayingRooms.insert(room)
+        if gentlePhase == .playingClaimed {
+            // 若会话此前被播完交还，此处同步重激活
+            let cfg = Self.nowPlayable
+            if session.category != cfg.category || session.mode != cfg.mode || isReleased {
+                try? session.setCategory(cfg.category, mode: cfg.mode, options: cfg.categoryOptions)
+                try? session.setActive(true)
+                observer.markActive(cfg)
+                isReleased = false
+            }
+            return
+        }
+        let arrivedAt = Date()
+        let decision = gentleState.handle(.playbackStarted(otherAudioPlaying: otherPlaying))
+        gentlePhase = gentleState.phase
+        log("温和占位决策：\(decision.logLabel)（房间=\(room) 来源=local isOtherAudioPlaying=\(isOther ? "是" : "否") secondarySilenced=\(silenced ? "是" : "否")）")
+        switch decision {
+        case .claimPlayback:
+            gentleStartTrace = (room: room, arrivedAt: arrivedAt, sessionReadyMs: nil, firstFrameLogged: false)
+            let cfg = Self.nowPlayable
+            do {
+                try session.setCategory(cfg.category, mode: cfg.mode, options: cfg.categoryOptions)
+                try session.setActive(true)
+                observer.setGentleSession(nonMixing: true, heldDeactivated: false)
+                observer.markActive(cfg)
+                isReleased = false
+                let readyMs = max(0, Int((Date().timeIntervalSince(arrivedAt) * 1000).rounded()))
+                noteGentleSessionReady(room: room, readyMs: readyMs, ok: true, errorText: nil)
+            } catch {
+                log("⚠️ 温和占位本地播放激活失败：\(error.localizedDescription)")
+            }
+            #if os(iOS)
+                CCNowPlaying.shared.setSystemControls(true, reason: "本地播放温和占位(\(room))")
+            #endif
+        case .mixWithOther:
+            gentleStartTrace = nil
+            if installed { Self.dispatchGentleMix(observer: observer) }
+            #if os(iOS)
+                CCNowPlaying.shared.setSystemControls(false, reason: "本地让出混音(\(room))")
+            #endif
+        default:
+            break
+        }
+    }
+
+    private func noteGentleSessionReady(room: String, readyMs: Int, ok: Bool, errorText: String?) {
+        if !ok {
+            log("⚠️ 温和占位会话激活失败[\(room)]（+\(readyMs)ms）：\(errorText ?? "未知错误")")
+            return
+        }
+        if var tr = gentleStartTrace, tr.room == room {
+            tr.sessionReadyMs = readyMs
+            gentleStartTrace = tr
+            log("温和占位时序[\(room)]：状态到达(0ms) → 会话就绪(+\(readyMs)ms)")
+        }
+    }
+
+    /// 首次出声时记录完整三段时序：状态到达 → 会话就绪 → 首帧出声。
+    func noteFirstAudioFrame(room: String) {
+        guard var tr = gentleStartTrace, !tr.firstFrameLogged else { return }
+        let firstMs = max(0, Int((Date().timeIntervalSince(tr.arrivedAt) * 1000).rounded()))
+        let readyDesc = tr.sessionReadyMs.map { "+\($0)ms" } ?? "进行中"
+        tr.firstFrameLogged = true
+        gentleStartTrace = tr
+        log("温和占位时序[\(room)]：状态到达(0ms) → 会话就绪(\(readyDesc)) → 首帧出声(+\(firstMs)ms)")
+    }
+
+    /// 规则 6：用户手动打开 YouTube Music 等其他 App 时，位置归对方，清卡片不对抗。
+    func checkExternalAudioTakeover(reason: String, force: Bool = false) {
+        guard !isExclusiveActive else { return }
+        let session = AVAudioSession.sharedInstance()
+        let isOther = session.isOtherAudioPlaying
+        let silenced = session.secondaryAudioShouldBeSilencedHint
+        guard force || isOther || silenced else { return }
+        guard gentleState.allowsNowPlaying else { return }
+        gentlePlayingRooms.removeAll()
+        gentleStartTrace = nil
+        let decision = gentleState.handle(.externalAudioTookOver)
+        gentlePhase = gentleState.phase
+        if case .yieldOwnership = decision {
+            log("温和占位决策：\(decision.logLabel)（原因=\(reason) isOtherAudioPlaying=\(isOther ? "是" : "否") secondarySilenced=\(silenced ? "是" : "否")）")
+            if installed {
+                Self.dispatchGentleTeardown(observer: observer, restoreEngine: false, deactivate: false)
+            }
+            #if os(iOS)
+                CCNowPlaying.shared.setSystemControls(false, reason: "其他App接管(\(reason))")
+            #endif
+        }
+    }
+
+    /// 规则 7：全部房间断开时清掉卡片并交还会话。
+    func onAllRoomsDisconnected() {
+        gentlePlayingRooms.removeAll()
+        gentleStartTrace = nil
+        let decision = gentleState.handle(.teardown)
+        gentlePhase = gentleState.phase
+        guard case .clearAndRelease = decision else { return }
+        log("温和占位决策：\(decision.logLabel)（原因=全部房间已断开）")
+        if installed {
+            Self.dispatchGentleTeardown(observer: observer, restoreEngine: false, deactivate: true)
+        } else {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+        #if os(iOS)
+            CCNowPlaying.shared.setSystemControls(false, reason: "全部房间已断开")
+        #endif
     }
 
     /// 切三档语音模式（默认模式 / 语音常开 / 头部控制）。
@@ -324,6 +570,10 @@ final class CCAudioSessionPolicy {
         let now = Date()
         voiceMode = mode
         CCStore.voiceMode = mode
+        gentlePlayingRooms.removeAll()
+        gentleStartTrace = nil
+        _ = gentleState.handle(.teardown)
+        gentlePhase = gentleState.phase
 
         let btPresent = currentBluetoothHeadsetPresent()
         let (token, label) = transitionState.begin(
@@ -837,7 +1087,16 @@ final class CCAudioSessionPolicy {
     func setIdleSuspended(_ on: Bool) {
         guard on != idleSuspended else { return }
         idleSuspended = on
-        if on { cancelRecoveryRetry(clearBanner: true) }
+        if on {
+            cancelRecoveryRetry(clearBanner: true)
+            gentlePlayingRooms.removeAll()
+            gentleStartTrace = nil
+            _ = gentleState.handle(.teardown)
+            gentlePhase = gentleState.phase
+            #if os(iOS)
+                CCNowPlaying.shared.setSystemControls(false, reason: "闲置休眠")
+            #endif
+        }
         log("闲置休眠 → \(on ? "进（交还音频会话）" : "出（恢复常驻会话）")")
         #if os(iOS)
             CCHeadsetMute.shared.evaluate(on ? "闲置休眠进" : "闲置休眠出")
@@ -865,6 +1124,10 @@ final class CCAudioSessionPolicy {
         Self.writeLatestSwitchToken(transitionState.token)
         transitionPhase = .idle
         cancelRecoveryRetry(clearBanner: true)
+        gentlePlayingRooms.removeAll()
+        gentleStartTrace = nil
+        _ = gentleState.handle(.teardown)
+        gentlePhase = gentleState.phase
         disconnected = true
         log("挂断全部 → 暂停语音常开与头部控制效果（保留配置：模式=\(voiceMode.label) 手势(\(gestureTogglesSummary))）")
         #if os(iOS)
@@ -873,7 +1136,7 @@ final class CCAudioSessionPolicy {
             // 停后台挂麦引擎（含外接麦/场景挂麦及重试）
             CCBackgroundMic.shared.suspendForDisconnect()
             // 撤 NowPlaying 卡片并禁用全部远程命令
-            CCNowPlaying.shared.setSystemControls(false)
+            CCNowPlaying.shared.setSystemControls(false, reason: "挂断全部")
         #endif
     }
 
@@ -1150,10 +1413,8 @@ final class CCAudioSessionPolicy {
                     self?.retryTask = nil
                     // 系统把会话停了：观察者记的「已激活」作废，下一次 apply（含按住说话按下）要重新激活。
                     self?.observer.invalidateActive()
+                    self?.checkExternalAudioTakeover(reason: "音频被打断\(detail)", force: true)
                 case .ended:
-                    // **不看 `.shouldResume`。** 那个标志是给「恢复播放一首歌」
-                    // 设计的；我们是一条随时可能来声音的实时连接，
-                    // 无论如何都得把 session 抢回来。
                     self?.recover(reason: "中断结束")
                 @unknown default:
                     self?.recover(reason: "未知中断类型")
@@ -1287,6 +1548,19 @@ final class CCAudioSessionPolicy {
             log("自愈：\(lastRecovery)")
             return
         }
+        // 规则 1：默认模式下连房、中断结束、回前台等自愈时机绝不去抢不混音会话 / Now Playing；
+        // 若此前在播完保卡态且外部音乐已开始播放，则顺手让出卡片不对抗。
+        if !isExclusiveActive && !transitionState.phase.isSwitching && !transitionState.phase.isFailed(for: voiceMode) {
+            let s = AVAudioSession.sharedInstance()
+            checkExternalAudioTakeover(reason: "自愈(\(reason))")
+            if gentlePhase != .playingClaimed {
+                let d = gentleState.handle(.passiveLifecycle)
+                lastRecovery = "\(reason) → 跳过（默认模式\(d.logLabel) isOtherAudioPlaying=\(s.isOtherAudioPlaying ? "是" : "否") secondarySilenced=\(s.secondaryAudioShouldBeSilencedHint ? "是" : "否")）"
+                log("自愈：\(lastRecovery)")
+                return
+            }
+        }
+
         // **让出状态下什么都不做**（除非正处于激活失败退避重试中）。
         guard !isReleased || recoveryState.isFailing else {
             lastRecovery = "\(reason) → 跳过（当前是让出状态，没有东西要恢复）"
@@ -1432,6 +1706,10 @@ final class CCAudioSessionPolicy {
         private var suspendLabel = "闲置休眠"
         /// 插着外接麦（`CCExternalMic`）：独占时用 `voiceNoteExternalMic`（不带 HFP）。
         private var externalMic = false
+        /// 默认模式温和占位：bot 开口且无其他音频时临时切不混音 `.playback / .spokenAudio`。
+        private var gentleNonMixing = false
+        /// 默认模式温和占位：bot 说完后已停 playout 并交还会话，不主动重激活直到下次开口/按住说话。
+        private var gentleHeldDeactivated = false
 
         private let lock = NSLock()
 
@@ -1507,6 +1785,59 @@ final class CCAudioSessionPolicy {
             apply(isPlayoutEnabled: state.playout, isRecordingEnabled: state.recording)
         }
 
+        func setGentleSession(nonMixing: Bool, heldDeactivated: Bool) {
+            lock.lock()
+            gentleNonMixing = nonMixing
+            gentleHeldDeactivated = heldDeactivated
+            lastKey = nil
+            lock.unlock()
+        }
+
+        @discardableResult
+        func applyGentleNonMixingPlayback() -> (ok: Bool, errorText: String?) {
+            lock.lock()
+            gentleNonMixing = true
+            gentleHeldDeactivated = false
+            lastKey = nil
+            let state = last ?? (playout: false, recording: false)
+            lock.unlock()
+            return apply(isPlayoutEnabled: state.playout, isRecordingEnabled: state.recording)
+        }
+
+        func deactivateGentleAndHold() {
+            lock.lock()
+            gentleNonMixing = false
+            gentleHeldDeactivated = true
+            activeKey = nil
+            lastKey = nil
+            let session = AVAudioSession.sharedInstance()
+            do {
+                try session.setActive(false, options: .notifyOthersOnDeactivation)
+                lock.unlock()
+                report("播完交还会话（setActive false + notifyOthers，保留可重播卡片）", capturing: false, released: true)
+            } catch {
+                lock.unlock()
+                report("⚠️ 播完交还会话失败 \(error.localizedDescription)", capturing: false, released: true)
+            }
+        }
+
+        func deactivateGentleRelease() {
+            lock.lock()
+            gentleNonMixing = false
+            gentleHeldDeactivated = false
+            activeKey = nil
+            lastKey = nil
+            let session = AVAudioSession.sharedInstance()
+            do {
+                try session.setActive(false, options: .notifyOthersOnDeactivation)
+                lock.unlock()
+                report("全部房间已断开 → 交还音频会话（setActive false）", capturing: false, released: true)
+            } catch {
+                lock.unlock()
+                report("⚠️ 断开交还会话失败 \(error.localizedDescription)", capturing: false, released: true)
+            }
+        }
+
         @discardableResult
         func setHeadsetControl(_ on: Bool) -> (ok: Bool, errorText: String?) {
             lock.lock()
@@ -1526,11 +1857,16 @@ final class CCAudioSessionPolicy {
             last = (isPlayoutEnabled, isRecordingEnabled)
             // 去重键带上模式：同一个放音状态、模式变了，也要重设。
             // 前后台**不进**去重键：会话只跟「耳机控制」开关绑定，不跟前后台绑定（Chris 12-07 18:40）。
-            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)-\(sessionSuspended)-\(externalMic)"
+            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)-\(sessionSuspended)-\(externalMic)-\(gentleNonMixing)-\(gentleHeldDeactivated)"
             guard key != lastKey else { return (true, nil) }   // 同一个状态别反复 setCategory
             lastKey = key
 
             let session = AVAudioSession.sharedInstance()
+
+            // 默认模式温和占位播完保卡期间：不主动重激活会话（保持零静音输出与已交还态），直到下次开口或按住说话。
+            if !headsetControl, !isRecordingEnabled, !voiceNote, gentleHeldDeactivated, !sessionSuspended {
+                return (true, nil)
+            }
 
             // 挂断全部 / 闲置休眠：引擎闲着就交还会话（`.notifyOthersOnDeactivation`），把音频还给别的 App。
             // 引擎还在放 / 录（房间还没断干净）就等 `engineDidDisable` 带着「都不要」再进来，或由兜底重试触发。
@@ -1555,11 +1891,17 @@ final class CCAudioSessionPolicy {
             //   关（共享）：voiceNoteTransient —— 带 mixWithOthers，不抢别的 App 的音频、不占 Now Playing
             // 按住说话按下两种模式都只剩 record()。（原来「关」时放掉会话、按下才切，setCategory 要 4 秒。）
             // 麦克风常开（连语音助手）时用 SDK 的通话配置；其余情况按「独占音频」开关二选一。
-            let config: AudioSessionConfiguration = isRecordingEnabled
-                ? (AudioManager.shared.audioSession.isSpeakerOutputPreferred
-                    ? .playAndRecordSpeaker : .playAndRecordReceiver)
-                : (CCPowerTest.current.noVP && !voiceNote) ? AudioSessionConfiguration.playback
-                : CCAudioSessionPolicy.residentConfig(exclusive: headsetControl, externalMic: externalMic)
+            let config: AudioSessionConfiguration
+            if isRecordingEnabled {
+                config = AudioManager.shared.audioSession.isSpeakerOutputPreferred
+                    ? .playAndRecordSpeaker : .playAndRecordReceiver
+            } else if !headsetControl && !voiceNote && gentleNonMixing {
+                config = CCAudioSessionPolicy.nowPlayable
+            } else if CCPowerTest.current.noVP && !voiceNote {
+                config = AudioSessionConfiguration.playback
+            } else {
+                config = CCAudioSessionPolicy.residentConfig(exclusive: headsetControl, externalMic: externalMic)
+            }
 
             do {
                 // 类别 / 模式 / 选项都没变就不再 setCategory —— 运行中的引擎被重设一次类别
