@@ -226,6 +226,8 @@ nonisolated enum CCAudioRecoveryRules {
     struct SessionGate: Sendable, Equatable {
         /// 当前三档语音模式（默认模式 / 语音常开 / 头部控制）。
         var voiceMode: CCVoiceMode = .defaultMode
+        /// 是否至少有一个房间处于已连接状态（默认模式下有房间连着即占住 Now Playing，全部断开则释放）。
+        var hasConnectedRooms: Bool = true
         /// 后台闲置休眠挂起。
         var idleSuspended: Bool = false
         /// 用户主动「挂断全部」挂起（保留模式与勾选配置，重连时自动恢复）。
@@ -251,8 +253,9 @@ nonisolated enum CCAudioRecoveryRules {
         /// 耳机静音手势模式（`CCHeadsetMute`）是否允许激活。
         var allowsHeadsetMute: Bool { !isSessionSuspended && effectiveExclusive }
 
-        /// Now Playing 锁屏卡片与远程命令是否允许启用。
-        var allowsSystemControls: Bool { !isSessionSuspended && effectiveExclusive }
+        /// Now Playing 锁屏卡片与远程命令是否允许启用：
+        /// 只要有房间连着（包括默认模式）且未挂断/未休眠即占住 Now Playing；挂断全部或全部房间断开时释放。
+        var allowsSystemControls: Bool { !isSessionSuspended && hasConnectedRooms }
 
         /// 后台挂麦引擎是否允许启动/重挂。
         var allowsBackgroundMic: Bool { !isSessionSuspended }
@@ -303,6 +306,8 @@ nonisolated enum CCAudioRecoveryRules {
             let backgroundMicRunning: Bool
             /// 音频会话是否处于挂断/休眠挂起态（挂断期间仅切配置，不强等 HFP）。
             let sessionSuspended: Bool
+            /// 当前会话是否处于纯放音不混音（`.playback` + 无 `.mixWithOthers`，即默认模式占 Now Playing 态）。
+            var isPlaybackOnly: Bool = false
         }
 
         enum Phase: Sendable, Equatable {
@@ -336,12 +341,12 @@ nonisolated enum CCAudioRecoveryRules {
         ///   - 插着外接麦：外接麦模式已进 + 常开引擎在跑 + 输入路由为外接麦 + 会话非混音；
         ///   - 戴着蓝牙耳机（无外接麦）：`CCHeadsetMute` 已进模式 + 常开引擎在跑 + 路由已切到 HFP + 会话非混音；
         ///   - 无蓝牙耳机也无外接麦（机身外放/有线）：会话已切非混音即就绪；
-        /// - 切回「默认」：会话已恢复混音 + `CCHeadsetMute` 已出模式 + 路由已离开 HFP。
+        /// - 切回「默认」：会话已切到纯放音不混音（`isPlaybackOnly`）或混音态 + `CCHeadsetMute` 已出模式 + 路由已离开 HFP。
         static func isReady(target: CCVoiceMode, snapshot s: ReadinessSnapshot) -> Bool {
             if s.sessionSuspended { return true }
             guard s.sessionApplied else { return false }
             if target.keepsVoiceAlwaysOn {
-                guard !s.mixWithOthers else { return false }
+                guard !s.mixWithOthers, !s.isPlaybackOnly else { return false }
                 if s.externalMicActive || s.inputIsExternalMic {
                     return s.externalMicActive && s.backgroundMicRunning && s.inputIsExternalMic
                 }
@@ -350,7 +355,7 @@ nonisolated enum CCAudioRecoveryRules {
                 }
                 return true
             } else {
-                return s.mixWithOthers && !s.headsetMuteActive && !s.outputIsHFP && !s.inputIsHFP
+                return (s.isPlaybackOnly || s.mixWithOthers) && !s.headsetMuteActive && !s.outputIsHFP && !s.inputIsHFP
             }
         }
 
@@ -360,6 +365,7 @@ nonisolated enum CCAudioRecoveryRules {
             if !s.sessionApplied { parts.append("会话未应用") }
             if target.keepsVoiceAlwaysOn {
                 if s.mixWithOthers { parts.append("仍为混音会话") }
+                if s.isPlaybackOnly { parts.append("仍停在只放音会话") }
                 if s.externalMicActive || s.inputIsExternalMic {
                     if !s.externalMicActive { parts.append("外接麦模式未进") }
                     if !s.inputIsExternalMic { parts.append("输入未切到外接麦") }
@@ -370,7 +376,7 @@ nonisolated enum CCAudioRecoveryRules {
                     if !s.backgroundMicRunning { parts.append("常开引擎未跑") }
                 }
             } else {
-                if !s.mixWithOthers { parts.append("仍为非混音会话") }
+                if !s.isPlaybackOnly && !s.mixWithOthers { parts.append("仍停在录音会话") }
                 if s.headsetMuteActive { parts.append("CCHeadset未退出") }
                 if s.outputIsHFP || s.inputIsHFP { parts.append("路由仍停在HFP") }
             }

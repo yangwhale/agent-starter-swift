@@ -160,12 +160,13 @@ check("⭐ 气泡下：没人声", R.transcriptLine(.init(id: "A", status: .noVo
 check("气泡下：ok 但空也算没听到", R.transcriptLine(.init(id: "A", status: .ok, text: "")) == "没听到声音")
 check("气泡下：失败", R.transcriptLine(.init(id: "A", status: .failed, text: "")) == "没识别出来")
 
-// MARK: - ⑨ 耳机手势（耳机控制开着时）
+// MARK: - ⑨ 耳机手势（语音常开/头部控制 vs 默认模式）
 
-check("⭐ 捏一下、没在说 ⇒ 开始录", R.headsetAction(.single, talking: false) == .startTalking)
-check("⭐ 捏一下、正在说 ⇒ 结束并发送", R.headsetAction(.single, talking: true) == .stopTalking)
-check("⭐ 捏两下（下一曲）⇒ 跳过本段（Chris 12-14 22:49，不管在不在说）", R.headsetAction(.double, talking: false) == .skip && R.headsetAction(.double, talking: true) == .skip)
-check("捏三下 ⇒ 重播", R.headsetAction(.triple, talking: false) == .replay && R.headsetAction(.triple, talking: true) == .replay)
+check("⭐ 语音常开：捏一下、没在说 ⇒ 开始录", R.headsetAction(.single, talking: false, exclusive: true) == .startTalking)
+check("⭐ 语音常开：捏一下、正在说 ⇒ 结束并发送", R.headsetAction(.single, talking: true, exclusive: true) == .stopTalking)
+check("⭐ 默认模式：捏一下 ⇒ 暂停/继续 bot 播放（不开麦）", R.headsetAction(.single, talking: false, exclusive: false) == .togglePlayback && R.headsetAction(.single, talking: true, exclusive: false) == .togglePlayback)
+check("⭐ 捏两下（下一曲）⇒ 跳过本段（所有模式一致）", R.headsetAction(.double, talking: false, exclusive: true) == .skip && R.headsetAction(.double, talking: false, exclusive: false) == .skip)
+check("捏三下 ⇒ 重播（所有模式一致）", R.headsetAction(.triple, talking: false, exclusive: true) == .replay && R.headsetAction(.triple, talking: false, exclusive: false) == .replay)
 
 // MARK: - ⑩ 回前台不挡按下（Chris 19:44）
 

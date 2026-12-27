@@ -105,11 +105,14 @@ do {
           && voiceOnlyGate.allowsHeadsetMute && voiceOnlyGate.allowsSystemControls,
           "语音常开档应持麦但关闭头部控制")
 
-    // (c) 默认模式在线态 → 不持麦、不启头部控制，但允许常规恢复
-    let defaultGate = CCAudioRecoveryRules.SessionGate(voiceMode: .defaultMode, idleSuspended: false, disconnected: false)
+    // (c) 默认模式在线态 → 不持麦、不启头部控制，但只要有房间连着就占住 Now Playing；全部房间断开则释放 Now Playing
+    let defaultGate = CCAudioRecoveryRules.SessionGate(voiceMode: .defaultMode, hasConnectedRooms: true, idleSuspended: false, disconnected: false)
     check(!defaultGate.effectiveExclusive && !defaultGate.effectiveHeadControl
-          && defaultGate.allowsRecovery && !defaultGate.allowsHeadsetMute && !defaultGate.allowsSystemControls,
-          "默认模式应不持麦、不启头部控制")
+          && defaultGate.allowsRecovery && !defaultGate.allowsHeadsetMute && defaultGate.allowsSystemControls,
+          "默认模式有房间连着时应不持麦但占住 Now Playing")
+    let defaultOfflineGate = CCAudioRecoveryRules.SessionGate(voiceMode: .defaultMode, hasConnectedRooms: false, idleSuspended: false, disconnected: false)
+    check(!defaultOfflineGate.allowsSystemControls && !defaultOfflineGate.effectiveExclusive,
+          "默认模式全部房间断开时必须释放 Now Playing")
 
     // (d) 用户点「挂断全部」→ 保留三档模式配置，但所有音频占用/自愈/耳机模式/NowPlaying/后台挂麦/头部控制立即关闭
     gate.disconnected = true
@@ -269,23 +272,25 @@ do {
     check(st.evaluate(token: s3.token, snapshot: speakerReady, now: t0.addingTimeInterval(0.2))?.label == "已接通 ✓",
           "无蓝牙耳机时会话切非混音即应就绪")
 
-    // (d) 高档切回默认：显示正在断开…，必须等混音恢复 + CCHeadset 退出 + 离开 HFP
+    // (d) 高档切回默认：显示正在断开…，必须等切到纯放音不混音（isPlaybackOnly）或混音态 + CCHeadset 退出 + 离开 HFP
     let s4 = st.begin(from: .headControl, to: .defaultMode, externalMicPresent: false, bluetoothHeadsetPresent: true, now: t0)
     check(s4.label == "正在断开…", "切回默认应显示正在断开…")
     let stillHFP = Snap(
-        sessionApplied: true, mixWithOthers: true, bluetoothHeadsetPresent: true,
+        sessionApplied: true, mixWithOthers: false, bluetoothHeadsetPresent: true,
         outputIsHFP: true, inputIsHFP: false, externalMicActive: false, inputIsExternalMic: false,
-        headsetMuteActive: false, backgroundMicRunning: false, sessionSuspended: false
+        headsetMuteActive: false, backgroundMicRunning: false, sessionSuspended: false,
+        isPlaybackOnly: false
     )
     check(st.evaluate(token: s4.token, snapshot: stillHFP, now: t0.addingTimeInterval(0.5)) == nil,
           "路由仍停在 HFP 时不得报断开完成")
     let disconnectedReady = Snap(
-        sessionApplied: true, mixWithOthers: true, bluetoothHeadsetPresent: true,
+        sessionApplied: true, mixWithOthers: false, bluetoothHeadsetPresent: true,
         outputIsHFP: false, inputIsHFP: false, externalMicActive: false, inputIsExternalMic: false,
-        headsetMuteActive: false, backgroundMicRunning: false, sessionSuspended: false
+        headsetMuteActive: false, backgroundMicRunning: false, sessionSuspended: false,
+        isPlaybackOnly: true
     )
     check(st.evaluate(token: s4.token, snapshot: disconnectedReady, now: t0.addingTimeInterval(1.4))?.label == "已断开 ✓",
-          "路由离开 HFP 且恢复混音后应报已断开 ✓")
+          "切回默认进入纯放音不混音且离开 HFP 后应报已断开 ✓")
 
     // (e) 切换中途打断：以最后一次点击为准，旧 token 的就绪/失败/收尾回调必须被忽略
     let oldClick = st.begin(from: .defaultMode, to: .voiceAlwaysOn, externalMicPresent: false, bluetoothHeadsetPresent: true, now: t0)
