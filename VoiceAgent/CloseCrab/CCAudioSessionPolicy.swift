@@ -96,6 +96,14 @@ final class CCAudioSessionPolicy {
     /// 最近一次自愈：什么时候、为什么。诊断页看这个。
     private(set) var lastRecovery = "（还没发生过）"
 
+    /// 激活失败退避重试进行中且仍未恢复时，顶部显示的可见提示条文案（`CCRootView` 读这个）。
+    private(set) var recoveryBannerTitle: String?
+    private(set) var recoveryBannerDetail: String?
+    private(set) var recoveryFailures: Int = 0
+    @ObservationIgnored private var recoveryState = CCAudioRecoveryRules.Backoff.State()
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private var disconnectReleaseTask: Task<Void, Never>?
+
     /// 静音模式设成了什么。
     ///
     /// ## 为什么这条必须上诊断页
@@ -210,9 +218,23 @@ final class CCAudioSessionPolicy {
     private(set) var headsetControl = CCStore.headsetControl
     /// 「无手模式一」开着没有（`CCStore.handsFreeMode1` 的运行时镜像，与「独占音频」独立）。
     private(set) var handsFreeMode1 = CCStore.handsFreeMode1
-    /// 音频会话实际是否处于独占持麦态：「独占音频」或「无手模式一」任一开启即生效，互不依赖。
+    /// 用户主动「挂断全部」期间的会话挂起态（保留用户开关配置，重连时按开关自动恢复）。
+    private(set) var disconnected = false
+    /// 音频会话是否处于主动释放态（后台闲置休眠 或 用户点「挂断全部」）。
+    var isSessionSuspended: Bool {
+        sessionGate.isSessionSuspended
+    }
+    /// 音频会话实际是否处于独占持麦态：用户任一开关开着 且 未处于挂断/休眠释放态。
     var isExclusiveActive: Bool {
-        HeadGestureMode.effectiveExclusive(audioExclusive: headsetControl, handsFreeMode1: handsFreeMode1)
+        sessionGate.effectiveExclusive
+    }
+    private var sessionGate: CCAudioRecoveryRules.SessionGate {
+        CCAudioRecoveryRules.SessionGate(
+            headsetControl: headsetControl,
+            handsFreeMode1: handsFreeMode1,
+            idleSuspended: idleSuspended,
+            disconnected: disconnected
+        )
     }
 
     /// 切「独占音频」（原名「耳机控制」，控制栏上那颗播放三角，`ControlBar.headsetControlButton`）。**立刻生效**。
@@ -481,18 +503,94 @@ final class CCAudioSessionPolicy {
     func setIdleSuspended(_ on: Bool) {
         guard on != idleSuspended else { return }
         idleSuspended = on
+        if on { cancelRecoveryRetry(clearBanner: true) }
         log("闲置休眠 → \(on ? "进（交还音频会话）" : "出（恢复常驻会话）")")
+        #if os(iOS)
+            CCHeadsetMute.shared.evaluate(on ? "闲置休眠进" : "闲置休眠出")
+        #endif
         guard installed else {
-            if on { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+            if isSessionSuspended { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
             return
         }
-        observer.setIdleSuspended(on)
+        observer.setSessionSuspended(isSessionSuspended, label: disconnected ? "挂断全部" : "闲置休眠", forceIfEngineStopped: !AudioManager.shared.isEngineRunning)
     }
 
     /// 休眠中再试一次交还（第一次可能因为房间还没断干净、I/O 还在跑被拒）。不在休眠就什么都不做。
     func retryIdleRelease() {
         guard idleSuspended, installed else { return }
-        observer.setIdleSuspended(true)
+        observer.setSessionSuspended(true, label: "闲置休眠", forceIfEngineStopped: !AudioManager.shared.isEngineRunning)
+    }
+
+    /// 「挂断全部」第一步（断房间之前调）：撤掉独占音频 / 无手模式一的实际占用，但**保留用户开关设置**，
+    /// 重新连接（`resumeFromDisconnect`）时自动按原开关恢复。
+    func prepareDisconnect() {
+        disconnectReleaseTask?.cancel()
+        disconnectReleaseTask = nil
+        cancelRecoveryRetry(clearBanner: true)
+        disconnected = true
+        log("挂断全部 → 暂停独占/无手模式一效果（保留开关：独占=\(headsetControl ? "开" : "关") 无手一=\(handsFreeMode1 ? "开" : "关")）")
+        #if os(iOS)
+            // 先退耳机静音手势模式（取消系统静音、停后台挂麦的耳机模式）
+            CCHeadsetMute.shared.evaluate("挂断全部")
+            // 停后台挂麦引擎（含外接麦/场景挂麦及重试）
+            CCBackgroundMic.shared.suspendForDisconnect()
+            // 撤 NowPlaying 卡片并禁用全部远程命令
+            CCNowPlaying.shared.setSystemControls(false)
+        #endif
+    }
+
+    /// 「挂断全部」第二步（全部房间 `session.end()` 之后调）：停掉引擎后调
+    /// `setActive(false, options: .notifyOthersOnDeactivation)` 把音频会话还给别的 App，并带兜底重试。
+    func releaseForDisconnect() {
+        guard disconnected else { return }
+        if installed {
+            observer.setHeadsetControl(false)
+            observer.setSessionSuspended(true, label: "挂断全部", forceIfEngineStopped: !AudioManager.shared.isEngineRunning)
+        } else {
+            do {
+                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                isReleased = true
+                log("挂断全部 → 交还音频会话（setActive false）")
+            } catch {
+                log("⚠️ 挂断全部：交还音频会话失败 \(error.localizedDescription)")
+            }
+        }
+        // 兜底：断房后 WebRTC 引擎停 I/O 可能有异步尾巴，按固定间隔补交还。
+        disconnectReleaseTask?.cancel()
+        disconnectReleaseTask = Task { @MainActor [weak self] in
+            var prev: TimeInterval = 0
+            for delay in CCAudioRecoveryRules.disconnectReleaseFallbackDelays {
+                let step = max(0, delay - prev)
+                prev = delay
+                try? await Task.sleep(for: .seconds(step))
+                guard let self, !Task.isCancelled, self.disconnected else { return }
+                self.retryDisconnectRelease()
+            }
+            self?.disconnectReleaseTask = nil
+        }
+    }
+
+    /// 挂断全部后补试一次交还音频会话（若仍挂断且上次被运行中的 I/O 挡住）。
+    func retryDisconnectRelease() {
+        guard disconnected, installed else { return }
+        observer.setSessionSuspended(true, label: "挂断全部", forceIfEngineStopped: !AudioManager.shared.isEngineRunning)
+    }
+
+    /// 重新连接（`CCRooms.startAll()`）时调：取消挂断释放态，按用户保存的开关状态恢复音频会话、NowPlaying、耳机模式与后台挂麦。
+    func resumeFromDisconnect() {
+        guard disconnected else { return }
+        disconnectReleaseTask?.cancel()
+        disconnectReleaseTask = nil
+        disconnected = false
+        log("重新连接 → 按开关恢复音频会话（独占=\(headsetControl ? "开" : "关") 无手一=\(handsFreeMode1 ? "开" : "关") 生效独占=\(isExclusiveActive ? "开" : "关")）")
+        if installed {
+            observer.setSessionSuspended(isSessionSuspended, label: "闲置休眠")
+        }
+        syncExclusiveAudio(reason: "重新连接")
+        #if os(iOS)
+            CCExternalMic.shared.routeChanged()
+            CCBackgroundMic.shared.retryIfNeeded(reason: "重新连接")
+        #endif
     }
 
     /// App 进前台 / 后台。**只记日志**（会话 / 路由在那一刻是什么样），会话本身只跟「独占音频」开关绑定。
@@ -636,7 +734,17 @@ final class CCAudioSessionPolicy {
                 self?.lastApplied = text
                 self?.isCapturing = capturing
                 self?.isReleased = released
-                if let config { self?.lastConfig = config }
+                if let config {
+                    self?.lastConfig = config
+                    if self?.recoveryState.isFailing == true {
+                        self?.cancelRecoveryRetry(clearBanner: true)
+                    }
+                }
+            }
+        }
+        observer.onApplyFailure = { [weak self] errText in
+            Task { @MainActor in
+                self?.handleApplyFailure(errorText: errText)
             }
         }
         lastApplied = "已接管，等引擎第一次启动"
@@ -692,6 +800,9 @@ final class CCAudioSessionPolicy {
                 switch type {
                 case .began:
                     self?.lastRecovery = "被打断了（等结束）"
+                    // 打断进行中暂停退避重试，避免跟来电 / Siri 抢会话；等打断结束再重新拉起。
+                    self?.retryTask?.cancel()
+                    self?.retryTask = nil
                     // 系统把会话停了：观察者记的「已激活」作废，下一次 apply（含按住说话按下）要重新激活。
                     self?.observer.invalidateActive()
                 case .ended:
@@ -772,45 +883,119 @@ final class CCAudioSessionPolicy {
     ///
     /// 直接无条件 `setActive(true)`：对已经激活的 session 它基本是空操作，
     /// 一次前台切换一次，代价可以忽略。
+    /// 界面顶部「音频通道恢复失败」提示条的手动重试入口。
+    func retryNow() {
+        retryTask?.cancel()
+        retryTask = nil
+        recover(reason: "手动重试")
+    }
+
+    private func handleApplyFailure(errorText: String) {
+        guard sessionGate.allowsRecovery else { return }
+        // 若已经排着下一次退避重试（比如刚由 recover 触发），不重复叠加。
+        guard retryTask == nil else { return }
+        scheduleRecoveryRetry(reason: "引擎配置失败", errorText: errorText)
+    }
+
+    private func scheduleRecoveryRetry(reason: String, errorText: String) {
+        guard sessionGate.allowsRecovery else {
+            cancelRecoveryRetry(clearBanner: true)
+            return
+        }
+        let wait = recoveryState.recordFailure(reason: reason, error: errorText, now: Date())
+        recoveryFailures = recoveryState.failures
+        recoveryBannerTitle = recoveryState.bannerTitle
+        recoveryBannerDetail = recoveryState.bannerDetail
+        lastRecovery = "\(reason) → 重新激活失败（第 \(recoveryState.failures) 次，\(Int(wait))s 后重试）: \(errorText)"
+        print("[CCAudioSessionPolicy] \(lastRecovery)")
+        log("自愈：\(lastRecovery)")
+
+        retryTask?.cancel()
+        let nextAttempt = recoveryState.failures
+        retryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard let self, !Task.isCancelled else { return }
+            self.retryTask = nil
+            self.recover(reason: "自动重试#\(nextAttempt)")
+        }
+    }
+
+    private func cancelRecoveryRetry(clearBanner: Bool) {
+        retryTask?.cancel()
+        retryTask = nil
+        if clearBanner {
+            recoveryState.cancel()
+            recoveryFailures = 0
+            recoveryBannerTitle = nil
+            recoveryBannerDetail = nil
+        }
+    }
+
     private func recover(reason: String) {
-        // 闲置休眠中：会话是我们故意交还的，别抢回来（醒的时候 `setIdleSuspended(false)` 会恢复）。
-        guard !idleSuspended else {
-            lastRecovery = "\(reason) → 跳过（闲置休眠中）"
+        // 挂断全部 / 闲置休眠中：会话是我们故意交还的，绝不抢回来。
+        guard sessionGate.allowsRecovery else {
+            cancelRecoveryRetry(clearBanner: true)
+            let stateLabel = disconnected ? "已挂断全部" : "闲置休眠中"
+            lastRecovery = "\(reason) → 跳过（\(stateLabel)）"
             log("自愈：\(lastRecovery)")
             return
         }
-        // **让出状态下什么都不做。** 这里没有东西需要恢复：
-        // 没在放音也没在录音，而 `setActive(true)` 会把麦克风重新抓回来。
-        //
-        // 不怕漏救：bot 一开口，引擎就会 enable playout，
-        // `apply()` 立刻会把 session 配起来 —— 那条路本来就走得通。
-        guard !isReleased else {
+        // **让出状态下什么都不做**（除非正处于激活失败退避重试中）。
+        guard !isReleased || recoveryState.isFailing else {
             lastRecovery = "\(reason) → 跳过（当前是让出状态，没有东西要恢复）"
             print("[CCAudioSessionPolicy] \(lastRecovery)")
             log("自愈：\(lastRecovery)")
             return
         }
 
+        // 回前台 / 手动触发时先掐掉还在睡的退避定时器，避免重复触发。
+        retryTask?.cancel()
+        retryTask = nil
+
         // 主线程同步做（Chris 12-07 20:11：真要重设时没设好就该等，挪到后台反而状态不确定）。
-        // 20:04 的卡顿修法只保留一条：类别 / 模式真变了才 setCategory，没变只 setActive ——
-        // 原来回前台每次都无条件重设类别，主线程卡 2–4 秒、触摸事件被堵住。
+        // 类别 / 模式真变了、或者正从失败中恢复时重设类别；平时没变只 setActive，避免回前台卡顿。
         let session = AVAudioSession.sharedInstance()
+        let targetConfig = lastConfig ?? Self.residentConfig(exclusive: isExclusiveActive, externalMic: externalMic)
         do {
-            if let config = lastConfig, session.category != config.category || session.mode != config.mode {
+            let needCategory = session.category != targetConfig.category
+                || session.mode != targetConfig.mode
+                || recoveryState.isFailing
+            if needCategory {
                 CCPTTTrace.mark("自愈（\(reason)）：setCategory 开始（当前 \(session.category.rawValue)/\(session.mode.rawValue)）")
-                try session.setCategory(config.category, mode: config.mode, options: config.categoryOptions)
+                try session.setCategory(targetConfig.category, mode: targetConfig.mode, options: targetConfig.categoryOptions)
                 CCPTTTrace.mark("自愈：setCategory 返回")
             }
+            try? session.setPreferredIOBufferDuration(0.02)
             CCPTTTrace.mark("自愈（\(reason)）：setActive(true) 开始")
             try session.setActive(true)
             CCPTTTrace.mark("自愈：setActive(true) 返回")
-            observer.markActive(lastConfig)
-            lastRecovery = "\(reason) → 已重新激活（引擎在跑：\(AudioManager.shared.isEngineRunning)）"
+            if targetConfig.category == .playAndRecord {
+                try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+            }
+            observer.markActive(targetConfig)
+            lastConfig = targetConfig
+            isReleased = false
+            let prevFailures = recoveryState.recordSuccess()
+            recoveryFailures = 0
+            recoveryBannerTitle = nil
+            recoveryBannerDetail = nil
+            let retryNote = prevFailures > 0 ? "（经 \(prevFailures) 次失败后恢复）" : ""
+            lastRecovery = "\(reason) → 已重新激活\(retryNote)（引擎在跑：\(AudioManager.shared.isEngineRunning)）"
+            print("[CCAudioSessionPolicy] \(lastRecovery)")
+            log("自愈：\(lastRecovery)")
+            // 激活恢复后同步外围音频状态（路由首选入、NowPlaying、耳机模式、后台挂麦）
+            Self.followOutputForInput(session, why: "自愈(\(reason))")
+            #if os(iOS)
+                if prevFailures > 0 {
+                    CCNowPlaying.shared.setSystemControls(isExclusiveActive)
+                    CCHeadsetMute.shared.evaluate("音频自愈恢复")
+                    CCBackgroundMic.shared.retryIfNeeded(reason: "音频自愈恢复")
+                }
+            #endif
         } catch {
-            lastRecovery = "\(reason) → 重新激活失败: \(error)"
+            observer.invalidateActive()
+            scheduleRecoveryRetry(reason: reason, errorText: "\(error)")
         }
-        print("[CCAudioSessionPolicy] \(lastRecovery)")
-        log("自愈：\(lastRecovery)")
     }
 
     // MARK: - 观察者
@@ -827,6 +1012,8 @@ final class CCAudioSessionPolicy {
         /// 配置失败那条路 config 也是 nil，但那不是让出状态，
         /// 那种时候恰恰需要自愈去救。两件事挤在一个信号里迟早混。
         var onApply: ((String, Bool, Bool, AudioSessionConfiguration?) -> Void)?
+        /// 配置 / `setActive(true)` 失败时通知外层安排退避重试。
+        var onApplyFailure: ((String) -> Void)?
 
         func engineWillEnable(_ engine: AVAudioEngine,
                               isPlayoutEnabled: Bool,
@@ -876,8 +1063,9 @@ final class CCAudioSessionPolicy {
         private var foreground = false
         /// 最近一次 setActive(true) 用的配置。同一套已经激活着就不再碰会话。释放时清空。
         private var activeKey: String?
-        /// 闲置休眠中：引擎闲着时交还会话，不常驻。
-        private var idleSuspended = false
+        /// 会话挂起态（闲置休眠 或 挂断全部）：引擎闲着时交还会话，不常驻。
+        private var sessionSuspended = false
+        private var suspendLabel = "闲置休眠"
         /// 插着外接麦（`CCExternalMic`）：独占时用 `voiceNoteExternalMic`（不带 HFP）。
         private var externalMic = false
 
@@ -929,13 +1117,17 @@ final class CCAudioSessionPolicy {
             lock.unlock()
         }
 
-        /// 闲置休眠（见外层 `setIdleSuspended`）。做法同 `setHeadsetControl`：记下、清去重键、按最近状态重算。
-        func setIdleSuspended(_ on: Bool) {
+        /// 进 / 出挂起态（闲置休眠 或 挂断全部）。
+        /// `forceIfEngineStopped`：挂断全部后若引擎已停但 `last` 还留着旧的 `playout=true`，按 `(false, false)` 立刻交还。
+        func setSessionSuspended(_ on: Bool, label: String, forceIfEngineStopped: Bool = false) {
             lock.lock()
-            idleSuspended = on
+            sessionSuspended = on
+            suspendLabel = label
             lastKey = nil
             if !on { activeKey = nil }    // 交还过了：醒来必须重新 setActive(true)，别被「已激活」挡住
-            let state = last ?? (playout: false, recording: false)
+            let state: (playout: Bool, recording: Bool) = (on && forceIfEngineStopped)
+                ? (playout: false, recording: false)
+                : (last ?? (playout: false, recording: false))
             lock.unlock()
             apply(isPlayoutEnabled: state.playout, isRecordingEnabled: state.recording)
         }
@@ -968,23 +1160,23 @@ final class CCAudioSessionPolicy {
             last = (isPlayoutEnabled, isRecordingEnabled)
             // 去重键带上模式：同一个放音状态、模式变了，也要重设。
             // 前后台**不进**去重键：会话只跟「耳机控制」开关绑定，不跟前后台绑定（Chris 12-07 18:40）。
-            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)-\(idleSuspended)-\(externalMic)"
+            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)-\(sessionSuspended)-\(externalMic)"
             guard key != lastKey else { return }   // 同一个状态别反复 setCategory
             lastKey = key
 
             let session = AVAudioSession.sharedInstance()
 
-            // 闲置休眠（`CCIdleSleep`）：引擎闲着就交还会话，让 iOS 能挂起 App。
-            // 引擎还在放 / 录（房间还没断干净）就照常配，等 `engineDidDisable` 带着「都不要」再进来。
-            if idleSuspended, !isPlayoutEnabled, !isRecordingEnabled, !voiceNote {
+            // 挂断全部 / 闲置休眠：引擎闲着就交还会话（`.notifyOthersOnDeactivation`），把音频还给别的 App。
+            // 引擎还在放 / 录（房间还没断干净）就等 `engineDidDisable` 带着「都不要」再进来，或由兜底重试触发。
+            if sessionSuspended, !isPlayoutEnabled, !isRecordingEnabled, !voiceNote {
                 do {
                     try session.setActive(false, options: .notifyOthersOnDeactivation)
                     activeKey = nil
-                    report("闲置休眠 → 交还音频会话（setActive false）", capturing: false, released: true)
+                    report("\(suspendLabel) → 交还音频会话（setActive false）", capturing: false, released: true)
                 } catch {
-                    // 多半是还有 I/O 在跑（别的播放器没停）。不致命：下一次引擎报状态时会再试。
+                    // 多半是还有 I/O 在跑（别的播放器或 WebRTC 还没停净）。清去重键以便下一次回调或兜底重试再交还。
                     lastKey = nil
-                    report("⚠️ 闲置休眠：交还音频会话失败 \(error.localizedDescription)", capturing: false, released: true)
+                    report("⚠️ \(suspendLabel)：交还音频会话失败 \(error.localizedDescription)", capturing: false, released: true)
                 }
                 return
             }
@@ -1047,8 +1239,11 @@ final class CCAudioSessionPolicy {
                 report("\(isRecordingEnabled ? "录音中" : voiceNote ? "按住说话录一段" : "只放音") → \(config.category.rawValue)",
                        capturing: isRecordingEnabled, released: false, config: config)
             } catch {
-                // 配置失败就当没通 —— **宁可绿灯不亮，也不能让人对着坏的麦说话。**
+                // 配置失败：必须清去重键与激活态，否则后续同状态 apply 会被静默吞掉；并通知外层走指数退避重试。
+                lastKey = nil
+                activeKey = nil
                 report("配置失败: \(error)", capturing: false)
+                onApplyFailure?("\(error)")
             }
         }
 

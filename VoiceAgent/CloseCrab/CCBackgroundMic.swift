@@ -52,11 +52,13 @@ final class CCBackgroundMic {
     private(set) var headset = false
     /// 不分前后台一直挂着的两种模式之一开着。
     private var always: Bool { external || headset }
-    /// 场景要它挂着，或外接麦 / 耳机模式要它挂着。
-    private var shouldRun: Bool { wanted || always }
+    /// 场景要它挂着，或外接麦 / 耳机模式要它挂着（挂断全部或闲置休眠期间一律不挂）。
+    private var shouldRun: Bool { !CCAudioSessionPolicy.shared.isSessionSuspended && (wanted || always) }
     /// 外接麦 / 耳机模式且引擎真在跑：按住说话（任何来源）从这台引擎写。
     var capturesForExternal: Bool { always && isRunning }
     private var observers: [NSObjectProtocol] = []
+    private var retryTask: Task<Void, Never>?
+    private var retryAttempt = 0
 
     private init() {
         // ⚠️ 12-08 14:31 实测：后台两次 AVAudioSession 打断（来电 / Siri / 别的 App 抢音频）以后，
@@ -86,11 +88,26 @@ final class CCBackgroundMic {
         restart(reason: "引擎配置变了（路由切换）")
     }
 
-    private func restart(reason: String) {
+    private func restart(reason: String, resetRetry: Bool = true) {
         if writer.isCapturing { return }       // 正在写的那段别打断；写完回前台前还会再检查
+        guard shouldRun else {
+            stop(keepWanted: false)
+            return
+        }
+        if resetRetry {
+            retryTask?.cancel()
+            retryTask = nil
+            retryAttempt = 0
+        }
         CCPTTTrace.mark("后台挂麦：重挂（\(reason)）")
         stop(keepWanted: true)
         start()
+    }
+
+    /// 音频会话自愈成功或重新连接后补起：只要应该挂着且引擎没在跑，就立刻重挂一次。
+    func retryIfNeeded(reason: String) {
+        guard shouldRun, !isRunning else { return }
+        restart(reason: reason)
     }
 
     /// 场景变了。只在独占音频开着、而且是**从前台往后台走**（active → inactive）时挂麦；
@@ -112,9 +129,24 @@ final class CCBackgroundMic {
     /// 闲置休眠（`CCIdleSleep`）：停掉、也不再「想要」挂着 —— 打断结束 / 路由切换都不会再把它挂回来。
     /// 回前台时 `scene(toActive:)` 照常清状态；下次往后台走再按独占音频开关决定挂不挂。
     func suspendForIdle() {
-        guard shouldRun || engine != nil else { return }
+        cancelRetry()
+        guard shouldRun || engine != nil || wanted else { return }
         if writer.isCapturing { _ = writer.end() }     // 正写着的那段收尾（闲置到点了，没人在按）
         stop()
+    }
+
+    /// 「挂断全部」（`CCAudioSessionPolicy.prepareDisconnect`）：停掉引擎、清场景意图和重试，
+    /// 保留 `external` / `headset` 由外层重新连接时恢复。
+    func suspendForDisconnect() {
+        cancelRetry()
+        if writer.isCapturing { _ = writer.end() }
+        stop()
+    }
+
+    private func cancelRetry() {
+        retryTask?.cancel()
+        retryTask = nil
+        retryAttempt = 0
     }
 
     /// 外接麦模式进 / 出（`CCExternalMic`）。进：没挂着就现在挂（在后台可能失败，见类注释）。
@@ -164,15 +196,33 @@ final class CCBackgroundMic {
         do {
             try e.start()
             engine = e
+            cancelRetry()
             CCPTTTrace.mark("后台挂麦：开始（\(Int(format.sampleRate)) Hz × \(format.channelCount)）")
         } catch {
             input.removeTap(onBus: 0)
             CCPTTTrace.mark("后台挂麦：起不来 \(error.localizedDescription)\(external ? "（外接麦模式：回前台再起）" : "")")
+            // 蓝牙 HFP 刚切回来时 CoreAudio 可能尚未就绪（如 avfaudio 2003329396），做短退避补起。
+            if shouldRun, let delay = CCAudioRecoveryRules.BackgroundMicRetry.delay(attempt: retryAttempt) {
+                let nextAttempt = retryAttempt + 1
+                retryAttempt = nextAttempt
+                retryTask?.cancel()
+                CCPTTTrace.mark("后台挂麦：\(String(format: "%.1f", delay))s 后补起（第 \(nextAttempt) 次）")
+                retryTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(delay))
+                    guard let self, !Task.isCancelled else { return }
+                    self.retryTask = nil
+                    guard self.shouldRun, !self.isRunning else { return }
+                    self.restart(reason: "启动失败补起#\(nextAttempt)", resetRetry: false)
+                }
+            }
         }
     }
 
     private func stop(keepWanted: Bool = false) {
-        if !keepWanted { wanted = false }
+        if !keepWanted {
+            wanted = false
+            cancelRetry()
+        }
         stopWhenIdle = false
         guard let e = engine else { return }
         e.inputNode.removeTap(onBus: 0)

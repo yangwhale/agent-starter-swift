@@ -1041,6 +1041,10 @@ final class CCRooms {
     /// 把所有在线房间都连上。启动页那颗按钮走这里。
     func startAll() async {
         CCDiagLog.shared.write("CCRooms", "开始：连全部勾选的房间（\(config.onlineRooms)）")
+        #if os(iOS) || os(visionOS)
+            // 若此前点过「挂断全部」，先按用户开关恢复音频会话 / NowPlaying / 耳机模式 / 后台挂麦，再连房间。
+            CCAudioSessionPolicy.shared.resumeFromDisconnect()
+        #endif
         wantConnected = true
         sync()
         // 并发连，不要一个个排队 —— 六个房间串行连，最后一个要等到天荒地老。
@@ -1060,10 +1064,29 @@ final class CCRooms {
         // 先清「连接中」：挂断发生在某个房间还在连的途中时，
         // 那个名字会永远留在集合里，方块上的转圈就再也停不下来。
         connecting.removeAll()
+        // 1. 先停掉正在录的语音段和本地回复播放
+        for slot in slots where slot.voiceNote.phase.isHeld {
+            slot.voiceNote.cancel()
+        }
+        CCLiveTimeshift.shared.jumpToLatest()
+        if CCLocalReplyPlayer.shared.room != nil { CCLocalReplyPlayer.shared.stop() }
+        // 2. 退出独占音频 / 无手模式一的实际占用（保留用户开关，重连再恢复）：
+        //    退出 CCHeadsetMute（取消系统静音）、停 CCBackgroundMic、撤 NowPlaying 与远程命令。
+        #if os(iOS) || os(visionOS)
+            CCAudioSessionPolicy.shared.prepareDisconnect()
+        #endif
+        // 3. 逐房闭麦并断开连接，让 LiveKit 音频引擎真正停下来
         for slot in slots {
+            _ = try? await slot.session.room.localParticipant.setMicrophone(enabled: false)
             await slot.session.end()
             slot.session.restoreMessageHistory([])
         }
+        // 4. 引擎停掉后交还音频会话（setActive false + .notifyOthersOnDeactivation），把音频还给别的 App
+        #if os(iOS) || os(visionOS)
+            CCAudioSessionPolicy.shared.releaseForDisconnect()
+        #elseif os(macOS)
+            await CCMacMicRelease.dropAlwaysPrepared(reason: "挂断全部")
+        #endif
     }
 
     /// 闲置休眠（`CCIdleSleep`，iOS）：断开所有房间，**不触发重连**。

@@ -46,13 +46,18 @@ final class CCHeadsetMute {
         evaluate("启动")
     }
 
-    /// 路由 / 独占开关 / 外接麦变了，回前台：重新判一次该不该在模式里。
+    /// 路由 / 独占开关 / 外接麦变了，回前台，或挂断全部 / 闲置休眠：重新判一次该不该在模式里。
     func evaluate(_ why: String) {
-        guard started, !CCAudioSessionPolicy.shared.idleSuspended else { return }
+        guard started else { return }
+        let suspended = CCAudioSessionPolicy.shared.isSessionSuspended
         let route = AVAudioSession.sharedInstance().currentRoute
         let bt = route.inputs.contains { $0.portType == .bluetoothHFP }
-        let want = CCHeadsetMuteRules.shouldBeActive(exclusive: CCAudioSessionPolicy.shared.isExclusiveActive, bluetoothInput: bt,
-                                                     externalMic: CCExternalMic.shared.active, micAlwaysOn: micOn())
+        let want = !suspended && CCHeadsetMuteRules.shouldBeActive(
+            exclusive: CCAudioSessionPolicy.shared.isExclusiveActive,
+            bluetoothInput: bt,
+            externalMic: CCExternalMic.shared.active,
+            micAlwaysOn: micOn()
+        )
         guard want != active else { return }
         if want {
             active = true

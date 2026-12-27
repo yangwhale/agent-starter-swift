@@ -2284,8 +2284,12 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
                     )
                 }
             case let .startTalking(roomName):
-                guard let slot = rooms?.slots.first(where: { $0.name == roomName }) else {
-                    log("⚠️ 无手模式一：开始说话失败，找不到房间 \(roomName)")
+                guard !CCAudioSessionPolicy.shared.isSessionSuspended else {
+                    log("无手模式一：已挂断或休眠，忽略点头开始说话")
+                    continue
+                }
+                guard let slot = rooms?.slots.first(where: { $0.name == roomName && $0.session.isConnected }) else {
+                    log("⚠️ 无手模式一：开始说话失败，房间未连接 \(roomName)")
                     continue
                 }
                 CCIdleSleep.shared.touch(.remoteCommand)
