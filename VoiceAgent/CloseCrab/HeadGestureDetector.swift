@@ -41,12 +41,12 @@ nonisolated struct HeadGestureConfig: Sendable, Equatable {
     /// 回正比例：相对峰值位移至少回摆 45%，确认一去一回而非单向偏头。
     var returnToCenterRatio: Double = 0.45
     /// 动作窗口最短/最长总时长（秒）；
-    /// - nod 收紧至 0.45s（挡掉 780–1200ms 慢点头误触，Chris 12-27 09:46 真点头 260–280ms）；
+    /// - nod 收紧至 0.80s（Chris 12-27 09:49 定：挡掉 960–1200ms 慢误触，保留 12-24 正常 0.50–0.70s 点头；780ms/420ms 大幅误触由 nodMaxAmplitudeRad=0.20 拦截）；
     /// - wobble 收紧至 0.85s（挡掉 1060–1140ms 停步慢歪，真摆头 300–700ms）；
     /// - shake 收紧至 0.95s。
     var minDurationSec: Double = 0.16
     var maxDurationSec: Double = 1.60
-    var nodMaxDurationSec: Double = 0.45
+    var nodMaxDurationSec: Double = 0.80
     var wobbleMaxDurationSec: Double = 0.85
     var shakeMaxDurationSec: Double = 0.95
     /// 段间最长低速停顿（秒；超过 0.40s 清零重来，断续动作不凑数，同时不误杀 1s 慢摇）。

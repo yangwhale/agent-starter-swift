@@ -355,12 +355,12 @@ do {
     check(rSW.events.filter { $0.kind == .wobble }.isEmpty,
           "超时慢摆头 (dur>0.85s) 必须被拒，实际 \(rSW.events)")
 
-    // 5c. 12-27 09:45–09:46 nod 收紧实证（时长 <= 450ms、幅度 <= 0.20 rad）：
-    //     第 5/6 次快速小幅真点头通过；第 1–4 次大幅/慢速误触拒绝并记「幅度过大 / 太慢」；wobble/shake/circle 参数不变
+    // 5c. 12-27 09:45–09:49 nod 收紧实证（时长 <= 800ms、幅度 <= 0.20 rad）：
+    //     第 5/6 次快速小幅真点头及 12-24 正常 500–700ms 小幅点头通过；第 1–4 次大幅/慢速误触全部拒绝并记「幅度过大 / 太慢」；wobble/shake/circle 参数不变
     for (label, segDur, amp) in [
         ("09:46:02真点头#5(dur≈280ms, amp=0.11)", 0.12, 0.11),
         ("09:46:03真点头#6(dur≈260ms, amp=0.13)", 0.11, 0.13),
-        ("快速小幅点头上限内(dur≈380ms, amp=0.17)", 0.16, 0.17),
+        ("12-24正常小幅点头(dur≈600ms, amp=0.16)", 0.24, 0.16),
     ] {
         var cTrueNod = HeadGestureClassifier()
         prime(&cTrueNod)
@@ -371,7 +371,7 @@ do {
               "\(label) 必须稳稳通过 nod，实际 \(rTN.events) / \(rTN.rejections)")
     }
 
-    // 误触 #1–#3（慢且大幅：dur 780–1200ms, amp 0.22–0.60）→ 全部拒绝
+    // 误触 #1–#3（#1 1200ms/0.60、#3 960ms/0.22 超时长且超幅；#2 780ms/0.27 时长内但超幅）→ 全部拒绝
     for (label, segDur, amp) in [
         ("09:45:09误触#1(dur≈1200ms, amp=0.60)", 0.52, 0.60),
         ("09:45:14误触#2(dur≈780ms, amp=0.27)", 0.34, 0.27),
@@ -389,7 +389,7 @@ do {
               "\(label) 必须被拒，实际 \(rFN.events)")
     }
 
-    // 误触 #4（时长 <= 450ms 但幅度过大：dur≈420ms, amp=0.28 > 0.20）→ 拒绝并记「幅度过大」
+    // 误触 #4（时长 <= 800ms 但幅度过大：dur≈420ms, amp=0.28 > 0.20）→ 拒绝并记「幅度过大」
     var cWideNod = HeadGestureClassifier()
     prime(&cWideNod)
     var wideNodSeq = synthTiltedAxisGesture(axis: .nod, startT: 1.0, segDur: 0.18, worldAmp: 0.28, segments: [-1.0, 1.0, -1.0], otherCoupling: 0.15)
@@ -403,23 +403,23 @@ do {
     check(rWN.rejections.contains { $0.candidate == .nod && $0.reason == .excessiveAmplitude },
           "超幅点头应记「幅度过大」，实际 \(rWN.rejections)")
 
-    // 单独卡时长：小幅够速但偏慢（amp=0.18 <= 0.20、peak>=0.85，但 dur≈660ms > 450ms）→ 拒绝并记「太慢」
+    // 单独卡时长：小幅够速但拖长超 800ms（amp=0.18 <= 0.20、peak>=0.85、段间停顿 0.18s <= 0.40s，总时长 > 800ms）→ 拒绝并记「太慢」
     var cSlowNod = HeadGestureClassifier()
     prime(&cSlowNod)
-    var slowNodSeq = synthTiltedAxisGesture(axis: .nod, startT: 1.0, segDur: 0.28, worldAmp: 0.18, segments: [-1.0, 1.0, -1.0], otherCoupling: 0.15)
+    var slowNodSeq = synthTiltedAxisGesture(axis: .nod, startT: 1.0, segDur: 0.24, worldAmp: 0.18, segments: [-1.0, 1.0, -1.0], pauseSec: 0.24, otherCoupling: 0.15)
     let snEnd = slowNodSeq.last!.timestamp
     for i in 1 ... 30 {
         slowNodSeq.append(HeadGestureSample(timestamp: snEnd + Double(i) * 0.02, pitch: 0, yaw: 0, roll: 0, rotX: 0, rotY: 0, rotZ: 0, gravityX: 0, gravityY: 0, gravityZ: -1))
     }
     let rSN = feed(&cSlowNod, slowNodSeq)
     check(rSN.events.filter { $0.kind == .nod }.isEmpty,
-          "小幅慢点头 (dur>450ms) 必须被拒，实际 \(rSN.events)")
+          "小幅慢点头 (dur>800ms) 必须被拒，实际 \(rSN.events)")
     check(rSN.rejections.contains { $0.candidate == .nod && $0.reason == .tooSlow },
           "超时慢点头应记「太慢」，实际 \(rSN.rejections)")
 
     // 确认 wobble / shake / circle 门槛保持不变
     let cfgCheck = HeadGestureConfig.round2
-    check(cfgCheck.nodMaxDurationSec == 0.45 && cfgCheck.nodMaxAmplitudeRad == 0.20
+    check(cfgCheck.nodMaxDurationSec == 0.80 && cfgCheck.nodMaxAmplitudeRad == 0.20
           && cfgCheck.wobblePeakRate == 1.10 && cfgCheck.wobbleMaxDurationSec == 0.85
           && cfgCheck.shakeMaxDurationSec == 0.95 && cfgCheck.shakeMaxAmplitudeRad == 0.78
           && cfgCheck.circleMinSweptAngleRad == 6.15,
