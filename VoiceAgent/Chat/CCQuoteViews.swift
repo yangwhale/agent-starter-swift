@@ -252,7 +252,9 @@ struct CCQuoteBlock: View {
     let textSize: CGFloat
     let maxWidth: CGFloat
     @Environment(\.ccOpenAttachment) private var openAttachment
-    @State private var preview: URL?
+    #if os(iOS) || os(macOS)
+        @State private var preview: CCQuickLookItem?
+    #endif
 
     /// 引用块最宽多少（微信的引用块明显比长气泡窄，只是个提示，不是正文）。
     static let blockMax: CGFloat = 320
@@ -267,7 +269,7 @@ struct CCQuoteBlock: View {
         // 长按 / 右键：同一张浮层卡片（12-16 二次返工）。文字有「拷贝」大按钮；「定位到原消息」放列表项。
         .ccMessageMenu(menuActions)
         #if os(iOS) || os(macOS)
-        .quickLookPreview($preview)
+        .ccQuickLookPreview($preview)
         #endif
     }
 
@@ -300,7 +302,13 @@ struct CCQuoteBlock: View {
             return
         }
         CCQuoteOpen.open(slot: slot, att: a, openAttachment: openAttachment) { url in
-            if let url { preview = url } else { slot.quoteJump = quote }   // 取不到（过期）：退回定位 / 小页
+            if let url {
+                #if os(iOS) || os(macOS)
+                    preview = CCQuickLookItem(url: url, name: a.name.isEmpty ? url.lastPathComponent : a.name)
+                #endif
+            } else {
+                slot.quoteJump = quote   // 取不到（过期）：退回定位 / 小页
+            }
         }
     }
 }
@@ -335,7 +343,9 @@ struct CCQuoteMissingSheet: View {
     let quote: CCQuoteRef
     @Environment(\.dismiss) private var dismiss
     @Environment(\.ccOpenAttachment) private var openAttachment
-    @State private var preview: URL?
+    #if os(iOS) || os(macOS)
+        @State private var preview: CCQuickLookItem?
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -349,7 +359,11 @@ struct CCQuoteMissingSheet: View {
                 if quote.isAttachment, let a = quote.att {
                     Button {
                         if CCAttachMeta.validID(a.id) {
-                            CCQuoteOpen.open(slot: slot, att: a, openAttachment: openAttachment) { preview = $0 }
+                            CCQuoteOpen.open(slot: slot, att: a, openAttachment: openAttachment) { url in
+                                #if os(iOS) || os(macOS)
+                                    preview = url.map { CCQuickLookItem(url: $0, name: a.name.isEmpty ? $0.lastPathComponent : a.name) }
+                                #endif
+                            }
                         }
                     } label: {
                         Label { Text(verbatim: a.name.isEmpty ? "打开" : a.name) } icon: {
@@ -375,7 +389,7 @@ struct CCQuoteMissingSheet: View {
             .frame(minWidth: 420, idealWidth: 480, minHeight: 260, idealHeight: 360)
         #endif
         #if os(iOS) || os(macOS)
-        .quickLookPreview($preview)
+        .ccQuickLookPreview($preview)
         #endif
     }
 }

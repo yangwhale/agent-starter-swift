@@ -200,6 +200,7 @@ struct CCAttachViewerItem: Identifiable {
     let name: String
     /// 原件过期了、只能看缩略图。
     let thumbOnly: Bool
+    var mime: String = ""
     var id: String { url.path }
 }
 
@@ -306,16 +307,16 @@ struct CCAttachImageBubble: View {
         let store = CCFileStore.shared
         if let u = slot.attach.localFile(meta.id) ?? store.fullURL(room: slot.name, id: meta.id) {
             store.touch(u)
-            viewer = CCAttachViewerItem(url: u, name: meta.name, thumbOnly: false)
+            viewer = CCAttachViewerItem(url: u, name: meta.name, thumbOnly: false, mime: meta.mime)
             return
         }
         Task {
             if let u = await store.fetch(slot, id: meta.id, variant: .full, sizeHint: meta.size) {
-                viewer = CCAttachViewerItem(url: u, name: meta.name, thumbOnly: false)
+                viewer = CCAttachViewerItem(url: u, name: meta.name, thumbOnly: false, mime: meta.mime)
             } else if store.status(room: slot.name, id: meta.id, variant: .full) == .expired,
                       let t = store.thumbURL(room: slot.name, id: meta.id) {
                 // 原件过期：缩略图在本地就照样能看（设计 §4.4「过期」那一行）。
-                viewer = CCAttachViewerItem(url: t, name: meta.name, thumbOnly: true)
+                viewer = CCAttachViewerItem(url: t, name: meta.name, thumbOnly: true, mime: meta.mime)
             }
         }
     }
@@ -327,7 +328,9 @@ struct CCAttachImageBubble: View {
 struct CCAttachFileCard: View {
     let slot: CCRoomSlot
     let meta: CCAttachMeta
-    @State private var preview: URL?
+    #if os(iOS) || os(macOS)
+        @State private var preview: CCQuickLookItem?
+    #endif
     @State private var viewer: CCFileViewerItem?
     /// 2026-12-14 sidebar 第一期：Mac / iPad 默认在 sidebar 开文件 tab、iPhone 推入单页，**都不再弹 sheet**；
     /// 不归它们管的（iOS 的 Office / 表格）返回 false，照旧模态 Quick Look。环境里没有（visionOS）也走老路。
@@ -384,7 +387,7 @@ struct CCAttachFileCard: View {
             CCAttachMenuPreview(meta: meta, thumb: nil, size: nil)
         }
         #if os(iOS) || os(macOS)
-        .quickLookPreview($preview)
+        .ccQuickLookPreview($preview)
         #endif
         .sheet(item: $viewer) { item in
             #if os(macOS)
@@ -412,9 +415,11 @@ struct CCAttachFileCard: View {
     private func show(_ u: URL) {
         let kind = CCFileViewerRules.kind(name: meta.name, mime: meta.mime)
         if kind == .quickLook {
-            preview = u
+            #if os(iOS) || os(macOS)
+                preview = CCQuickLookItem(url: u, name: meta.name, mime: meta.mime)
+            #endif
         } else {
-            viewer = CCFileViewerItem(url: u, name: meta.name, kind: kind)
+            viewer = CCFileViewerItem(url: u, name: meta.name, kind: kind, mime: meta.mime)
         }
     }
 }
@@ -451,8 +456,8 @@ private struct CCAttachMenuPreview: View {
     }
 }
 
-/// 长按 / 右键菜单：分享、（Mac）存储为… / 在 Finder 中显示 / 用默认应用打开、（iOS 图片）存到相册。
-/// 本地还没有原件时只给「下载」一项，取回来以后再长按就有全部。
+/// 长按 / 右键菜单：始终提供「分享」（本地未缓存时自动拉取后弹出系统分享面板），
+/// 已下载后另提供（Mac）存储为… / 在 Finder 中显示 / 用默认应用打开、（iOS 图片）存到相册 / 拷贝图片。
 private struct CCAttachMenu: View {
     let slot: CCRoomSlot
     let meta: CCAttachMeta
@@ -466,8 +471,15 @@ private struct CCAttachMenu: View {
             }
         }
         if let u = slot.attach.localFile(meta.id) ?? CCFileStore.shared.fullURL(room: slot.name, id: meta.id) {
-            CCAttachFileActions(url: u, name: meta.name, image: meta.isImage)
+            CCAttachFileActions(url: u, name: meta.name, image: meta.isImage, mime: meta.mime)
         } else {
+            #if os(iOS) || os(macOS)
+                Button {
+                    CCFileShare.fetchAndPresent(slot: slot, meta: meta)
+                } label: {
+                    Label { Text(verbatim: "分享") } icon: { Image(systemName: "square.and.arrow.up") }
+                }
+            #endif
             Button {
                 Task { _ = await CCFileStore.shared.fetch(slot, id: meta.id, variant: .full, sizeHint: meta.size) }
             } label: {
@@ -482,13 +494,26 @@ struct CCAttachFileActions: View {
     let url: URL
     let name: String
     let image: Bool
+    var mime: String = ""
+    var includeShare: Bool = true
 
     var body: some View {
-        ShareLink(item: url) {
-            Label { Text(verbatim: "分享…") } icon: { Image(systemName: "square.and.arrow.up") }
+        if includeShare {
+            #if os(iOS) || os(macOS)
+                Button {
+                    CCFileShare.present(url: url, name: name, mime: mime)
+                } label: {
+                    Label { Text(verbatim: "分享") } icon: { Image(systemName: "square.and.arrow.up") }
+                }
+            #else
+                ShareLink(item: url) {
+                    Label { Text(verbatim: "分享") } icon: { Image(systemName: "square.and.arrow.up") }
+                }
+            #endif
         }
         #if os(macOS)
-            Button { CCAttachMac.saveAs(url, name: name) } label: {
+            let namedURL = CCFileShare.prepareURL(sourceURL: url, originalName: name, mime: mime)
+            Button { CCAttachMac.saveAs(namedURL, name: name) } label: {
                 Label { Text(verbatim: "存储为…") } icon: { Image(systemName: "square.and.arrow.down") }
             }
             if image {
@@ -496,10 +521,10 @@ struct CCAttachFileActions: View {
                     Label { Text(verbatim: "拷贝图片") } icon: { Image(systemName: "doc.on.doc") }
                 }
             }
-            Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: {
+            Button { NSWorkspace.shared.activateFileViewerSelecting([namedURL]) } label: {
                 Label { Text(verbatim: "在 Finder 中显示") } icon: { Image(systemName: "folder") }
             }
-            Button { NSWorkspace.shared.open(url) } label: {
+            Button { NSWorkspace.shared.open(namedURL) } label: {
                 Label { Text(verbatim: "用默认应用打开") } icon: { Image(systemName: "arrow.up.forward.app") }
             }
         #elseif os(iOS)
@@ -578,17 +603,33 @@ struct CCAttachViewer: View {
                     .truncationMode(.middle)
                 Spacer(minLength: 0)
                 if !item.thumbOnly {
-                    Menu {
-                        CCAttachFileActions(url: item.url, name: item.name, image: true)
-                    } label: {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 17, weight: .semibold))
-                            .frame(width: 36, height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(verbatim: "分享或存储"))
+                    #if os(iOS) || os(macOS)
+                        Menu {
+                            CCAttachFileActions(url: item.url, name: item.name, image: true, mime: item.mime, includeShare: false)
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.system(size: 17, weight: .semibold))
+                                .frame(width: 36, height: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(verbatim: "更多操作"))
+
+                        CCShareButton(url: item.url, name: item.name, mime: item.mime, foreground: .white)
+                    #else
+                        Menu {
+                            CCAttachFileActions(url: item.url, name: item.name, image: true, mime: item.mime)
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 17, weight: .semibold))
+                                .frame(width: 36, height: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(verbatim: "分享或存储"))
+                    #endif
                 }
             }
             .foregroundStyle(.white)

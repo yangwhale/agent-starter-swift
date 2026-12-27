@@ -26,6 +26,7 @@ struct CCFileViewerItem: Identifiable, Equatable {
     let url: URL
     let name: String
     let kind: CCFileViewerRules.Kind
+    var mime: String = ""
     var id: String { url.path }
 }
 
@@ -254,6 +255,8 @@ struct CCFileViewer: View {
     /// 嵌在 sidebar 文件 tab / iPhone 单页里（2026-12-14 sidebar 第一期）：不画 sheet 外壳，顶栏的「源文件 / 换行 / 存储 /
     /// 分享」挪到内容区顶上的一条细工具栏；网页里点的链接交给环境里的 openURL（sidebar 浏览器 tab 或系统）。
     var embedded = false
+    /// 外层导航栏已有分享按钮（如 iPhone `CCPhoneFilePage`）时隐藏工具栏里的重复分享按钮。
+    var hideShare = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.ccOpenLocalPage) private var openLocalPage
@@ -269,9 +272,10 @@ struct CCFileViewer: View {
     /// 「在浏览器中打开」前的确认框（会执行脚本、可能联网）。
     @State private var confirmBrowser = false
 
-    init(item: CCFileViewerItem, embedded: Bool = false) {
+    init(item: CCFileViewerItem, embedded: Bool = false, hideShare: Bool = false) {
         self.item = item
         self.embedded = embedded
+        self.hideShare = hideShare
         switch item.kind {
         case let .text(w): _wrap = State(initialValue: w)
         case .markdown: _wrap = State(initialValue: true)
@@ -401,7 +405,7 @@ struct CCFileViewer: View {
             }
             #if !os(macOS)
             .sheet(isPresented: $exporting) {
-                CCExportPicker(url: item.url).ignoresSafeArea()
+                CCExportPicker(url: CCFileShare.prepareURL(sourceURL: item.url, originalName: item.name, mime: item.mime)).ignoresSafeArea()
             }
             #endif
         } else {
@@ -449,7 +453,7 @@ struct CCFileViewer: View {
                     }
             }
             .sheet(isPresented: $exporting) {
-                CCExportPicker(url: item.url).ignoresSafeArea()
+                CCExportPicker(url: CCFileShare.prepareURL(sourceURL: item.url, originalName: item.name, mime: item.mime)).ignoresSafeArea()
             }
         #endif
     }
@@ -533,7 +537,8 @@ struct CCFileViewer: View {
         }
         Button {
             #if os(macOS)
-                CCAttachMac.saveAs(item.url, name: item.name)
+                let namedURL = CCFileShare.prepareURL(sourceURL: item.url, originalName: item.name, mime: item.mime)
+                CCAttachMac.saveAs(namedURL, name: item.name)
             #else
                 exporting = true
             #endif
@@ -541,12 +546,21 @@ struct CCFileViewer: View {
             Label { Text(verbatim: "存储") } icon: { Image(systemName: "square.and.arrow.down") }
         }
         .help(Text(verbatim: "存储为…"))
-        ShareLink(item: item.url) {
-            Label { Text(verbatim: "分享") } icon: { Image(systemName: "square.and.arrow.up") }
+        if !hideShare {
+            #if os(iOS) || os(macOS)
+                CCShareButton(url: item.url, name: item.name, mime: item.mime, compact: embedded)
+            #else
+                ShareLink(item: item.url) {
+                    Label { Text(verbatim: "分享") } icon: { Image(systemName: "square.and.arrow.up") }
+                }
+                .help(Text(verbatim: "分享"))
+            #endif
         }
-        .help(Text(verbatim: "分享"))
         #if os(macOS)
-            Button { NSWorkspace.shared.open(item.url) } label: {
+            Button {
+                let namedURL = CCFileShare.prepareURL(sourceURL: item.url, originalName: item.name, mime: item.mime)
+                NSWorkspace.shared.open(namedURL)
+            } label: {
                 Label { Text(verbatim: "用默认应用打开") } icon: { Image(systemName: "arrow.up.forward.app") }
             }
             .help(Text(verbatim: "用默认应用打开"))

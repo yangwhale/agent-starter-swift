@@ -29,12 +29,14 @@ struct CCSidebarFileView: View {
     let id: String
     let name: String
     let mime: String
+    /// iPhone 推入单页（`CCPhoneFilePage`）时导航栏右上角已自带系统分享按钮，避免内容区顶部再重复一颗。
+    var navHasShare: Bool = false
 
     @State private var url: URL?
     @State private var thumbOnly = false
     @State private var attempt = 0
     #if os(iOS)
-        @State private var preview: URL?
+        @State private var preview: CCQuickLookItem?
     #endif
 
     private var store: CCSidebarStore { .shared }
@@ -100,27 +102,89 @@ struct CCSidebarFileView: View {
         let viewerKind = CCFileViewerRules.kind(name: name, mime: mime)
         switch CCSidebarRules.fileClass(name: name, mime: mime, isImage: isImage, viewerKind: viewerKind != .quickLook) {
         case .viewer:
-            CCFileViewer(item: CCFileViewerItem(url: u, name: name, kind: viewerKind), embedded: true)
+            CCFileViewer(
+                item: CCFileViewerItem(url: u, name: name, kind: viewerKind, mime: mime),
+                embedded: true,
+                hideShare: navHasShare
+            )
         case .pdf:
-            CCPDFKitView(url: u)
+            if navHasShare {
+                CCPDFKitView(url: u)
+            } else {
+                VStack(spacing: 0) {
+                    fileActionBar(url: u)
+                    CCPDFKitView(url: u)
+                }
+            }
         case .image:
-            CCSidebarImageView(url: u, name: name, thumbOnly: thumbOnly)
+            CCSidebarImageView(url: u, name: name, mime: mime, thumbOnly: thumbOnly, hideShare: navHasShare)
         case .other:
             #if os(macOS)
-                CCQuickLookView(url: u)
+                VStack(spacing: 0) {
+                    fileActionBar(url: u)
+                    CCQuickLookView(url: CCFileShare.prepareURL(sourceURL: u, originalName: name, mime: mime))
+                }
             #else
                 VStack(spacing: 12) {
                     Image(systemName: CCAttachRules.fileSymbol(name: name, mime: mime))
                         .font(.system(size: 40)).foregroundStyle(CCStepsLook.accent)
                     Text(verbatim: name).font(.system(size: 14, weight: .medium)).lineLimit(2)
-                    Button { preview = u } label: { Text(verbatim: "预览") }
-                        .buttonStyle(.borderedProminent)
-                        .tint(CCStepsLook.accent)
+                    HStack(spacing: 12) {
+                        Button { preview = CCQuickLookItem(url: u, name: name, mime: mime) } label: { Text(verbatim: "预览") }
+                            .buttonStyle(.borderedProminent)
+                            .tint(CCStepsLook.accent)
+                        Button { CCFileShare.present(url: u, name: name, mime: mime) } label: {
+                            Label { Text(verbatim: "分享") } icon: { Image(systemName: "square.and.arrow.up") }
+                        }
+                        .buttonStyle(.bordered)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .quickLookPreview($preview)
+                .ccQuickLookPreview($preview)
             #endif
         }
+    }
+
+    /// sidebar 文件 tab 顶部细工具栏（PDF / Mac Quick Look）：文件名 ＋ 右上角分享 / 存储为 / 用默认应用打开。
+    private func fileActionBar(url u: URL) -> some View {
+        HStack(spacing: 10) {
+            Text(verbatim: name)
+                .font(.system(size: 12))
+                .foregroundStyle(CCStepsLook.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 0)
+            #if os(macOS)
+                let namedURL = CCFileShare.prepareURL(sourceURL: u, originalName: name, mime: mime)
+                Button { CCAttachMac.saveAs(namedURL, name: name) } label: {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 13))
+                        .foregroundStyle(CCStepsLook.secondary)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .help(Text(verbatim: "存储为…"))
+            #endif
+            CCShareButton(url: u, name: name, mime: mime, compact: true)
+            #if os(macOS)
+                Button {
+                    let namedURL = CCFileShare.prepareURL(sourceURL: u, originalName: name, mime: mime)
+                    NSWorkspace.shared.open(namedURL)
+                } label: {
+                    Image(systemName: "arrow.up.forward.app")
+                        .font(.system(size: 13))
+                        .foregroundStyle(CCStepsLook.secondary)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .help(Text(verbatim: "用默认应用打开"))
+            #endif
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 34)
+        .overlay(alignment: .bottom) { Rectangle().fill(CCStepsLook.separator).frame(height: 0.5) }
     }
 }
 
@@ -181,7 +245,9 @@ struct CCSidebarFileView: View {
 private struct CCSidebarImageView: View {
     let url: URL
     let name: String
+    var mime: String = ""
     let thumbOnly: Bool
+    var hideShare: Bool = false
     @State private var image: CCPlatformImage?
     @State private var scale: CGFloat = 1
     @State private var base: CGFloat = 1
@@ -202,7 +268,10 @@ private struct CCSidebarImageView: View {
                     .keyboardShortcut("=", modifiers: .command)
                 tool("arrow.up.left.and.down.right.magnifyingglass", "适合宽度") { scale = 1 }
                 tool("arrow.up.left.and.arrow.down.right", "全屏看图") {
-                    full = CCAttachViewerItem(url: url, name: name, thumbOnly: thumbOnly)
+                    full = CCAttachViewerItem(url: url, name: name, thumbOnly: thumbOnly, mime: mime)
+                }
+                if !thumbOnly && !hideShare {
+                    CCShareButton(url: url, name: name, mime: mime, compact: true)
                 }
             }
             .padding(.horizontal, 12)
@@ -613,12 +682,22 @@ private struct CCPhoneFilePage: View {
     let meta: CCAttachMeta
 
     var body: some View {
-        CCSidebarFileView(slot: slot, id: meta.id, name: meta.name, mime: meta.mime)
+        CCSidebarFileView(slot: slot, id: meta.id, name: meta.name, mime: meta.mime, navHasShare: true)
             .navigationTitle(Text(verbatim: meta.name))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(CCStepsLook.page, for: .navigationBar)
             .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        CCFileShare.fetchAndPresent(slot: slot, meta: meta)
+                    } label: {
+                        Label { Text(verbatim: "分享") } icon: { Image(systemName: "square.and.arrow.up") }
+                    }
+                    .accessibilityLabel(Text(verbatim: "分享"))
+                }
+            }
             #endif
     }
 }
