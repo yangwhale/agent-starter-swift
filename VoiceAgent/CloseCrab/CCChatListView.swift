@@ -724,6 +724,7 @@ struct CCChatMenu: View {
         .popover(isPresented: $showPopover, arrowEdge: .top) {
             popoverContent
                 .presentationCompactAdaptation(.popover)
+                .presentationBackground(CCVoiceModePalette.popoverSurface)
         }
     }
 
