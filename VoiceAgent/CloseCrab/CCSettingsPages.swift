@@ -133,6 +133,32 @@ struct CCSoundSection: View {
                 }
             }
             #if os(iOS)
+                let audioPolicy = CCAudioSessionPolicy.shared
+                Toggle(isOn: Binding(
+                    get: { audioPolicy.headsetControl },
+                    set: { audioPolicy.setHeadsetControl($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: "语音常开")
+                        Text(verbatim: CCAudioSessionPolicy.voiceAlwaysOnShortNote)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Toggle(isOn: Binding(
+                    get: { audioPolicy.handsFreeMode1 },
+                    set: { audioPolicy.setHandsFreeMode1($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: "点头说话")
+                        Text(verbatim: audioPolicy.headsetControl
+                             ? "点头开始说话，录音中再点头发送（摆头/摇头/画圈始终可用）"
+                             : "需先打开「语音常开」；关着时点头仅记日志")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(!audioPolicy.headsetControl)
                 Toggle(isOn: $config.headGestureRequireDouble) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: "手势需连做两次")

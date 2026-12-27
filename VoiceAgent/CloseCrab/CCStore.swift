@@ -34,6 +34,7 @@ nonisolated enum CCStore {
         static let mutedRooms = "cc.mutedRooms"
         static let headsetControl = "cc.audio.headsetControl"
         static let handsFreeMode1 = "cc.audio.handsFreeMode1"
+        static let voiceAlwaysOnMigrated = "cc.audio.voiceAlwaysOnMigrated.v1"
         static let externalMicPriorExclusive = "cc.audio.externalMicPriorExclusive"
         static let voiceProcessing = "cc.voiceProcessing"
         static let backdrop = "cc.backdrop"
@@ -206,28 +207,51 @@ nonisolated enum CCStore {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: Key.voiceProcessing) }
     }
 
-    /// 耳机控制模式：开 ＝ 当锁屏播放卡片的主人（AirPods 按键可用，音频独占）；
-    /// 关 ＝ 退回接耳机控制之前的样子（混音、不独占，语音输入法不用先打断我们）。
-    /// 控制栏那颗耳机按钮切它。**默认关**（Chris 2026-12-19 21:23：「以后也默认关」）。
-    /// 关着时后台不挂麦克风引擎（`CCBackgroundMic`），后台 / 锁屏照常能放声音。
-    /// 已经手动切过的人按 UserDefaults 里存的值走，不受这个默认值影响。
+    /// 一次性迁移（2026-12-27）：合并「独占音频」+「无手模式一」→「语音常开」+「点头说话」小开关。
+    /// 在首次读取 `headsetControl` / `handsFreeMode1` 前自动执行且只执行一次。
+    private static let voiceAlwaysOnMigrationOnce: Void = {
+        let defaults = UserDefaults.standard
+        let migrated = defaults.bool(forKey: Key.voiceAlwaysOnMigrated)
+        let res = CCAudioRecoveryRules.VoiceAlwaysOnMigration.migrate(
+            alreadyMigrated: migrated,
+            legacyExclusive: defaults.object(forKey: Key.headsetControl) as? Bool,
+            legacyHandsFree1: defaults.object(forKey: Key.handsFreeMode1) as? Bool
+        )
+        if res.didMigrate, !CCPowerTest.current.freezesSettings {
+            defaults.set(res.voiceAlwaysOn, forKey: Key.headsetControl)
+            defaults.set(res.nodToTalk, forKey: Key.handsFreeMode1)
+            defaults.set(true, forKey: Key.voiceAlwaysOnMigrated)
+        }
+    }()
+
+    /// 「语音常开」开关（内部变量与存储键沿用 `headsetControl`，2026-12-27 合并原「独占音频」与「无手模式一」）。
+    /// 开 ＝ 麦一直待命（未插外接麦走 AirPods HFP，插外接麦走外接麦且耳机留 A2DP、静音键即说话键；锁屏卡片 / 后台挂麦可用）；
+    /// 关 ＝ 共享混音模式。**默认关**（省电；老用户若原开着独占或无手模式一，升级后自动迁移为开）。
     static var headsetControl: Bool {
         get {
+            _ = voiceAlwaysOnMigrationOnce
             if let ov = CCPowerTest.current.headsetControl { return ov }
-            return UserDefaults.standard.object(forKey: Key.headsetControl) as? Bool ?? false
+            return UserDefaults.standard.object(forKey: Key.headsetControl) as? Bool
+                ?? CCAudioRecoveryRules.VoiceAlwaysOnMigration.defaultVoiceAlwaysOn
         }
         set {
+            _ = voiceAlwaysOnMigrationOnce
             guard !CCPowerTest.current.freezesSettings else { return }
             UserDefaults.standard.set(newValue, forKey: Key.headsetControl)
         }
     }
 
-    /// 无手模式一开关（Chris 12-24 08:41）：与「独占音频」同级且互相独立，默认关。
-    /// 打开时内部自行持麦（独占音频会话、后台挂麦、捏耳机说话等）并启用模式一手势
-    /// （点头开始/发送说话、摇头没意见发推荐项、摆头重播）；不依赖也不改动 `headsetControl`。
+    /// 「点头说话」小开关（内部变量与存储键沿用 `handsFreeMode1`，仅在「语音常开」开时生效，默认关）。
+    /// 开 ＝ 语音常开下点头开始说话、录音中再点头发送；关 ＝ 点头仅记日志。
+    /// 老用户原开着「无手模式一」的，升级后自动迁移为开。
     static var handsFreeMode1: Bool {
-        get { UserDefaults.standard.object(forKey: Key.handsFreeMode1) as? Bool ?? false }
+        get {
+            _ = voiceAlwaysOnMigrationOnce
+            return UserDefaults.standard.object(forKey: Key.handsFreeMode1) as? Bool
+                ?? CCAudioRecoveryRules.VoiceAlwaysOnMigration.defaultNodToTalk
+        }
         set {
+            _ = voiceAlwaysOnMigrationOnce
             guard !CCPowerTest.current.freezesSettings else { return }
             UserDefaults.standard.set(newValue, forKey: Key.handsFreeMode1)
         }

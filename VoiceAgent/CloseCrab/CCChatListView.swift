@@ -714,18 +714,22 @@ struct CCChatMenu: View {
                 }
             }
             #if os(iOS)
-            // 独占 / 共享音频会话与无手模式一只有 iOS 有（`CCAudioSessionPolicy` 整个文件是 iOS / visionOS 的），Mac 不放。
-            Button {
-                policy.setHeadsetControl(!policy.headsetControl)
-            } label: {
-                Label(policy.headsetControl ? "独占音频：开" : "独占音频：关",
-                      systemImage: policy.headsetControl ? "checkmark.circle.fill" : "circle")
-            }
-            Button {
-                policy.setHandsFreeMode1(!policy.handsFreeMode1)
-            } label: {
-                Label(policy.handsFreeMode1 ? "无手模式一：开" : "无手模式一：关",
-                      systemImage: policy.handsFreeMode1 ? "checkmark.circle.fill" : "circle")
+            // 「语音常开」与「点头说话」只有 iOS 有（`CCAudioSessionPolicy` / CoreMotion 为 iOS 能力），Mac 按实际能力不显示。
+            Section {
+                Button {
+                    policy.setHeadsetControl(!policy.headsetControl)
+                } label: {
+                    Label(policy.headsetControl ? "语音常开：开" : "语音常开：关",
+                          systemImage: policy.headsetControl ? "checkmark.circle.fill" : "circle")
+                }
+                Button {
+                    policy.setHandsFreeMode1(!policy.handsFreeMode1)
+                } label: {
+                    Label(policy.handsFreeMode1 ? "点头说话：开" : "点头说话：关",
+                          systemImage: policy.handsFreeMode1 ? "checkmark.circle.fill" : "circle")
+                }
+                .disabled(!policy.headsetControl)
+                Text(verbatim: CCAudioSessionPolicy.voiceAlwaysOnShortNote)
             }
             #endif
             Button {

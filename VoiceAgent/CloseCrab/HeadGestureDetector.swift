@@ -1439,30 +1439,34 @@ nonisolated struct HeadGestureAnswerRoomState: Sendable, Equatable {
     let holdingToTalk: Bool
 }
 
-/// 头部手势模式：与「独占音频」开关解耦。
-/// 默认模式（含独占音频开、无手模式一关）与无手模式一共用同一套识别器与动作含义（Chris 12-27 08:31 统一，旧选择题映射已移除）：
-/// - `standard`（默认模式）：摆头(roll)=有选项卡时选推荐项 `opts[0]`（`cc.gesture=wobble`）、摇头(yaw)=跳过当前音频、
-///   画圈上左下右=重播、点头=不绑动作仅打日志、反方向画圈=仅打日志；录音中禁摆头/摇头/画圈。
-/// - `handsFree1`（无手模式一）：完全沿用上述摆头/摇头/画圈，外加常开麦下的点头=开始/结束说话。
+/// 头部手势模式（2026-12-27 16:35 合并「语音常开」+「点头说话」小开关）：
+/// 所有模式下摆头 / 摇头 / 画圈行为完全一致，唯一区别在「点头说话」是否生效：
+/// - `standard`（默认模式，或「语音常开」开但「点头说话」关）：摆头(roll)=有选项卡时选推荐项 `opts[0]`（`cc.gesture=wobble`）、
+///   摇头(yaw)=跳过当前音频、画圈上左下右=重播、点头=不绑动作仅打日志、反方向画圈=仅打日志；录音中禁摆头/摇头/画圈。
+/// - `handsFree1`（语音常开 + 点头说话）：完全沿用上述摆头/摇头/画圈，外加点头=开始/结束说话。
 nonisolated enum HeadGestureMode: String, Sendable, Equatable {
     case standard
     case handsFree1
 
-    /// 无手模式一开着 ⇒ `.handsFree1`（多出点头说话/发送）；关闭（无论独占音频开或关）⇒ `.standard`（默认模式）。
+    /// 「语音常开」开 且「点头说话」开 ⇒ `.handsFree1`（启用点头说话）；其余 ⇒ `.standard`（点头仅打日志）。
+    static func resolve(voiceAlwaysOn: Bool, nodToTalk: Bool) -> HeadGestureMode {
+        (voiceAlwaysOn && nodToTalk) ? .handsFree1 : .standard
+    }
+
+    /// 兼容旧调用点：传入的布尔表示「点头说话是否生效」。
     static func resolve(handsFreeMode1: Bool) -> HeadGestureMode {
         handsFreeMode1 ? .handsFree1 : .standard
     }
 
-    /// 实际音频独占与持麦态（供 `CCAudioSessionPolicy.isExclusiveActive` 复用并离线单测）：
-    /// 两个开关相互独立，任一打开即持麦、切独占 PlayAndRecord 会话、启锁屏卡片与耳机静音手势。
-    static func effectiveExclusive(audioExclusive: Bool, handsFreeMode1: Bool) -> Bool {
-        audioExclusive || handsFreeMode1
+    /// 实际语音常开（持麦）态（合并后只看「语音常开」总开关）。
+    static func effectiveExclusive(voiceAlwaysOn: Bool) -> Bool {
+        voiceAlwaysOn
     }
 
     var displayName: String {
         switch self {
         case .standard: "默认模式"
-        case .handsFree1: "无手模式一"
+        case .handsFree1: "语音常开"
         }
     }
 }
@@ -1526,7 +1530,7 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
     mutating func setMode(_ next: HeadGestureMode) -> [Action] {
         guard next != mode else { return [] }
         mode = next
-        var actions: [Action] = [.log("手势模式切换：\(next == .handsFree1 ? "无手模式一（点头说话/摆头选推荐/摇头跳过/画圈重播）" : "默认模式（摆头选推荐/摇头跳过/画圈重播，点头仅打日志）")")]
+        var actions: [Action] = [.log("手势模式切换：\(next == .handsFree1 ? "语音常开（点头说话开/摆头选推荐/摇头跳过/画圈重播）" : "默认模式（摆头选推荐/摇头跳过/画圈重播，点头仅打日志）")")]
         if case let .armed(target) = phase {
             disarm(target: target, reason: "手势模式切换", consume: false, actions: &actions)
         }
@@ -2094,11 +2098,14 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
         let avail = motionManager.isDeviceMotionAvailable
         let auth = Self.authDescription(CMHeadphoneMotionManager.authorizationStatus())
         let dbl = CCStore.headGestureRequireDouble
-        let hf1 = CCStore.handsFreeMode1
-        _ = armer.setMode(HeadGestureMode.resolve(handsFreeMode1: hf1))
+        let voiceOn = CCStore.headsetControl
+        let nodOn = CCStore.handsFreeMode1
+        let mode = HeadGestureMode.resolve(voiceAlwaysOn: voiceOn, nodToTalk: nodOn)
+        _ = armer.setMode(mode)
         applyRequireDoubleOnMotionQueue(dbl)
         log(
-            "启动(极简四步)：isDeviceMotionAvailable=\(avail) auth=\(auth) 手势模式=\(hf1 ? "无手模式一" : "默认模式") 零交叉要求=\(dbl ? "2次" : "1次") "
+            "启动(极简四步)：isDeviceMotionAvailable=\(avail) auth=\(auth) 手势模式=\(mode == .handsFree1 ? "语音常开(点头说话)" : (voiceOn ? "语音常开(点头关)" : "默认模式")) "
+            + "开关(语音常开=\(voiceOn ? "开" : "关"),点头说话=\(nodOn ? "开" : "关")) 零交叉要求=\(dbl ? "2次" : "1次") "
             + "1-Euro(fc=\(fmt(config.filterMinCutoffHz))Hz β=\(fmt(config.filterBeta))) "
             + "点头(>=\(fmt(config.nodPeakRate))rad/s/\(fmt(config.nodMinAmplitudeRad))–\(fmt(config.nodMaxAmplitudeRad))rad/r>=\(fmt(config.nodDominanceRatio))/<=\(fmt(config.nodMaxDurationSec))s) "
             + "摆头(>=\(fmt(config.wobblePeakRate))rad/s/\(fmt(config.wobbleMinAmplitudeRad))rad/r>=\(fmt(config.wobbleDominanceRatio))/<=\(fmt(config.wobbleMaxDurationSec))s) "
@@ -2285,18 +2292,18 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
                 }
             case let .startTalking(roomName):
                 guard !CCAudioSessionPolicy.shared.isSessionSuspended else {
-                    log("无手模式一：已挂断或休眠，忽略点头开始说话")
+                    log("语音常开：已挂断或休眠，忽略点头开始说话")
                     continue
                 }
                 guard let slot = rooms?.slots.first(where: { $0.name == roomName && $0.session.isConnected }) else {
-                    log("⚠️ 无手模式一：开始说话失败，房间未连接 \(roomName)")
+                    log("⚠️ 语音常开：开始说话失败，房间未连接 \(roomName)")
                     continue
                 }
                 CCIdleSleep.shared.touch(.remoteCommand)
                 slot.voiceNote.press(micAlwaysOn: slot.localMedia.isMicrophoneEnabled)
             case let .stopTalking(roomName):
                 guard let slot = rooms?.slots.first(where: { $0.name == roomName }) else {
-                    log("⚠️ 无手模式一：结束说话失败，找不到房间 \(roomName)")
+                    log("⚠️ 语音常开：结束说话失败，找不到房间 \(roomName)")
                     continue
                 }
                 CCIdleSleep.shared.touch(.remoteCommand)

@@ -183,16 +183,24 @@ struct ControlBar: View {
                     borderColor: .separator1
                 )
             )
-            .accessibilityLabel(Text(verbatim: on ? "独占音频：开" : "独占音频：关（共享）"))
+            .accessibilityLabel(Text(verbatim: on ? "语音常开：开" : "语音常开：关（共享）"))
             .accessibilityHint(Text(verbatim: CCAudioSessionPolicy.exclusiveExplanation))
-            // 长按看说明：两种模式各是什么、代价是什么。
+            // 长按看说明：两种模式各是什么、外接麦与点头说话怎么配合。
             .contextMenu {
                 Button {
                     CCAudioSessionPolicy.shared.setHeadsetControl(!on)
                 } label: {
-                    Label(on ? "改成共享（关）" : "改成独占（开）", systemImage: on ? "play.circle" : "play.circle.fill")
+                    Label(on ? "关闭语音常开（共享）" : "开启语音常开", systemImage: on ? "play.circle" : "play.circle.fill")
                 }
-                Text(verbatim: "独占音频：\(on ? "开" : "关")")
+                Button {
+                    CCAudioSessionPolicy.shared.setHandsFreeMode1(!CCAudioSessionPolicy.shared.handsFreeMode1)
+                } label: {
+                    Label(CCAudioSessionPolicy.shared.handsFreeMode1 ? "点头说话：开" : "点头说话：关",
+                          systemImage: CCAudioSessionPolicy.shared.handsFreeMode1 ? "checkmark.circle.fill" : "circle")
+                }
+                .disabled(!on)
+                Text(verbatim: "语音常开：\(on ? "开" : "关")")
+                Text(verbatim: CCAudioSessionPolicy.voiceAlwaysOnShortNote)
                 Text(verbatim: CCAudioSessionPolicy.exclusiveExplanation)
             }
         }

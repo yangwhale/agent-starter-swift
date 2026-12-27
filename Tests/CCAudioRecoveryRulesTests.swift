@@ -81,37 +81,74 @@ do {
     check(CCAudioRecoveryRules.BackgroundMicRetry.delay(attempt: 3) == nil, "超过 3 次应停止补起")
 }
 
-// 5. Bug 2：挂断全部音频释放闸门（保留用户开关配置，挂断时撤掉全部占用，重连按原开关恢复）
+// 5. Bug 2 & 合并开关：挂断全部音频释放闸门 + 「语音常开」/「点头说话」依赖关系
 do {
-    // (a) 仅开「无手模式一」（独占开关关）→ 正常在线态
-    var gate = CCAudioRecoveryRules.SessionGate(headsetControl: false, handsFreeMode1: true, idleSuspended: false, disconnected: false)
-    check(!gate.isSessionSuspended && gate.effectiveExclusive && gate.allowsRecovery && gate.allowsHeadsetMute && gate.allowsSystemControls && gate.allowsBackgroundMic,
-          "无手模式一在线时应全链路独占激活")
+    // (a) 「语音常开」开 + 「点头说话」开 → 正常在线态
+    var gate = CCAudioRecoveryRules.SessionGate(headsetControl: true, handsFreeMode1: true, idleSuspended: false, disconnected: false)
+    check(!gate.isSessionSuspended && gate.effectiveExclusive && gate.effectiveNodToTalk
+          && gate.allowsRecovery && gate.allowsHeadsetMute && gate.allowsSystemControls && gate.allowsBackgroundMic,
+          "语音常开+点头说话在线时应全链路激活")
 
-    // (b) 用户点「挂断全部」→ 保留 handsFreeMode1=true，但所有音频占用/自愈/耳机模式/NowPlaying/后台挂麦立即关闭
+    // (b) 仅保存了「点头说话=开」但「语音常开=关」（界面置灰态）→ 不得持麦也不得生效点头说话
+    let offGate = CCAudioRecoveryRules.SessionGate(headsetControl: false, handsFreeMode1: true, idleSuspended: false, disconnected: false)
+    check(!offGate.effectiveExclusive && !offGate.effectiveNodToTalk && !offGate.allowsHeadsetMute && !offGate.allowsSystemControls,
+          "语音常开关着时，即使点头说话已存为开也不得生效")
+
+    // (c) 「语音常开=开」且「点头说话=关」→ 持麦但不启用点头说话
+    let voiceOnlyGate = CCAudioRecoveryRules.SessionGate(headsetControl: true, handsFreeMode1: false, idleSuspended: false, disconnected: false)
+    check(voiceOnlyGate.effectiveExclusive && !voiceOnlyGate.effectiveNodToTalk && voiceOnlyGate.allowsHeadsetMute && voiceOnlyGate.allowsSystemControls,
+          "仅开语音常开时应持麦但关闭点头说话")
+
+    // (d) 用户点「挂断全部」→ 保留两个开关配置，但所有音频占用/自愈/耳机模式/NowPlaying/后台挂麦/点头说话立即关闭
     gate.disconnected = true
-    check(gate.handsFreeMode1 == true && gate.headsetControl == false, "挂断全部应保留用户原有开关配置")
+    check(gate.headsetControl == true && gate.handsFreeMode1 == true, "挂断全部应保留用户原有开关配置")
     check(gate.isSessionSuspended, "挂断全部后应处于会话挂起释放态")
-    check(!gate.effectiveExclusive, "挂断全部后生效独占必须为 false")
+    check(!gate.effectiveExclusive && !gate.effectiveNodToTalk, "挂断全部后生效常开与点头说话必须均为 false")
     check(!gate.allowsRecovery, "挂断全部后回前台 / 打断结束不得自愈抢回音频会话")
     check(!gate.allowsHeadsetMute, "挂断全部后必须退出耳机静音手势模式")
     check(!gate.allowsSystemControls, "挂断全部后必须撤掉 NowPlaying 与远程命令")
     check(!gate.allowsBackgroundMic, "挂断全部后后台挂麦不得再起")
 
-    // (c) 挂断期间即使把独占开关也拨开，也不得在挂断态抢回会话
-    gate.headsetControl = true
-    check(!gate.effectiveExclusive && !gate.allowsRecovery, "挂断期间修改开关不应提前抢回音频会话")
-
-    // (d) 用户点「重新连接」→ 取消 disconnected，按开关状态自动恢复
+    // (e) 用户点「重新连接」→ 取消 disconnected，按开关状态自动恢复
     gate.disconnected = false
-    check(!gate.isSessionSuspended && gate.effectiveExclusive && gate.allowsRecovery && gate.allowsHeadsetMute && gate.allowsSystemControls && gate.allowsBackgroundMic,
+    check(!gate.isSessionSuspended && gate.effectiveExclusive && gate.effectiveNodToTalk
+          && gate.allowsRecovery && gate.allowsHeadsetMute && gate.allowsSystemControls && gate.allowsBackgroundMic,
           "重新连接后应按保存的开关状态自动恢复全部音频能力")
 
-    // (e) 用户两个开关都关时重连 → 允许常规非独占恢复，但仍不占独占/耳机模式/NowPlaying
+    // (f) 用户双开关都关时重连 → 允许常规非独占恢复，但仍不启语音常开/耳机模式/NowPlaying/点头说话
     gate.headsetControl = false
     gate.handsFreeMode1 = false
-    check(!gate.isSessionSuspended && gate.allowsRecovery && !gate.effectiveExclusive && !gate.allowsHeadsetMute && !gate.allowsSystemControls,
-          "双开关均关重连后应保持共享模式、不启独占")
+    check(!gate.isSessionSuspended && gate.allowsRecovery && !gate.effectiveExclusive && !gate.effectiveNodToTalk
+          && !gate.allowsHeadsetMute && !gate.allowsSystemControls,
+          "双开关均关重连后应保持共享模式")
+}
+
+// 5b. 老用户一次性迁移矩阵（「独占音频」+「无手模式一」→「语音常开」+「点头说话」）
+do {
+    typealias M = CCAudioRecoveryRules.VoiceAlwaysOnMigration
+    check(M.defaultVoiceAlwaysOn == false && M.defaultNodToTalk == false, "新用户默认值：语音常开关、点头说话关")
+
+    // 新装用户（双 nil）
+    let fresh = M.migrate(alreadyMigrated: false, legacyExclusive: nil, legacyHandsFree1: nil)
+    check(fresh == M.Result(voiceAlwaysOn: false, nodToTalk: false, didMigrate: true), "新用户迁移结果应为双关")
+
+    // 4 种老用户组合全覆盖
+    let cases: [(Bool, Bool, Bool, Bool)] = [
+        (false, false, false, false), // 都没开 → 双关
+        (true,  false, true,  false), // 原仅开独占 → 语音常开开、点头说话关
+        (false, true,  true,  true),  // 原仅开无手模式一（Chris 现场）→ 语音常开开、点头说话开
+        (true,  true,  true,  true),  // 原双开 → 语音常开开、点头说话开
+    ]
+    for (oldExcl, oldHF1, expVoice, expNod) in cases {
+        let r = M.migrate(alreadyMigrated: false, legacyExclusive: oldExcl, legacyHandsFree1: oldHF1)
+        check(r == M.Result(voiceAlwaysOn: expVoice, nodToTalk: expNod, didMigrate: true),
+              "迁移 (\(oldExcl),\(oldHF1)) 期望 (\(expVoice),\(expNod))，实际 \(r)")
+    }
+
+    // 幂等性：迁移完成后用户手动关掉「语音常开」（保留「点头说话=开」），下次启动不得再把「语音常开」拉回开
+    let afterManualOff = M.migrate(alreadyMigrated: true, legacyExclusive: false, legacyHandsFree1: true)
+    check(afterManualOff == M.Result(voiceAlwaysOn: false, nodToTalk: true, didMigrate: false),
+          "已迁移后用户手动关语音常开不应被再次拉回，实际 \(afterManualOff)")
 }
 
 // 6. 挂断全部执行顺序核对：先撤外围占用（停播/退耳机/停挂麦/撤NowPlaying），再断房停引擎，最后交还会话

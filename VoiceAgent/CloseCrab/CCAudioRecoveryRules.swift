@@ -102,12 +102,48 @@ nonisolated enum CCAudioRecoveryRules {
         }
     }
 
+    // MARK: - 开关合并迁移（2026-12-27：「独占音频」+「无手模式一」→「语音常开」+「点头说话」子开关）
+
+    enum VoiceAlwaysOnMigration {
+        /// 新用户的「点头说话」默认关：避免未显式开启时说话/日常点头误触发开始录音，且插外接麦自动开「语音常开」时不干扰外接麦静音键。
+        static let defaultNodToTalk = false
+        /// 新用户的「语音常开」默认关（沿用省电默认）。
+        static let defaultVoiceAlwaysOn = false
+
+        struct Result: Sendable, Equatable {
+            let voiceAlwaysOn: Bool
+            let nodToTalk: Bool
+            let didMigrate: Bool
+        }
+
+        /// 老用户一次性迁移规则（Chris 12-27 16:35）：
+        /// - 只要原来开着「独占音频」或「无手模式一」任意一个，升级后「语音常开」= 开；
+        /// - 原来开着「无手模式一」的，「点头说话」= 开；
+        /// - 已迁移过（`alreadyMigrated == true`）不再重复合并，尊重用户迁移后的手动开关操作。
+        static func migrate(
+            alreadyMigrated: Bool,
+            legacyExclusive: Bool?,
+            legacyHandsFree1: Bool?
+        ) -> Result {
+            let oldExcl = legacyExclusive ?? defaultVoiceAlwaysOn
+            let oldHF1 = legacyHandsFree1 ?? defaultNodToTalk
+            guard !alreadyMigrated else {
+                return Result(voiceAlwaysOn: oldExcl, nodToTalk: oldHF1, didMigrate: false)
+            }
+            return Result(
+                voiceAlwaysOn: oldExcl || oldHF1,
+                nodToTalk: oldHF1,
+                didMigrate: true
+            )
+        }
+    }
+
     // MARK: - Bug 2：挂断全部 / 闲置休眠音频释放闸门
 
     struct SessionGate: Sendable, Equatable {
-        /// 用户「独占音频」开关（持久化在 `CCStore.headsetControl`）。
+        /// 用户「语音常开」开关（内部持久化键沿用 `CCStore.headsetControl`）。
         var headsetControl: Bool = false
-        /// 用户「无手模式一」开关（持久化在 `CCStore.handsFreeMode1`）。
+        /// 用户「点头说话」小开关（内部持久化键沿用 `CCStore.handsFreeMode1`，仅在「语音常开」开时生效）。
         var handsFreeMode1: Bool = false
         /// 后台闲置休眠挂起。
         var idleSuspended: Bool = false
@@ -117,9 +153,14 @@ nonisolated enum CCAudioRecoveryRules {
         /// 会话是否处于主动释放态（闲置休眠或用户挂断全部）。
         var isSessionSuspended: Bool { idleSuspended || disconnected }
 
-        /// 实际是否处于独占持麦态：用户任一开关开着 且 未处于挂断/休眠释放态。
+        /// 实际是否处于语音常开（独占持麦）态：「语音常开」开着 且 未处于挂断/休眠释放态。
         var effectiveExclusive: Bool {
-            !isSessionSuspended && (headsetControl || handsFreeMode1)
+            !isSessionSuspended && headsetControl
+        }
+
+        /// 实际是否启用「点头说话」：「语音常开」开 且「点头说话」开 且 未处于挂断/休眠释放态。
+        var effectiveNodToTalk: Bool {
+            !isSessionSuspended && headsetControl && handsFreeMode1
         }
 
         /// 中断结束 / 回前台 / 设备拔掉时是否允许自愈重新 `setActive(true)`。

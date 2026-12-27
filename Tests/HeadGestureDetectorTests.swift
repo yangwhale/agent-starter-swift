@@ -639,13 +639,14 @@ do {
     check(rAfter.events.count == 1 && rAfter.events[0].kind == .shake, "画圈冷却结束后 shake 应恢复，实际 \(rAfter.events) / \(rAfter.rejections)")
 }
 
-// 10. 保留模块回归：默认模式 / 无手模式一统一映射、DEBUG 引用气泡、提示音、采样率审计
+// 10. 保留模块回归：语音常开 / 点头说话开关组合映射、DEBUG 引用气泡、提示音、采样率审计
 do {
-    check(HeadGestureMode.resolve(handsFreeMode1: false) == .standard, "无手模式一关时应为默认模式")
-    check(HeadGestureMode.resolve(handsFreeMode1: true) == .handsFree1, "无手模式一开时应为无手模式一")
-    check(HeadGestureMode.effectiveExclusive(audioExclusive: false, handsFreeMode1: false) == false, "默认模式不持麦")
-    check(HeadGestureMode.effectiveExclusive(audioExclusive: true, handsFreeMode1: false) == true, "独占音频开时持麦")
-    check(HeadGestureMode.effectiveExclusive(audioExclusive: false, handsFreeMode1: true) == true, "单独开无手模式一时也持麦")
+    check(HeadGestureMode.resolve(voiceAlwaysOn: false, nodToTalk: false) == .standard, "语音常开关、点头关 → 默认模式")
+    check(HeadGestureMode.resolve(voiceAlwaysOn: false, nodToTalk: true) == .standard, "语音常开关、点头已存开（置灰）→ 点头不生效")
+    check(HeadGestureMode.resolve(voiceAlwaysOn: true, nodToTalk: false) == .standard, "语音常开开、点头关 → 点头不生效")
+    check(HeadGestureMode.resolve(voiceAlwaysOn: true, nodToTalk: true) == .handsFree1, "语音常开开、点头开 → 启用点头说话")
+    check(HeadGestureMode.effectiveExclusive(voiceAlwaysOn: false) == false, "语音常开关不持麦")
+    check(HeadGestureMode.effectiveExclusive(voiceAlwaysOn: true) == true, "语音常开开持麦")
 
     let withCard3 = HeadGestureAnswerRoomState(
         room: "tiemu", isActiveRoom: true, connected: true, botOn: false,
