@@ -170,5 +170,42 @@ do {
     check("⑨ 没外接麦：Guard ≡ want", same)
 }
 
+// ⑩ 手机界面按住按钮说话（Chris 12-27 16:15）：一律用机身麦，仅插了外接麦（USB / 有线）时用外接麦；
+//    独占 / 无手模式一 / HFP 下会话暂切不带 HFP（耳机留 A2DP），松开后恢复原 HFP 规则。
+do {
+    // screenPressPreferredInput 优先级：external > wiredHeadset > builtIn；绝不选 bluetooth
+    check("⑩ 界面按钮 + 仅蓝牙+机身：选机身麦",
+          R.screenPressPreferredInput(available: [.builtIn, .bluetooth]) == .builtIn)
+    check("⑩ 界面按钮 + USB外接麦+蓝牙+机身：选外接麦",
+          R.screenPressPreferredInput(available: [.builtIn, .bluetooth, .external]) == .external)
+    check("⑩ 界面按钮 + 有线耳机麦+蓝牙+机身：选有线麦",
+          R.screenPressPreferredInput(available: [.builtIn, .bluetooth, .wiredHeadset]) == .wiredHeadset)
+    check("⑩ 界面按钮 + USB外接麦+有线+机身：USB外接麦优先",
+          R.screenPressPreferredInput(available: [.builtIn, .wiredHeadset, .external]) == .external)
+    check("⑩ 界面按钮 + 只有蓝牙：绝不选蓝牙",
+          R.screenPressPreferredInput(available: [.bluetooth]) == nil)
+
+    // 会话配置：preferLocalMic=true 时独占模式也暂切 residentExternalMic（去 HFP、保 A2DP）
+    check("⑩ 独占+界面按钮 → residentExternalMic（去 HFP 保 A2DP）",
+          R.session(exclusive: true, externalMic: false, preferLocalMic: true) == .residentExternalMic)
+    check("⑩ 独占+松开(preferLocalMic=false) → 恢复 resident（回 HFP）",
+          R.session(exclusive: true, externalMic: false, preferLocalMic: false) == .resident)
+    check("⑩ 默认共享+界面按钮 → 保持 transient",
+          R.session(exclusive: false, externalMic: false, preferLocalMic: true) == .transient)
+
+    // Guard 在 preferLocalMic=true 时覆盖全部模式（含 HFP 输出），松开后恢复蓝牙耳机麦
+    var g = R.Guard()
+    check("⑩ HFP 下按界面按钮（无外接麦）：切机身麦",
+          g.decide(now: 10, output: airpodsHFP, current: .bluetooth, available: [.builtIn, .bluetooth], shared: false, preferLocalMic: true) == .set(.builtIn))
+    check("⑩ A2DP 下按界面按钮（已是机身麦）：不动",
+          g.decide(now: 10.2, output: airpods, current: .builtIn, available: [.builtIn, .bluetooth], shared: false, preferLocalMic: true) == .keep(nil))
+    check("⑩ HFP 下按界面按钮（插着 USB 外接麦）：切外接麦",
+          g.decide(now: 10.3, output: airpodsHFP, current: .bluetooth, available: [.builtIn, .bluetooth, .external], shared: false, preferLocalMic: true) == .set(.external))
+    check("⑩ HFP 下按界面按钮（插着有线麦）：切有线麦",
+          g.decide(now: 10.4, output: airpodsHFP, current: .bluetooth, available: [.builtIn, .bluetooth, .wiredHeadset], shared: false, preferLocalMic: true) == .set(.wiredHeadset))
+    check("⑩ 界面按钮松开（preferLocalMic=false，独占+蓝牙）：恢复选蓝牙麦",
+          g.decide(now: 12.0, output: airpods, current: .builtIn, available: [.builtIn, .bluetooth], shared: false, preferLocalMic: false) == .set(.bluetooth))
+}
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

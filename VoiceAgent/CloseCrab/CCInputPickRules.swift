@@ -75,9 +75,20 @@ nonisolated enum CCInputPickRules {
     }
 
     /// 外接麦模式不让蓝牙耳机进 HFP：耳机待在 A2DP 只出声，输入只走外接麦（Chris 12-21 17:35）。
-    static func session(exclusive: Bool, externalMic: Bool) -> Session {
+    /// 手机 App 界面按住按钮说话（`preferLocalMic: true`，Chris 12-27 16:15）同样走不带 HFP 的配置，
+    /// 把输出留在 AirPods（A2DP）上，输入切到机身麦或外接麦（有线 / USB）。
+    static func session(exclusive: Bool, externalMic: Bool, preferLocalMic: Bool = false) -> Session {
         guard exclusive else { return .transient }
-        return externalMic ? .residentExternalMic : .resident
+        return (externalMic || preferLocalMic) ? .residentExternalMic : .resident
+    }
+
+    /// 手机 App 界面按住按钮说话时的首选输入（Chris 12-27 16:15）：
+    /// 一律用 iPhone 自带麦克风；唯一例外是插了外接麦（USB / 线路输入 / 有线耳机麦），绝不选蓝牙耳机麦。
+    static func screenPressPreferredInput(available: [Kind]) -> Kind? {
+        if available.contains(.external) { return .external }
+        if available.contains(.wiredHeadset) { return .wiredHeadset }
+        if available.contains(.builtIn) { return .builtIn }
+        return nil
     }
 
     /// 要换成哪一类输入；`nil` = 不用动（已经对了，或想要的那类不在可选列表里）。
@@ -140,7 +151,13 @@ nonisolated enum CCInputPickRules {
         ///   - output: 当前第一个输出（nil ＝ 读不到）。
         ///   - 其余同 `want`。
         mutating func decide(now: TimeInterval, output: Port?, current: Kind?,
-                             available: [Kind], shared: Bool) -> Decision {
+                             available: [Kind], shared: Bool, preferLocalMic: Bool = false) -> Decision {
+            if preferLocalMic {
+                guard let target = CCInputPickRules.screenPressPreferredInput(available: available) else {
+                    return .keep(nil)
+                }
+                return current == target ? .keep(nil) : .set(target)
+            }
             guard available.contains(.external) else {
                 // 外接麦拔了：记的东西全作废，下次插上从头来；输入回原规则。
                 pending = nil
