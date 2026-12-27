@@ -279,10 +279,28 @@ nonisolated enum CCAudioRecoveryRules {
     // MARK: - 切档真实就绪状态机（Chris 2026-12-27 17:55：以真实路由/耳机模式/引擎为准，不用假定时器）
 
     enum VoiceModeTransition {
-        /// 超时上限（秒）：8 秒内路由或引擎未就绪即判失败，提示「切换失败，点此重试」。
+        /// 超时上限（秒）：8 秒内路由或引擎未就绪才判失败，提示「切换失败，点此重试」（单次中间错误绝不提前弹失败）。
         static let timeoutSec: TimeInterval = 8.0
         /// 就绪后「已接通 ✓ / 已断开 ✓」停留时长（秒），之后切回正常高亮态。
         static let settledBannerSec: TimeInterval = 1.0
+        /// 路由抖动防撞窗口（秒）：若最近刚发生过路由变化（如 reason=8/3 连续抖动），等 400ms 无新变化再重配，避免撞 '!pri'。
+        static let routeSettleQuietSec: TimeInterval = 0.40
+        /// 路由等稳最大等待上限（秒）：防止极端持续抖动把切档无限饿死。
+        static let routeSettleMaxWaitSec: TimeInterval = 1.50
+
+        /// 计算切档配置前还需等待多少秒让最近抖动的路由稳定下来。
+        /// - 无近期路由变化或距离上次变化已满 `routeSettleQuietSec`（400ms）→ 返回 `0`（立刻切，不拖延）；
+        /// - 等待总时长达到 `routeSettleMaxWaitSec`（1.5s）→ 返回 `0`（兜底放行）；
+        /// - 否则返回剩余需等时长，期间若又收到新路由变化会自然顺延至新静默窗口（不超过 1.5s 上限）。
+        static func routeSettleDelay(now: Date, lastRouteChangeAt: Date?, waitStartedAt: Date) -> TimeInterval {
+            guard let lastRouteChangeAt else { return 0 }
+            let sinceChange = now.timeIntervalSince(lastRouteChangeAt)
+            guard sinceChange >= 0, sinceChange < routeSettleQuietSec else { return 0 }
+            let waited = max(0, now.timeIntervalSince(waitStartedAt))
+            let remainingCap = routeSettleMaxWaitSec - waited
+            guard remainingCap > 0 else { return 0 }
+            return min(routeSettleQuietSec - sinceChange, remainingCap)
+        }
 
         /// 真机音频路由、耳机静音模式与后台挂麦引擎的瞬时快照（纯值类型，离线可测）。
         struct ReadinessSnapshot: Sendable, Equatable {
@@ -407,6 +425,12 @@ nonisolated enum CCAudioRecoveryRules {
         struct State: Sendable, Equatable {
             private(set) var token: UInt64 = 0
             private(set) var phase: Phase = .idle
+            /// 当前这次切档过程中已经历的配置失败次数（用于日志与退避重试间隔计算，不提前弹失败）。
+            private(set) var attemptErrors: Int = 0
+            /// 最近一次中间失败原因（仅用于最终 8s 超时日志汇总）。
+            private(set) var lastAttemptError: String? = nil
+            /// 当前切档开始时间（供超时后自愈恢复计算真实总耗时）。
+            private(set) var startedAt: Date? = nil
 
             /// 开始一次切档；自增 token 自动打断上一次未完成的切档，以最后一次点击为准。
             @discardableResult
@@ -418,6 +442,9 @@ nonisolated enum CCAudioRecoveryRules {
                 now: Date
             ) -> (token: UInt64, label: String) {
                 token &+= 1
+                attemptErrors = 0
+                lastAttemptError = nil
+                startedAt = now
                 let label = VoiceModeTransition.switchingLabel(
                     from: from,
                     to: target,
@@ -428,12 +455,27 @@ nonisolated enum CCAudioRecoveryRules {
                 return (token, label)
             }
 
+            /// 记录切档过程中的一次配置失败（如 '!pri'）：
+            /// **绝不把界面改成 `.failed`**，保持 `.switching`（正在断开… / 切换中…）并返回下次退避重试秒数（1s/2s/4s…）。
+            mutating func recordAttemptFailure(
+                token expectedToken: UInt64,
+                error: String
+            ) -> (attempt: Int, retryDelay: TimeInterval)? {
+                guard case let .switching(t, _, _, _, _) = phase, t == expectedToken else {
+                    return nil
+                }
+                attemptErrors += 1
+                lastAttemptError = CCAudioRecoveryRules.Backoff.shortError(error)
+                let delay = CCAudioRecoveryRules.Backoff.delay(attempt: attemptErrors - 1)
+                return (attemptErrors, delay)
+            }
+
             /// 核对真实就绪快照；仅当 token 匹配且满足就绪条件时推进到 `.succeeded`。
             mutating func evaluate(
                 token expectedToken: UInt64,
                 snapshot: ReadinessSnapshot,
                 now: Date
-            ) -> (from: CCVoiceMode, target: CCVoiceMode, durationMs: Int, label: String)? {
+            ) -> (from: CCVoiceMode, target: CCVoiceMode, durationMs: Int, label: String, retries: Int)? {
                 guard case let .switching(t, from, target, _, startedAt) = phase, t == expectedToken else {
                     return nil
                 }
@@ -442,22 +484,55 @@ nonisolated enum CCAudioRecoveryRules {
                 }
                 let ms = max(0, Int((now.timeIntervalSince(startedAt) * 1000).rounded()))
                 let doneLabel = target.keepsVoiceAlwaysOn ? "已接通 ✓" : "已断开 ✓"
+                let retries = attemptErrors
                 phase = .succeeded(token: t, target: target, label: doneLabel, durationMs: ms)
-                return (from, target, ms, doneLabel)
+                return (from, target, ms, doneLabel, retries)
             }
 
-            /// 失败或超时；旧 token 回调直接忽略。
+            /// 自愈在切档超时（`.failed`）后重新激活并满足目标硬件快照：立刻清掉失败提示并转成 `.succeeded`。
+            mutating func recoverAfterFailure(
+                target expectedTarget: CCVoiceMode,
+                snapshot: ReadinessSnapshot,
+                now: Date
+            ) -> (token: UInt64, target: CCVoiceMode, durationMs: Int, label: String, retries: Int)? {
+                guard case let .failed(t, target, _, failedMs) = phase, target == expectedTarget else {
+                    return nil
+                }
+                guard VoiceModeTransition.isReady(target: target, snapshot: snapshot) else {
+                    return nil
+                }
+                let ms: Int
+                if let startedAt {
+                    ms = max(0, Int((now.timeIntervalSince(startedAt) * 1000).rounded()))
+                } else {
+                    ms = failedMs
+                }
+                let doneLabel = target.keepsVoiceAlwaysOn ? "已接通 ✓" : "已断开 ✓"
+                let retries = attemptErrors
+                lastAttemptError = nil
+                phase = .succeeded(token: t, target: target, label: doneLabel, durationMs: ms)
+                return (t, target, ms, doneLabel, retries)
+            }
+
+            /// 仅在完整超时窗口（8s）结束仍未就绪时判失败；旧 token 回调直接忽略。
             mutating func fail(
                 token expectedToken: UInt64,
                 reason: String,
                 now: Date
-            ) -> (from: CCVoiceMode, target: CCVoiceMode, durationMs: Int)? {
+            ) -> (from: CCVoiceMode, target: CCVoiceMode, durationMs: Int, retries: Int, fullReason: String)? {
                 guard case let .switching(t, from, target, _, startedAt) = phase, t == expectedToken else {
                     return nil
                 }
                 let ms = max(0, Int((now.timeIntervalSince(startedAt) * 1000).rounded()))
-                phase = .failed(token: t, target: target, reason: reason, durationMs: ms)
-                return (from, target, ms)
+                let retries = attemptErrors
+                let fullReason: String
+                if retries > 0, let lastErr = lastAttemptError, !lastErr.isEmpty {
+                    fullReason = "\(reason)（重试 \(retries) 次仍未就绪，末次错误：\(lastErr)）"
+                } else {
+                    fullReason = reason
+                }
+                phase = .failed(token: t, target: target, reason: fullReason, durationMs: ms)
+                return (from, target, ms, retries, fullReason)
             }
 
             /// 「已接通 ✓ / 已断开 ✓」停留结束回普通高亮；若期间已被新点击打断则忽略。
@@ -470,6 +545,9 @@ nonisolated enum CCAudioRecoveryRules {
 
             mutating func cancel() {
                 token &+= 1
+                attemptErrors = 0
+                lastAttemptError = nil
+                startedAt = nil
                 phase = .idle
             }
         }

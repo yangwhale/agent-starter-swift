@@ -309,6 +309,52 @@ do {
     check(failRes?.durationMs == 8000 && st.phase.isFailed(for: .headControl), "超时后应进入 failed 态并记录 8000ms")
     let retry = st.begin(from: .headControl, to: .headControl, externalMicPresent: false, bluetoothHeadsetPresent: true, now: t0.addingTimeInterval(9.0))
     check(st.phase.isSwitching && st.phase.activeTarget == .headControl && retry.token > sFail.token, "失败后点此重试应立刻进入新一次 switching")
+
+    // (g) 首次配置失败（如 39ms 撞 '!pri'）绝不得提前弹失败：界面保持 switching，退避 1s/2s/4s 重试，第二次成功最终显示已完成
+    let sRetry = st.begin(from: .headControl, to: .defaultMode, externalMicPresent: false, bluetoothHeadsetPresent: true, now: t0)
+    check(sRetry.label == "正在断开…", "切回默认开始应显示正在断开…")
+    let err1 = st.recordAttemptFailure(token: sRetry.token, error: "NSOSStatusErrorDomain 561017449 (!pri)")
+    check(err1?.attempt == 1 && err1?.retryDelay == 1.0, "第 1 次失败应记录 attempt=1 且退避 1s，实际 \(String(describing: err1))")
+    check(st.phase.isSwitching && !st.phase.isFailed(for: .defaultMode),
+          "第 1 次失败后界面必须保持 switching，不得提前显示切换失败")
+    let err2 = st.recordAttemptFailure(token: sRetry.token, error: "NSOSStatusErrorDomain 561017449 (!pri)")
+    check(err2?.attempt == 2 && err2?.retryDelay == 2.0, "第 2 次失败应退避 2s")
+    check(st.phase.isSwitching && !st.phase.isFailed(for: .defaultMode),
+          "第 2 次失败仍在 8s 窗口内时界面仍必须保持 switching")
+    let recovered = st.evaluate(token: sRetry.token, snapshot: disconnectedReady, now: t0.addingTimeInterval(3.25))
+    check(recovered?.durationMs == 3250 && recovered?.label == "已断开 ✓" && recovered?.retries == 2,
+          "重试成功后应直接进已断开 ✓ 并记录总耗时与重试次数，实际 \(String(describing: recovered))")
+    check(!st.phase.isFailed(for: .defaultMode), "成功后绝不能残留失败态")
+
+    // (h) 即使超过 8s 先进入 failed，后续自愈恢复就绪后也要自动清掉失败提示并转为已完成 ✓
+    let sLateRecover = st.begin(from: .headControl, to: .defaultMode, externalMicPresent: false, bluetoothHeadsetPresent: true, now: t0)
+    _ = st.recordAttemptFailure(token: sLateRecover.token, error: "!pri")
+    let timeoutFail = st.fail(token: sLateRecover.token, reason: "超时(8s)：会话未应用", now: t0.addingTimeInterval(8.0))
+    check(timeoutFail?.retries == 1 && (timeoutFail?.fullReason.contains("!pri") ?? false),
+          "超时失败原因应汇总重试次数与末次错误")
+    check(st.phase.isFailed(for: .defaultMode), "8s 后应进入 failed 态")
+    // 路由尚未离 HFP 时自愈不能误清
+    check(st.recoverAfterFailure(target: .defaultMode, snapshot: stillHFP, now: t0.addingTimeInterval(9.0)) == nil,
+          "自愈后硬件未满足目标快照不得误报恢复")
+    // 自愈成功后满足快照 → 立刻清掉失败提示并转成已断开 ✓
+    let lateDone = st.recoverAfterFailure(target: .defaultMode, snapshot: disconnectedReady, now: t0.addingTimeInterval(9.6))
+    check(lateDone?.durationMs == 9600 && lateDone?.label == "已断开 ✓" && lateDone?.retries == 1,
+          "自愈成功后应清掉失败提示并推进为已断开 ✓，实际 \(String(describing: lateDone))")
+    check(!st.phase.isFailed(for: .defaultMode), "自愈恢复后 failed 态必须已清除")
+    check(st.finishSuccessBanner(token: sLateRecover.token) && st.phase == .idle, "自愈成功提示 1s 后回普通高亮")
+
+    // (i) 路由抖动防撞等稳（400ms 静默窗 + 1.5s 上限）
+    check(T.routeSettleDelay(now: t0, lastRouteChangeAt: nil, waitStartedAt: t0) == 0,
+          "无近期路由变化应 0 延迟立刻配置")
+    check(T.routeSettleDelay(now: t0, lastRouteChangeAt: t0.addingTimeInterval(-0.6), waitStartedAt: t0) == 0,
+          "距上次路由变化已超 400ms 应立刻配置")
+    let d1 = T.routeSettleDelay(now: t0, lastRouteChangeAt: t0.addingTimeInterval(-0.1), waitStartedAt: t0)
+    check(abs(d1 - 0.30) < 0.001, "距上次路由变化 100ms 时应等 300ms，实际 \(d1)")
+    // 等待期间又抖了一次 → 顺延但受 1.5s 总上限保护
+    let d2 = T.routeSettleDelay(now: t0.addingTimeInterval(1.3), lastRouteChangeAt: t0.addingTimeInterval(1.25), waitStartedAt: t0)
+    check(abs(d2 - 0.20) < 0.001, "接近 1.5s 总上限时剩余等待应截断至 200ms，实际 \(d2)")
+    check(T.routeSettleDelay(now: t0.addingTimeInterval(1.5), lastRouteChangeAt: t0.addingTimeInterval(1.45), waitStartedAt: t0) == 0,
+          "达到 1.5s 总上限时必须放行不得饿死")
 }
 
 print("CCAudioRecoveryRulesTests: \(passed) passed, \(failed) failed")

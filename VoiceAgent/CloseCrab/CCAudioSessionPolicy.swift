@@ -271,6 +271,10 @@ final class CCAudioSessionPolicy {
     @ObservationIgnored private var transitionTimeoutTask: Task<Void, Never>?
     @ObservationIgnored private var transitionPollTask: Task<Void, Never>?
     @ObservationIgnored private var transitionBannerTask: Task<Void, Never>?
+    @ObservationIgnored private var transitionDispatchTask: Task<Void, Never>?
+    @ObservationIgnored private var transitionRetryTask: Task<Void, Never>?
+    /// 最近一次 `AVAudioSession.routeChangeNotification` 的时间，用于切档前等待抖动路由（如 reason=8/3）稳定。
+    @ObservationIgnored private var lastRouteChangeAt: Date? = nil
 
     /// 专用串行切档队列：把耗时 2–4s 的 `AVAudioSession.setCategory` / `setActive` 移出主线程，
     /// 让界面立刻渲染转圈与状态文案；同一时刻只跑一次切档，过期的旧点击自动跳过。
@@ -299,10 +303,14 @@ final class CCAudioSessionPolicy {
             if invalidateFirst {
                 observer.invalidateActive()
             }
-            observer.setHeadsetControl(active)
+            let result = observer.setHeadsetControl(active)
             guard readLatestSwitchToken() == token else { return }
             Task { @MainActor in
-                CCAudioSessionPolicy.shared.finishSwitchApply(token: token)
+                CCAudioSessionPolicy.shared.finishSwitchApply(
+                    token: token,
+                    succeeded: result.ok,
+                    errorText: result.errorText
+                )
             }
         }
     }
@@ -375,13 +383,60 @@ final class CCAudioSessionPolicy {
         // 启动 8s 超时保护与 200ms 真实状态轮询（仅切换中运行，不假装完成）
         startTransitionMonitors(token: token)
 
-        // 把耗时的 setCategory / setActive 放进专用串行后台队列，避免卡住主线程转圈动画
-        Self.dispatchSwitch(observer: observer, active: isExclusiveActive, token: token, invalidateFirst: isRetry)
+        // 若路由刚抖完（如 reason=8/3 连续出现），先等 400ms 静默稳定再派发 setCategory/setActive，避免硬切撞 '!pri'。
+        scheduleSwitchDispatch(token: token, active: isExclusiveActive, invalidateFirst: isRetry, waitStartedAt: now)
     }
 
-    private func finishSwitchApply(token: UInt64) {
+    private func scheduleSwitchDispatch(token: UInt64, active: Bool, invalidateFirst: Bool, waitStartedAt: Date) {
+        transitionDispatchTask?.cancel()
+        let initialDelay = CCAudioRecoveryRules.VoiceModeTransition.routeSettleDelay(
+            now: Date(),
+            lastRouteChangeAt: lastRouteChangeAt,
+            waitStartedAt: waitStartedAt
+        )
+        guard initialDelay > 0 else {
+            Self.dispatchSwitch(observer: observer, active: active, token: token, invalidateFirst: invalidateFirst)
+            return
+        }
+        let sinceMs = lastRouteChangeAt.map { max(0, Int((Date().timeIntervalSince($0) * 1000).rounded())) } ?? 0
+        log("切档等路由稳定 #\(token)：距上次路由变化 \(sinceMs)ms，延迟 \(Int((initialDelay * 1000).rounded()))ms 后再配置")
+        transitionDispatchTask = Task { @MainActor [weak self] in
+            var delay = initialDelay
+            while delay > 0 {
+                try? await Task.sleep(for: .seconds(delay))
+                guard let self, !Task.isCancelled, self.transitionState.token == token else { return }
+                delay = CCAudioRecoveryRules.VoiceModeTransition.routeSettleDelay(
+                    now: Date(),
+                    lastRouteChangeAt: self.lastRouteChangeAt,
+                    waitStartedAt: waitStartedAt
+                )
+            }
+            guard let self, !Task.isCancelled, self.transitionState.token == token else { return }
+            self.transitionDispatchTask = nil
+            let waitedMs = max(0, Int((Date().timeIntervalSince(waitStartedAt) * 1000).rounded()))
+            self.log("切档路由已稳定 #\(token)：共等待 \(waitedMs)ms，开始配置音频会话")
+            Self.dispatchSwitch(observer: self.observer, active: active, token: token, invalidateFirst: invalidateFirst)
+        }
+    }
+
+    private func finishSwitchApply(token: UInt64, succeeded: Bool, errorText: String?) {
         guard token == transitionState.token else { return }
+        if !succeeded {
+            let err = errorText ?? "音频会话配置失败"
+            guard let retry = transitionState.recordAttemptFailure(token: token, error: err) else { return }
+            // 保持界面在「正在断开… / 切换中…」不提前弹失败，按 1s/2s/4s 退避重试（仍在 8s 总超时窗内）。
+            log("切档配置失败 #\(token)（第 \(retry.attempt) 次，\(Int(retry.retryDelay))s 后退避重试，界面保持切换中）：\(err)")
+            scheduleTransitionRetry(token: token, attempt: retry.attempt, delay: retry.retryDelay)
+            return
+        }
+
+        transitionRetryTask?.cancel()
+        transitionRetryTask = nil
         transitionAppliedToken = token
+        if transitionState.attemptErrors > 0 {
+            log("切档重试成功 #\(token)：第 \(transitionState.attemptErrors) 次重试后音频会话配置成功")
+            cancelRecoveryRetry(clearBanner: true)
+        }
         let active = isExclusiveActive
         #if os(iOS)
             CCNowPlaying.shared.setSystemControls(allowsNowPlaying, reason: "语音模式→\(voiceMode.label)")
@@ -392,15 +447,31 @@ final class CCAudioSessionPolicy {
         evaluateTransitionReadiness()
     }
 
-    /// 路由变化、`CCHeadsetMute` 进出模式、`CCBackgroundMic` 启停或 `onApply` 后通知：立刻按真实状态核对切档是否就绪。
-    func transitionSignalChanged() {
-        guard transitionState.phase.isSwitching else { return }
-        evaluateTransitionReadiness()
+    private func scheduleTransitionRetry(token: UInt64, attempt: Int, delay: TimeInterval) {
+        transitionRetryTask?.cancel()
+        transitionRetryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, !Task.isCancelled else { return }
+            guard case let .switching(activeToken, _, target, _, _) = self.transitionState.phase,
+                  activeToken == token else { return }
+            self.transitionRetryTask = nil
+            self.log("切档自动重试 #\(token)（第 \(attempt) 次，目标=\(target.label)）")
+            self.scheduleSwitchDispatch(
+                token: token,
+                active: self.isExclusiveActive,
+                invalidateFirst: true,
+                waitStartedAt: Date()
+            )
+        }
     }
 
-    private func failActiveTransition(reason: String) {
-        guard case let .switching(token, _, _, _, _) = transitionState.phase else { return }
-        failTransition(token: token, reason: reason)
+    /// 路由变化、`CCHeadsetMute` 进出模式、`CCBackgroundMic` 启停、`onApply` 或自愈成功后通知：立刻按真实状态核对切档是否就绪。
+    func transitionSignalChanged() {
+        if transitionState.phase.isSwitching {
+            evaluateTransitionReadiness()
+        } else if transitionState.phase.isFailed(for: voiceMode) {
+            evaluateTransitionRecovery(reason: "路由/状态恢复")
+        }
     }
 
     private func evaluateTransitionReadiness() {
@@ -409,9 +480,26 @@ final class CCAudioSessionPolicy {
         guard let done = transitionState.evaluate(token: token, snapshot: snap, now: Date()) else { return }
         cancelTransitionTasks()
         transitionPhase = transitionState.phase
-        log("切档就绪 #\(token)：\(done.from.label) → \(done.target.label) 耗时=\(done.durationMs)ms（\(done.label)，\(currentRouteLogSummary())）")
+        let retryNote = done.retries > 0 ? "（经 \(done.retries) 次重试成功）" : ""
+        log("切档就绪 #\(token)：\(done.from.label) → \(done.target.label) 总耗时=\(done.durationMs)ms\(retryNote)（\(done.label)，\(currentRouteLogSummary())）")
+        scheduleTransitionSuccessBannerDismiss(token: token)
+    }
 
+    /// 自愈或路由恢复后，若当前档位此前因超时停在 `.failed`，核对硬件快照就绪后立刻清掉失败提示并转成「已接通 ✓ / 已断开 ✓」。
+    private func evaluateTransitionRecovery(reason: String) {
+        guard transitionState.phase.isFailed(for: voiceMode) else { return }
+        let token = transitionState.token
+        let snap = currentReadinessSnapshot(forToken: token)
+        guard let done = transitionState.recoverAfterFailure(target: voiceMode, snapshot: snap, now: Date()) else { return }
+        cancelTransitionTasks()
+        transitionPhase = transitionState.phase
+        log("切档自愈恢复 #\(done.token)：\(done.target.label) 总耗时=\(done.durationMs)ms（来源=\(reason)，经 \(done.retries) 次失败后恢复，\(done.label)，\(currentRouteLogSummary())）")
+        scheduleTransitionSuccessBannerDismiss(token: done.token)
+    }
+
+    private func scheduleTransitionSuccessBannerDismiss(token: UInt64) {
         let settledDelay = CCAudioRecoveryRules.VoiceModeTransition.settledBannerSec
+        transitionBannerTask?.cancel()
         transitionBannerTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(settledDelay))
             guard let self, !Task.isCancelled else { return }
@@ -425,7 +513,7 @@ final class CCAudioSessionPolicy {
         guard let info = transitionState.fail(token: token, reason: reason, now: Date()) else { return }
         cancelTransitionTasks()
         transitionPhase = transitionState.phase
-        log("⚠️ 切档失败 #\(token)：\(info.from.label) → \(info.target.label) 耗时=\(info.durationMs)ms 原因=\(reason)（\(currentRouteLogSummary())）")
+        log("⚠️ 切档失败 #\(token)：\(info.from.label) → \(info.target.label) 总耗时=\(info.durationMs)ms 重试次数=\(info.retries) 原因=\(info.fullReason)（\(currentRouteLogSummary())）")
     }
 
     private func startTransitionMonitors(token: UInt64) {
@@ -465,6 +553,10 @@ final class CCAudioSessionPolicy {
         transitionPollTask = nil
         transitionBannerTask?.cancel()
         transitionBannerTask = nil
+        transitionDispatchTask?.cancel()
+        transitionDispatchTask = nil
+        transitionRetryTask?.cancel()
+        transitionRetryTask = nil
     }
 
     private func currentBluetoothHeadsetPresent() -> Bool {
@@ -1036,8 +1128,13 @@ final class CCAudioSessionPolicy {
         }
         observer.onApplyFailure = { [weak self] errText in
             Task { @MainActor in
-                self?.failActiveTransition(reason: errText)
-                self?.handleApplyFailure(errorText: errText)
+                guard let self else { return }
+                // 切档过程中单次配置失败（如 '!pri'）绝不立刻弹「切换失败」：
+                // 由切档状态机自己走 1s/2s/4s 退避重试，直到 8s 总超时仍失败才提示；
+                // 非切档场景才交给通用自愈退避队列，避免两边同时重配打架。
+                if !self.transitionState.phase.isSwitching {
+                    self.handleApplyFailure(errorText: errText)
+                }
             }
         }
         lastApplied = "已接管，等引擎第一次启动"
@@ -1128,6 +1225,7 @@ final class CCAudioSessionPolicy {
             let cat = AVAudioSession.sharedInstance().category.rawValue
                 .replacingOccurrences(of: "AVAudioSessionCategory", with: "")
             Task { @MainActor in
+                self?.lastRouteChangeAt = Date()
                 // 每次路由变化都记（类别变了也走这条），只有拔设备才自愈 ——
                 // 耳机拔了 / 蓝牙断了时 iOS 会暂停，我们要接着放。
                 let outs = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue).joined(separator: ",")
@@ -1251,15 +1349,23 @@ final class CCAudioSessionPolicy {
         retryTask = nil
 
         // 主线程同步做（Chris 12-07 20:11：真要重设时没设好就该等，挪到后台反而状态不确定）。
-        // 类别 / 模式真变了、或者正从失败中恢复时重设类别；平时没变只 setActive，避免回前台卡顿。
+        // 切档进行中或切档失败后自愈：一律按「当前目标档位」配，不用切档前残余的旧 `lastConfig`。
         let session = AVAudioSession.sharedInstance()
-        let targetConfig = lastConfig ?? (isExclusiveActive
-            ? Self.residentConfig(exclusive: true, externalMic: externalMic)
-            : Self.nowPlayable)
+        let desiredConfig: AudioSessionConfiguration
+        if isExclusiveActive {
+            desiredConfig = Self.residentConfig(exclusive: true, externalMic: externalMic)
+        } else {
+            desiredConfig = Self.nowPlayable
+        }
+        let targetConfig = (transitionState.phase.isSwitching || transitionState.phase.isFailed(for: voiceMode))
+            ? desiredConfig
+            : (lastConfig ?? desiredConfig)
         do {
             let needCategory = session.category != targetConfig.category
                 || session.mode != targetConfig.mode
                 || recoveryState.isFailing
+                || transitionState.phase.isSwitching
+                || transitionState.phase.isFailed(for: voiceMode)
             if needCategory {
                 CCPTTTrace.mark("自愈（\(reason)）：setCategory 开始（当前 \(session.category.rawValue)/\(session.mode.rawValue)）")
                 try session.setCategory(targetConfig.category, mode: targetConfig.mode, options: targetConfig.categoryOptions)
@@ -1289,11 +1395,23 @@ final class CCAudioSessionPolicy {
                 if prevFailures > 0 || allowsNowPlaying {
                     CCNowPlaying.shared.setSystemControls(allowsNowPlaying, reason: "音频自愈(\(reason))")
                 }
-                if prevFailures > 0 {
+                if prevFailures > 0 || transitionState.phase.isSwitching || transitionState.phase.isFailed(for: voiceMode) {
+                    CCBackgroundMic.shared.exclusiveChanged(isExclusiveActive)
                     CCHeadsetMute.shared.evaluate("音频自愈恢复")
-                    CCBackgroundMic.shared.retryIfNeeded(reason: "音频自愈恢复")
+                    if isExclusiveActive {
+                        CCBackgroundMic.shared.retryIfNeeded(reason: "音频自愈恢复")
+                    }
                 }
             #endif
+            // 接通切档状态机：若正处于切档中或此前超时标了失败，立刻标记会话已应用并核对推进为「已完成 ✓」。
+            if transitionState.phase.isSwitching || transitionState.phase.isFailed(for: voiceMode) {
+                transitionAppliedToken = transitionState.token
+                if transitionState.phase.isSwitching {
+                    evaluateTransitionReadiness()
+                } else {
+                    evaluateTransitionRecovery(reason: "音频自愈(\(reason))")
+                }
+            }
         } catch {
             observer.invalidateActive()
             scheduleRecoveryRetry(reason: reason, errorText: "\(error)")
@@ -1457,7 +1575,8 @@ final class CCAudioSessionPolicy {
             apply(isPlayoutEnabled: state.playout, isRecordingEnabled: state.recording)
         }
 
-        func setHeadsetControl(_ on: Bool) {
+        @discardableResult
+        func setHeadsetControl(_ on: Bool) -> (ok: Bool, errorText: String?) {
             lock.lock()
             headsetControl = on
             lastKey = nil
@@ -1465,17 +1584,18 @@ final class CCAudioSessionPolicy {
             // 不能等到 bot 第一次开口。关着且引擎闲着，这一遍就是释放。
             let state = last ?? (playout: false, recording: false)
             lock.unlock()
-            apply(isPlayoutEnabled: state.playout, isRecordingEnabled: state.recording)
+            return apply(isPlayoutEnabled: state.playout, isRecordingEnabled: state.recording)
         }
 
-        private func apply(isPlayoutEnabled: Bool, isRecordingEnabled: Bool) {
+        @discardableResult
+        private func apply(isPlayoutEnabled: Bool, isRecordingEnabled: Bool) -> (ok: Bool, errorText: String?) {
             lock.lock()
             defer { lock.unlock() }
             last = (isPlayoutEnabled, isRecordingEnabled)
             // 去重键带上模式：同一个放音状态、模式变了，也要重设。
             // 前后台**不进**去重键：会话只跟「耳机控制」开关绑定，不跟前后台绑定（Chris 12-07 18:40）。
             let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)-\(sessionSuspended)-\(externalMic)-\(hasConnectedRoom)"
-            guard key != lastKey else { return }   // 同一个状态别反复 setCategory
+            guard key != lastKey else { return (true, nil) }   // 同一个状态别反复 setCategory
             lastKey = key
 
             let session = AVAudioSession.sharedInstance()
@@ -1489,12 +1609,13 @@ final class CCAudioSessionPolicy {
                     try session.setActive(false, options: .notifyOthersOnDeactivation)
                     activeKey = nil
                     report("\(whyLabel) → 交还音频会话（setActive false）", capturing: false, released: true)
+                    return (true, nil)
                 } catch {
                     // 多半是还有 I/O 在跑（别的播放器或 WebRTC 还没停净）。清去重键以便下一次回调或兜底重试再交还。
                     lastKey = nil
                     report("⚠️ \(whyLabel)：交还音频会话失败 \(error.localizedDescription)", capturing: false, released: true)
+                    return (false, "\(error)")
                 }
-                return
             }
 
             // 2026-12-27 19:28 三档音频会话策略：
@@ -1530,7 +1651,7 @@ final class CCAudioSessionPolicy {
                 if same, activeKey == cfgKey {
                     report("\(isRecordingEnabled ? "录音中" : voiceNote ? "按住说话录一段" : "只放音")（会话已就绪，不切）",
                            capturing: isRecordingEnabled, released: false, config: config)
-                    return
+                    return (true, nil)
                 }
                 // 我们这次要的跟上次设的不一样（比如切「独占音频」只差一个混音选项），或者类别 / 模式被
                 // 别人改了，才 setCategory。
@@ -1560,12 +1681,14 @@ final class CCAudioSessionPolicy {
                 }
                 report("\(isRecordingEnabled ? "录音中" : voiceNote ? "按住说话录一段" : "只放音") → \(config.category.rawValue)",
                        capturing: isRecordingEnabled, released: false, config: config)
+                return (true, nil)
             } catch {
                 // 配置失败：必须清去重键与激活态，否则后续同状态 apply 会被静默吞掉；并通知外层走指数退避重试。
                 lastKey = nil
                 activeKey = nil
                 report("配置失败: \(error)", capturing: false)
                 onApplyFailure?("\(error)")
+                return (false, "\(error)")
             }
         }
 
