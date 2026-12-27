@@ -180,7 +180,7 @@ struct CCVoiceModeControl: View {
                         audioPolicy.setVoiceMode(mode)
                     }
 
-                    // 四个手势勾选框与「手势要做完整」开关固定放在「头部控制」下方，永不折叠，非头部控制档置灰保留原勾选状态。
+                    // 四个手势勾选框与「低灵敏度」开关固定放在「头部控制」下方，永不折叠，非头部控制档置灰保留原状态。
                     if mode == .headControl {
                         LazyVGrid(
                             columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
@@ -224,10 +224,10 @@ struct CCVoiceModeControl: View {
 
                         Toggle(isOn: $config.headGestureRequireDouble) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(verbatim: "手势要做完整")
+                                Text(verbatim: "低灵敏度")
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(headControlOn ? .primary : .secondary)
-                                Text(verbatim: "点头、摇头、摆头都要一去一回做完整才算，先往哪边都行；关掉后半个动作就触发，容易误触")
+                                Text(verbatim: "开：点头、摇头、摆头要一去一回做完整才算，先往哪边都行，不容易误触；关：半个动作就触发，更灵敏但容易误触")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
