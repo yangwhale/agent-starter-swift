@@ -153,12 +153,14 @@ do {
           S.reconcile(paused, local: S.Local(), hasFile: true, muted: false, serverNow: now)
             == [.load("OLD", at: 3.1, paused: true)])
 
-    // 偏差
+    // 偏差（2026-12-27：连续播放中不再按漂移硬拉，只有显式跳转才 seekLocal）
     let p = state("OLD", pos: 10, at: now)
     check("差 0.2 秒不拨", S.reconcile(p, local: S.Local(fid: "OLD", playing: true, pos: 10.2), hasFile: true,
                                       muted: false, serverNow: now).isEmpty)
-    check("差 0.5 秒拨回去", S.reconcile(p, local: S.Local(fid: "OLD", playing: true, pos: 10.5), hasFile: true,
-                                        muted: false, serverNow: now) == [.seekLocal(10)])
+    check("连续播放中差 0.5 秒（无显式跳转）：不拉回", S.reconcile(p, local: S.Local(fid: "OLD", playing: true, pos: 10.5),
+                                              hasFile: true, muted: false, serverNow: now).isEmpty)
+    check("显式跳转差 0.5 秒：拨过去", S.reconcile(p, local: S.Local(fid: "OLD", playing: true, pos: 10.5),
+                                      hasFile: true, muted: false, serverNow: now, explicitSeek: true) == [.seekLocal(10)])
 
     // 静音
     check("静音的房间：只同步状态、不出声", S.reconcile(s, local: S.Local(), hasFile: true, muted: true, serverNow: now).isEmpty)
@@ -275,12 +277,15 @@ do {
           S.reconcile(live, local: S.Local(), hasFile: false, muted: false, serverNow: now, takeover: true).isEmpty)
     check("live 段、接管了、静音：不出声",
           S.reconcile(live, local: S.Local(), hasFile: true, muted: true, serverNow: now, takeover: true).isEmpty)
-    check("容忍放宽：差 1 秒、容忍 1.3 秒不拨",
+    check("容忍放宽：显式跳转差 1 秒、容忍 1.3 秒不拨",
           S.reconcile(live, local: S.Local(fid: "L", playing: true, pos: 6), hasFile: true, muted: false, serverNow: now,
-                      takeover: true, tolerance: 1.3).isEmpty)
-    check("容忍默认 0.3：差 1 秒拨回去",
+                      takeover: true, tolerance: 1.3, explicitSeek: true).isEmpty)
+    check("容忍默认 0.3：显式跳转差 1 秒拨回去",
           S.reconcile(live, local: S.Local(fid: "L", playing: true, pos: 6), hasFile: true, muted: false, serverNow: now,
-                      takeover: true) == [.seekLocal(5)])
+                      takeover: true, explicitSeek: true) == [.seekLocal(5)])
+    check("连续播放非显式跳转：差 1 秒也不拉回",
+          S.reconcile(live, local: S.Local(fid: "L", playing: true, pos: 6), hasFile: true, muted: false, serverNow: now,
+                      takeover: true).isEmpty)
 
     // 接管的账
     var t = S.Takeover()
@@ -447,6 +452,61 @@ do {
     check("按住说话的暂停 / 继续带 reason=ptt", p1.payload["reason"] as? String == "ptt" && p1.payload["fid"] as? String == "A"
         && p2.payload["reason"] as? String == "ptt")
     check("手动的不带", S.rpc(.pause("A")).payload["reason"] == nil)
+}
+
+// ⑨ 方案 A：op 字段区分显式跳转与 reanchor、1.5s 尾音保护、弱网离线兜底（2026-12-27，Chris + Jarvis 对齐）
+do {
+    let now = 2_000_000.0
+    let rawSeek = #"{"v":1,"ver":10,"now":2000000,"fid":"A","seq":1,"st":"playing","pos":15,"at":2000000,"dur":30,"mode":"local","hold":false,"q":[],"queued":0,"op":"seek"}"#
+    let rawReanchor = #"{"v":1,"ver":11,"now":2001000,"fid":"A","seq":1,"st":"playing","pos":15.5,"at":2001000,"dur":30,"mode":"local","hold":false,"q":[],"queued":0,"op":"reanchor"}"#
+    let sSeek = S.parse(Data(rawSeek.utf8))!
+    let sReanchor = S.parse(Data(rawReanchor.utf8))!
+    check("解析 op 字段", sSeek.op == "seek" && sReanchor.op == "reanchor" && sReanchor.isReanchor)
+    check("老服务端无 op 字段：为空", S.parse(Data(sample.utf8))!.op.isEmpty)
+
+    var sPrev = state("A", pos: 5, at: now, dur: 30, ver: 9)
+    sPrev.op = "start"
+    check("新服务端 op=seek：属于显式跳转", S.isExplicitPlayingSeek(from: sPrev, to: sSeek, serverNow: now))
+    check("新服务端 op=reanchor：不算显式跳转（不拉回本地）", !S.isExplicitPlayingSeek(from: sSeek, to: sReanchor, serverNow: now + 1000))
+    var sSameReplay = state("A", pos: 0, at: now + 2000, dur: 30, ver: 12)
+    sSameReplay.op = "start"
+    check("新服务端同段重播 op=start：属于显式跳转（拉回 0）", S.isExplicitPlayingSeek(from: sReanchor, to: sSameReplay, serverNow: now + 2000))
+    var sQueue = state("A", pos: 6, at: now + 1000, dur: 30, ver: 13)
+    sQueue.op = "queue"
+    check("新服务端 op=queue：不算显式跳转", !S.isExplicitPlayingSeek(from: sPrev, to: sQueue, serverNow: now + 1000))
+    check("reanchor 不算 isJump（不误触发 Takeover）", !S.isJump(from: sSeek, to: sReanchor, serverNow: now + 1000))
+
+    // 老服务端兼容（无 op 字段）
+    let oldA = state("A", pos: 10, at: now, dur: 30, ver: 1)
+    let oldDrift = state("A", pos: 10.6, at: now + 1000, dur: 30, ver: 2)   // 服务端慢 0.4s reanchor
+    let oldJump = state("A", pos: 20, at: now + 1000, dur: 30, ver: 3)      // +10s 显式跳转
+    check("老服务端 0.4s reanchor 漂移：不算显式跳转", !S.isExplicitPlayingSeek(from: oldA, to: oldDrift, serverNow: now + 1000))
+    check("老服务端 +10s 大跳：算显式跳转", S.isExplicitPlayingSeek(from: oldA, to: oldJump, serverNow: now + 1000))
+
+    // 1.5s 尾音保护
+    let idleEnd = state("A", st: .idle, pos: 30, dur: 30, ver: 20)
+    check("服务端 idle、本地剩 1.2s（< 1.5s）：让本地自然播完",
+          S.reconcile(idleEnd, local: S.Local(fid: "A", playing: true, pos: 28.8, dur: 30), hasFile: true, muted: false,
+                      serverNow: now).isEmpty)
+    check("服务端 idle、本地剩 5s（> 1.5s，显式跳过）：立刻停下",
+          S.reconcile(idleEnd, local: S.Local(fid: "A", playing: true, pos: 25.0, dur: 30), hasFile: true, muted: false,
+                      serverNow: now) == [.stopLocal])
+
+    // 弱网/断网离线兜底：重连后旧快照不能打断，更新的 ver 才接管
+    let pred = S.predict(.replay("A"), state("A", st: .idle, pos: 30, at: now, ver: 1000), serverNow: now)!
+    let offlinePend = S.Pending(predicted: pred, baseVer: 1000, pressedAt: 5000, rpcDone: true,
+                                pressedServerMs: 2_000_000, offlineFallback: true)
+    let staleAfterReconnect = state("A", st: .idle, pos: 30, at: now - 5000, ver: 1_999_500)
+    check("离线兜底：重连收到 ver ≤ pressedServerMs 的旧快照 → 保持本地播完",
+          S.settle(offlinePend, by: staleAfterReconnect, localNow: 9000, serverNow: now + 4000) == .keep)
+    var newerReanchor = state("A", st: .playing, pos: 5, at: now + 3000, ver: 2_003_000)
+    newerReanchor.op = "reanchor"
+    check("离线兜底：reanchor 不打断",
+          S.settle(offlinePend, by: newerReanchor, localNow: 9000, serverNow: now + 4000) == .keep)
+    var newerAction = state("B", st: .playing, pos: 0, at: now + 3000, ver: 2_003_000)
+    newerAction.op = "start"
+    check("离线兜底：重连收到 ver > pressedServerMs 的新操作 → 交还服务端",
+          S.settle(offlinePend, by: newerAction, localNow: 9000, serverNow: now + 4000) == .superseded)
 }
 
 print("CCPlaySync: \(passed) 通过, \(failed) 失败")

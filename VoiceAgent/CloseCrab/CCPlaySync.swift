@@ -44,10 +44,12 @@ nonisolated enum CCPlaySync {
     static let topic = "cc.playback.state"
     /// RPC 方法名（`cc.playback.` 前缀由 `CCPlaybackRemote` 加）。
     static let rpcState = "state"
-    /// 本地跟服务端位置差多少以内不管。各设备之间的目标偏差是几百毫秒。
+    /// 本地跟服务端位置差多少以内不管（仅用于显式跳转与暂停态对齐，连续播放中不再按漂移硬拉）。
     static let driftTolerance: Double = 0.3
-    /// 服务端说放完了（idle），本地这段还剩不到这么多：让它自己放完，别把最后半个字切掉。
-    static let tailGrace: Double = 1.0
+    /// 服务端说放完了（idle），本地这段还剩不到这么多：让它自己放完，别把最后半个字切掉（2026-12-27 扩至 1.5s）。
+    static let tailGrace: Double = 1.5
+    /// 老服务端没带 `op` 字段时，同一段播放中至少跳这么多秒才算显式 seek / 同段重播（避开 0.5s 级的 reanchor 漂移）。
+    static let legacyExplicitSeekThreshold: Double = 2.0
     /// 校时留几个样本。
     static let clockSamples = 8
     /// 推送包当样本时假装的往返（毫秒）：只要拉过一次（往返一般 < 300 ms）就用拉的那个。
@@ -76,8 +78,11 @@ nonisolated enum CCPlaySync {
         var pauseBy = ""
         /// 「搁置」的段 → 停在第几秒：手动暂停着又来了新消息，那段让路但不丢，点它的「继续」从原位置接着放（2026-12-22）。
         var shelved: [String: Double] = [:]
+        /// 本版状态的操作来源（可选，2026-12-27 与服务端约定）：start / pause / resume / seek / end / queue / shelve / reanchor；老服务端为空。
+        var op: String = ""
 
         var isLocal: Bool { mode == "local" }
+        var isReanchor: Bool { op == "reanchor" }
 
         /// `f` 是搁置着的段（此刻不在放 / 停着）⇒ 停在第几秒。
         func shelvedAt(_ f: String?) -> Double? {
@@ -101,7 +106,8 @@ nonisolated enum CCPlaySync {
                      hold: (o["hold"] as? Bool) == true, queue: o["q"] as? [String] ?? [],
                      queued: (o["queued"] as? NSNumber)?.intValue ?? 0,
                      pauseBy: o["pause_by"] as? String ?? "",
-                     shelved: (o["shelved"] as? [String: Any] ?? [:]).compactMapValues { ($0 as? NSNumber)?.doubleValue })
+                     shelved: (o["shelved"] as? [String: Any] ?? [:]).compactMapValues { ($0 as? NSNumber)?.doubleValue },
+                     op: o["op"] as? String ?? "")
     }
 
     /// 只收新的：版本号更大才算（两台设备同时操作，以服务端收到的先后为准 —— 后改的版本号大）。
@@ -159,6 +165,8 @@ nonisolated enum CCPlaySync {
         var fid: String?
         var playing = false
         var pos: Double = 0
+        /// 本机加载文件的总长（秒，0 表示未知；服务端 idle 没带 dur 时用于 tailGrace 兜底）。
+        var dur: Double = 0
     }
 
     enum Action: Equatable {
@@ -178,18 +186,21 @@ nonisolated enum CCPlaySync {
     ///   - muted: 这个房间在本机静音（`cc.mutedRooms`）：只同步状态、不出声。
     ///   - lead: 本机出声比播放器位置晚多少秒（蓝牙耳机的输出延迟）；本地按「目标＋lead」放，耳朵里才对得上。
     ///   - takeover: 这段本机已经接管（`Takeover.active`）：`live` 段本机有文件也放本地（2026-12-18，见类型注释）。
-    ///   - tolerance: 跟服务端位置差多少以内不拨。平时 `driftTolerance`；本机先动、服务端晚一拍跟上的那一段加上这一拍（`Pending`）。
+    ///   - tolerance: 跟服务端位置差多少以内不拨（仅用于显式跳转和暂停态对齐）。
+    ///   - explicitSeek: 这次对齐是否来自显式跳转事件（±N 秒、同段重播）。为 false（每秒定时、服务端 reanchor、时钟漂移）时，
+    ///     本地正在播同一段绝不触发 `seekLocal`，按本机 1.0x 独立顺滑播完（2026-12-27）。
     static func reconcile(_ s: State, local l: Local, hasFile: Bool, muted: Bool,
                           serverNow: Double, lead: Double = 0, takeover: Bool = false,
-                          tolerance: Double = driftTolerance) -> [Action] {
+                          tolerance: Double = driftTolerance, explicitSeek: Bool = false) -> [Action] {
         let target = position(s, serverNow: serverNow) + max(0, lead)
         // local 段：每台放本地（没文件去取）。live 段：本机有文件、接管了这段 ⇒ 也放本地（没文件就听流，不取）。
         let localHere = s.isLocal || (takeover && hasFile)
         let wantLocal = localHere && s.st != .idle && !s.fid.isEmpty && !muted
         guard wantLocal else {
             guard l.fid != nil else { return [] }
-            // 服务端按钟判完了、本机这段只剩一点（起播稍晚）：让它放完。
-            if s.st == .idle, l.fid == s.fid, l.playing, let d = s.dur, l.pos >= d - tailGrace { return [] }
+            // 服务端按钟判完了、本机这段还剩不到 tailGrace（1.5s）：让它自然放完，别硬切尾巴。
+            let effectiveDur = s.dur ?? (l.dur > 0 ? l.dur : nil)
+            if s.st == .idle, l.fid == s.fid, l.playing, let d = effectiveDur, l.pos >= d - tailGrace { return [] }
             return [.stopLocal]
         }
         guard hasFile else { return l.fid != nil ? [.stopLocal, .fetch(s.fid)] : [.fetch(s.fid)] }
@@ -204,6 +215,8 @@ nonisolated enum CCPlaySync {
                 if let d = s.dur, target >= d - 0.05 { return [] }
                 return [.resumeLocal(at: target)]
             }
+            // 连续播放中不再因时钟漂移 / 服务端 reanchor 硬拉，只响应显式跳转（±N 秒、同段重播）。
+            guard explicitSeek else { return [] }
             return abs(l.pos - target) > tolerance ? [.seekLocal(target)] : []
         case .paused:
             if l.playing { return [.pauseLocal(at: target)] }
@@ -211,6 +224,19 @@ nonisolated enum CCPlaySync {
         case .idle:
             return []
         }
+    }
+
+    /// 这版新状态 `new`（从 `prev` 变来）是否属于应该拉动正在播放的本地播放头的显式跳转（±N 秒、同段重播）。
+    static func isExplicitPlayingSeek(from prev: State?, to new: State, serverNow: Double) -> Bool {
+        guard new.st == .playing else { return false }
+        if !new.op.isEmpty {
+            if new.op == "seek" { return true }
+            if new.op == "start" { return prev?.fid == new.fid }
+            return false
+        }
+        // 兼容老服务端（无 op 字段）：仅同一段播放中出现大幅跳变（≥ 2s，如 ±10s / 同段重播）才算显式跳转。
+        guard let prev, prev.fid == new.fid, prev.st == .playing else { return false }
+        return abs(position(prev, serverNow: serverNow) - position(new, serverNow: serverNow)) >= legacyExplicitSeekThreshold
     }
 
     // MARK: - 本机接管 live 段（2026-12-18）
@@ -222,6 +248,7 @@ nonisolated enum CCPlaySync {
     static func isJump(from a: State, to b: State, serverNow: Double) -> Bool {
         guard a.fid == b.fid, a.seq == b.seq else { return false }
         if a.st != b.st { return true }
+        if b.isReanchor { return false }
         return abs(position(a, serverNow: serverNow) - position(b, serverNow: serverNow)) > jumpThreshold
     }
 
@@ -282,6 +309,7 @@ nonisolated enum CCPlaySync {
         case let .pause(f):
             guard s.st == .playing, f == nil || f == s.fid else { return nil }
             p.st = .paused
+            p.op = "pause"
         case let .resume(f):
             if let f, let at = s.shelvedAt(f) {
                 // 接着放搁置的段：跟重播别的段一样换过去，只是从停的位置起。
@@ -292,16 +320,19 @@ nonisolated enum CCPlaySync {
                 p.pos = at
                 p.hold = false
                 p.shelved[f] = nil
+                p.op = "start"
                 return p
             }
             guard s.st == .paused, f == nil || f == s.fid else { return nil }
             p.st = .playing
             p.hold = false
+            p.op = "resume"
         case let .seek(d):
             guard s.st != .idle else { return nil }
             var np = max(0, cur + d)
             if let du = s.dur, np >= du { np = du; p.st = .idle }
             p.pos = np
+            p.op = p.st == .idle ? "end" : "seek"
         case let .replay(f):
             if f != s.fid || s.st == .idle {
                 // 别的段（或放完了的这段）从头放：服务端会给新的 seq、重新定 mode；总长本机播放器装上后补（驱动里）。
@@ -313,12 +344,15 @@ nonisolated enum CCPlaySync {
             p.pos = 0
             p.hold = false
             p.shelved[f] = nil
+            p.op = "start"
         case let .skip(f):
             guard s.st != .idle, f == nil || f == s.fid else { return nil }
             p.st = .idle
+            p.op = "end"
         case .stop:
             guard s.st != .idle else { return nil }
             p.st = .idle
+            p.op = "end"
         }
         return p
     }
@@ -343,6 +377,10 @@ nonisolated enum CCPlaySync {
         var pressedAt: Double
         /// RPC 回来了（成没成都算）。
         var rpcDone = false
+        /// 按键时刻折算的服务端毫秒时间戳（用于离线兜底重连后过滤旧快照：只认 ver > pressedServerMs 的新操作）。
+        var pressedServerMs: Double = 0
+        /// 弱网/断网离线兜底：RPC 未发成时本机继续播完，不被旧快照回滚停播（2026-12-27）。
+        var offlineFallback = false
     }
 
     /// 本机先动的那一截最多算几秒（信号再差也不让本机跟服务端差得更远）。
@@ -359,6 +397,14 @@ nonisolated enum CCPlaySync {
 
     /// 收到服务端新的一版 `s`（本机时刻 `localNow`）时，本机先动的那一下算不算落定了。
     static func settle(_ p: Pending, by s: State, localNow: Double, serverNow: Double) -> Settle {
+        if p.offlineFallback {
+            // 弱网/断网离线兜底中：只采纳比本机操作更新（ver > baseVer 且 ver > pressedServerMs）的新操作，
+            // 重连后补到的旧快照或服务端 reanchor 绝不把本地正在播的内容拉回去。
+            guard s.ver > p.baseVer else { return .keep }
+            if p.pressedServerMs > 0, Double(s.ver) <= p.pressedServerMs { return .keep }
+            if s.isReanchor { return .keep }
+            return .superseded
+        }
         guard s.ver > p.baseVer else { return .keep }
         let elapsed = max(0, localNow - p.pressedAt) / 1000
         let q = p.predicted

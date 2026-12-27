@@ -279,20 +279,22 @@ final class Device {
         guard pushes, S.isStatePacket(topic: topic, sender: sender, room: "jarvis") else { return }
         let prev = link.state
         let tk = link.pushed(data, receivedAt: localNow)
-        adopt(tk, prev: prev)
+        let explicitSeek = adopt(tk, prev: prev)
         if link.announcedFor != name { pull() }
-        reconcile()
+        reconcile(explicitSeek: explicitSeek)
     }
 
-    /// `CCPlaySyncDriver.adopt` 里 2026-12-18 加的那几步。
-    func adopt(_ tk: S.Link.Took, prev: S.State?) {
-        guard case let .accepted(s) = tk else { return }
+    /// `CCPlaySyncDriver.adopt` 里 2026-12-18 加的那几步。返回是否触发显式跳转（2026-12-27）。
+    @discardableResult
+    func adopt(_ tk: S.Link.Took, prev: S.State?) -> Bool {
+        guard case let .accepted(s) = tk else { return false }
         takeover.observe(prev: prev, new: s, hasFile: files.contains(s.fid), serverNow: serverNow)
         if skewFid != nil, skewFid != s.fid || (prev.map { S.isJump(from: $0, to: s, serverNow: serverNow) } ?? true) {
             skewFid = nil; skewSec = 0
         }
         settle(s)
         if let q = pendingPress?.predicted, q.st != .idle, files.contains(q.fid) { takeover.claim(q.fid) }
+        return pendingPress == nil && S.isExplicitPlayingSeek(from: prev, to: s, serverNow: serverNow)
     }
 
     func settle(_ s: S.State) {
@@ -322,9 +324,9 @@ final class Device {
         let prev = link.state
         let tk = link.pulled(json, sent: t0, received: localNow)
         guard tk != .garbage else { return false }
-        adopt(tk, prev: prev)
+        let explicitSeek = adopt(tk, prev: prev)
         if link.claimAnnounce(me: name) { server.announce(who: name, fids: files) }
-        reconcile()
+        reconcile(explicitSeek: explicitSeek)
         return true
     }
 
@@ -348,11 +350,11 @@ final class Device {
         var early = false
         if !ptt || S.pttMayActEarly(cmd, s), let t = S.target(cmd, s), !muted, files.contains(t), let q = S.predict(cmd, s, serverNow: serverNow) {
             if q.st != .idle { takeover.claim(t) }
-            pendingPress = S.Pending(predicted: q, baseVer: base, pressedAt: pressedAt)
+            pendingPress = S.Pending(predicted: q, baseVer: base, pressedAt: pressedAt, pressedServerMs: serverNow)
             skewFid = nil; skewSec = 0
             early = true
             earlyPresses += 1
-            reconcile()
+            reconcile(explicitSeek: q.op == "seek" || q.op == "start")
         }
         let r = server.rpc(m, p, who: name)
         if early, pendingPress?.pressedAt == pressedAt {
@@ -374,7 +376,7 @@ final class Device {
     }
 
     // 对齐（`CCPlaySyncDriver.reconcile`）
-    func reconcile() {
+    func reconcile(explicitSeek: Bool = false) {
         defer {
             if let s = effective {
                 suppressed = S.suppressLive(s, takeover: takeover.active(s), hasFile: files.contains(s.fid), muted: muted,
@@ -387,7 +389,8 @@ final class Device {
         let l = S.Local(fid: lfid, playing: lplaying, pos: lpos)
         let tol = S.driftTolerance + (skewFid == s.fid ? skewSec : 0)
         let acts = S.reconcile(s, local: l, hasFile: files.contains(s.fid), muted: muted,
-                               serverNow: serverNow, lead: plat.lead, takeover: takeover.active(s), tolerance: tol)
+                               serverNow: serverNow, lead: plat.lead, takeover: takeover.active(s), tolerance: tol,
+                               explicitSeek: explicitSeek)
         for a in acts {
             switch a {
             case .stopLocal: lfid = nil; lplaying = false; lpos = 0
