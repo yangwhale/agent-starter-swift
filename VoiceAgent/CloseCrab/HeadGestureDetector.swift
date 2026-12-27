@@ -1381,7 +1381,7 @@ nonisolated enum HeadGestureDebugLine {
             }
         }
         if kind == .circleURDL { return (nil, "仅记录") }
-        return (nil, mode == .multipleChoice ? "仅记录(选择题未武装)" : "仅记录")
+        return (nil, "仅记录")
     }
 
     static func format(event: HeadGestureEvent, outcome: String, timeText: String) -> String {
@@ -1425,16 +1425,17 @@ nonisolated struct HeadGestureAnswerRoomState: Sendable, Equatable {
 }
 
 /// 头部手势模式：与「独占音频」开关解耦。
-/// - `multipleChoice`：现有选择题模式（点头左 / 摆头中 / 摇头右）。
-/// - `handsFree1`：无手模式一（点头开始/发送说话、摆头印度式认可发推荐项 opts[0]、摇头跳过当前音频、画圈上左下右重播；录音中禁摇头/摆头/画圈）。
+/// 默认模式（含独占音频开、无手模式一关）与无手模式一共用同一套识别器与动作含义（Chris 12-27 08:31 统一，旧选择题映射已移除）：
+/// - `standard`（默认模式）：摆头(roll)=有选项卡时选推荐项 `opts[0]`（`cc.gesture=wobble`）、摇头(yaw)=跳过当前音频、
+///   画圈上左下右=重播、点头=不绑动作仅打日志、反方向画圈=仅打日志；录音中禁摆头/摇头/画圈。
+/// - `handsFree1`（无手模式一）：完全沿用上述摆头/摇头/画圈，外加常开麦下的点头=开始/结束说话。
 nonisolated enum HeadGestureMode: String, Sendable, Equatable {
-    case multipleChoice
+    case standard
     case handsFree1
 
-    /// 两个开关（「独占音频」与「无手模式一」）都开时以无手模式一为准，避免同一手势两种语义；
-    /// 且无手模式一完全不依赖「独占音频」开关状态。
+    /// 无手模式一开着 ⇒ `.handsFree1`（多出点头说话/发送）；关闭（无论独占音频开或关）⇒ `.standard`（默认模式）。
     static func resolve(handsFreeMode1: Bool) -> HeadGestureMode {
-        handsFreeMode1 ? .handsFree1 : .multipleChoice
+        handsFreeMode1 ? .handsFree1 : .standard
     }
 
     /// 实际音频独占与持麦态（供 `CCAudioSessionPolicy.isExclusiveActive` 复用并离线单测）：
@@ -1442,28 +1443,29 @@ nonisolated enum HeadGestureMode: String, Sendable, Equatable {
     static func effectiveExclusive(audioExclusive: Bool, handsFreeMode1: Bool) -> Bool {
         audioExclusive || handsFreeMode1
     }
+
+    var displayName: String {
+        switch self {
+        case .standard: "默认模式"
+        case .handsFree1: "无手模式一"
+        }
+    }
 }
 
-/// 头部手势回答武装状态机与模式路由器（纯逻辑，零 CoreMotion / LiveKit 依赖）。
+/// 头部手势回答武装状态机与统一动作路由器（纯逻辑，零 CoreMotion / LiveKit 依赖）。
 ///
-/// 规则：
-/// - 武装只看选项卡在不在：选择题模式需 `wait` 非空且有效 `opts` >= 2；无手模式一只需 `wait` 非空且 `opts` >= 1；
-/// - 无窗口、无倒计时；
+/// 规则（默认 / 音频独占 / 无手模式一 三种模式统一）：
+/// - 武装只看选项卡在不在：`wait` 非空且有效 `opts` >= 1 即武装；无窗口、无倒计时；
 /// - 任何外部操作（发语音/打字/点别的）均不消费武装（按住说话期间仅暂避，松手卡还在就继续武装）；
 /// - 唯一消费条件：同一个 `waitKey` 已通过手势发出过一次，防止重复发送；
 /// - 耳机断开时暂停武装（不消费），重戴继续；
-/// - 选择题模式映射：
-///   - 2 个选项：nod=opts[0]、shake=opts[1]、wobble 不做事（仅打日志，不解除武装）；
-///   - 3 个选项：nod=opts[0]（左）、wobble=opts[1]（中）、shake=opts[2]（右）；
-///   - >=4 个选项：nod=第一个（opts[0]）、wobble=第二个（opts[1]）、shake=最后一个（opts.last）；
-/// - 无手模式一映射（Chris 12-24 22:23 重排）：
-///   - 点头：未录音 ⇒ 开始说话（`.startTalking`）；录音中 ⇒ 结束并发送（`.stopTalking`，绝不再开新段）；
+/// - 统一动作映射（旧「点头左/摆头中/摇头右」选择题映射已移除）：
 ///   - 摆头（roll，印度式认可）：未录音且有选项卡 ⇒ 发推荐项 `opts[0]`（`cc.gesture=wobble`，`cc.optl=optl[0]`）；无选项卡只打日志；
-///   - 摇头（yaw）：未录音且有音频在播 ⇒ 跳过当前音频（`.skipAudio`，走与跳过/下一条播放控制同一条路）；没音频在播只打日志；
+///   - 摇头（yaw）：未录音且有音频在播 ⇒ 跳过当前音频（`.skipAudio`）；没音频在播只打日志；
 ///   - 画圈（上→左→下→右 `circleULDR`）：未录音 ⇒ 重播当前/最近一段回复（`.replay`）；
 ///   - 反方向画圈（`circleURDL`）：所有模式下只打日志、不绑功能；
-///   - 录音中禁用摇头、摆头、画圈（只打日志，防说话晃头误触）；
-/// - 歪头/抬下巴在所有模式下均只打日志、绝不触发动作。
+///   - 点头（pitch）：仅无手模式一绑定说话（未录音 `.startTalking`、录音中 `.stopTalking`）；默认/音频独占模式下不绑任何动作、只打日志；
+///   - 录音中所有模式均禁用摇头、摆头、画圈（只打日志，防说话晃头误触）。
 nonisolated struct HeadGestureAnswerArmer: Sendable {
     struct Target: Sendable, Equatable {
         let room: String
@@ -1494,7 +1496,7 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
     private var consumedKeys: [String] = []
     private let maxConsumedKeys = 64
 
-    init(config: HeadGestureConfig = .round2, mode: HeadGestureMode = .multipleChoice) {
+    init(config: HeadGestureConfig = .round2, mode: HeadGestureMode = .standard) {
         self.config = config
         self.mode = mode
     }
@@ -1509,16 +1511,14 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
     mutating func setMode(_ next: HeadGestureMode) -> [Action] {
         guard next != mode else { return [] }
         mode = next
-        var actions: [Action] = [.log("手势模式切换：\(next == .handsFree1 ? "无手模式一（点头说话/摆头选推荐/摇头跳过/画圈重播）" : "选择题模式（点头左/摆头中/摇头右）")")]
+        var actions: [Action] = [.log("手势模式切换：\(next == .handsFree1 ? "无手模式一（点头说话/摆头选推荐/摇头跳过/画圈重播）" : "默认模式（摆头选推荐/摇头跳过/画圈重播，点头仅打日志）")")]
         if case let .armed(target) = phase {
             disarm(target: target, reason: "手势模式切换", consume: false, actions: &actions)
         }
         return actions
     }
 
-    private var minOptionCount: Int {
-        mode == .handsFree1 ? 1 : 2
-    }
+    private var minOptionCount: Int { 1 }
 
     mutating func reconcile(
         rooms: [HeadGestureAnswerRoomState],
@@ -1552,35 +1552,13 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
                 ?? candidates.first
             if let (_, target) = picked {
                 phase = .armed(target)
-                if mode == .handsFree1 {
-                    actions.append(.log(
-                        "武装开始(无手模式一)：房间=\(target.room) opts=\(target.opts.count) wobble(认可)=「\(target.optl[0])」"
-                    ))
-                } else {
-                    let shakeIdx = target.opts.count - 1
-                    let wobblePart = target.opts.count >= 3 ? " wobble=「\(target.optl[1])」" : ""
-                    actions.append(.log(
-                        "武装开始：房间=\(target.room) opts=\(target.opts.count) nod=「\(target.optl[0])」\(wobblePart) shake=「\(target.optl[shakeIdx])」"
-                    ))
-                }
+                actions.append(.log(
+                    "武装开始(\(mode.displayName))：房间=\(target.room) opts=\(target.opts.count) wobble(认可)=「\(target.optl[0])」"
+                ))
             }
         }
 
         return actions
-    }
-
-    static func optionIndex(for kind: HeadGestureKind, optionCount: Int) -> Int? {
-        guard optionCount >= 2 else { return nil }
-        switch kind {
-        case .nod:
-            return 0
-        case .wobble:
-            return optionCount >= 3 ? 1 : nil
-        case .shake:
-            return optionCount - 1
-        case .tiltLeft, .tiltRight, .chinUp, .circleULDR, .circleURDL:
-            return nil
-        }
     }
 
     mutating func handleGesture(
@@ -1590,109 +1568,91 @@ nonisolated struct HeadGestureAnswerArmer: Sendable {
     ) -> [Action] {
         _ = now
         guard kind == .nod || kind == .shake || kind == .wobble || kind == .circleULDR || kind == .circleURDL else { return [] }
+        let tag = mode.displayName
 
-        switch mode {
-        case .multipleChoice:
-            // 选择题模式：只允许武装内 nod / shake / wobble（>=3 选项）触发回答；画圈只打日志不动作
-            if kind == .circleULDR || kind == .circleURDL {
-                return []
-            }
-            guard case let .armed(target) = phase else { return [] }
-            guard let idx = Self.optionIndex(for: kind, optionCount: target.opts.count),
-                  target.opts.indices.contains(idx),
-                  target.optl.indices.contains(idx)
-            else { return [] }
-
-            var actions: [Action] = []
-            let text = target.opts[idx]
-            let label = target.optl[idx]
-            actions.append(.log(
-                "头部手势回答触发：房间=\(target.room) gesture=\(kind.rawValue) "
-                + "idx=\(idx)/\(target.opts.count) label=「\(label)」 text=「\(text)」"
-            ))
-            disarm(target: target, reason: "已通过手势回答(\(kind.rawValue))", consume: true, actions: &actions)
-            actions.append(.send(room: target.room, gesture: kind, text: text, label: label))
-            return actions
-
-        case .handsFree1:
-            // 无手模式一：录音中点头＝结束并发送（不再开新段），摇头、摆头、画圈全部禁用
-            if let recordingRoom = rooms.first(where: { $0.holdingToTalk })?.room {
-                switch kind {
-                case .nod:
-                    return [
-                        .log("无手模式一：录音中点头 → 结束并发送（房间=\(recordingRoom)）"),
-                        .stopTalking(room: recordingRoom),
-                    ]
-                case .shake:
-                    return [.log("无手模式一：录音中禁用摇头（忽略，防说话晃头误触）")]
-                case .wobble:
-                    return [.log("无手模式一：录音中禁用摆头（忽略，防说话晃头误触）")]
-                case .circleULDR, .circleURDL:
-                    return [.log("无手模式一：录音中禁用画圈（忽略，防说话晃头误触）")]
-                default:
-                    return []
-                }
-            }
-
+        // 录音中：摇头、摆头、画圈在所有模式下全部禁用；点头仅无手模式一用于结束并发送
+        if let recordingRoom = rooms.first(where: { $0.holdingToTalk })?.room {
             switch kind {
             case .nod:
-                guard let room = rooms.first(where: { $0.isActiveRoom })?.room
-                    ?? rooms.first(where: { $0.connected })?.room
-                    ?? rooms.first?.room
-                else {
-                    return [.log("无手模式一：点头忽略（没有可用房间）")]
+                guard mode == .handsFree1 else {
+                    return [.log("\(tag)：点头（仅打日志，不触发动作）")]
                 }
                 return [
-                    .log("无手模式一：点头 → 开始说话（房间=\(room)）"),
-                    .startTalking(room: room),
+                    .log("\(tag)：录音中点头 → 结束并发送（房间=\(recordingRoom)）"),
+                    .stopTalking(room: recordingRoom),
                 ]
-
-            case .wobble:
-                guard case let .armed(target) = phase,
-                      let text = target.opts.first,
-                      let label = target.optl.first
-                else {
-                    return [.log("无手模式一：摆头（无选项卡，忽略）")]
-                }
-                var actions: [Action] = []
-                actions.append(.log(
-                    "无手模式一：摆头（认可）→ 房间=\(target.room) gesture=wobble "
-                    + "idx=0/\(target.opts.count) label=「\(label)」 text=「\(text)」"
-                ))
-                disarm(target: target, reason: "已通过无手模式一摆头选择推荐项", consume: true, actions: &actions)
-                actions.append(.send(room: target.room, gesture: .wobble, text: text, label: label))
-                return actions
-
             case .shake:
-                guard let room = rooms.first(where: { $0.isActiveRoom && $0.voicePlaying })?.room
-                    ?? rooms.first(where: { $0.voicePlaying })?.room
-                else {
-                    return [.log("无手模式一：摇头（当前没有音频在播，忽略）")]
-                }
-                return [
-                    .log("无手模式一：摇头 → 跳过当前音频（房间=\(room)）"),
-                    .skipAudio(room: room),
-                ]
-
-            case .circleULDR:
-                guard let room = rooms.first(where: { $0.isActiveRoom })?.room
-                    ?? rooms.first(where: { $0.voicePlaying })?.room
-                    ?? rooms.first(where: { $0.connected })?.room
-                    ?? rooms.first?.room
-                else {
-                    return [.log("无手模式一：画圈(上左下右)忽略（没有可用房间）")]
-                }
-                return [
-                    .log("无手模式一：画圈(上左下右) → 重播当前/最近回复（房间=\(room)）"),
-                    .replay(room: room),
-                ]
-
-            case .circleURDL:
-                return [.log("无手模式一：反方向画圈（仅打日志，不触发动作）")]
-
+                return [.log("\(tag)：录音中禁用摇头（忽略，防说话晃头误触）")]
+            case .wobble:
+                return [.log("\(tag)：录音中禁用摆头（忽略，防说话晃头误触）")]
+            case .circleULDR, .circleURDL:
+                return [.log("\(tag)：录音中禁用画圈（忽略，防说话晃头误触）")]
             default:
                 return []
             }
+        }
+
+        switch kind {
+        case .nod:
+            guard mode == .handsFree1 else {
+                return [.log("\(tag)：点头（仅打日志，不触发动作）")]
+            }
+            guard let room = rooms.first(where: { $0.isActiveRoom })?.room
+                ?? rooms.first(where: { $0.connected })?.room
+                ?? rooms.first?.room
+            else {
+                return [.log("\(tag)：点头忽略（没有可用房间）")]
+            }
+            return [
+                .log("\(tag)：点头 → 开始说话（房间=\(room)）"),
+                .startTalking(room: room),
+            ]
+
+        case .wobble:
+            guard case let .armed(target) = phase,
+                  let text = target.opts.first,
+                  let label = target.optl.first
+            else {
+                return [.log("\(tag)：摆头（无选项卡，忽略）")]
+            }
+            var actions: [Action] = []
+            actions.append(.log(
+                "\(tag)：摆头（认可）→ 房间=\(target.room) gesture=wobble "
+                + "idx=0/\(target.opts.count) label=「\(label)」 text=「\(text)」"
+            ))
+            disarm(target: target, reason: "已通过\(tag)摆头选择推荐项", consume: true, actions: &actions)
+            actions.append(.send(room: target.room, gesture: .wobble, text: text, label: label))
+            return actions
+
+        case .shake:
+            guard let room = rooms.first(where: { $0.isActiveRoom && $0.voicePlaying })?.room
+                ?? rooms.first(where: { $0.voicePlaying })?.room
+            else {
+                return [.log("\(tag)：摇头（当前没有音频在播，忽略）")]
+            }
+            return [
+                .log("\(tag)：摇头 → 跳过当前音频（房间=\(room)）"),
+                .skipAudio(room: room),
+            ]
+
+        case .circleULDR:
+            guard let room = rooms.first(where: { $0.isActiveRoom })?.room
+                ?? rooms.first(where: { $0.voicePlaying })?.room
+                ?? rooms.first(where: { $0.connected })?.room
+                ?? rooms.first?.room
+            else {
+                return [.log("\(tag)：画圈(上左下右)忽略（没有可用房间）")]
+            }
+            return [
+                .log("\(tag)：画圈(上左下右) → 重播当前/最近回复（房间=\(room)）"),
+                .replay(room: room),
+            ]
+
+        case .circleURDL:
+            return [.log("\(tag)：反方向画圈（仅打日志，不触发动作）")]
+
+        default:
+            return []
         }
     }
 
@@ -2099,7 +2059,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
         }
     }
 
-    /// 「无手模式一」开关切换时实时生效：开启切到无手模式一，关闭退回选择题模式。
+    /// 「无手模式一」开关切换时实时生效：开启切到无手模式一，关闭切回默认模式。
     @MainActor
     func setHandsFreeMode1(_ enabled: Bool) {
         let mode = HeadGestureMode.resolve(handsFreeMode1: enabled)
@@ -2123,7 +2083,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
         _ = armer.setMode(HeadGestureMode.resolve(handsFreeMode1: hf1))
         applyRequireDoubleOnMotionQueue(dbl)
         log(
-            "启动(极简四步)：isDeviceMotionAvailable=\(avail) auth=\(auth) 手势模式=\(hf1 ? "无手模式一" : "选择题模式") 零交叉要求=\(dbl ? "2次" : "1次") "
+            "启动(极简四步)：isDeviceMotionAvailable=\(avail) auth=\(auth) 手势模式=\(hf1 ? "无手模式一" : "默认模式") 零交叉要求=\(dbl ? "2次" : "1次") "
             + "1-Euro(fc=\(fmt(config.filterMinCutoffHz))Hz β=\(fmt(config.filterBeta))) "
             + "点头(>=\(fmt(config.nodPeakRate))rad/s/\(fmt(config.nodMinAmplitudeRad))rad/r>=\(fmt(config.nodDominanceRatio))) "
             + "摆头(>=\(fmt(config.wobblePeakRate))rad/s/\(fmt(config.wobbleMinAmplitudeRad))rad/r>=\(fmt(config.wobbleDominanceRatio))/<=\(fmt(config.wobbleMaxDurationSec))s) "
@@ -2326,7 +2286,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
                 }
             case let .replay(roomName):
                 guard let slot = rooms?.slots.first(where: { $0.name == roomName }) else {
-                    log("⚠️ 无手模式一：重播失败，找不到房间 \(roomName)")
+                    log("⚠️ 头部手势：重播失败，找不到房间 \(roomName)")
                     continue
                 }
                 CCIdleSleep.shared.touch(.remoteCommand)
@@ -2334,11 +2294,11 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
                 log("播放选择提示音：gesture=circleULDR (画圈·回环音·重播) ok=\(played)")
                 Task { @MainActor [weak self] in
                     await CCLocalReplyPlayer.shared.perform(.replay, slot: slot, fid: nil, refreshFirst: true)
-                    self?.log("无手模式一重播完成：房间=\(roomName) result=\(slot.playback.lastError ?? "ok")")
+                    self?.log("头部手势重播完成：房间=\(roomName) result=\(slot.playback.lastError ?? "ok")")
                 }
             case let .skipAudio(roomName):
                 guard let slot = rooms?.slots.first(where: { $0.name == roomName }) else {
-                    log("⚠️ 无手模式一：跳过音频失败，找不到房间 \(roomName)")
+                    log("⚠️ 头部手势：跳过音频失败，找不到房间 \(roomName)")
                     continue
                 }
                 CCIdleSleep.shared.touch(.remoteCommand)
@@ -2346,7 +2306,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
                 log("播放选择提示音：gesture=shake (右·下行一声·跳过) ok=\(played)")
                 Task { @MainActor [weak self] in
                     await CCLocalReplyPlayer.shared.perform(.skip, slot: slot, fid: nil, refreshFirst: true)
-                    self?.log("无手模式一跳过完成：房间=\(roomName) result=\(slot.playback.lastError ?? "ok")")
+                    self?.log("头部手势跳过完成：房间=\(roomName) result=\(slot.playback.lastError ?? "ok")")
                 }
             }
         }
