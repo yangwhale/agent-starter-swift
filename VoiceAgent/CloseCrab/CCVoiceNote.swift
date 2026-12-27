@@ -162,6 +162,9 @@ final class CCVoiceNote {
         }
         // 上一段还在松手后的 200 ms 尾巴里：立刻收尾发出去，再开始这一段。
         if recorder != nil, phase == .sending { finish() }
+        #if os(iOS) || os(visionOS)
+            CCAudioSessionPolicy.shared.reclaimIfYielded(source: onScreen ? "按住说话" : "语音按键")
+        #endif
         CCPTTTrace.begin("按下（\(roomName)）" + (touchLagMs.map { "，触摸发生到回调 \($0) ms" } ?? ""))
         // 这个房间在放的话先暂停（服务端状态，所有设备一起停；不归服务端管的本地声音本地停），松手继续（`CCPTTPause`）。
         // 只记账 ＋ 异步发 RPC，不挡开麦。

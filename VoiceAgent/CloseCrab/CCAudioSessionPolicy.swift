@@ -104,6 +104,19 @@ final class CCAudioSessionPolicy {
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var disconnectReleaseTask: Task<Void, Never>?
 
+    /// 「已让出」状态（被其他 App / 输入法打断，或遇 !pri / cannotInterruptOthers / isOtherAudioPlaying）：
+    /// 停录音与放音、不重试、回前台不自检激活，只等 shouldResume / 被动静默≥2s / 用户主动操作恢复。
+    private(set) var isYielded = false
+    private(set) var yieldReason: String?
+    @ObservationIgnored private var yieldState = CCAudioRecoveryRules.AudioYield.State()
+    @ObservationIgnored private var passiveProbeTask: Task<Void, Never>?
+
+    /// 界面低调提示文案（仅语音常开 / 头部控制处于已让出态时显示，不弹失败）。
+    var yieldedHint: String? {
+        guard isYielded, voiceMode.keepsVoiceAlwaysOn else { return nil }
+        return CCAudioRecoveryRules.AudioYield.yieldedHintText
+    }
+
     /// 静音模式设成了什么。
     ///
     /// ## 为什么这条必须上诊断页
@@ -253,7 +266,8 @@ final class CCAudioSessionPolicy {
         CCAudioRecoveryRules.SessionGate(
             voiceMode: voiceMode,
             idleSuspended: idleSuspended,
-            disconnected: disconnected
+            disconnected: disconnected,
+            yielded: isYielded
         )
     }
 
@@ -314,8 +328,12 @@ final class CCAudioSessionPolicy {
     /// - Parameter auto: 是外接麦模式替用户切的（`CCExternalMic`），不是用户自己点的。
     func setVoiceMode(_ mode: CCVoiceMode, auto: Bool = false) {
         let isRetry = transitionPhase.isFailed(for: mode)
-        if mode == voiceMode, !auto, !isRetry, !transitionPhase.isSwitching {
+        let reclaimingFromYield = !auto && isYielded
+        if mode == voiceMode, !auto, !isRetry, !reclaimingFromYield, !transitionPhase.isSwitching {
             return
+        }
+        if reclaimingFromYield {
+            clearYieldStateForUserAction(source: "点击模式选择器(\(mode.label))")
         }
         #if os(iOS)
             if !auto { CCExternalMic.shared.userSetExclusive() }
@@ -354,7 +372,7 @@ final class CCAudioSessionPolicy {
         startTransitionMonitors(token: token)
 
         // 若路由刚抖完（如 reason=8/3 连续出现），先等 400ms 静默稳定再派发 setCategory/setActive，避免硬切撞 '!pri'。
-        scheduleSwitchDispatch(token: token, active: isExclusiveActive, invalidateFirst: isRetry, waitStartedAt: now)
+        scheduleSwitchDispatch(token: token, active: isExclusiveActive, invalidateFirst: isRetry || reclaimingFromYield, waitStartedAt: now)
     }
 
     private func scheduleSwitchDispatch(token: UInt64, active: Bool, invalidateFirst: Bool, waitStartedAt: Date) {
@@ -393,6 +411,16 @@ final class CCAudioSessionPolicy {
         guard token == transitionState.token else { return }
         if !succeeded {
             let err = errorText ?? "音频会话配置失败"
+            let s = AVAudioSession.sharedInstance()
+            // 若此时明确有其他 App 正在播放/占着音频，视为让出而非弹失败或硬抢。
+            if s.isOtherAudioPlaying || s.secondaryAudioShouldBeSilencedHint {
+                cancelTransitionTasks()
+                transitionState.cancel()
+                Self.writeLatestSwitchToken(transitionState.token)
+                transitionPhase = .idle
+                enterYielded(reason: "切档时其他 App 占音(\(CCAudioRecoveryRules.Backoff.shortError(err)))", startPassiveProbe: true)
+                return
+            }
             guard let retry = transitionState.recordAttemptFailure(token: token, error: err) else { return }
             // 保持界面在「正在断开… / 切换中…」不提前弹失败，按 1s/2s/4s 退避重试（仍在 8s 总超时窗内）。
             log("切档配置失败 #\(token)（第 \(retry.attempt) 次，\(Int(retry.retryDelay))s 后退避重试，界面保持切换中）：\(err)")
@@ -796,6 +824,9 @@ final class CCAudioSessionPolicy {
     /// **接管了会话时不自己 setCategory**，而是告诉观察者「现在要录」—— 让唯一管类别的那个人
     /// 知道这件事，比两个人抢着设可靠。
     func beginVoiceNote() async -> Bool {
+        if isYielded {
+            reclaimIfYielded(source: "按住说话")
+        }
         let session = AVAudioSession.sharedInstance()
         CCPTTTrace.mark("会话：开始确认可录（当前 \(session.category.rawValue)/\(session.mode.rawValue)）")
         if installed {
@@ -837,7 +868,10 @@ final class CCAudioSessionPolicy {
     func setIdleSuspended(_ on: Bool) {
         guard on != idleSuspended else { return }
         idleSuspended = on
-        if on { cancelRecoveryRetry(clearBanner: true) }
+        if on {
+            cancelRecoveryRetry(clearBanner: true)
+            resetYieldState()
+        }
         log("闲置休眠 → \(on ? "进（交还音频会话）" : "出（恢复常驻会话）")")
         #if os(iOS)
             CCHeadsetMute.shared.evaluate(on ? "闲置休眠进" : "闲置休眠出")
@@ -865,6 +899,7 @@ final class CCAudioSessionPolicy {
         Self.writeLatestSwitchToken(transitionState.token)
         transitionPhase = .idle
         cancelRecoveryRetry(clearBanner: true)
+        resetYieldState()
         disconnected = true
         log("挂断全部 → 暂停语音常开与头部控制效果（保留配置：模式=\(voiceMode.label) 手势(\(gestureTogglesSummary))）")
         #if os(iOS)
@@ -1132,31 +1167,30 @@ final class CCAudioSessionPolicy {
                   let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
             // 打断原因（iOS 14.5+）与「结束后该不该接着放」。
             var why = ""
+            var rawReason: UInt = 0
             if let r = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt {
+                rawReason = r
                 why = " reason=\(r)"
             }
-            if let o = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt,
-               AVAudioSession.InterruptionOptions(rawValue: o).contains(.shouldResume) {
-                why += " shouldResume"
+            let shouldResume: Bool
+            if let o = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt {
+                shouldResume = AVAudioSession.InterruptionOptions(rawValue: o).contains(.shouldResume)
+                if shouldResume { why += " shouldResume" }
+            } else {
+                shouldResume = false
             }
             let detail = why   // 不能把 var 捕获进并发闭包（Swift 6 报错）
+            let reasonCode = rawReason
             Task { @MainActor in
                 self?.log("打断\(type == .began ? "开始" : "结束")\(detail)")
                 switch type {
                 case .began:
-                    self?.lastRecovery = "被打断了（等结束）"
-                    // 打断进行中暂停退避重试，避免跟来电 / Siri 抢会话；等打断结束再重新拉起。
-                    self?.retryTask?.cancel()
-                    self?.retryTask = nil
-                    // 系统把会话停了：观察者记的「已激活」作废，下一次 apply（含按住说话按下）要重新激活。
-                    self?.observer.invalidateActive()
+                    // 进入「已让出」态：停录音与放音，不重试，回前台也不抢焦点，等 shouldResume 或用户主动操作。
+                    self?.enterYielded(reason: "音频被打断(reason=\(reasonCode))", startPassiveProbe: false)
                 case .ended:
-                    // **不看 `.shouldResume`。** 那个标志是给「恢复播放一首歌」
-                    // 设计的；我们是一条随时可能来声音的实时连接，
-                    // 无论如何都得把 session 抢回来。
-                    self?.recover(reason: "中断结束")
+                    self?.handleInterruptionEnded(shouldResume: shouldResume)
                 @unknown default:
-                    self?.recover(reason: "未知中断类型")
+                    self?.handleInterruptionEnded(shouldResume: false)
                 }
             }
         }
@@ -1185,6 +1219,13 @@ final class CCAudioSessionPolicy {
                 let opts = AVAudioSession.sharedInstance().categoryOptions
                 let bt = opts.contains(.allowBluetoothHFP) ? "HFP+A2DP" : opts.contains(.allowBluetoothA2DP) ? "A2DP" : "无蓝牙"
                 self?.log("路由变化 reason=\(raw) 类别=\(cat)(\(bt)) 出=\(outs) 入=\(ins) 首选入=\(pref)")
+                if self?.isYielded == true {
+                    // 已让给其他 App（如微信输入法刚切 HFP）：不抢回会话、不设首选输入、不进耳机静音模式。
+                    #if os(iOS)
+                        CCHeadsetMute.shared.evaluate("路由变化(已让出)")
+                    #endif
+                    return
+                }
                 if unplugged { self?.recover(reason: "设备拔掉了") }
                 // 戴上 / 摘下耳机、别的 App（比如输入法）用完把路由还回来时：输入跟着输出重新对齐。
                 // 不会跟用户抢输出：推外接麦把耳机拽走过就撤回、不再推（`CCInputPickRules.Guard`）。
@@ -1205,7 +1246,13 @@ final class CCAudioSessionPolicy {
             // 而「我去点开」正是 Chris 发现哑掉的那个时刻。
             CCPTTTrace.mark("didBecomeActive")
             Task { @MainActor in
-                self?.recover(reason: "回前台自检")
+                guard let self else { return }
+                if self.isYielded {
+                    self.lastRecovery = "回前台自检 → 跳过（已让给其他 App：\(self.yieldReason ?? "被打断")）"
+                    self.log("自愈：\(self.lastRecovery)")
+                    return
+                }
+                self.recover(reason: "回前台自检")
                 #if os(iOS)
                     CCHeadsetMute.shared.evaluate("回前台")
                 #endif
@@ -1234,17 +1281,163 @@ final class CCAudioSessionPolicy {
     func retryNow() {
         retryTask?.cancel()
         retryTask = nil
+        if isYielded {
+            reclaimIfYielded(source: "手动重试")
+            return
+        }
         recover(reason: "手动重试")
     }
 
+    // MARK: - 「已让出」状态管理（不跟微信输入法 / 来电 / 其他 App 抢焦点）
+
+    /// 进入「已让出」态：停本地播放、停后台挂麦引擎、退耳机静音模式、取消退避重试与错误条。
+    private func enterYielded(reason: String, startPassiveProbe: Bool) {
+        let now = Date()
+        let newly = yieldState.beginYield(reason: reason, startPassiveProbe: startPassiveProbe, now: now)
+        isYielded = true
+        yieldReason = reason
+        cancelRecoveryRetry(clearBanner: true)
+        observer.setYielded(true)
+        lastRecovery = "已让出（\(reason)）"
+
+        #if os(iOS)
+            CCLocalReplyPlayer.shared.stop()
+            CCHeadsetMute.shared.evaluate("已让出(\(reason))")
+            CCBackgroundMic.shared.suspendForYield()
+            CCNowPlaying.shared.setSystemControls(false)
+        #endif
+
+        let probeNote = startPassiveProbe ? "，启动每2s被动探测" : "，等中断结束或用户操作"
+        if newly {
+            log("已让出音频：原因=\(reason) 模式=\(voiceMode.label)\(probeNote)")
+        } else {
+            log("保持已让出：原因=\(reason)\(probeNote)")
+        }
+        if startPassiveProbe {
+            startPassiveProbeLoop()
+        } else {
+            passiveProbeTask?.cancel()
+            passiveProbeTask = nil
+        }
+    }
+
+    private func handleInterruptionEnded(shouldResume: Bool) {
+        let now = Date()
+        let decision = yieldState.interruptionEnded(shouldResume: shouldResume, now: now)
+        switch decision {
+        case let .restoreNow(durationMs):
+            passiveProbeTask?.cancel()
+            passiveProbeTask = nil
+            isYielded = false
+            yieldReason = nil
+            observer.setYielded(false)
+            log("结束让出并恢复：触发来源=中断结束(shouldResume) 让出时长=\(durationMs)ms 模式=\(voiceMode.label)")
+            recover(reason: "中断结束(shouldResume)", forceSyncPeripherals: true)
+        case .stayYieldedStartProbe:
+            isYielded = true
+            log("中断结束未带 shouldResume：保持已让出，启动被动探测（每 2s 检查，双 false 持续 ≥2s 安静恢复）")
+            startPassiveProbeLoop()
+        case .notYielded:
+            // 极少数未收到 began 直接收到 ended 的情况：只有带 shouldResume 且无其他 App 占音才恢复。
+            let s = AVAudioSession.sharedInstance()
+            if shouldResume && !s.isOtherAudioPlaying && !s.secondaryAudioShouldBeSilencedHint {
+                recover(reason: "中断结束(shouldResume)", forceSyncPeripherals: true)
+            } else {
+                log("中断结束（非让出态，shouldResume=\(shouldResume ? "是" : "否") otherAudio=\(s.isOtherAudioPlaying ? "是" : "否")）→ 不主动抢焦")
+            }
+        }
+    }
+
+    private func startPassiveProbeLoop() {
+        passiveProbeTask?.cancel()
+        let interval = CCAudioRecoveryRules.AudioYield.passiveProbeIntervalSec
+        passiveProbeTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(interval))
+                guard let self, !Task.isCancelled else { return }
+                guard self.isYielded, !self.isSessionSuspended else {
+                    self.passiveProbeTask = nil
+                    return
+                }
+                let s = AVAudioSession.sharedInstance()
+                let other = s.isOtherAudioPlaying
+                let silenced = s.secondaryAudioShouldBeSilencedHint
+                let res = self.yieldState.pollPassive(
+                    isOtherAudioPlaying: other,
+                    secondarySilenced: silenced,
+                    now: Date()
+                )
+                switch res {
+                case .keepWaiting:
+                    continue
+                case let .quietRestore(durationMs):
+                    self.passiveProbeTask = nil
+                    self.isYielded = false
+                    self.yieldReason = nil
+                    self.observer.setYielded(false)
+                    self.log("结束让出并恢复：触发来源=被动探测(双false持续≥2s) 让出时长=\(durationMs)ms 模式=\(self.voiceMode.label)")
+                    self.recover(reason: "被动探测恢复", forceSyncPeripherals: true)
+                    return
+                }
+            }
+        }
+    }
+
+    /// 仅清掉让出状态（供 `setVoiceMode` 随后直接走切档激活流用，避免重复 setActive）。
+    private func clearYieldStateForUserAction(source: String) {
+        passiveProbeTask?.cancel()
+        passiveProbeTask = nil
+        let ms = yieldState.reclaimByUser(now: Date()) ?? 0
+        isYielded = false
+        yieldReason = nil
+        observer.setYielded(false)
+        log("结束让出并恢复：触发来源=\(source) 让出时长=\(ms)ms 模式=\(voiceMode.label)")
+    }
+
+    /// 用户主动操作（按住说话 / 点头说话 / 外接麦开麦）时主动把音频焦点接回。
+    func reclaimIfYielded(source: String) {
+        guard isYielded else { return }
+        clearYieldStateForUserAction(source: source)
+        guard !isSessionSuspended else { return }
+        recover(reason: "用户主动(\(source))", forceSyncPeripherals: true)
+    }
+
+    private func resetYieldState() {
+        passiveProbeTask?.cancel()
+        passiveProbeTask = nil
+        yieldState.reset()
+        isYielded = false
+        yieldReason = nil
+        observer.setYielded(false)
+    }
+
     private func handleApplyFailure(errorText: String) {
+        let s = AVAudioSession.sharedInstance()
+        if CCAudioRecoveryRules.AudioYield.shouldYieldInsteadOfRetry(
+            errorText: errorText,
+            isOtherAudioPlaying: s.isOtherAudioPlaying,
+            secondarySilenced: s.secondaryAudioShouldBeSilencedHint
+        ) {
+            enterYielded(reason: "引擎配置被占(\(CCAudioRecoveryRules.Backoff.shortError(errorText)))", startPassiveProbe: true)
+            return
+        }
         guard sessionGate.allowsRecovery else { return }
         // 若已经排着下一次退避重试（比如刚由 recover 触发），不重复叠加。
         guard retryTask == nil else { return }
         scheduleRecoveryRetry(reason: "引擎配置失败", errorText: errorText)
     }
 
-    private func scheduleRecoveryRetry(reason: String, errorText: String) {
+    private func scheduleRecoveryRetry(reason: String, errorText: String, errorCode: Int? = nil) {
+        let s = AVAudioSession.sharedInstance()
+        if CCAudioRecoveryRules.AudioYield.shouldYieldInsteadOfRetry(
+            errorText: errorText,
+            errorCode: errorCode,
+            isOtherAudioPlaying: s.isOtherAudioPlaying,
+            secondarySilenced: s.secondaryAudioShouldBeSilencedHint
+        ) {
+            enterYielded(reason: "\(reason)(\(CCAudioRecoveryRules.Backoff.shortError(errorText)))", startPassiveProbe: true)
+            return
+        }
         guard sessionGate.allowsRecovery else {
             cancelRecoveryRetry(clearBanner: true)
             return
@@ -1278,11 +1471,11 @@ final class CCAudioSessionPolicy {
         }
     }
 
-    private func recover(reason: String) {
-        // 挂断全部 / 闲置休眠中：会话是我们故意交还的，绝不抢回来。
+    private func recover(reason: String, forceSyncPeripherals: Bool = false) {
+        // 挂断全部 / 闲置休眠 / 已让出中：绝不自动抢回音频会话。
         guard sessionGate.allowsRecovery else {
             cancelRecoveryRetry(clearBanner: true)
-            let stateLabel = disconnected ? "已挂断全部" : "闲置休眠中"
+            let stateLabel = disconnected ? "已挂断全部" : idleSuspended ? "闲置休眠中" : "已让给其他 App"
             lastRecovery = "\(reason) → 跳过（\(stateLabel)）"
             log("自愈：\(lastRecovery)")
             return
@@ -1338,12 +1531,13 @@ final class CCAudioSessionPolicy {
             // 激活恢复后同步外围音频状态（路由首选入、NowPlaying、耳机模式、后台挂麦）
             Self.followOutputForInput(session, why: "自愈(\(reason))")
             #if os(iOS)
-                if prevFailures > 0 || transitionState.phase.isSwitching || transitionState.phase.isFailed(for: voiceMode) {
+                if forceSyncPeripherals || prevFailures > 0 || transitionState.phase.isSwitching || transitionState.phase.isFailed(for: voiceMode) {
                     CCNowPlaying.shared.setSystemControls(isExclusiveActive)
                     CCBackgroundMic.shared.exclusiveChanged(isExclusiveActive)
-                    CCHeadsetMute.shared.evaluate("音频自愈恢复")
+                    CCExternalMic.shared.routeChanged()
+                    CCHeadsetMute.shared.evaluate("音频自愈恢复(\(reason))")
                     if isExclusiveActive {
-                        CCBackgroundMic.shared.retryIfNeeded(reason: "音频自愈恢复")
+                        CCBackgroundMic.shared.retryIfNeeded(reason: "音频自愈恢复(\(reason))")
                     }
                 }
             #endif
@@ -1358,7 +1552,8 @@ final class CCAudioSessionPolicy {
             }
         } catch {
             observer.invalidateActive()
-            scheduleRecoveryRetry(reason: reason, errorText: "\(error)")
+            let nsErr = error as NSError
+            scheduleRecoveryRetry(reason: reason, errorText: "\(error)", errorCode: nsErr.code)
         }
     }
 
@@ -1430,6 +1625,8 @@ final class CCAudioSessionPolicy {
         /// 会话挂起态（闲置休眠 或 挂断全部）：引擎闲着时交还会话，不常驻。
         private var sessionSuspended = false
         private var suspendLabel = "闲置休眠"
+        /// 已让给其他 App（如微信输入法 / 来电）：为真时引擎回调绝不触发 setCategory / setActive(true)。
+        private var yielded = false
         /// 插着外接麦（`CCExternalMic`）：独占时用 `voiceNoteExternalMic`（不带 HFP）。
         private var externalMic = false
 
@@ -1481,6 +1678,15 @@ final class CCAudioSessionPolicy {
             lock.unlock()
         }
 
+        /// 进 / 出「已让出」态：让出期间屏蔽引擎回调的自动 setActive(true)，防止抢回其他 App 焦点。
+        func setYielded(_ on: Bool) {
+            lock.lock()
+            yielded = on
+            activeKey = nil
+            lastKey = nil
+            lock.unlock()
+        }
+
         /// 进 / 出挂起态（闲置休眠 或 挂断全部）。
         /// `forceIfEngineStopped`：挂断全部后若引擎已停但 `last` 还留着旧的 `playout=true`，按 `(false, false)` 立刻交还。
         func setSessionSuspended(_ on: Bool, label: String, forceIfEngineStopped: Bool = false) {
@@ -1526,9 +1732,15 @@ final class CCAudioSessionPolicy {
             last = (isPlayoutEnabled, isRecordingEnabled)
             // 去重键带上模式：同一个放音状态、模式变了，也要重设。
             // 前后台**不进**去重键：会话只跟「耳机控制」开关绑定，不跟前后台绑定（Chris 12-07 18:40）。
-            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)-\(sessionSuspended)-\(externalMic)"
+            let key = "\(isPlayoutEnabled)-\(isRecordingEnabled)-\(headsetControl)-\(voiceNote)-\(sessionSuspended)-\(yielded)-\(externalMic)"
             guard key != lastKey else { return (true, nil) }   // 同一个状态别反复 setCategory
             lastKey = key
+
+            // 已让给其他 App：除非用户主动按住说话（voiceNote），否则绝不自动 setCategory / setActive 抢焦点。
+            if yielded, !voiceNote {
+                report("已让给其他 App（跳过自动配置）", capturing: false, released: true)
+                return (true, nil)
+            }
 
             let session = AVAudioSession.sharedInstance()
 

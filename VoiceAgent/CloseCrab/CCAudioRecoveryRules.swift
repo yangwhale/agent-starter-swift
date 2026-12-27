@@ -221,7 +221,149 @@ nonisolated enum CCAudioRecoveryRules {
         }
     }
 
-    // MARK: - Bug 2：挂断全部 / 闲置休眠音频释放闸门
+    // MARK: - 音频「已让出」状态机（Chris 2026-12-27 22:06：不跟微信输入法 / 其他 App 抢焦点）
+
+    enum AudioYield {
+        /// 中断结束未带 `.shouldResume` 或遇 `!pri` / `cannotInterruptOthers` 让出后，温和被动探测周期（秒）。
+        static let passiveProbeIntervalSec: TimeInterval = 2.0
+        /// 被动探测要求 `isOtherAudioPlaying == false && secondaryAudioShouldBeSilencedHint == false` 连续保持至少这么多秒才安静恢复。
+        static let passiveClearHoldSec: TimeInterval = 2.0
+        /// 界面低调提示（不弹失败）。
+        static let yieldedHintText = "已让给其他 App，说话时自动接回"
+
+        /// AVAudioSession.ErrorCode.insufficientPriority ('!pri')
+        static let codeInsufficientPriority = 561_017_449
+        /// AVAudioSession.ErrorCode.cannotInterruptOthers ('!int')
+        static let codeCannotInterruptOthers = 560_557_684
+
+        /// 判断这次激活/配置失败是否说明「别的 App 正占着音频焦点」：
+        /// 是 ⇒ 一律视为让出，不要退避重试抢焦点；
+        /// 否 ⇒ 确实没有别人占着、只是系统瞬态报错，才走 1s/2s/4s 退避重试。
+        static func shouldYieldInsteadOfRetry(
+            errorText: String?,
+            errorCode: Int? = nil,
+            isOtherAudioPlaying: Bool,
+            secondarySilenced: Bool = false
+        ) -> Bool {
+            if isOtherAudioPlaying || secondarySilenced { return true }
+            if let code = errorCode, code == codeInsufficientPriority || code == codeCannotInterruptOthers {
+                return true
+            }
+            if let raw = errorText?.lowercased() {
+                if raw.contains("\(codeInsufficientPriority)")
+                    || raw.contains("!pri")
+                    || raw.contains("insufficientpriority")
+                    || raw.contains("\(codeCannotInterruptOthers)")
+                    || raw.contains("cannotinterruptothers")
+                    || raw.contains("cannot interrupt others")
+                {
+                    return true
+                }
+            }
+            return false
+        }
+
+        enum InterruptionEndDecision: Sendable, Equatable {
+            /// 中断结束且带 `.shouldResume`：立即恢复音频会话。
+            case restoreNow(durationMs: Int)
+            /// 中断结束未带 `.shouldResume`：保持「已让出」，启动每 2s 的温和被动探测。
+            case stayYieldedStartProbe
+            /// 当前并不处于已让出态。
+            case notYielded
+        }
+
+        enum PassiveProbeDecision: Sendable, Equatable {
+            /// 仍有其他 App 占着或静默持续时间不足 2s：继续保持已让出。
+            case keepWaiting
+            /// 连续 ≥2s 无其他 App 占音：安静恢复。
+            case quietRestore(durationMs: Int)
+        }
+
+        struct State: Sendable, Equatable {
+            private(set) var isYielded: Bool = false
+            private(set) var reason: String?
+            private(set) var yieldedAt: Date?
+            /// 是否允许跑每 2s 被动探测（打断进行中为 false，绝不打扰输入法/通话；中断结束无 shouldResume 或错误让出后为 true）。
+            private(set) var awaitingPassiveProbe: Bool = false
+            /// 被动探测中首次连续看到「双 false」的时刻。
+            private(set) var clearSince: Date?
+
+            /// 进入「已让出」态。返回是否为新进入（之前未让出）。
+            @discardableResult
+            mutating func beginYield(reason: String, startPassiveProbe: Bool, now: Date) -> Bool {
+                let newlyYielded = !isYielded
+                isYielded = true
+                if newlyYielded || yieldedAt == nil {
+                    yieldedAt = now
+                }
+                self.reason = reason
+                awaitingPassiveProbe = startPassiveProbe
+                clearSince = nil
+                return newlyYielded
+            }
+
+            /// 收到系统 `interruptionEnded`。
+            mutating func interruptionEnded(shouldResume: Bool, now: Date) -> InterruptionEndDecision {
+                guard isYielded else { return .notYielded }
+                if shouldResume {
+                    let ms = elapsedMs(until: now)
+                    reset()
+                    return .restoreNow(durationMs: ms)
+                }
+                awaitingPassiveProbe = true
+                clearSince = nil
+                return .stayYieldedStartProbe
+            }
+
+            /// 每 2 秒温和被动探测一次：两者都为 false 且持续 ≥2 秒才安静恢复。
+            mutating func pollPassive(
+                isOtherAudioPlaying: Bool,
+                secondarySilenced: Bool,
+                now: Date
+            ) -> PassiveProbeDecision {
+                guard isYielded, awaitingPassiveProbe else { return .keepWaiting }
+                if isOtherAudioPlaying || secondarySilenced {
+                    clearSince = nil
+                    return .keepWaiting
+                }
+                guard let since = clearSince else {
+                    clearSince = now
+                    return .keepWaiting
+                }
+                if now.timeIntervalSince(since) >= AudioYield.passiveClearHoldSec {
+                    let ms = elapsedMs(until: now)
+                    reset()
+                    return .quietRestore(durationMs: ms)
+                }
+                return .keepWaiting
+            }
+
+            /// 用户主动操作（按住说话 / 点头说话 / 外接麦开麦 / 点模式选择器）主动接回。
+            /// 返回让出持续的毫秒数；若本来未让出返回 nil。
+            @discardableResult
+            mutating func reclaimByUser(now: Date) -> Int? {
+                guard isYielded else { return nil }
+                let ms = elapsedMs(until: now)
+                reset()
+                return ms
+            }
+
+            mutating func reset() {
+                isYielded = false
+                reason = nil
+                yieldedAt = nil
+                awaitingPassiveProbe = false
+                clearSince = nil
+            }
+
+            private func elapsedMs(until now: Date) -> Int {
+                guard let start = yieldedAt else { return 0 }
+                return max(0, Int((now.timeIntervalSince(start) * 1000).rounded()))
+            }
+        }
+    }
+
+    // MARK: - Bug 2：挂断全部 / 闲置休眠 / 已让出音频释放闸门
 
     struct SessionGate: Sendable, Equatable {
         /// 当前三档语音模式（默认模式 / 语音常开 / 头部控制）。
@@ -230,6 +372,8 @@ nonisolated enum CCAudioRecoveryRules {
         var idleSuspended: Bool = false
         /// 用户主动「挂断全部」挂起（保留模式与勾选配置，重连时自动恢复）。
         var disconnected: Bool = false
+        /// 已让给其他 App（如微信输入法 / 来电 / 其他音频 App），等待 shouldResume、被动静默≥2s 或用户主动说话接回。
+        var yielded: Bool = false
 
         /// 会话是否处于主动释放态（闲置休眠或用户挂断全部）。
         var isSessionSuspended: Bool { idleSuspended || disconnected }
@@ -239,23 +383,23 @@ nonisolated enum CCAudioRecoveryRules {
             !isSessionSuspended && voiceMode.keepsVoiceAlwaysOn
         }
 
-        /// 实际是否启用头部控制：仅「头部控制」档 且 未处于挂断/休眠释放态。
+        /// 实际是否启用头部控制：仅「头部控制」档 且 未处于挂断/休眠释放态（让出期间仍允许点头说话主动接回）。
         var effectiveHeadControl: Bool {
             !isSessionSuspended && voiceMode.enablesHeadControl
         }
 
-        /// 中断结束 / 回前台 / 设备拔掉时是否允许自愈重新 `setActive(true)`。
-        /// 挂断全部或闲置休眠期间一律不允许抢回音频会话。
-        var allowsRecovery: Bool { !isSessionSuspended }
+        /// 中断结束 / 回前台 / 设备拔掉 / 退避重试时是否允许自愈重新 `setActive(true)`。
+        /// 挂断全部、闲置休眠或已让出期间一律不允许自动抢回音频会话。
+        var allowsRecovery: Bool { !isSessionSuspended && !yielded }
 
-        /// 耳机静音手势模式（`CCHeadsetMute`）是否允许激活。
-        var allowsHeadsetMute: Bool { !isSessionSuspended && effectiveExclusive }
+        /// 耳机静音手势模式（`CCHeadsetMute`）是否允许激活（已让出期间绝不进模式或静音系统麦克风）。
+        var allowsHeadsetMute: Bool { !isSessionSuspended && !yielded && effectiveExclusive }
 
         /// Now Playing 锁屏卡片与远程命令是否允许启用。
-        var allowsSystemControls: Bool { !isSessionSuspended && effectiveExclusive }
+        var allowsSystemControls: Bool { !isSessionSuspended && !yielded && effectiveExclusive }
 
-        /// 后台挂麦引擎是否允许启动/重挂。
-        var allowsBackgroundMic: Bool { !isSessionSuspended }
+        /// 后台挂麦引擎是否允许启动/重挂（已让出期间必须保持停机）。
+        var allowsBackgroundMic: Bool { !isSessionSuspended && !yielded }
     }
 
     /// 挂断全部的固定执行顺序（先撤独占和外围占用、再断房停引擎、最后交还音频会话）。

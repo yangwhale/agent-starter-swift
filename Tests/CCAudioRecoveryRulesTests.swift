@@ -352,5 +352,63 @@ do {
           "达到 1.5s 总上限时必须放行不得饿死")
 }
 
+// 8. 音频「已让出」状态机（2026-12-27 22:06：语音常开/头部控制不与微信输入法/来电抢焦点）
+do {
+    typealias Y = CCAudioRecoveryRules.AudioYield
+    let t0 = Date(timeIntervalSince1970: 3_000_000)
+
+    // (a) 错误判别：!pri / cannotInterruptOthers / isOtherAudioPlaying 一律让出不重试；孤立瞬态错误才重试
+    check(Y.shouldYieldInsteadOfRetry(errorText: "NSOSStatusErrorDomain 561017449", errorCode: 561_017_449, isOtherAudioPlaying: false),
+          "!pri (561017449) 必须视为让出不重试")
+    check(Y.shouldYieldInsteadOfRetry(errorText: "AVAudioSessionErrorCodeCannotInterruptOthers", errorCode: 560_557_684, isOtherAudioPlaying: false),
+          "cannotInterruptOthers (560557684) 必须视为让出不重试")
+    check(Y.shouldYieldInsteadOfRetry(errorText: "Session activation failed", errorCode: 12345, isOtherAudioPlaying: true),
+          "isOtherAudioPlaying 为真时必须视为让出不重试")
+    check(!Y.shouldYieldInsteadOfRetry(errorText: "Transient audio error", errorCode: 2003329396, isOtherAudioPlaying: false, secondarySilenced: false),
+          "无人占音的瞬态系统错误仍允许走 1s/2s/4s 退避重试")
+
+    // (b) SessionGate：已让出时禁止自动恢复 / 耳机静音模式 / 后台挂麦 / NowPlaying，但保留头部控制让点头说话可接回
+    let yieldedGate = CCAudioRecoveryRules.SessionGate(voiceMode: .headControl, idleSuspended: false, disconnected: false, yielded: true)
+    check(!yieldedGate.allowsRecovery && !yieldedGate.allowsHeadsetMute && !yieldedGate.allowsBackgroundMic && !yieldedGate.allowsSystemControls,
+          "已让出期间必须禁止自愈/耳机静音/后台挂麦/NowPlaying")
+    check(yieldedGate.effectiveHeadControl && yieldedGate.effectiveExclusive,
+          "已让出期间保留档位配置，以便点头说话主动接回")
+
+    // (c) 场景 A/B/D：interruptionBegan → 已让出（不启动被动探测）；interruptionEnded(shouldResume: true) → 立即恢复并记时长
+    var st = Y.State()
+    check(st.beginYield(reason: "音频被打断(reason=0)", startPassiveProbe: false, now: t0), "首次打断应进入已让出态")
+    check(st.isYielded && !st.awaitingPassiveProbe, "打断进行中不得启动被动探测")
+    check(st.pollPassive(isOtherAudioPlaying: false, secondarySilenced: false, now: t0.addingTimeInterval(5)) == .keepWaiting,
+          "未收到中断结束前被动探测不得抢回")
+    let endResume = st.interruptionEnded(shouldResume: true, now: t0.addingTimeInterval(10.2))
+    check(endResume == .restoreNow(durationMs: 10200) && !st.isYielded,
+          "带 shouldResume 应立刻恢复并记录 10200ms 时长，实际 \(endResume)")
+
+    // (d) 中断结束无 shouldResume → 保持已让出并启动每 2s 被动探测，双 false 持续 ≥2s 才安静恢复
+    _ = st.beginYield(reason: "微信输入法打断", startPassiveProbe: false, now: t0)
+    let endNoResume = st.interruptionEnded(shouldResume: false, now: t0.addingTimeInterval(10.0))
+    check(endNoResume == .stayYieldedStartProbe && st.isYielded && st.awaitingPassiveProbe,
+          "无 shouldResume 必须保持已让出并启动被动探测")
+    check(st.pollPassive(isOtherAudioPlaying: true, secondarySilenced: false, now: t0.addingTimeInterval(12.0)) == .keepWaiting,
+          "isOtherAudioPlaying 为真必须继续等")
+    check(st.pollPassive(isOtherAudioPlaying: false, secondarySilenced: false, now: t0.addingTimeInterval(14.0)) == .keepWaiting,
+          "首次双 false 须等持续 ≥2s")
+    check(st.pollPassive(isOtherAudioPlaying: false, secondarySilenced: true, now: t0.addingTimeInterval(15.5)) == .keepWaiting,
+          "secondarySilenced 为真应重置连续静默计时")
+    check(st.pollPassive(isOtherAudioPlaying: false, secondarySilenced: false, now: t0.addingTimeInterval(16.0)) == .keepWaiting,
+          "重置后首次双 false 重新起算")
+    check(st.pollPassive(isOtherAudioPlaying: false, secondarySilenced: false, now: t0.addingTimeInterval(17.9)) == .keepWaiting,
+          "持续 1.9s 不足 2s 不得提前恢复")
+    let quiet = st.pollPassive(isOtherAudioPlaying: false, secondarySilenced: false, now: t0.addingTimeInterval(18.0))
+    check(quiet == .quietRestore(durationMs: 18000) && !st.isYielded,
+          "双 false 持续满 2.0s 应安静恢复并记总让出时长 18000ms，实际 \(quiet)")
+
+    // (e) 用户主动操作（按住说话 / 点头说话 / 外接麦开麦 / 点模式选择器）立即接回
+    _ = st.beginYield(reason: "音频被打断(reason=0)", startPassiveProbe: false, now: t0)
+    let reclaimedMs = st.reclaimByUser(now: t0.addingTimeInterval(3.5))
+    check(reclaimedMs == 3500 && !st.isYielded, "用户主动操作应立刻解除让出并返回 3500ms")
+    check(Y.yieldedHintText == "已让给其他 App，说话时自动接回", "低调提示文案须准确")
+}
+
 print("CCAudioRecoveryRulesTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

@@ -2383,6 +2383,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
                     continue
                 }
                 CCIdleSleep.shared.touch(.remoteCommand)
+                CCAudioSessionPolicy.shared.reclaimIfYielded(source: "点头说话")
                 slot.voiceNote.press(micAlwaysOn: slot.localMedia.isMicrophoneEnabled)
             case let .stopTalking(roomName):
                 guard let slot = rooms?.slots.first(where: { $0.name == roomName }) else {

@@ -52,8 +52,12 @@ final class CCBackgroundMic {
     private(set) var headset = false
     /// 不分前后台一直挂着的两种模式之一开着。
     private var always: Bool { external || headset }
-    /// 场景要它挂着，或外接麦 / 耳机模式要它挂着（挂断全部或闲置休眠期间一律不挂）。
-    private var shouldRun: Bool { !CCAudioSessionPolicy.shared.isSessionSuspended && (wanted || always) }
+    /// 场景要它挂着，或外接麦 / 耳机模式要它挂着（挂断全部、闲置休眠或已让出期间一律不挂）。
+    private var shouldRun: Bool {
+        !CCAudioSessionPolicy.shared.isSessionSuspended
+            && !CCAudioSessionPolicy.shared.isYielded
+            && (wanted || always)
+    }
     /// 外接麦 / 耳机模式且引擎真在跑：按住说话（任何来源）从这台引擎写。
     var capturesForExternal: Bool { always && isRunning }
     private var observers: [NSObjectProtocol] = []
@@ -79,7 +83,13 @@ final class CCBackgroundMic {
 
     private func interrupted(ended: Bool) {
         CCPTTTrace.mark("后台挂麦：音频被打断\(ended ? "结束" : "开始")")
-        guard ended, shouldRun else { return }
+        if !ended {
+            suspendForYield()
+            return
+        }
+        // 中断结束由 CCAudioSessionPolicy 按 shouldResume / 被动探测统一决策是否恢复；
+        // 若仍处于已让出态（shouldRun == false）绝不擅自重启引擎抢麦。
+        guard shouldRun else { return }
         restart(reason: "打断结束")
     }
 
@@ -141,6 +151,14 @@ final class CCBackgroundMic {
         cancelRetry()
         if writer.isCapturing { _ = writer.end() }
         stop()
+    }
+
+    /// 「已让出」给其他 App（如微信输入法 / 来电）：立刻停引擎、取消补起重试，但保留 `wanted` / `external` / `headset`
+    /// 意图，等 `CCAudioSessionPolicy` 结束让出后再按原模式接回。
+    func suspendForYield() {
+        cancelRetry()
+        if writer.isCapturing { _ = writer.end() }
+        stop(keepWanted: true)
     }
 
     private func cancelRetry() {

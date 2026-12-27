@@ -88,8 +88,8 @@ final class CCExternalMic {
     // MARK: -
 
     private func evaluate(reason: String) {
-        // 闲置休眠中会话交还了，可选输入读出来是空的 —— 别把它当成「拔掉了」去恢复设置。
-        guard !CCAudioSessionPolicy.shared.idleSuspended else { return }
+        // 闲置休眠或已让出给其他 App 时不因路由抖动重配或重启外接麦常开引擎。
+        guard !CCAudioSessionPolicy.shared.idleSuspended, !CCAudioSessionPolicy.shared.isYielded else { return }
         let s = AVAudioSession.sharedInstance()
         let ports = s.currentRoute.inputs + (s.availableInputs ?? [])
         let kinds = ports.map { CCAudioSessionPolicy.inputKind($0.portType) }
@@ -149,6 +149,7 @@ final class CCExternalMic {
                 return
             }
             let before = note.phase.isHeld
+            CCAudioSessionPolicy.shared.reclaimIfYielded(source: "外接麦开麦")
             CCPTTTrace.mark("外接麦开麦 → 按下（\(note.roomName)）")
             note.press(micAlwaysOn: micOn())
             if !before, note.phase.isHeld {

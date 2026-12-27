@@ -288,7 +288,8 @@ struct CCVoiceModeControl: View {
                     CCVoiceModeRow(
                         mode: mode,
                         isSelected: audioPolicy.voiceMode == mode,
-                        transition: audioPolicy.transitionPhase
+                        transition: audioPolicy.transitionPhase,
+                        yieldedHint: (audioPolicy.voiceMode == mode) ? audioPolicy.yieldedHint : nil
                     ) {
                         audioPolicy.setVoiceMode(mode)
                     }
@@ -376,6 +377,7 @@ struct CCVoiceModeControl: View {
         let mode: CCVoiceMode
         let isSelected: Bool
         let transition: CCAudioRecoveryRules.VoiceModeTransition.Phase
+        let yieldedHint: String?
         let action: () -> Void
 
         private var isFailedHere: Bool {
@@ -410,9 +412,9 @@ struct CCVoiceModeControl: View {
                         Spacer(minLength: 8)
                         statusBadge
                     }
-                    Text(verbatim: mode.shortNote)
+                    Text(verbatim: yieldedHint ?? mode.shortNote)
                         .font(.caption)
-                        .foregroundStyle(CCVoiceModePalette.rowSubtitle)
+                        .foregroundStyle(yieldedHint != nil ? CCVoiceModePalette.rowSubtitle : CCVoiceModePalette.rowSubtitle)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, 24)
                 }
@@ -457,7 +459,13 @@ struct CCVoiceModeControl: View {
                 }
                 .foregroundStyle(.orange)
             default:
-                EmptyView()
+                if yieldedHint != nil {
+                    Text(verbatim: "已让出")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(CCVoiceModePalette.rowSubtitle)
+                } else {
+                    EmptyView()
+                }
             }
         }
     }
