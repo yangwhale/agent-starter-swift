@@ -1,6 +1,7 @@
 #if os(iOS)
 
 import AVFoundation
+import AVKit
 import ExternalAccessory
 import Foundation
 import GameController
@@ -41,6 +42,17 @@ final class CCInputProbe {
     private(set) var recent = CCInputLogRules.Recent()
     /// 诊断页读：此刻接着的键盘 / 鼠标 / 手柄 / 配件一句话。
     private(set) var devices = "（还没列过）"
+    /// 诊断页读：当前输入路由一句话（方便核对 DJI USB-C / 转接头路由）。
+    private(set) var currentInputSummary = "（未读取）"
+    /// 诊断页读 / 设：`AVCaptureEventInteraction` 探针模式（默认只在接了外接 USB/线路麦时启用，平时不碰机身音量键）。
+    var captureEventMode: CCInputLogRules.CaptureEventMode = .autoExternal {
+        didSet {
+            guard captureEventMode != oldValue else { return }
+            syncCaptureEventInteractions(reason: "诊断页切换→\(captureEventMode.rawValue)")
+        }
+    }
+    /// 诊断页读：`AVCaptureEventInteraction` 此刻是否启用。
+    private(set) var captureEventActive = false
 
     @ObservationIgnored private var started = false
     @ObservationIgnored private weak var rooms: CCRooms?
@@ -48,9 +60,13 @@ final class CCInputProbe {
     @ObservationIgnored private var volumeKVO: NSKeyValueObservation?
     @ObservationIgnored private var scroll = CCInputLogRules.ScrollBatch()
     @ObservationIgnored private var tappedWindows: [ObjectIdentifier: WeakWindow] = [:]
+    @ObservationIgnored private var isLocked = false
     private let pressTap = PressTap()
 
-    private struct WeakWindow { weak var window: UIWindow? }
+    private struct WeakWindow {
+        weak var window: UIWindow?
+        var captureInteraction: AnyObject?
+    }
 
     private static let clock: DateFormatter = {
         let f = DateFormatter()
@@ -139,14 +155,32 @@ final class CCInputProbe {
         // 音频路由：入 / 出 / 全部可选输入，全量。`CCAudioSessionPolicy` 那条路由日志只记 portType，这里补全。
         on(AVAudioSession.routeChangeNotification) { [weak self] n in
             let raw = (n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).map { Int($0) } ?? -1
-            self?.logRoute(CCInputLogRules.routeReason(raw))
-            if raw == 1 || raw == 2 { self?.listDevices("路由 \(CCInputLogRules.routeReason(raw))") }
+            let why = CCInputLogRules.routeReason(raw)
+            self?.logRoute(why)
+            self?.syncCaptureEventInteractions(reason: "路由 \(why)")
+            if raw == 1 || raw == 2 { self?.listDevices("路由 \(why)") }
+        }
+
+        // 前后台 / 锁屏状态跟踪，方便对照三种状态下的事件。
+        on(UIApplication.didBecomeActiveNotification) { [weak self] _ in
+            self?.record("应用状态 → 前台（didBecomeActive，锁屏=\(self?.isLocked == true ? "是" : "否")）")
+        }
+        on(UIApplication.didEnterBackgroundNotification) { [weak self] _ in
+            self?.record("应用状态 → 后台（didEnterBackground，锁屏=\(self?.isLocked == true ? "是" : "否")）")
+        }
+        on(UIApplication.protectedDataWillBecomeUnavailableNotification) { [weak self] _ in
+            self?.isLocked = true
+            self?.record("应用状态 → 锁屏（protectedDataWillBecomeUnavailable）")
+        }
+        on(UIApplication.protectedDataDidBecomeAvailableNotification) { [weak self] _ in
+            self?.isLocked = false
+            self?.record("应用状态 → 解锁（protectedDataDidBecomeAvailable）")
         }
 
         // 系统音量。
         volumeKVO = Self.observeVolume()
 
-        // UIKit 按键对照：每个变成 key 的窗口挂一次。
+        // UIKit 按键对照 ＋ AVCaptureEventInteraction（iOS 17.2+）：每个变成 key 的窗口挂一次。
         on(UIWindow.didBecomeKeyNotification) { [weak self] n in
             if let w = n.object as? UIWindow { self?.tap(w) }
         }
@@ -156,9 +190,11 @@ final class CCInputProbe {
         // 起点快照挪到下一轮主循环：`start` 在 `App.init` 里调，那时 `UIApplication.shared` 未必已经建好。
         Task { [weak self] in
             guard let self else { return }
+            isLocked = !UIApplication.shared.isProtectedDataAvailable
             for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
                 scene.windows.forEach(tap)
             }
+            syncCaptureEventInteractions(reason: "启动")
             record("观察开始 会话=\(sessionSummary())")
             logRoute("启动")
             listDevices("启动")
@@ -251,20 +287,100 @@ final class CCInputProbe {
         record("设备列表（\(why)）\(s)")
     }
 
-    // MARK: - UIKit 按键（对照）
+    // MARK: - 应用状态
+
+    func currentAppState() -> CCInputLogRules.AppState {
+        CCInputLogRules.appState(
+            isLocked: isLocked || !UIApplication.shared.isProtectedDataAvailable,
+            rawState: UIApplication.shared.applicationState.rawValue
+        )
+    }
+
+    // MARK: - UIKit 按键（对照）＋ AVCaptureEventInteraction（iOS 17.2+）
 
     private func tap(_ w: UIWindow) {
         let id = ObjectIdentifier(w)
         tappedWindows = tappedWindows.filter { $0.value.window != nil }
         guard tappedWindows[id] == nil else { return }
-        tappedWindows[id] = WeakWindow(window: w)
+        var interactionObj: AnyObject?
+        if #available(iOS 17.2, *) {
+            let interaction = Self.makeCaptureInteraction()
+            interaction.isEnabled = captureEventActive
+            w.addInteraction(interaction)
+            interactionObj = interaction
+        }
+        tappedWindows[id] = WeakWindow(window: w, captureInteraction: interactionObj)
         let g = UIGestureRecognizer(target: nil, action: nil)
         g.cancelsTouchesInView = false
         g.delaysTouchesBegan = false
         g.delaysTouchesEnded = false
         g.delegate = pressTap
         w.addGestureRecognizer(g)
-        record("UIKit按键 观察挂到窗口 \(type(of: w))")
+        record("UIKit按键＋快门探针 观察挂到窗口 \(type(of: w))（快门探针启用=\(captureEventActive ? "是" : "否")）")
+    }
+
+    /// ⚠️ 闭包在 nonisolated 函数里构造，避免 Swift 6 默认 MainActor 隔离插入 `dispatch_assert_queue` 陷阱。
+    /// 只提取原始 phase（及 iOS 26+ shouldPlaySound）后切回 MainActor 落盘，不修改任何行为。
+    @available(iOS 17.2, *)
+    nonisolated private static func makeCaptureHandler(button: String) -> (AVCaptureEvent) -> Void {
+        { event in
+            let phaseRaw = Int(event.phase.rawValue)
+            let shouldPlay: Bool?
+            if #available(iOS 26.0, *) {
+                shouldPlay = event.shouldPlaySound
+            } else {
+                shouldPlay = nil
+            }
+            Task { @MainActor in
+                CCInputProbe.shared.recordCaptureEvent(button: button, phaseRaw: phaseRaw, shouldPlaySound: shouldPlay)
+            }
+        }
+    }
+
+    @available(iOS 17.2, *)
+    private static func makeCaptureInteraction() -> AVCaptureEventInteraction {
+        AVCaptureEventInteraction(
+            primary: makeCaptureHandler(button: "primary(Vol+)"),
+            secondary: makeCaptureHandler(button: "secondary(Vol-)")
+        )
+    }
+
+    private func syncCaptureEventInteractions(reason: String) {
+        let s = AVAudioSession.sharedInstance()
+        let inPorts = Self.ports(s.currentRoute.inputs)
+        let availPorts = Self.ports(s.availableInputs)
+        let allInputs = inPorts + availPorts
+        let extPresent = CCInputLogRules.hasExternalInput(allInputs)
+        let djiPresent = CCInputLogRules.hasDJIInput(allInputs)
+        currentInputSummary = CCInputLogRules.portList(inPorts)
+        let want = CCInputLogRules.shouldEnableCaptureEvent(mode: captureEventMode, externalInputPresent: extPresent)
+        let changed = want != captureEventActive
+        captureEventActive = want
+        tappedWindows = tappedWindows.filter { $0.value.window != nil }
+        if #available(iOS 17.2, *) {
+            for entry in tappedWindows.values {
+                if let interaction = entry.captureInteraction as? AVCaptureEventInteraction {
+                    interaction.isEnabled = want
+                }
+            }
+        }
+        if changed || reason.hasPrefix("启动") || reason.hasPrefix("诊断页") {
+            record("快门探针（\(reason)）模式=\(captureEventMode.rawValue) 启用=\(want ? "是" : "否") 外接输入=\(extPresent ? "是" : "否") DJI=\(djiPresent ? "是" : "否") 窗口数=\(tappedWindows.count)")
+        }
+    }
+
+    private func recordCaptureEvent(button: String, phaseRaw: Int, shouldPlaySound: Bool?) {
+        let s = AVAudioSession.sharedInstance()
+        let inDesc = CCInputLogRules.portList(Self.ports(s.currentRoute.inputs))
+        let line = CCInputLogRules.captureEvent(
+            button: button,
+            phase: phaseRaw,
+            appState: currentAppState(),
+            inputRoute: inDesc,
+            outputVolume: s.outputVolume,
+            shouldPlaySound: shouldPlaySound
+        )
+        record(line)
     }
 
     /// 手势识别器的 delegate：每个事件到识别器之前问一次 —— 在这里看一眼 `UIPressesEvent` 就返回 false，
@@ -275,6 +391,7 @@ final class CCInputProbe {
 
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
             guard let pe = event as? UIPressesEvent else { return false }
+            let state = CCInputProbe.shared.currentAppState()
             for p in pe.allPresses where p.phase != .stationary {
                 let k = "\(p.timestamp)-\(ObjectIdentifier(p).hashValue)-\(p.phase.rawValue)"
                 guard !seen.contains(k) else { continue }
@@ -283,7 +400,8 @@ final class CCInputProbe {
                 let line = CCInputLogRules.uiPress(phase: p.phase.rawValue, type: p.type.rawValue,
                                                    usage: p.key.map { $0.keyCode.rawValue },
                                                    modifiers: p.key.map { $0.modifierFlags.rawValue } ?? 0,
-                                                   chars: p.key?.characters)
+                                                   chars: p.key?.characters,
+                                                   appState: state)
                 CCInputProbe.shared.record(line)
             }
             return false
@@ -310,17 +428,22 @@ final class CCInputProbe {
         return "\(cat)/\(mode) 混音=\(mix ? "是" : "否") 模式=\(p.voiceMode.label) 生效常开=\(p.isExclusiveActive ? "开" : "关") 生效头控=\(p.isHeadControlActive ? "开" : "关") 手势(\(p.gestureTogglesSummary)) 已交还=\(p.isReleased ? "是" : "否")"
             + " 闲置休眠=\(p.idleSuspended ? "是" : "否") 别人在放=\(s.isOtherAudioPlaying ? "是" : "否")"
             + " 卡片=\(card ? "挂着" : "没挂") 推断NowPlaying=\(likely ? "是" : "否")"
-            + " 前台=\(UIApplication.shared.applicationState == .active ? "是" : "否")"
+            + " 状态=\(currentAppState().rawValue) 入=[\(CCInputLogRules.portList(Self.ports(s.currentRoute.inputs)))]"
     }
 
     // MARK: - 音量
 
     /// KVO 的回调不保证在主线程 —— 在 nonisolated 函数里造（理由同 `keyHandler`）。
-    /// 顺带抓取此刻出声路由与会话类别，再回主线程补齐远端 `RemoteAudioTrack.volume` 与 voice processing 状态后落盘。
+    /// 顺带抓取此刻输入/出声路由与会话类别，再回主线程补齐前后台/锁屏状态、外接麦状态、远端 `RemoteAudioTrack.volume` 与 voice processing 状态后落盘。
     nonisolated private static func observeVolume() -> NSKeyValueObservation {
         AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.initial, .old, .new]) { session, change in
             let old = change.oldValue
             let new = change.newValue ?? session.outputVolume
+            let ins = session.currentRoute.inputs.map {
+                let t = $0.portType.rawValue.replacingOccurrences(of: "AVAudioSessionPort", with: "")
+                return "\(t)「\($0.portName)」uid=\($0.uid)"
+            }.joined(separator: "|")
+            let inDesc = ins.isEmpty ? "无" : ins
             let outs = session.currentRoute.outputs.map {
                 let t = $0.portType.rawValue.replacingOccurrences(of: "AVAudioSessionPort", with: "")
                 return "\(t)「\($0.portName)」"
@@ -330,22 +453,26 @@ final class CCInputProbe {
             let mode = session.mode.rawValue.replacingOccurrences(of: "AVAudioSessionMode", with: "")
             let catDesc = "\(cat)/\(mode)"
             Task { @MainActor in
-                CCInputProbe.shared.recordVolume(old: old, new: new, outputRoute: outDesc, category: catDesc)
+                CCInputProbe.shared.recordVolume(old: old, new: new, inputRoute: inDesc, outputRoute: outDesc, category: catDesc)
             }
         }
     }
 
-    private func recordVolume(old: Float?, new: Float, outputRoute: String, category: String) {
+    private func recordVolume(old: Float?, new: Float, inputRoute: String, outputRoute: String, category: String) {
         let trackVols = currentRemoteTrackVolumes()
         let am = AudioManager.shared
         let vp = "en=\(am.isVoiceProcessingEnabled)/bypass=\(am.isVoiceProcessingBypassed)"
+        let ext = CCExternalMic.shared.active ? "开(\(CCExternalMic.shared.deviceName))" : "关"
         let line = CCInputLogRules.volume(
             old: old,
             new: new,
             outputRoute: outputRoute,
             category: category,
             trackVolumes: trackVols,
-            voiceProcessing: vp
+            voiceProcessing: vp,
+            inputRoute: inputRoute,
+            appState: currentAppState(),
+            externalMic: ext
         )
         record(line)
     }
@@ -391,8 +518,25 @@ final class CCInputProbe {
 /// 诊断页「外设输入」：最近 30 条，边按边看（实时刷新，`CCInputProbe` 是 @Observable）。
 struct CCInputSection: View {
     var body: some View {
-        let probe = CCInputProbe.shared
+        @Bindable var probe = CCInputProbe.shared
         Section {
+            LabeledContent {
+                Text(verbatim: probe.currentInputSummary)
+                    .font(.caption2.monospaced()).multilineTextAlignment(.trailing)
+            } label: {
+                Text(verbatim: "当前输入路由")
+            }
+            Picker("快门事件探针", selection: $probe.captureEventMode) {
+                ForEach(CCInputLogRules.CaptureEventMode.allCases, id: \.self) { m in
+                    Text(verbatim: m.rawValue).tag(m)
+                }
+            }
+            LabeledContent {
+                Text(verbatim: probe.captureEventActive ? "已启用" : "未启用")
+                    .font(.caption2.monospaced())
+            } label: {
+                Text(verbatim: "AVCaptureEventInteraction")
+            }
             LabeledContent {
                 Text(verbatim: probe.devices)
                     .font(.caption2.monospaced()).multilineTextAlignment(.trailing)
@@ -405,7 +549,7 @@ struct CCInputSection: View {
         } header: {
             Text(verbatim: "外设输入")
         } footer: {
-            Text(verbatim: "键盘码（GameController ＋ UIKit 两路）、鼠标滚轮 / 按钮、耳机 / 媒体键遥控命令、系统音量、音频路由。全部落盘（标签 CCInput），可导出。打出来的字不记，只记长度。")
+            Text(verbatim: "键盘码（GameController ＋ UIKit 两路）、AVCaptureEventInteraction 快门事件（iOS 17.2+）、鼠标滚轮 / 按钮、耳机 / 媒体键遥控命令、系统音量、音频路由。全部落盘（标签 CCInput），可导出。打出来的字不记，只记长度。")
         }
     }
 }
