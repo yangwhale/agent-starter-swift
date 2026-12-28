@@ -297,6 +297,11 @@ final class CCBackgroundMic {
         var errorDescription: String? { "后台麦克风没挂上" }
     }
 
+    /// 读取最近一帧采集的线性 RMS 与峰值（音频线程只做算术，主线程按 25 Hz 消费）。
+    func consumeMeter() -> (rms: Float, peak: Float) {
+        writer.consumeMeter()
+    }
+
     /// 录音线程上写文件。tap 回调在音频线程，开始 / 收尾在主线程，用锁隔开。
     /// `nonisolated`：工程默认 MainActor 隔离，而 `append` 是音频线程调的。
     nonisolated private final class Writer: @unchecked Sendable {
@@ -304,6 +309,11 @@ final class CCBackgroundMic {
         private var file: AVAudioFile?
         private var frames: AVAudioFramePosition = 0
         private var rate: Double = 48000
+        private var lastRMS: Float = 0
+        private var lastPeak: Float = 0
+        private var pendingRMS: Float = 0
+        private var pendingPeak: Float = 0
+        private var hasPending = false
 
         var isCapturing: Bool { lock.withLock { file != nil } }
 
@@ -312,18 +322,51 @@ final class CCBackgroundMic {
                 file = f
                 frames = 0
                 rate = sampleRate
+                lastRMS = 0
+                lastPeak = 0
+                pendingRMS = 0
+                pendingPeak = 0
+                hasPending = false
             }
         }
 
         func append(_ buffer: AVAudioPCMBuffer) {
+            var shouldMeasure = false
             lock.withLock {
                 guard let f = file else { return }
+                shouldMeasure = true
                 do {
                     try f.write(from: buffer)
                     frames += AVAudioFramePosition(buffer.frameLength)
                 } catch {
                     file = nil      // 写坏了就停，收尾时按已写的长度算
+                    shouldMeasure = false
                 }
+            }
+            guard shouldMeasure else { return }
+            let (rms, peak) = Self.measure(buffer)
+            lock.withLock {
+                guard file != nil else { return }
+                lastRMS = rms
+                lastPeak = peak
+                if hasPending {
+                    if rms > pendingRMS { pendingRMS = rms }
+                    if peak > pendingPeak { pendingPeak = peak }
+                } else {
+                    pendingRMS = rms
+                    pendingPeak = peak
+                    hasPending = true
+                }
+            }
+        }
+
+        func consumeMeter() -> (rms: Float, peak: Float) {
+            lock.withLock {
+                if hasPending {
+                    hasPending = false
+                    return (pendingRMS, pendingPeak)
+                }
+                return (lastRMS, lastPeak)
             }
         }
 
@@ -332,8 +375,69 @@ final class CCBackgroundMic {
                 let d = Double(frames) / rate
                 file = nil          // AVAudioFile 释放时把 m4a 收尾写完
                 frames = 0
+                lastRMS = 0
+                lastPeak = 0
+                pendingRMS = 0
+                pendingPeak = 0
+                hasPending = false
                 return d
             }
+        }
+
+        /// 音频线程纯算术：计算本块全声道 RMS 与峰值幅值（0...1），不碰任何 UI。
+        private static func measure(_ buffer: AVAudioPCMBuffer) -> (rms: Float, peak: Float) {
+            let frames = Int(buffer.frameLength)
+            let channels = max(Int(buffer.format.channelCount), 1)
+            guard frames > 0 else { return (0, 0) }
+            let totalCount = frames * channels
+            var sumSq: Double = 0
+            var maxAbs: Float = 0
+            if let floats = buffer.floatChannelData {
+                if buffer.format.isInterleaved {
+                    let ptr = floats[0]
+                    for i in 0 ..< totalCount {
+                        let v = ptr[i]
+                        let a = abs(v)
+                        if a > maxAbs { maxAbs = a }
+                        sumSq += Double(v) * Double(v)
+                    }
+                } else {
+                    for c in 0 ..< channels {
+                        let ptr = floats[c]
+                        for i in 0 ..< frames {
+                            let v = ptr[i]
+                            let a = abs(v)
+                            if a > maxAbs { maxAbs = a }
+                            sumSq += Double(v) * Double(v)
+                        }
+                    }
+                }
+            } else if let ints = buffer.int16ChannelData {
+                let scale: Float = 1.0 / 32768.0
+                if buffer.format.isInterleaved {
+                    let ptr = ints[0]
+                    for i in 0 ..< totalCount {
+                        let v = Float(ptr[i]) * scale
+                        let a = abs(v)
+                        if a > maxAbs { maxAbs = a }
+                        sumSq += Double(v) * Double(v)
+                    }
+                } else {
+                    for c in 0 ..< channels {
+                        let ptr = ints[c]
+                        for i in 0 ..< frames {
+                            let v = Float(ptr[i]) * scale
+                            let a = abs(v)
+                            if a > maxAbs { maxAbs = a }
+                            sumSq += Double(v) * Double(v)
+                        }
+                    }
+                }
+            } else {
+                return (0, 0)
+            }
+            let rms = Float((sumSq / Double(totalCount)).squareRoot())
+            return (rms, maxAbs)
         }
     }
 }

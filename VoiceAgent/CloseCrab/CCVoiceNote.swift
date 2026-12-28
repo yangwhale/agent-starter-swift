@@ -83,6 +83,10 @@ final class CCVoiceNote {
     private(set) var phase: CCVoiceNotePhase = .idle
     /// 手指上滑进了取消区（「松开取消」）。只在按着的时候有意义。
     private(set) var cancelArmed = false
+    /// 录音中的实时音量波形（0...1，最新在尾部，25 Hz 仅在 `.recording` 期间刷新，停录清空）。
+    private(set) var meterLevels: [Float] = []
+    /// 录音超过 ~1.2 秒仍未检测到有效声音时的轻提示标记（有声音或停录立即清零）。
+    private(set) var noVoiceHint = false
     /// 正在补发的那几段 → 开始补发的时刻（超过 `CCVoiceSendMark.slowAfter` 气泡旁边才挂小时钟）。
     private(set) var resending: [String: Date] = [:]
 
@@ -107,6 +111,8 @@ final class CCVoiceNote {
     /// 这次按下来自屏幕上的按钮（见 `press(onScreen:)`）。
     @ObservationIgnored private var pressOnScreen = false
     @ObservationIgnored private var maxTimer: Task<Void, Never>?
+    @ObservationIgnored private var meterTask: Task<Void, Never>?
+    @ObservationIgnored private var meterState = CCVoiceMeterRules.State()
     @ObservationIgnored private var flashTask: Task<Void, Never>?
     /// 第几次按下。`start()` 里等权限是异步的，等的时候可能已经 cancel 又按了一次 ——
     /// 旧的那次醒来时靠它认出自己过期了，不然会起两台录音机。
@@ -175,6 +181,7 @@ final class CCVoiceNote {
         // 手指一接触：同一帧变绿 ＋ 震（Chris 17:17 / 17:45），不等录音机起来。
         CCHaptics.pttLive()
         flashTask?.cancel()
+        stopMetering()
         releasedEarly = false
         cancelArmed = false
         pressOnScreen = onScreen
@@ -215,7 +222,8 @@ final class CCVoiceNote {
         switch phase {
         case .starting: releasedEarly = true      // 会话还在切 / 录音机还没起来：切完就作废这一次
         case .recording:
-            // 松手后再多录 400 ms 再停（尾音），界面先显示「发送中」。
+            // 松手后再多录 200 ms 再停（尾音），界面先显示「发送中」，波形采样立刻停止。
+            stopMetering()
             phase = .sending
             #if os(iOS)
                 HeadGestureDetector.shared.botOrAudioStateChanged()
@@ -301,6 +309,7 @@ final class CCVoiceNote {
                     phase = .recording
                     CCPTTSound.live()
                     CCPTTTrace.mark("变绿（松开发送）")
+                    startMetering(useBackgroundMic: true)
                     maxTimer = Task { [weak self] in
                         // 外接麦模式关麦就会结束，用前台那个上限（2 分钟），不用后台的 30 秒。
                         try? await Task.sleep(for: .seconds(viaExternal ? CCVoiceNoteRules.maxDuration
@@ -329,6 +338,7 @@ final class CCVoiceNote {
                 fail("录音机起不来")
                 return
             }
+            rec.isMeteringEnabled = true
             recorder = rec
             fileURL = url
         } catch {
@@ -340,6 +350,7 @@ final class CCVoiceNote {
         phase = .recording
         CCPTTSound.live()
         CCPTTTrace.mark("变绿（松开发送）")
+        startMetering(useBackgroundMic: false)
         logRoute()
         maxTimer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(CCVoiceNoteRules.maxDuration))
@@ -456,6 +467,7 @@ final class CCVoiceNote {
 
     private func stopRecorder() {
         defer { prepareNext() }          // 下一次按下也只剩 record()
+        stopMetering()
         maxTimer?.cancel()
         maxTimer = nil
         CCPTTPause.shared.release()      // 录完（或作废）：继续放（只在是我们停的时候，见 `CCPTTPause`）
@@ -466,9 +478,51 @@ final class CCVoiceNote {
                 _ = CCBackgroundMic.shared.endCapture()
             }
         #endif
+        recorder?.isMeteringEnabled = false
         recorder?.stop()
         recorder = nil
         releaseSession()
+    }
+
+    // MARK: - 实时音量波形（25 Hz，仅在录音中运行，停录立刻取消）
+
+    private func startMetering(useBackgroundMic: Bool) {
+        stopMetering()
+        let intervalMs = Int((CCVoiceMeterRules.sampleInterval * 1000).rounded())
+        meterTask = Task { @MainActor [weak self] in
+            var lastUptime = ProcessInfo.processInfo.systemUptime
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(intervalMs))
+                guard let self, !Task.isCancelled, self.phase == .recording else { break }
+                let now = ProcessInfo.processInfo.systemUptime
+                let dt = min(max(now - lastUptime, 0.01), 0.2)
+                lastUptime = now
+                if useBackgroundMic {
+                    #if os(iOS)
+                        let (rms, peak) = CCBackgroundMic.shared.consumeMeter()
+                        self.meterState.pushLinear(rms: rms, peak: peak, dt: dt)
+                    #endif
+                } else if let rec = self.recorder, rec.isRecording {
+                    rec.updateMeters()
+                    let avg = Double(rec.averagePower(forChannel: 0))
+                    let peak = Double(rec.peakPower(forChannel: 0))
+                    self.meterState.push(averageDb: avg, peakDb: peak, dt: dt)
+                } else {
+                    continue
+                }
+                self.meterLevels = self.meterState.samples
+                let hint = self.meterState.showNoVoiceHint
+                if self.noVoiceHint != hint { self.noVoiceHint = hint }
+            }
+        }
+    }
+
+    private func stopMetering() {
+        meterTask?.cancel()
+        meterTask = nil
+        meterState.reset()
+        if !meterLevels.isEmpty { meterLevels = [] }
+        if noVoiceHint { noVoiceHint = false }
     }
 
     private func releaseSession() {

@@ -64,17 +64,35 @@ struct CCTalkBar: View {
         #endif
     }
 
+    private var isLiveRecording: Bool { look.tone == .live && note.phase.isHeld }
+    private var showNoVoice: Bool { isLiveRecording && note.noVoiceHint }
+
     var body: some View {
-        HStack(spacing: CC.Space.snug) {
-            Image(systemName: look.icon)
-                .font(.system(size: 17, weight: .semibold))
-            Text(verbatim: look.label)
-                .font(flat ? .system(size: 16, weight: .semibold) : CC.Font.title)
-                .lineLimit(1)
+        VStack(spacing: 1) {
+            HStack(spacing: CC.Space.snug) {
+                Image(systemName: look.icon)
+                    .font(.system(size: showNoVoice ? 14 : 17, weight: .semibold))
+                Text(verbatim: look.label)
+                    .font(flat ? .system(size: showNoVoice ? 13.5 : 16, weight: .semibold) : CC.Font.title)
+                    .lineLimit(1)
+            }
+            if showNoVoice {
+                Text(verbatim: "没听到声音")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.84))
+                    .lineLimit(1)
+            }
         }
+        .shadow(color: isLiveRecording ? .black.opacity(0.18) : .clear, radius: 1, y: 0.5)
         .foregroundStyle(foreground)
         .frame(maxWidth: .infinity)
         .frame(height: flat ? 40 : CC.Size.bar)
+        .background {
+            if isLiveRecording {
+                CCVoiceWaveBackdrop(levels: note.meterLevels)
+                    .padding(.horizontal, 6)
+            }
+        }
         // Liquid Glass 本体。`.interactive()` 让它在手指按下时自己产生
         // 折射和高光的形变 —— 这是系统按钮的那套反馈，自己用 scaleEffect
         // 模仿永远差一口气。
@@ -83,10 +101,12 @@ struct CCTalkBar: View {
         //    只是从「玻璃染色」变成「填充色」—— 淡一点，因为 Mac 上
         //    一整条饱和色块会比手机上显得重得多。
         #if os(macOS)
+            .clipShape(RoundedRectangle(cornerRadius: CC.Radius.bar, style: .continuous))
             .ccFlatBar(radius: CC.Radius.bar, tint: macTint)
             .overlay(alignment: .leading) { holdingPulse }
             .contentShape(.cc(CC.Radius.bar))
         #else
+            .clipShape(RoundedRectangle(cornerRadius: flat ? 6 : CC.Radius.bar, style: .continuous))
             .modifier(TalkSurface(flat: flat, glass: glass, fill: flatFill))
             .overlay(alignment: .leading) { holdingPulse }
         #endif
@@ -251,5 +271,52 @@ struct CCTalkBar: View {
                 .frame(width: 8, height: 8)
                 .padding(.leading, CC.Space.regular)
         }
+    }
+}
+
+/// iOS 系统「语音备忘录」风格实时音量波形背景：
+/// 竖线按实时音量定高矮、从右往左滚动，静音时退成一排半透明白点，铺在绿色说话条底层，不遮挡前景文字与图标。
+struct CCVoiceWaveBackdrop: View {
+    let levels: [Float]
+    var barWidth: CGFloat = 2.0
+    var spacing: CGFloat = 2.5
+    var maxBarFraction: CGFloat = 0.72
+    var barOpacity: Double = 0.28
+    var dotOpacity: Double = 0.20
+
+    var body: some View {
+        // 先提取为纯值再进入 Canvas 闭包，避免 Swift 6 默认 MainActor 隔离捕获 self。
+        let samples = levels
+        let bw = barWidth
+        let sp = spacing
+        let maxFrac = maxBarFraction
+        let bAlpha = barOpacity
+        let dAlpha = dotOpacity
+        Canvas { ctx, size in
+            let step = bw + sp
+            guard step > 0, size.width > 0, size.height > 0 else { return }
+            let slots = max(1, Int((size.width / step).rounded(.down)))
+            let midY = size.height / 2
+            let maxH = max(bw, size.height * maxFrac)
+            let spanW = CGFloat(slots) * step - sp
+            let rightEdge = (size.width + spanW) / 2 - bw
+            let count = samples.count
+            for i in 0 ..< slots {
+                // i = 0 贴最右侧（最新样本），i 增大往左回溯 → 从右往左滚动
+                let idx = count - 1 - i
+                let v: Float = idx >= 0 ? samples[idx] : 0
+                let clamped = CGFloat(min(max(v, 0), 1))
+                let h = bw + clamped * (maxH - bw)
+                let x = rightEdge - CGFloat(i) * step
+                let rect = CGRect(x: x, y: midY - h / 2, width: bw, height: h)
+                let alpha = clamped > 0.02 ? (bAlpha + Double(clamped) * 0.14) : dAlpha
+                ctx.fill(
+                    Path(roundedRect: rect, cornerRadius: bw / 2),
+                    with: .color(.white.opacity(alpha))
+                )
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

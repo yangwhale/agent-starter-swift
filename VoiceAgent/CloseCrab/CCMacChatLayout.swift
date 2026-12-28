@@ -749,21 +749,59 @@ private struct CCMacMicButton: View {
         }
     }
 
+    private var isLiveRecording: Bool { look.tone == .live && note.phase.isHeld }
+
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: look.tone == .idle ? "mic" : look.icon)
-                .font(.system(size: 18, weight: .regular))
-                .foregroundStyle(tint)
-                .frame(width: CCHitRules.Composer.layout, height: CCHitRules.Composer.layout)
-            if look.tone != .idle {
-                Text(verbatim: look.label)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(tint)
-                    .lineLimit(1)
-                    .transition(.opacity)
+        Group {
+            if isLiveRecording {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(.white)
+                        .frame(width: 6, height: 6)
+                    Image(systemName: look.icon)
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(verbatim: look.label)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                    if note.noVoiceHint {
+                        Text(verbatim: "· 没听到声音")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.84))
+                            .lineLimit(1)
+                    }
+                }
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.18), radius: 1, y: 0.5)
+                .padding(.horizontal, 10)
+                .frame(minWidth: 148)
+                .frame(height: CCHitRules.Composer.layout)
+                .background {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.ccSpeaking)
+                        CCVoiceWaveBackdrop(levels: note.meterLevels, barWidth: 2, spacing: 2, maxBarFraction: 0.72)
+                            .padding(.horizontal, 4)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: look.tone == .idle ? "mic" : look.icon)
+                        .font(.system(size: 18, weight: .regular))
+                        .foregroundStyle(tint)
+                        .frame(width: CCHitRules.Composer.layout, height: CCHitRules.Composer.layout)
+                    if look.tone != .idle {
+                        Text(verbatim: look.label)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(tint)
+                            .lineLimit(1)
+                            .transition(.opacity)
+                    }
+                }
+                .ccHitArea(CCHitRules.Composer.layout, hover: true)
             }
         }
-        .ccHitArea(CCHitRules.Composer.layout, hover: true)
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { v in
