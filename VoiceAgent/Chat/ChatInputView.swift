@@ -31,6 +31,7 @@ struct ChatInputView: View {
     @State private var pendingPick: CCAttachPick?
     /// 宽屏（iPad 两栏）也用这条 iOS 输入行，但那边底部状态行在标题栏右侧（`CCMacChatHeader`），这里不画。
     @Environment(\.ccWide) private var wide
+    @Environment(\.colorScheme) private var colorScheme
     #if os(iOS)
         /// 软键盘在不在屏幕上。**看系统键盘通知，不看 `keyboardFocus`**：
         /// 文字模式下点了别处、输入法自己收起、外接键盘时只剩一条候选栏 —— 这几种情况焦点和键盘对不上，
@@ -87,7 +88,8 @@ struct ChatInputView: View {
                         setTyping(false)
                         emojiPresented = true
                     } label: {
-                        Image(systemName: "face.smiling")
+                        // SF Symbols 的 face.smiling 在深色模式下会自动反转为实心圆；换用 .inverse 保持与旁侧按钮一致的描边样式。
+                        Image(systemName: colorScheme == .dark ? "face.smiling.inverse" : "face.smiling")
                             .font(.system(size: 29, weight: .light))
                             .foregroundStyle(.fg0)
                             .frame(width: CCHitRules.Phone.emojiWidth, height: 30)

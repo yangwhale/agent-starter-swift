@@ -541,6 +541,7 @@ private struct CCHeaderStatusLine: View {
 /// `NSTextViewDelegate.doCommandBy(insertNewline:)` 只在输入法不吃这个键时才回调，正好是这条判断。
 struct CCMacComposer: View {
     @Environment(CCRoomSlot.self) private var slot
+    @Environment(\.colorScheme) private var colorScheme
     @State private var text = ""
     /// 输入法正在拼字（有未上屏的 marked text）。
     @State private var composing = false
@@ -639,7 +640,8 @@ struct CCMacComposer: View {
                           window.makeFirstResponder(editor) else { return }
                     NSApp.orderFrontCharacterPalette(nil)
                 } label: {
-                    Image(systemName: "face.smiling")
+                    // SF Symbols 的 face.smiling 在深色模式下会自动反转为实心圆；换用 .inverse 保持与同排按钮一致的描边样式。
+                    Image(systemName: colorScheme == .dark ? "face.smiling.inverse" : "face.smiling")
                         .font(.system(size: 18, weight: .regular))
                         .foregroundStyle(CCMacLook.icon)
                         .ccHitArea(CCHitRules.Composer.layout, hover: true)
