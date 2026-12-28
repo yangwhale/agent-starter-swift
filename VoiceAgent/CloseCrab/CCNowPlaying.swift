@@ -1,6 +1,7 @@
 #if os(iOS)
 
     import AudioToolbox
+    import AVFAudio
     import MediaPlayer
     import Observation
     import UIKit
@@ -418,6 +419,49 @@
             CCIdleSleep.shared.touch(.remoteCommand)     // 锁屏卡片 / 耳机上的操作 ＝ 用户在关注
             if press == .single, CCHeadsetMute.shared.swallowsRemoteSingle() { return .success }
             let talking = voiceNote?.phase.isHeld ?? false
+            if press == .single {
+                let cmd: CCVoiceNoteRules.RemoteCommandKind = {
+                    switch name {
+                    case "play": .play
+                    case "pause": .pause
+                    case "toggle": .toggle
+                    default: .other
+                    }
+                }()
+                let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+                let outBT = outputs.contains {
+                    $0.portType == .bluetoothHFP || $0.portType == .bluetoothA2DP || $0.portType == .bluetoothLE
+                }
+                let outName = outputs.map {
+                    $0.portType.rawValue.replacingOccurrences(of: "AVAudioSessionPort", with: "")
+                }.joined(separator: ",")
+                let now = ProcessInfo.processInfo.systemUptime
+                let policy = CCAudioSessionPolicy.shared
+                let msNew = policy.lastBTNewDeviceUptime.map { max(0, Int(((now - $0) * 1000).rounded())) }
+                let msOld = policy.lastBTOldDeviceUptime.map { max(0, Int(((now - $0) * 1000).rounded())) }
+                let msRoute = policy.lastRouteChangeUptime.map { max(0, Int(((now - $0) * 1000).rounded())) }
+                switch CCVoiceNoteRules.earDetectionFilter(
+                    command: cmd,
+                    talking: talking,
+                    outputIsBluetooth: outBT,
+                    outputName: outName,
+                    msSinceNewBTDevice: msNew,
+                    msSinceOldBTDevice: msOld,
+                    msSinceRouteChange: msRoute
+                ) {
+                case .allow:
+                    break
+                case let .ignoreEarResume(reason):
+                    CCPTTTrace.mark(reason)
+                    log(reason)
+                    return .success
+                case let .cancelOnEarRemove(reason):
+                    CCPTTTrace.mark(reason)
+                    log(reason)
+                    voiceNote?.releaseCancelled()
+                    return .success
+                }
+            }
             let action = CCVoiceNoteRules.headsetAction(press, talking: talking)
             CCPTTTrace.mark("遥控命令 \(name)（\(press)）→ \(action)")
             log("\(name) → \(action)")

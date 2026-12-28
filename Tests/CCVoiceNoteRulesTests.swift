@@ -173,5 +173,94 @@ check("⭐ 发送中也能按下一句（上一段在后台发）", P.sending.ac
 check("准备中 / 在录不能再按", !P.starting.acceptsPress && !P.recording.acceptsPress)
 check("等连上最多 15 秒、单次发送最多 15 秒", R.connectWait == 15 && R.sendTimeout == 15)
 
+// MARK: - ⑪ AirPods 自动入耳检测防误触（Chris 2026-12-28 13:57 真实时序回归）
+
+do {
+    // 真实时序 1：13:55:28.849 摘下耳机(Speaker) → 13:55:36.737 play（早于 newDeviceAvailable 27ms，出仍是 Speaker）
+    let t1 = R.earDetectionFilter(
+        command: .play, talking: false, outputIsBluetooth: false, outputName: "Speaker",
+        msSinceNewBTDevice: nil, msSinceOldBTDevice: 7888, msSinceRouteChange: 7888
+    )
+    if case let .ignoreEarResume(reason) = t1 {
+        check("⭐ 真实时序1(13:55:36)：Speaker 上收到入耳 play 忽略不录音",
+              reason.contains("入耳恢复 play，忽略") && reason.contains("出=Speaker") && reason.contains("7888ms"), reason)
+    } else {
+        check("⭐ 真实时序1(13:55:36)：Speaker 上收到入耳 play 忽略不录音", false, "\(t1)")
+    }
+
+    // 真实时序 2：13:56:50.707 摘下 → 13:56:57.780 play（早于 newDeviceAvailable 72ms，出仍是 Speaker）
+    let t2 = R.earDetectionFilter(
+        command: .play, talking: false, outputIsBluetooth: false, outputName: "Speaker",
+        msSinceNewBTDevice: nil, msSinceOldBTDevice: 7073, msSinceRouteChange: 7073
+    )
+    if case .ignoreEarResume = t2 {
+        check("⭐ 真实时序2(13:56:57)：Speaker 上收到入耳 play 忽略不录音", true)
+    } else {
+        check("⭐ 真实时序2(13:56:57)：Speaker 上收到入耳 play 忽略不录音", false, "\(t2)")
+    }
+
+    // togglePlayPause 在非蓝牙路由（Speaker/Receiver）到达也忽略
+    let togSpeaker = R.earDetectionFilter(
+        command: .toggle, talking: false, outputIsBluetooth: false, outputName: "Receiver",
+        msSinceNewBTDevice: nil, msSinceOldBTDevice: nil, msSinceRouteChange: 500
+    )
+    if case .ignoreEarResume = togSpeaker {
+        check("非蓝牙路由(Receiver)收到 toggle 也忽略", true)
+    } else {
+        check("非蓝牙路由(Receiver)收到 toggle 也忽略", false, "\(togSpeaker)")
+    }
+
+    // 规则 2：play 晚于 newDeviceAvailable（出已切回 BluetoothHFP），但在 1.5s 窗内（如 400ms / 1500ms）仍忽略
+    let latePlay = R.earDetectionFilter(
+        command: .play, talking: false, outputIsBluetooth: true, outputName: "BluetoothHFP",
+        msSinceNewBTDevice: 400, msSinceOldBTDevice: 8000, msSinceRouteChange: 400
+    )
+    if case let .ignoreEarResume(reason) = latePlay {
+        check("⭐ newDeviceAvailable 后 400ms 来的 play 仍忽略",
+              reason.contains("入耳恢复 play，忽略") && reason.contains("BluetoothHFP") && reason.contains("400ms"), reason)
+    } else {
+        check("⭐ newDeviceAvailable 后 400ms 来的 play 仍忽略", false, "\(latePlay)")
+    }
+
+    // 超过 1.5s 后正常戴着 AirPods 捏一下（play / toggle / pause）必须放行开始录音
+    check("newDeviceAvailable 超过 1.5s 后蓝牙路由 play 正常开始录音",
+          R.earDetectionFilter(command: .play, talking: false, outputIsBluetooth: true, outputName: "BluetoothHFP",
+                               msSinceNewBTDevice: 1600, msSinceOldBTDevice: nil, msSinceRouteChange: 1600) == .allow)
+    check("戴着 AirPods 正常捏一下 toggle 开始录音",
+          R.earDetectionFilter(command: .toggle, talking: false, outputIsBluetooth: true, outputName: "BluetoothHFP",
+                               msSinceNewBTDevice: 500, msSinceOldBTDevice: nil, msSinceRouteChange: 500) == .allow)
+    check("戴着 AirPods 正常捏一下 pause 开始录音",
+          R.earDetectionFilter(command: .pause, talking: false, outputIsBluetooth: true, outputName: "BluetoothHFP",
+                               msSinceNewBTDevice: 5000, msSinceOldBTDevice: nil, msSinceRouteChange: 5000) == .allow)
+
+    // 规则 4：正在录音时摘下耳机发 pause（出切到 Speaker 或刚 oldDeviceUnavailable ≤1.5s）⇒ 取消而不发送半截录音
+    let removeSpeaker = R.earDetectionFilter(
+        command: .pause, talking: true, outputIsBluetooth: false, outputName: "Speaker",
+        msSinceNewBTDevice: nil, msSinceOldBTDevice: 80, msSinceRouteChange: 80
+    )
+    if case .cancelOnEarRemove = removeSpeaker {
+        check("⭐ 录音中摘下耳机(出=Speaker)发 pause ⇒ 取消不发送", true)
+    } else {
+        check("⭐ 录音中摘下耳机(出=Speaker)发 pause ⇒ 取消不发送", false, "\(removeSpeaker)")
+    }
+    let removeRecent = R.earDetectionFilter(
+        command: .pause, talking: true, outputIsBluetooth: true, outputName: "BluetoothHFP",
+        msSinceNewBTDevice: nil, msSinceOldBTDevice: 200, msSinceRouteChange: 200
+    )
+    if case .cancelOnEarRemove = removeRecent {
+        check("录音中刚 oldDeviceUnavailable(200ms) 发 pause ⇒ 取消不发送", true)
+    } else {
+        check("录音中刚 oldDeviceUnavailable(200ms) 发 pause ⇒ 取消不发送", false, "\(removeRecent)")
+    }
+
+    // 戴着耳机录音中正常捏一下（pause / toggle）发送，绝不能误取消
+    check("⭐ 戴着耳机录音中正常捏一下 pause ⇒ 放行发送",
+          R.earDetectionFilter(command: .pause, talking: true, outputIsBluetooth: true, outputName: "BluetoothHFP",
+                               msSinceNewBTDevice: 10000, msSinceOldBTDevice: 20000, msSinceRouteChange: 5000) == .allow)
+    check("戴着耳机录音中正常捏一下 toggle ⇒ 放行发送",
+          R.earDetectionFilter(command: .toggle, talking: true, outputIsBluetooth: true, outputName: "BluetoothHFP",
+                               msSinceNewBTDevice: 10000, msSinceOldBTDevice: nil, msSinceRouteChange: 5000) == .allow)
+}
+
 print("通过 \(passed) 条，失败 \(failed) 条")
 exit(failed == 0 ? 0 : 1)

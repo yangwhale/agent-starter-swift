@@ -141,6 +141,76 @@ public nonisolated enum CCVoiceNoteRules {
         }
     }
 
+    // MARK: - AirPods 自动入耳检测防误触（Chris 2026-12-28 13:57）
+
+    /// 戴上 AirPods 后收到蓝牙 `newDeviceAvailable` 起算的防误触窗（秒）：窗内来的 `play` 视为入耳自动恢复，忽略。
+    public static let earResumeGuardWindow: TimeInterval = 1.5
+    /// 摘下 AirPods 收到 `oldDeviceUnavailable` 起算的窗（秒）：录音中窗内或非蓝牙路由来的 `pause` 改为取消，不发送半截录音。
+    public static let earRemoveGuardWindow: TimeInterval = 1.5
+
+    public enum RemoteCommandKind: String, Equatable, Sendable {
+        case play
+        case pause
+        case toggle
+        case other
+    }
+
+    public enum EarFilterVerdict: Equatable, Sendable {
+        /// 放行，按正常单捏手势处理（开始说话 / 结束发送）。
+        case allow
+        /// 判定为入耳自动恢复（或摘耳机闲置态 pause）：忽略，不开始录音。
+        case ignoreEarResume(reason: String)
+        /// 正在录音时摘下耳机触发的 pause：取消录音、丢弃半截音频，不发送。
+        case cancelOnEarRemove(reason: String)
+    }
+
+    /// 过滤 iOS AirPods 入耳检测自动发出的遥控命令（`play` / `toggle` / `pause`）。
+    ///
+    /// 规则：
+    /// 1. 未在录音时，收到 `play` / `toggle`（以及闲置态 `pause`），若当前出声路由不是蓝牙耳机（如 Speaker / Receiver），
+    ///    视为入耳自动恢复或摘耳机残留事件，忽略、不开始录音。
+    /// 2. 未在录音时，刚收到蓝牙耳机 `newDeviceAvailable` 后 1.5 秒内来的 `play`，同样视为入耳恢复，忽略。
+    /// 3. 正在录音时，收到 `pause`（或 `toggle`）且当前出声已非蓝牙耳机、或刚在 1.5 秒内收到 `oldDeviceUnavailable`，
+    ///    视为摘下耳机中断录音：取消并丢弃半截录音，不误发给 bot。
+    public static func earDetectionFilter(
+        command: RemoteCommandKind,
+        talking: Bool,
+        outputIsBluetooth: Bool,
+        outputName: String,
+        msSinceNewBTDevice: Int?,
+        msSinceOldBTDevice: Int?,
+        msSinceRouteChange: Int?
+    ) -> EarFilterVerdict {
+        let outDesc = outputName.isEmpty ? "无" : outputName
+        let routeMs = msSinceRouteChange.map(String.init) ?? "?"
+        let resumeLimitMs = Int((earResumeGuardWindow * 1000).rounded())
+        let removeLimitMs = Int((earRemoveGuardWindow * 1000).rounded())
+
+        if !talking {
+            if command == .play || command == .toggle {
+                if !outputIsBluetooth {
+                    return .ignoreEarResume(reason: "入耳恢复 \(command.rawValue)，忽略（出=\(outDesc) 距路由变化 \(routeMs)ms）")
+                }
+                if command == .play, let newMs = msSinceNewBTDevice, newMs >= 0, newMs <= resumeLimitMs {
+                    return .ignoreEarResume(reason: "入耳恢复 play，忽略（出=\(outDesc) 距路由变化 \(newMs)ms）")
+                }
+            } else if command == .pause, !outputIsBluetooth {
+                return .ignoreEarResume(reason: "摘下耳机闲置 pause，忽略（出=\(outDesc) 距路由变化 \(routeMs)ms）")
+            }
+            return .allow
+        }
+
+        // 正在录音（talking == true）：区分「戴着耳机捏一下发送」与「摘下耳机自动发 pause」。
+        if command == .pause || command == .toggle {
+            let recentUnplug = msSinceOldBTDevice.map { $0 >= 0 && $0 <= removeLimitMs } ?? false
+            if !outputIsBluetooth || recentUnplug {
+                let unplugMs = msSinceOldBTDevice.map(String.init) ?? routeMs
+                return .cancelOnEarRemove(reason: "摘下耳机 \(command.rawValue)，取消录音不发送（出=\(outDesc) 距路由变化 \(unplugMs)ms）")
+            }
+        }
+        return .allow
+    }
+
     /// bot 本体在房间里的 identity。跟 `CCPlaybackRemote` 同一条：`f"{bot_name}-speaker"`。
     public static func speakerIdentity(room: String) -> String { "\(room)-speaker" }
 

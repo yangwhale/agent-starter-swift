@@ -310,6 +310,12 @@ final class CCAudioSessionPolicy {
     @ObservationIgnored private var transitionRetryTask: Task<Void, Never>?
     /// 最近一次 `AVAudioSession.routeChangeNotification` 的时间，用于切档前等待抖动路由（如 reason=8/3）稳定。
     @ObservationIgnored private var lastRouteChangeAt: Date? = nil
+    /// 最近一次路由变化的单调时钟（秒），供 `CCNowPlaying` 过滤入耳检测自动 play/pause。
+    @ObservationIgnored private(set) var lastRouteChangeUptime: TimeInterval? = nil
+    /// 最近一次蓝牙耳机 `newDeviceAvailable` 的单调时钟（秒）。
+    @ObservationIgnored private(set) var lastBTNewDeviceUptime: TimeInterval? = nil
+    /// 最近一次 `oldDeviceUnavailable`（摘下/断开耳机）的单调时钟（秒）。
+    @ObservationIgnored private(set) var lastBTOldDeviceUptime: TimeInterval? = nil
 
     /// 专用串行切档队列：把耗时 2–4s 的 `AVAudioSession.setCategory` / `setActive` 移出主线程，
     /// 让界面立刻渲染转圈与状态文案；同一时刻只跑一次切档，过期的旧点击自动跳过。
@@ -1313,11 +1319,25 @@ final class CCAudioSessionPolicy {
         nc.addObserver(forName: AVAudioSession.routeChangeNotification,
                        object: nil, queue: .main) { [weak self] note in
             guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt else { return }
-            let unplugged = AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable
+            let reasonEnum = AVAudioSession.RouteChangeReason(rawValue: raw)
+            let unplugged = reasonEnum == .oldDeviceUnavailable
+            let newlyAvailable = reasonEnum == .newDeviceAvailable
+            let eventUptime = ProcessInfo.processInfo.systemUptime
             let cat = AVAudioSession.sharedInstance().category.rawValue
                 .replacingOccurrences(of: "AVAudioSessionCategory", with: "")
             Task { @MainActor in
                 self?.lastRouteChangeAt = Date()
+                self?.lastRouteChangeUptime = eventUptime
+                let routeNow = AVAudioSession.sharedInstance().currentRoute
+                let hasBTNow = (routeNow.outputs + routeNow.inputs).contains {
+                    $0.portType == .bluetoothHFP || $0.portType == .bluetoothA2DP || $0.portType == .bluetoothLE
+                }
+                if newlyAvailable && hasBTNow {
+                    self?.lastBTNewDeviceUptime = eventUptime
+                }
+                if unplugged {
+                    self?.lastBTOldDeviceUptime = eventUptime
+                }
                 // 每次路由变化都记（类别变了也走这条），只有拔设备才自愈 ——
                 // 耳机拔了 / 蓝牙断了时 iOS 会暂停，我们要接着放。
                 let outs = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue).joined(separator: ",")
