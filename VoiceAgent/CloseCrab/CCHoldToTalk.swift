@@ -68,11 +68,9 @@ struct CCTalkBar: View {
         HStack(spacing: CC.Space.snug) {
             Image(systemName: look.icon)
                 .font(.system(size: 17, weight: .semibold))
-                .contentTransition(.symbolEffect(.replace))
             Text(verbatim: look.label)
                 .font(flat ? .system(size: 16, weight: .semibold) : CC.Font.title)
                 .lineLimit(1)
-                .contentTransition(.numericText())
         }
         .foregroundStyle(foreground)
         .frame(maxWidth: .infinity)
@@ -243,10 +241,8 @@ struct CCTalkBar: View {
         }
     }
 
-    /// 按住时左边那颗呼吸的点。
-    ///
-    /// 光靠变色不够 —— 绿色在余光里和灰色区分度没想象中大，而「麦还开着」
-    /// 是个漏了会尴尬的状态。一个动的东西在余光里永远比一块静止的颜色显眼。
+    /// 录音中左边那颗静止白点（Chris 2026-12-28 15:25：录音开始后去掉点上的 `.symbolEffect(.pulse)`
+    /// 与缩放过渡动画，绝不在点周围产生类似倒计时的转圈效果，保持干净稳定的实心白点）。
     @ViewBuilder
     private var holdingPulse: some View {
         if look.tone == .live {
@@ -254,8 +250,6 @@ struct CCTalkBar: View {
                 .fill(.white)
                 .frame(width: 8, height: 8)
                 .padding(.leading, CC.Space.regular)
-                .symbolEffect(.pulse)
-                .transition(.scale.combined(with: .opacity))
         }
     }
 }

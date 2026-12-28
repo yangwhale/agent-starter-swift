@@ -754,7 +754,6 @@ private struct CCMacMicButton: View {
             Image(systemName: look.tone == .idle ? "mic" : look.icon)
                 .font(.system(size: 18, weight: .regular))
                 .foregroundStyle(tint)
-                .contentTransition(.symbolEffect(.replace))
                 .frame(width: CCHitRules.Composer.layout, height: CCHitRules.Composer.layout)
             if look.tone != .idle {
                 Text(verbatim: look.label)
@@ -773,7 +772,7 @@ private struct CCMacMicButton: View {
                 }
                 .onEnded { _ in note.release() }
         )
-        .ccAnimation(CC.Motion.fade, value: look)
+        .ccAnimation(look.tone == .live || look.tone == .warming ? nil : CC.Motion.fade, value: look)
         .help(Text(verbatim: "按住说话"))
         .accessibilityLabel(Text(verbatim: look.label))
         .accessibilityAddTraits(.isButton)
