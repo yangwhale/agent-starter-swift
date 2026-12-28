@@ -111,19 +111,23 @@ extension CCDiagLog {
 
 // MARK: - 诊断页那一节
 
+#if os(iOS) || os(visionOS)
+    struct CCDiagShareItem: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+#endif
+
 /// 诊断页里的「诊断日志」一节：导出全部 / 拷贝最近 N 行。
+/// ⚠️ iOS 导出分享的 `.sheet` 提到外层 `CCDiagnosticsView` 的 `NavigationStack`，不能挂在 `List` 的 `Section` 上（列表每秒刷新/复用会把 sheet 收掉）。
 struct CCDiagExportSection: View {
     static let copyLines = 300
 
+    #if os(iOS) || os(visionOS)
+        var onShare: (URL) -> Void = { _ in }
+    #endif
     @State private var busy = false
     @State private var note: String?
-    #if os(iOS) || os(visionOS)
-        @State private var share: ShareItem?
-        struct ShareItem: Identifiable {
-            let id = UUID()
-            let url: URL
-        }
-    #endif
 
     var body: some View {
         Section {
@@ -147,11 +151,6 @@ struct CCDiagExportSection: View {
         } footer: {
             Text(verbatim: "连接 / 探活 / 重连 / 发送 / 音频事件都记在本机，滚动保留最近约 9 MB，重启不丢。不含消息正文和密钥。目录：\(CCDiagLog.shared.directory?.path ?? "—")")
         }
-        #if os(iOS) || os(visionOS)
-        .sheet(item: $share) { item in
-            CCDiagShareSheet(url: item.url)
-        }
-        #endif
     }
 
     private func export() {
@@ -171,7 +170,7 @@ struct CCDiagExportSection: View {
                 return
             }
             #if os(iOS) || os(visionOS)
-                share = ShareItem(url: url)
+                onShare(url)
             #elseif os(macOS)
                 CCAttachMac.saveAs(url, name: url.lastPathComponent)
             #endif

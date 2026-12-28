@@ -255,6 +255,9 @@ struct CCDiagnosticsView: View {
     @Environment(CCRooms.self) private var rooms
     @State private var diag = CCDiagnostics()
     @Environment(\.dismiss) private var dismiss
+    #if os(iOS) || os(visionOS)
+        @State private var shareItem: CCDiagShareItem?
+    #endif
 
     var body: some View {
         NavigationStack {
@@ -358,7 +361,11 @@ struct CCDiagnosticsView: View {
                 }
 
                 // 诊断日志落盘 ＋ 导出（Chris 12-21：App 自以为连着、其实发不出消息，重启后什么都查不到）
-                CCDiagExportSection()
+                #if os(iOS) || os(visionOS)
+                    CCDiagExportSection(onShare: { shareItem = CCDiagShareItem(url: $0) })
+                #else
+                    CCDiagExportSection()
+                #endif
 
                 #if os(iOS)
                 // 外设输入（Chris 12-22，WorkBuddy 小键盘）：最近 30 条按键 / 遥控 / 音量 / 路由事件，边按边看。
@@ -407,5 +414,10 @@ struct CCDiagnosticsView: View {
                        local: rooms.active?.localMedia.microphoneTrack)
         }
         .onDisappear { diag.stop() }
+        #if os(iOS) || os(visionOS)
+            .sheet(item: $shareItem) { item in
+                CCDiagShareSheet(url: item.url)
+            }
+        #endif
     }
 }

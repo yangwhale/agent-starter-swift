@@ -16,6 +16,8 @@ struct CloseCrabSettingsView: View {
     #if !os(macOS)
         /// 推进了哪几层。用值导航而不是 `NavigationLink { 目标 }`，就是为了知道「现在在不在二级页」。
         @State private var path: [CCSettingsRoute] = []
+        /// 诊断盘弹窗状态提在 NavigationStack 层（不能挂在 Form 的 Section 上：懒加载行重建会把 sheet 收掉）。
+        @State private var diagPresented = false
     #endif
 
     var body: some View {
@@ -38,7 +40,7 @@ struct CloseCrabSettingsView: View {
             }
         #else
             NavigationStack(path: $path) {
-                CCSettingsHome()
+                CCSettingsHome(onOpenDiagnostics: { diagPresented = true })
                     .navigationTitle(Text(verbatim: "设置"))
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
@@ -49,6 +51,9 @@ struct CloseCrabSettingsView: View {
                     .navigationDestination(for: CCSettingsRoute.self) { route in
                         route.page
                     }
+            }
+            .sheet(isPresented: $diagPresented) {
+                CCDiagnosticsView()
             }
             // 在二级页里就让手机底部标签栏让开（见 `ccSubpage`）。离开设置那一格时复位，
             // 不然下次回来首页也没有底栏。

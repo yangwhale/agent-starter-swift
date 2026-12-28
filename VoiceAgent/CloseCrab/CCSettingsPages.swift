@@ -13,6 +13,8 @@ import SwiftUI
 
 #if !os(macOS)
     struct CCSettingsHome: View {
+        var onOpenDiagnostics: () -> Void = {}
+
         var body: some View {
             Form {
                 CCAppearanceSection()
@@ -33,7 +35,7 @@ import SwiftUI
                     Text(verbatim: "连接")
                 }
 
-                CCAdvancedSection()
+                CCAdvancedSection(onOpenDiagnostics: onOpenDiagnostics)
             }
         }
     }
@@ -831,7 +833,7 @@ struct CCAdvancedSection: View {
     #if os(macOS)
         @Environment(\.openWindow) private var openWindow
     #else
-        @State private var diagPresented = false
+        var onOpenDiagnostics: () -> Void = {}
     #endif
 
     var body: some View {
@@ -842,11 +844,13 @@ struct CCAdvancedSection: View {
 
             // 诊断盘的主入口仍在房间页工具栏（iPhone / iPad）和 ⌘⌥D（Mac）：
             // 「它不是设置，是仪表」，真出问题时要一点就到。这里只是多一个入口。
+            // ⚠️ `.sheet` 绝不能挂在 Form 内的 Section 上（懒加载/复用会导致首次弹出立刻被收起），
+            //    已统一提到外层 `CloseCrabSettingsView` 的 `NavigationStack`，这里只负责回调置位。
             Button {
                 #if os(macOS)
                     openWindow(id: CCWindowID.diagnostics)
                 #else
-                    diagPresented = true
+                    onOpenDiagnostics()
                 #endif
             } label: {
                 Text(verbatim: "打开诊断盘")
@@ -860,11 +864,6 @@ struct CCAdvancedSection: View {
                     .padding(.top, 12)
             #endif
         }
-        #if !os(macOS)
-        .sheet(isPresented: $diagPresented) {
-            CCDiagnosticsView()
-        }
-        #endif
     }
 }
 
