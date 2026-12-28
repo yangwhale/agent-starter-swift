@@ -62,6 +62,18 @@ final class CCInputProbe {
     }
     /// 诊断页读：当前 `AVCaptureSession` 探针状态文案。
     private(set) var captureSessionStatus = "未启动"
+    /// 诊断页读：当前已挂载 `AVCaptureEventInteraction` 的视图链摘要。
+    private(set) var captureTargetsSummary = "未挂载"
+    /// 诊断页读：当前系统音量（便于一眼看出是否顶格到 1.000）。
+    private(set) var currentVolume: Float = AVAudioSession.sharedInstance().outputVolume
+    /// 诊断页读 / 设：当前测试标签（非「无」时每条 `[CCInput]` 事件行都会带上 `[标签=…]`）。
+    var probeTag: CCInputLogRules.ProbeTag = .none {
+        didSet {
+            guard probeTag != oldValue else { return }
+            Self.setSharedTag(probeTag)
+            recordRaw("测试标签 → \(probeTag.rawValue)")
+        }
+    }
 
     @ObservationIgnored private var started = false
     @ObservationIgnored private weak var rooms: CCRooms?
@@ -69,6 +81,7 @@ final class CCInputProbe {
     @ObservationIgnored private var volumeKVO: NSKeyValueObservation?
     @ObservationIgnored private var scroll = CCInputLogRules.ScrollBatch()
     @ObservationIgnored private var tappedWindows: [ObjectIdentifier: WeakWindow] = [:]
+    @ObservationIgnored private var captureTargets: [ObjectIdentifier: WeakCaptureTarget] = [:]
     @ObservationIgnored private var isLocked = false
     @ObservationIgnored private var lastVolumeUptime: TimeInterval?
     private let pressTap = PressTap()
@@ -76,7 +89,24 @@ final class CCInputProbe {
 
     private struct WeakWindow {
         weak var window: UIWindow?
-        var captureInteraction: AnyObject?
+    }
+
+    private struct WeakCaptureTarget {
+        weak var view: UIView?
+        let label: String
+        var interaction: AnyObject
+    }
+
+    /// 跨线程可读的当前测试标签镜像（供 nonisolated 的 GCKeyboard / GCMouse / GCController 回调使用）。
+    nonisolated(unsafe) private static let tagLock = NSLock()
+    nonisolated(unsafe) private static var sharedTag: CCInputLogRules.ProbeTag = .none
+
+    nonisolated private static func setSharedTag(_ t: CCInputLogRules.ProbeTag) {
+        tagLock.withLock { sharedTag = t }
+    }
+
+    nonisolated private static func currentSharedTag() -> CCInputLogRules.ProbeTag {
+        tagLock.withLock { sharedTag }
     }
 
     private static let clock: DateFormatter = {
@@ -87,14 +117,22 @@ final class CCInputProbe {
 
     // MARK: - 记一行
 
-    /// 落盘（任何线程都能调）。界面那份要回主线程，调用方自己 `push`。
+    /// 落盘（任何线程都能调），自动带上当前测试标签。界面那份要回主线程，调用方自己 `push`。
     nonisolated static func persist(_ line: String) {
-        CCDiagLog.shared.write(CCInputLogRules.tag, line)
+        let tagged = CCInputLogRules.withProbeTag(line, tag: currentSharedTag())
+        CCDiagLog.shared.write(CCInputLogRules.tag, tagged)
     }
 
-    /// 落盘 ＋ 进诊断页。主线程。
+    /// 落盘 ＋ 进诊断页（自动带上当前测试标签）。主线程。
     func record(_ line: String) {
-        Self.persist(line)
+        let tagged = CCInputLogRules.withProbeTag(line, tag: probeTag)
+        CCDiagLog.shared.write(CCInputLogRules.tag, tagged)
+        push(tagged)
+    }
+
+    /// 落盘 ＋ 进诊断页（不额外加标签，用于标签切换本身）。
+    private func recordRaw(_ line: String) {
+        CCDiagLog.shared.write(CCInputLogRules.tag, line)
         push(line)
     }
 
@@ -175,6 +213,7 @@ final class CCInputProbe {
         // 前后台 / 锁屏状态跟踪，方便对照三种状态下的事件。
         on(UIApplication.didBecomeActiveNotification) { [weak self] _ in
             self?.record("应用状态 → 前台（didBecomeActive，锁屏=\(self?.isLocked == true ? "是" : "否")）")
+            self?.refreshCaptureTargets(reason: "回前台")
         }
         on(UIApplication.didEnterBackgroundNotification) { [weak self] _ in
             self?.record("应用状态 → 后台（didEnterBackground，锁屏=\(self?.isLocked == true ? "是" : "否")）")
@@ -228,8 +267,9 @@ final class CCInputProbe {
     nonisolated private static func keyHandler(device: String) -> GCKeyboardValueChangedHandler {
         { _, _, keyCode, pressed in
             let line = CCInputLogRules.gcKey(usage: Int(keyCode.rawValue), pressed: pressed, device: device)
-            persist(line)
-            Task { @MainActor in CCInputProbe.shared.push(line) }
+            let tagged = CCInputLogRules.withProbeTag(line, tag: currentSharedTag())
+            CCDiagLog.shared.write(CCInputLogRules.tag, tagged)
+            Task { @MainActor in CCInputProbe.shared.push(tagged) }
         }
     }
 
@@ -255,8 +295,9 @@ final class CCInputProbe {
     nonisolated private static func buttonHandler(prefix: String) -> GCControllerButtonValueChangedHandler {
         { _, _, pressed in
             let line = "\(prefix) \(pressed ? "↓" : "↑")"
-            persist(line)
-            Task { @MainActor in CCInputProbe.shared.push(line) }
+            let tagged = CCInputLogRules.withProbeTag(line, tag: currentSharedTag())
+            CCDiagLog.shared.write(CCInputLogRules.tag, tagged)
+            Task { @MainActor in CCInputProbe.shared.push(tagged) }
         }
     }
 
@@ -279,8 +320,9 @@ final class CCInputProbe {
             guard let b = element as? GCControllerButtonInput else { return }
             let name = b.localizedName ?? b.aliases.sorted().first ?? "?"
             let line = "GC手柄 \(name) \(b.isPressed ? "↓" : "↑") 设备=\(device)"
-            persist(line)
-            Task { @MainActor in CCInputProbe.shared.push(line) }
+            let tagged = CCInputLogRules.withProbeTag(line, tag: currentSharedTag())
+            CCDiagLog.shared.write(CCInputLogRules.tag, tagged)
+            Task { @MainActor in CCInputProbe.shared.push(tagged) }
         }
     }
 
@@ -312,25 +354,94 @@ final class CCInputProbe {
     private func tap(_ w: UIWindow) {
         let id = ObjectIdentifier(w)
         tappedWindows = tappedWindows.filter { $0.value.window != nil }
-        guard tappedWindows[id] == nil else { return }
-        var interactionObj: AnyObject?
-        var targetDesc = "未挂快门探针(非主窗口)"
-        if #available(iOS 17.2, *), w.windowLevel == .normal {
-            let interaction = Self.makeCaptureInteraction()
-            interaction.isEnabled = captureEventActive
-            let targetView: UIView = w.rootViewController?.view ?? w
-            targetView.addInteraction(interaction)
-            interactionObj = interaction
-            targetDesc = "快门探针→\(type(of: targetView)) 启用=\(captureEventActive ? "是" : "否")"
+        if tappedWindows[id] == nil {
+            tappedWindows[id] = WeakWindow(window: w)
+            let g = UIGestureRecognizer(target: nil, action: nil)
+            g.cancelsTouchesInView = false
+            g.delaysTouchesBegan = false
+            g.delaysTouchesEnded = false
+            g.delegate = pressTap
+            w.addGestureRecognizer(g)
+            record("UIKit按键 观察挂到窗口 \(type(of: w))")
         }
-        tappedWindows[id] = WeakWindow(window: w, captureInteraction: interactionObj)
-        let g = UIGestureRecognizer(target: nil, action: nil)
-        g.cancelsTouchesInView = false
-        g.delaysTouchesBegan = false
-        g.delaysTouchesEnded = false
-        g.delegate = pressTap
-        w.addGestureRecognizer(g)
-        record("UIKit按键＋快门探针 观察挂到窗口 \(type(of: w))（\(targetDesc)）")
+        refreshCaptureTargets(reason: "窗口 \(type(of: w))")
+    }
+
+    /// 供诊断页 sheet 内的锚点视图调用：把 `AVCaptureEventInteraction` 挂到当前可见的 sheet 视图及全部 presentedViewController 链。
+    func attachSheetAnchor(_ view: UIView, reason: String) {
+        attachCaptureInteraction(to: view, label: "DiagSheetAnchor", reason: reason)
+        refreshCaptureTargets(reason: reason)
+    }
+
+    /// 遍历全部普通窗口的 `rootViewController` → `presentedViewController` 链，确保最前面可见的视图（含 sheet）都挂有 `AVCaptureEventInteraction`。
+    func refreshCaptureTargets(reason: String) {
+        captureTargets = captureTargets.filter { $0.value.view != nil }
+        var added: [String] = []
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            for w in scene.windows where w.windowLevel == .normal {
+                var vc = w.rootViewController
+                var depth = 0
+                while let cur = vc {
+                    if let v = cur.view {
+                        let lbl = "\(Self.shortTypeName(cur))#\(depth)"
+                        if attachCaptureInteraction(to: v, label: lbl, reason: nil) {
+                            added.append("\(lbl)(\(Self.viewGeom(v)))")
+                        }
+                    }
+                    vc = cur.presentedViewController
+                    depth += 1
+                }
+            }
+        }
+        if #available(iOS 17.2, *) {
+            for entry in captureTargets.values {
+                if let interaction = entry.interaction as? AVCaptureEventInteraction {
+                    interaction.isEnabled = captureEventActive
+                }
+            }
+        }
+        let allSummary = captureTargets.values
+            .compactMap { entry -> String? in
+                guard let v = entry.view else { return nil }
+                return "\(entry.label)(\(Self.viewGeom(v)))"
+            }
+            .sorted()
+        let newSummary = allSummary.isEmpty ? "无" : allSummary.joined(separator: " | ")
+        if newSummary != captureTargetsSummary {
+            captureTargetsSummary = newSummary
+        }
+        if !added.isEmpty {
+            record("快门探针挂载（\(reason)）新增=[\(added.joined(separator: ", "))] 全部=[\(captureTargetsSummary)] 启用=\(captureEventActive ? "是" : "否")")
+        }
+    }
+
+    @discardableResult
+    private func attachCaptureInteraction(to view: UIView, label: String, reason: String?) -> Bool {
+        let id = ObjectIdentifier(view)
+        guard captureTargets[id] == nil else { return false }
+        guard #available(iOS 17.2, *) else { return false }
+        let interaction = Self.makeCaptureInteraction(sourceLabel: label)
+        interaction.isEnabled = captureEventActive
+        view.addInteraction(interaction)
+        captureTargets[id] = WeakCaptureTarget(view: view, label: label, interaction: interaction)
+        if let reason {
+            record("快门探针挂载（\(reason)）视图=\(label)(\(Self.shortTypeName(view)) \(Self.viewGeom(view))) 启用=\(captureEventActive ? "是" : "否")")
+        }
+        return true
+    }
+
+    private static func shortTypeName(_ obj: AnyObject) -> String {
+        let full = String(describing: type(of: obj))
+        if let lt = full.firstIndex(of: "<") {
+            return String(full[..<lt])
+        }
+        return full
+    }
+
+    private static func viewGeom(_ v: UIView) -> String {
+        let w = Int(v.bounds.width.rounded())
+        let h = Int(v.bounds.height.rounded())
+        return "\(w)x\(h),inWin=\(v.window != nil ? "是" : "否")"
     }
 
     /// ⚠️ 闭包在 nonisolated 函数里构造，避免 Swift 6 默认 MainActor 隔离插入 `dispatch_assert_queue` 陷阱。
@@ -352,10 +463,10 @@ final class CCInputProbe {
     }
 
     @available(iOS 17.2, *)
-    private static func makeCaptureInteraction() -> AVCaptureEventInteraction {
+    private static func makeCaptureInteraction(sourceLabel: String) -> AVCaptureEventInteraction {
         AVCaptureEventInteraction(
-            primary: makeCaptureHandler(button: "primary(Vol+)"),
-            secondary: makeCaptureHandler(button: "secondary(Vol-)")
+            primary: makeCaptureHandler(button: "primary(Vol+)[\(sourceLabel)]"),
+            secondary: makeCaptureHandler(button: "secondary(Vol-)[\(sourceLabel)]")
         )
     }
 
@@ -367,19 +478,14 @@ final class CCInputProbe {
         let extPresent = CCInputLogRules.hasExternalInput(allInputs)
         let djiPresent = CCInputLogRules.hasDJIInput(allInputs)
         currentInputSummary = CCInputLogRules.portList(inPorts)
+        currentVolume = s.outputVolume
         let want = CCInputLogRules.shouldEnableCaptureEvent(mode: captureEventMode, externalInputPresent: extPresent)
         let changed = want != captureEventActive
         captureEventActive = want
         tappedWindows = tappedWindows.filter { $0.value.window != nil }
-        if #available(iOS 17.2, *) {
-            for entry in tappedWindows.values {
-                if let interaction = entry.captureInteraction as? AVCaptureEventInteraction {
-                    interaction.isEnabled = want
-                }
-            }
-        }
+        refreshCaptureTargets(reason: reason)
         if changed || reason.hasPrefix("启动") || reason.hasPrefix("诊断页") {
-            record("快门探针（\(reason)）模式=\(captureEventMode.rawValue) 启用=\(want ? "是" : "否") 外接输入=\(extPresent ? "是" : "否") DJI=\(djiPresent ? "是" : "否") 窗口数=\(tappedWindows.count)")
+            record("快门探针（\(reason)）模式=\(captureEventMode.rawValue) 启用=\(want ? "是" : "否") 外接输入=\(extPresent ? "是" : "否") DJI=\(djiPresent ? "是" : "否") 窗口数=\(tappedWindows.count) 挂载=[\(captureTargetsSummary)]")
         }
     }
 
@@ -405,6 +511,7 @@ final class CCInputProbe {
     fileprivate func captureSessionUpdated(mode: CCInputLogRules.CaptureSessionMode, result: String) {
         captureSessionStatus = result
         record(CCInputLogRules.captureSessionStatus(mode: mode, result: result))
+        refreshCaptureTargets(reason: "Session→\(mode.rawValue)")
     }
 
     /// 独立的 `AVCaptureSession` 探针执行器（全 nonisolated，跑在专用串行队列，绝不阻塞主线程、不触碰 `AVAudioSession`）。
@@ -590,6 +697,7 @@ final class CCInputProbe {
     }
 
     private func recordVolume(old: Float?, new: Float, uptime: TimeInterval, inputRoute: String, outputRoute: String, category: String) {
+        currentVolume = new
         let deltaMs: Int?
         if old != nil, let prev = lastVolumeUptime {
             deltaMs = max(0, Int(((uptime - prev) * 1000).rounded()))
@@ -650,20 +758,85 @@ final class CCInputProbe {
                                      outputs: Self.ports(s.currentRoute.outputs),
                                      available: Self.ports(s.availableInputs)))
     }
+    /// 导出只包含 `[CCInput]` 行（加导出头）的独立日志文件，直接返回可分享的临时文件 URL。
+    /// 标为 `nonisolated`，避免 Swift 6 默认 MainActor 隔离给 `Task.detached` 闭包插队列断言陷阱。
+    nonisolated static func exportInputLogFile(device: String, header: String) async -> (url: URL, lineCount: Int)? {
+        await Task.detached(priority: .userInitiated) {
+            CCDiagLog.shared.flush()
+            guard let mergedURL = CCDiagLog.shared.exportMerged(device: device, header: header),
+                  let mergedText = try? String(contentsOf: mergedURL, encoding: .utf8)
+            else { return nil }
+            let filtered = CCInputLogRules.filterInputLines(mergedText)
+            let count = filtered.split(separator: "\n").filter { $0.contains("[\(CCInputLogRules.tag)]") }.count
+            let f = DateFormatter()
+            f.dateFormat = "yyyyMMdd-HHmmss"
+            let name = "CloseCrab-CCInput-\(device)-\(f.string(from: Date())).log"
+            let outURL = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            do {
+                try (filtered + "\n").write(to: outURL, atomically: true, encoding: .utf8)
+                return (outURL, count)
+            } catch {
+                return nil
+            }
+        }.value
+    }
+
+    /// 找当前最前面的 `UIViewController`，直接在上面弹系统分享面板（不收起诊断页）。
+    static func topPresentedViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let keyWin = scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first(where: { $0.windowLevel == .normal })
+        var cur = keyWin?.rootViewController
+        while let next = cur?.presentedViewController {
+            cur = next
+        }
+        return cur
+    }
 }
 
 // MARK: - 诊断页那一节
 
+/// 挂在诊断页 sheet 里的可见锚点视图：sheet 一出现就把 `AVCaptureEventInteraction` 挂到自己以及整个 presentedViewController 链上。
+private struct CCCaptureSheetAnchor: UIViewRepresentable {
+    func makeUIView(context: Context) -> AnchorView { AnchorView() }
+    func updateUIView(_ uiView: AnchorView, context: Context) {}
+
+    final class AnchorView: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.window != nil else { return }
+                CCInputProbe.shared.attachSheetAnchor(self, reason: "诊断页出现")
+            }
+        }
+    }
+}
+
 /// 诊断页「外设输入」：最近 30 条，边按边看（实时刷新，`CCInputProbe` 是 @Observable）。
 struct CCInputSection: View {
+    @State private var exporting = false
+    @State private var exportNote: String?
+
     var body: some View {
         @Bindable var probe = CCInputProbe.shared
         Section {
+            Picker("测试标签", selection: $probe.probeTag) {
+                ForEach(CCInputLogRules.ProbeTag.allCases, id: \.self) { t in
+                    Text(verbatim: t.rawValue).tag(t)
+                }
+            }
             LabeledContent {
                 Text(verbatim: probe.currentInputSummary)
                     .font(.caption2.monospaced()).multilineTextAlignment(.trailing)
             } label: {
                 Text(verbatim: "当前输入路由")
+            }
+            LabeledContent {
+                Text(verbatim: String(format: "%.3f%@", probe.currentVolume, probe.currentVolume >= 0.99 ? "（已顶格，请先调低再测Vol+）" : ""))
+                    .font(.caption2.monospaced())
+            } label: {
+                Text(verbatim: "当前系统音量")
             }
             Picker("快门事件探针", selection: $probe.captureEventMode) {
                 ForEach(CCInputLogRules.CaptureEventMode.allCases, id: \.self) { m in
@@ -676,6 +849,12 @@ struct CCInputSection: View {
             } label: {
                 Text(verbatim: "AVCaptureEventInteraction")
             }
+            LabeledContent {
+                Text(verbatim: probe.captureTargetsSummary)
+                    .font(.caption2.monospaced()).multilineTextAlignment(.trailing)
+            } label: {
+                Text(verbatim: "快门挂载视图")
+            }
             Picker("快门探针 Session", selection: $probe.captureSessionMode) {
                 ForEach(CCInputLogRules.CaptureSessionMode.allCases, id: \.self) { m in
                     Text(verbatim: m.rawValue).tag(m)
@@ -687,6 +866,31 @@ struct CCInputSection: View {
             } label: {
                 Text(verbatim: "Session 状态")
             }
+            Button {
+                exportInputLog()
+            } label: {
+                Label {
+                    Text(verbatim: exporting ? "正在导出外设日志…" : "导出外设日志")
+                } icon: {
+                    Image(systemName: "square.and.arrow.up")
+                }
+            }
+            .disabled(exporting)
+            Button {
+                copyInputLog()
+            } label: {
+                Label {
+                    Text(verbatim: "拷贝外设日志")
+                } icon: {
+                    Image(systemName: "doc.on.doc")
+                }
+            }
+            .disabled(exporting)
+            if let exportNote {
+                Text(verbatim: exportNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             LabeledContent {
                 Text(verbatim: probe.devices)
                     .font(.caption2.monospaced()).multilineTextAlignment(.trailing)
@@ -696,10 +900,55 @@ struct CCInputSection: View {
             Text(verbatim: probe.recent.items.isEmpty ? "（还没有）" : probe.recent.items.joined(separator: "\n"))
                 .font(.caption2.monospaced())
                 .textSelection(.enabled)
+                .background(CCCaptureSheetAnchor())
         } header: {
             Text(verbatim: "外设输入")
         } footer: {
-            Text(verbatim: "键盘码（GameController ＋ UIKit 两路）、AVCaptureEventInteraction 快门事件（iOS 17.2+）、鼠标滚轮 / 按钮、耳机 / 媒体键遥控命令、系统音量、音频路由。全部落盘（标签 CCInput），可导出。打出来的字不记，只记长度。")
+            Text(verbatim: "键盘码（GameController ＋ UIKit 两路）、AVCaptureEventInteraction 快门事件（iOS 17.2+，挂载至主窗口与当前 sheet）、鼠标滚轮 / 按钮、耳机 / 媒体键遥控命令、系统音量、音频路由。全部落盘（标签 CCInput），可在本段直接导出。打出来的字不记，只记长度。")
+        }
+    }
+
+    private func exportInputLog() {
+        exporting = true
+        exportNote = nil
+        let device = CCDiagBoot.deviceLabel
+        let header = CCDiagBoot.exportHeader
+        Task {
+            let res = await CCInputProbe.exportInputLogFile(device: device, header: header)
+            exporting = false
+            guard let res else {
+                exportNote = "导出失败：读取诊断日志目录失败"
+                return
+            }
+            exportNote = "已整理 \(res.lineCount) 条 [CCInput] 日志"
+            guard let host = CCInputProbe.topPresentedViewController() else {
+                exportNote = "已生成文件，但找不到可弹出分享面板的窗口"
+                return
+            }
+            let avc = UIActivityViewController(activityItems: [res.url], applicationActivities: nil)
+            if let pop = avc.popoverPresentationController {
+                pop.sourceView = host.view
+                pop.sourceRect = CGRect(x: host.view.bounds.midX, y: host.view.bounds.midY, width: 1, height: 1)
+                pop.permittedArrowDirections = []
+            }
+            host.present(avc, animated: true)
+        }
+    }
+
+    private func copyInputLog() {
+        exporting = true
+        exportNote = nil
+        let device = CCDiagBoot.deviceLabel
+        let header = CCDiagBoot.exportHeader
+        Task {
+            let res = await CCInputProbe.exportInputLogFile(device: device, header: header)
+            exporting = false
+            guard let res, let text = try? String(contentsOf: res.url, encoding: .utf8) else {
+                exportNote = "拷贝失败：读取外设日志失败"
+                return
+            }
+            UIPasteboard.general.string = text
+            exportNote = "已拷贝 \(res.lineCount) 条 [CCInput] 日志"
         }
     }
 }

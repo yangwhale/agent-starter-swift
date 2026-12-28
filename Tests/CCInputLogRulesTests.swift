@@ -188,6 +188,13 @@ do {
     let cs = R.captureSessionStatus(mode: .audioOnly, result: "仅音频Session running=true")
     check("快门探针 Session 状态行", cs == "快门探针Session 模式=仅音频Session 结果=仅音频Session running=true", cs)
     check("快门探针 Session 四档全覆盖", R.CaptureSessionMode.allCases.count == 4)
+    check("测试标签四档", R.ProbeTag.allCases.map(\.rawValue) == ["无", "大疆连接键", "机身音量+", "AirPods滑动"])
+    check("测试标签=无不改原行", R.withProbeTag("音量 0.500", tag: .none) == "音量 0.500")
+    let tagged = R.withProbeTag("快门事件 primary began", tag: .djiButton)
+    check("测试标签前置拼接", tagged == "[标签=大疆连接键] 快门事件 primary began", tagged)
+    let rawMerged = "# header\n2026-12-28 [app] start\n2026-12-28 [CCInput] a\n2026-12-28 [CCHeadset] b\n2026-12-28 [CCInput] c"
+    check("导出过滤只留 # 头与 [CCInput]",
+          R.filterInputLines(rawMerged) == "# header\n2026-12-28 [CCInput] a\n2026-12-28 [CCInput] c")
 }
 
 // MARK: - Now Playing 推断
@@ -276,6 +283,7 @@ do {
         R.volume(old: 0.5, new: 0.5625),
         R.captureEvent(button: "primary(Vol+)", phase: 0, appState: .foreground,
                        inputRoute: "USBAudio「DJI Mic Mini」uid=u1 ch=2", outputVolume: 0.5, shouldPlaySound: false),
+        R.withProbeTag(R.volume(old: 0.5, new: 0.55, deltaMs: 600), tag: .djiButton),
     ]
     for l in lines {
         let out = CCDiagLogRules.line(date: Date(timeIntervalSince1970: 0), timeZone: TimeZone(identifier: "UTC")!,

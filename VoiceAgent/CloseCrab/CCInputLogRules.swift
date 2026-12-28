@@ -176,6 +176,27 @@ nonisolated enum CCInputLogRules {
         "快门探针Session 模式=\(mode.rawValue) 结果=\(result)"
     }
 
+    /// 外设探针「测试标签」：选中后每条事件日志自动带上当前标签，方便事后按来源切片对比。
+    enum ProbeTag: String, CaseIterable, Equatable, Sendable {
+        case none = "无"
+        case djiButton = "大疆连接键"
+        case phoneVolumeUp = "机身音量+"
+        case airpodsSwipe = "AirPods滑动"
+    }
+
+    /// 给事件行加上测试标签；选「无」时原样返回。
+    static func withProbeTag(_ line: String, tag: ProbeTag) -> String {
+        guard tag != .none else { return line }
+        return "[标签=\(tag.rawValue)] \(line)"
+    }
+
+    /// 从合并诊断日志里抽出所有 `[CCInput]` 行（保留 `#` 开头的导出头），供「导出外设日志」直接导出。
+    static func filterInputLines(_ text: String) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { $0.hasPrefix("#") || $0.contains("[\(tag)]") }
+            .joined(separator: "\n")
+    }
+
     /// `AVCaptureEventPhase.rawValue`：began 0 / ended 1 / cancelled 2。
     static func capturePhase(_ raw: Int) -> String {
         switch raw {
