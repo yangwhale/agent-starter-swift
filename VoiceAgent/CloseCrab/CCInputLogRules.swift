@@ -124,143 +124,21 @@ nonisolated enum CCInputLogRules {
         }
     }
 
-    // MARK: - 应用状态 / 快门事件探针（DJI Mic Mini 2 等音量+快门信号摸底）
-
-    /// 事件发生时的前后台 / 锁屏状态。
-    enum AppState: String, Equatable, Sendable {
-        case foreground = "前台"
-        case inactive = "非活跃"
-        case background = "后台"
-        case locked = "锁屏"
-    }
-
-    /// `UIApplication.State.rawValue`（active 0 / inactive 1 / background 2）＋ 锁屏标记 → 状态名。
-    static func appState(isLocked: Bool, rawState: Int) -> AppState {
-        if isLocked { return .locked }
-        switch rawState {
-        case 0: return .foreground
-        case 1: return .inactive
-        default: return .background
-        }
-    }
-
-    /// `AVCaptureEventInteraction`（iOS 17.2+）探针开关模式。
-    /// - `autoExternal`：只在检测到 USB / 线路输入外接麦时启用，平时完全不影响机身音量键。
-    /// - `alwaysOn`：强制启用（供诊断页对照测机身音量键）。
-    /// - `off`：关闭（对照测纯 KVO / UIPress 路径）。
-    enum CaptureEventMode: String, CaseIterable, Equatable, Sendable {
-        case autoExternal = "自动(外接麦)"
-        case alwaysOn = "强制开"
-        case off = "关"
-    }
-
-    static func shouldEnableCaptureEvent(mode: CaptureEventMode, externalInputPresent: Bool) -> Bool {
-        switch mode {
-        case .autoExternal: externalInputPresent
-        case .alwaysOn: true
-        case .off: false
-        }
-    }
-
-    /// `AVCaptureEventInteraction` 探针配套的 `AVCaptureSession` 实验模式（只在诊断页手动切换，默认无 Session）。
-    /// 用于真机实测 iOS 17.2+ 是否要求活跃的 `AVCaptureSession` 或相机权限才派发快门事件。
-    enum CaptureSessionMode: String, CaseIterable, Equatable, Sendable {
-        case none = "无Session"
-        case empty = "空Session"
-        case audioOnly = "仅音频Session"
-        case camera = "相机Session(对照)"
-    }
-
-    /// 诊断日志一行：`快门探针Session 模式=仅音频Session 结果=已运行(无相机权限)`。
-    static func captureSessionStatus(mode: CaptureSessionMode, result: String) -> String {
-        "快门探针Session 模式=\(mode.rawValue) 结果=\(result)"
-    }
-
-    /// 外设探针「测试标签」：选中后每条事件日志自动带上当前标签，方便事后按来源切片对比。
-    enum ProbeTag: String, CaseIterable, Equatable, Sendable {
-        case none = "无"
-        case djiButton = "大疆连接键"
-        case phoneVolumeUp = "机身音量+"
-        case airpodsSwipe = "AirPods滑动"
-    }
-
-    /// 给事件行加上测试标签；选「无」时原样返回。
-    static func withProbeTag(_ line: String, tag: ProbeTag) -> String {
-        guard tag != .none else { return line }
-        return "[标签=\(tag.rawValue)] \(line)"
-    }
-
-    /// `AVCaptureEventPhase.rawValue`：began 0 / ended 1 / cancelled 2。
-    static func capturePhase(_ raw: Int) -> String {
-        switch raw {
-        case 0: return "began"
-        case 1: return "ended"
-        case 2: return "cancelled"
-        default: return "phase\(raw)"
-        }
-    }
-
-    /// `AVCaptureEventInteraction` 收到一次事件：`快门事件 primary began 状态=前台 入=[USBAudio「DJI Mic Mini」…] 音量=0.500`。
-    static func captureEvent(
-        button: String,
-        phase: Int,
-        appState: AppState,
-        inputRoute: String,
-        outputVolume: Float,
-        shouldPlaySound: Bool? = nil
-    ) -> String {
-        var s = "快门事件 \(button) \(capturePhase(phase)) 状态=\(appState.rawValue)"
-            + " 入=[\(inputRoute.isEmpty ? "无" : inputRoute)]"
-            + " 音量=\(String(format: "%.3f", outputVolume))"
-        if let shouldPlaySound {
-            s += " 需播音=\(shouldPlaySound ? "是" : "否")"
-        }
-        return s
-    }
-
-    /// 输入端口列表里有没有外接 USB / 线路输入。
-    static func hasExternalInput(_ ports: [Port]) -> Bool {
-        ports.contains {
-            let t = $0.type.replacingOccurrences(of: "AVAudioSessionPort", with: "")
-            return t == "USBAudio" || t == "LineIn"
-        }
-    }
-
-    /// 输入端口列表里有没有名字或 uid 含 DJI 的外接输入（用于摸底日志标记）。
-    static func hasDJIInput(_ ports: [Port]) -> Bool {
-        ports.contains {
-            let t = $0.type.replacingOccurrences(of: "AVAudioSessionPort", with: "")
-            guard t == "USBAudio" || t == "LineIn" else { return false }
-            return $0.name.localizedCaseInsensitiveContains("dji")
-                || $0.uid.localizedCaseInsensitiveContains("dji")
-        }
-    }
-
     // MARK: - 行
 
     /// GameController 键盘一个键：`GC键盘 ↓ 128(0x80 VolumeUp) 设备=WorkBuddy`。
-    static func gcKey(usage: Int, pressed: Bool, device: String, appState: AppState? = nil) -> String {
-        var s = "GC键盘 \(pressed ? "↓" : "↑") \(keyDesc(usage)) 设备=\(device.isEmpty ? "?" : device)"
-        if let appState { s += " 状态=\(appState.rawValue)" }
-        return s
+    static func gcKey(usage: Int, pressed: Bool, device: String) -> String {
+        "GC键盘 \(pressed ? "↓" : "↑") \(keyDesc(usage)) 设备=\(device.isEmpty ? "?" : device)"
     }
 
     /// UIKit 窗口上看到的一个 press。`usage` nil ＝ 这个 press 没有 `key`（不是键盘键）。
-    static func uiPress(
-        phase: Int,
-        type: Int,
-        usage: Int?,
-        modifiers mods: Int,
-        chars: String?,
-        appState: AppState? = nil
-    ) -> String {
+    static func uiPress(phase: Int, type: Int, usage: Int?, modifiers mods: Int, chars: String?) -> String {
         var s = "UIKit按键 \(pressPhase(phase)) \(pressType(type))"
         if let usage {
             s += " \(keyDesc(usage)) 修饰=\(modifiers(mods)) 字符=\(charsSummary(chars ?? ""))"
         } else {
             s += " 无key"
         }
-        if let appState { s += " 状态=\(appState.rawValue)" }
         return s
     }
 
@@ -269,18 +147,14 @@ nonisolated enum CCInputLogRules {
         "遥控 \(name)（\(handled ? "已有处理" : "未处理→commandFailed")）\(detail.isEmpty ? "" : detail + " ")会话=\(session)"
     }
 
-    /// 系统音量：`音量 0.500 → 0.563（↑ +0.063）`；可选附带 5 位精度步长、与上次变化间隔、前后台/锁屏状态、输入/出声路由、外接麦状态、会话类别、远端 track.volume 与 voice processing 状态。
+    /// 系统音量：`音量 0.500 → 0.563（↑ +0.063）`；可选附带当前出声路由、会话类别、远端 track.volume 与 voice processing 状态。
     static func volume(
         old: Float?,
         new: Float,
         outputRoute: String? = nil,
         category: String? = nil,
         trackVolumes: String? = nil,
-        voiceProcessing: String? = nil,
-        inputRoute: String? = nil,
-        appState: AppState? = nil,
-        externalMic: String? = nil,
-        deltaMs: Int? = nil
+        voiceProcessing: String? = nil
     ) -> String {
         let n = String(format: "%.3f", new)
         var s: String
@@ -288,16 +162,10 @@ nonisolated enum CCInputLogRules {
             let d = new - old
             let arrow = d > 0 ? "↑" : d < 0 ? "↓" : "="
             s = "音量 \(String(format: "%.3f", old)) → \(n)（\(arrow) \(String(format: "%+.3f", d))）"
-            if let deltaMs {
-                s += " 步长=\(String(format: "%+.5f", d)) 间隔=\(deltaMs)ms"
-            }
         } else {
             s = "音量 初值 \(n)"
         }
-        if let appState { s += " 状态=\(appState.rawValue)" }
-        if let inputRoute, !inputRoute.isEmpty { s += " 入=[\(inputRoute)]" }
         if let outputRoute, !outputRoute.isEmpty { s += " 出=[\(outputRoute)]" }
-        if let externalMic, !externalMic.isEmpty { s += " 外接麦=\(externalMic)" }
         if let category, !category.isEmpty { s += " 类别=\(category)" }
         if let trackVolumes, !trackVolumes.isEmpty { s += " 远端trackVol=[\(trackVolumes)]" }
         if let voiceProcessing, !voiceProcessing.isEmpty { s += " vp=\(voiceProcessing)" }

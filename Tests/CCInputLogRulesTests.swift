@@ -143,55 +143,6 @@ do {
           && rich.contains("类别=PlayAndRecord/Default")
           && rich.contains("远端trackVol=[jarvis-speaker:1.00]")
           && rich.contains("vp=en=false/bypass=false"), rich)
-    let djiVol = R.volume(old: 0.5, new: 0.5625, outputRoute: "BluetoothA2DP「AirPods」uid=bt1",
-                          category: "PlayAndRecord/Default",
-                          inputRoute: "USBAudio「DJI Mic Mini」uid=AppleUSBAudioEngine:DJI:1",
-                          appState: .locked, externalMic: "开(DJI Mic Mini)", deltaMs: 420)
-    check("音量带前后台/锁屏状态、输入路由、外接麦、5位步长与间隔",
-          djiVol.contains("步长=+0.06250 间隔=420ms")
-          && djiVol.contains("状态=锁屏")
-          && djiVol.contains("入=[USBAudio「DJI Mic Mini」uid=AppleUSBAudioEngine:DJI:1]")
-          && djiVol.contains("外接麦=开(DJI Mic Mini)"), djiVol)
-}
-
-// MARK: - 应用状态 / 快门事件探针 / DJI 外接输入识别
-
-do {
-    check("锁屏优先于 foreground", R.appState(isLocked: true, rawState: 0) == .locked)
-    check("未锁屏 0=前台 1=非活跃 2=后台",
-          R.appState(isLocked: false, rawState: 0) == .foreground
-          && R.appState(isLocked: false, rawState: 1) == .inactive
-          && R.appState(isLocked: false, rawState: 2) == .background)
-    check("快门探针模式：自动只在有外接输入时开",
-          R.shouldEnableCaptureEvent(mode: .autoExternal, externalInputPresent: true) == true
-          && R.shouldEnableCaptureEvent(mode: .autoExternal, externalInputPresent: false) == false)
-    check("快门探针模式：强制开 / 关",
-          R.shouldEnableCaptureEvent(mode: .alwaysOn, externalInputPresent: false) == true
-          && R.shouldEnableCaptureEvent(mode: .off, externalInputPresent: true) == false)
-    check("快门相位名", (0...2).map(R.capturePhase) == ["began", "ended", "cancelled"])
-    check("未知快门相位原样写数", R.capturePhase(7) == "phase7")
-    let ce = R.captureEvent(button: "primary(Vol+)", phase: 0, appState: .foreground,
-                            inputRoute: "USBAudio「DJI Mic Mini」uid=u1 ch=1",
-                            outputVolume: 0.5, shouldPlaySound: false)
-    check("快门事件整行",
-          ce == "快门事件 primary(Vol+) began 状态=前台 入=[USBAudio「DJI Mic Mini」uid=u1 ch=1] 音量=0.500 需播音=否", ce)
-    let usbDJI = R.Port(type: "AVAudioSessionPortUSBAudio", name: "DJI Mic Mini", uid: "AppleUSBAudio:1", channels: 2)
-    let usbOther = R.Port(type: "USBAudio", name: "Moma Lark", uid: "AppleUSBAudio:2", channels: 1)
-    let builtIn = R.Port(type: "AVAudioSessionPortBuiltInMic", name: "iPhone 麦克风", uid: "Built-In", channels: 1)
-    check("外接输入检测", R.hasExternalInput([builtIn, usbOther]) && !R.hasExternalInput([builtIn]))
-    check("DJI 输入识别（忽略大小写且要求外接端口）",
-          R.hasDJIInput([usbDJI]) && !R.hasDJIInput([usbOther]) && !R.hasDJIInput([builtIn]))
-    let uWithState = R.uiPress(phase: 0, type: 2004, usage: 0x80, modifiers: 0, chars: nil, appState: .background)
-    check("UIKit按键带状态", uWithState.hasSuffix("状态=后台"), uWithState)
-    let gWithState = R.gcKey(usage: 0x80, pressed: true, device: "DJI", appState: .foreground)
-    check("GC键盘带状态", gWithState.hasSuffix("状态=前台"), gWithState)
-    let cs = R.captureSessionStatus(mode: .audioOnly, result: "仅音频Session running=true")
-    check("快门探针 Session 状态行", cs == "快门探针Session 模式=仅音频Session 结果=仅音频Session running=true", cs)
-    check("快门探针 Session 四档全覆盖", R.CaptureSessionMode.allCases.count == 4)
-    check("测试标签四档", R.ProbeTag.allCases.map(\.rawValue) == ["无", "大疆连接键", "机身音量+", "AirPods滑动"])
-    check("测试标签=无不改原行", R.withProbeTag("音量 0.500", tag: .none) == "音量 0.500")
-    let tagged = R.withProbeTag("快门事件 primary began", tag: .djiButton)
-    check("测试标签前置拼接", tagged == "[标签=大疆连接键] 快门事件 primary began", tagged)
 }
 
 // MARK: - Now Playing 推断
@@ -278,9 +229,6 @@ do {
                 inputs: [R.Port(type: "USBAudio", name: "WorkBuddy", uid: "AppleUSBAudioEngine:Tencent:WB:1", channels: 1)],
                 outputs: [], available: []),
         R.volume(old: 0.5, new: 0.5625),
-        R.captureEvent(button: "primary(Vol+)", phase: 0, appState: .foreground,
-                       inputRoute: "USBAudio「DJI Mic Mini」uid=u1 ch=2", outputVolume: 0.5, shouldPlaySound: false),
-        R.withProbeTag(R.volume(old: 0.5, new: 0.55, deltaMs: 600), tag: .djiButton),
     ]
     for l in lines {
         let out = CCDiagLogRules.line(date: Date(timeIntervalSince1970: 0), timeZone: TimeZone(identifier: "UTC")!,
@@ -297,7 +245,6 @@ nonisolated func readFromNonisolated() -> Int {
     return CCInputLogRules.gcKey(usage: 4, pressed: true, device: "x").count
         + CCInputLogRules.volume(old: nil, new: 1).count
         + CCInputLogRules.route(reason: "r", inputs: [], outputs: [], available: []).count
-        + CCInputLogRules.captureEvent(button: "primary", phase: 0, appState: .foreground, inputRoute: "x", outputVolume: 0.5).count
         + (b.flush()?.count ?? 0) + CCInputLogRules.tag.count
 }
 check("能从 nonisolated 上下文调（编译过就算过）", readFromNonisolated() > 0)
