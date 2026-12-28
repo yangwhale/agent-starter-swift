@@ -170,5 +170,96 @@ do {
     check("⑨ 没外接麦：Guard ≡ want", same)
 }
 
+// MARK: - ⑩ 蓝牙 HFP 多设备优先 AirPods（Chris 2026-12-28 13:45）
+
+do {
+    typealias BT = R.BluetoothHFP
+    let dji = BT.Candidate(uid: "4C:43:F6:74:F5:73-tsco", name: "DJI Mic Mini 2-74F573")
+    let ap = BT.Candidate(uid: "08:E6:4B:A7:15:A0-tsco", name: "Chris的AirPods 5")
+    let sony = BT.Candidate(uid: "11:22:33:44:55:66-tsco", name: "WH-1000XM5")
+    let apA2DP = "08:E6:4B:A7:15:A0-tacl"
+    let sonyA2DP = "11:22:33:44:55:66-tacl"
+
+    check("⑩ 识别大疆无喇叭麦", BT.isMicOnlyName(dji.name) && BT.isMicOnlyName("DJI Mic 2") && !BT.isMicOnlyName(ap.name))
+    check("⑩ A2DP 与 HFP 同设备 MAC 前缀匹配", BT.sameBluetoothDevice(ap.uid, apA2DP) && !BT.sameBluetoothDevice(dji.uid, apA2DP))
+
+    // 两个都连着蓝牙（大疆排在前面），进语音常开 ⇒ 选 AirPods
+    let p1 = BT.pickPreferred(candidates: [dji, ap], currentInput: nil, currentOutputUID: apA2DP)
+    check("⑩ 双连进语音常开（大疆排前）：选 AirPods", p1.chosen == ap && !p1.isMicOnlySolo)
+
+    // 两个都连着蓝牙，当前输出已经被大疆抢走 ⇒ 仍选 AirPods
+    let p2 = BT.pickPreferred(candidates: [dji, ap], currentInput: dji, currentOutputUID: dji.uid)
+    check("⑩ 大疆已抢占输出：仍优先 AirPods", p2.chosen == ap && !p2.isMicOnlySolo)
+
+    // 两副有喇叭耳机 + 大疆：优先当前出声的那副（Sony）
+    let p3 = BT.pickPreferred(candidates: [dji, ap, sony], currentInput: nil, currentOutputUID: sonyA2DP)
+    check("⑩ Sony 正在出声时优先 Sony 而非大疆", p3.chosen == sony)
+
+    // 只有大疆、没有其他耳机 ⇒ 照常选大疆并标 isMicOnlySolo
+    let p4 = BT.pickPreferred(candidates: [dji], currentInput: dji, currentOutputUID: dji.uid)
+    check("⑩ 只有大疆：照常用且标 solo", p4.chosen == dji && p4.isMicOnlySolo)
+
+    // 状态机：大疆中途连上并抢占 ⇒ 切回 AirPods
+    var g = BT.Guard()
+    let o1 = g.evaluate(now: 10, candidates: [ap, dji], currentInput: ap, preferredInputUID: nil, currentOutputUID: ap.uid, wantBluetoothInput: false)
+    if case let .setPreferred(target, _) = o1.action {
+        check("⑩ AirPods 在用且大疆加入：锁定首选入到 AirPods", target == ap && o1.notice == .none)
+    } else {
+        check("⑩ AirPods 在用且大疆加入：锁定首选入到 AirPods", false)
+    }
+
+    // 假定系统还是把当前输入抢到了大疆 ⇒ 立刻切回 AirPods
+    let o2 = g.evaluate(now: 12, candidates: [ap, dji], currentInput: dji, preferredInputUID: nil, currentOutputUID: dji.uid, wantBluetoothInput: false)
+    if case let .setPreferred(target, reason) = o2.action {
+        check("⑩ 大疆抢占后切回 AirPods", target == ap && reason.contains("抢占"))
+    } else {
+        check("⑩ 大疆抢占后切回 AirPods", false)
+    }
+
+    // 去抖：0.5s 后又来一条路由抖动，不重复 setPreferredInput
+    let o3 = g.evaluate(now: 12.5, candidates: [ap, dji], currentInput: dji, preferredInputUID: ap.uid, currentOutputUID: dji.uid, wantBluetoothInput: false)
+    if case .keep = o3.action {
+        check("⑩ 1.5s 去抖窗内不重复切换", true)
+    } else {
+        check("⑩ 1.5s 去抖窗内不重复切换", false)
+    }
+
+    // 切回上限：15s 内连续尝试 3 次后停手，防死循环
+    _ = g.evaluate(now: 14.5, candidates: [ap, dji], currentInput: dji, preferredInputUID: ap.uid, currentOutputUID: dji.uid, wantBluetoothInput: false)
+    _ = g.evaluate(now: 16.5, candidates: [ap, dji], currentInput: dji, preferredInputUID: ap.uid, currentOutputUID: dji.uid, wantBluetoothInput: false)
+    let oCap = g.evaluate(now: 18.5, candidates: [ap, dji], currentInput: dji, preferredInputUID: ap.uid, currentOutputUID: dji.uid, wantBluetoothInput: false)
+    if case let .keep(r) = oCap.action {
+        check("⑩ 连续切回达 3 次上限后停手防抖动", r.contains("上限") || r.contains("3"))
+    } else {
+        check("⑩ 连续切回达 3 次上限后停手防抖动", false)
+    }
+
+    // 大疆关掉再打开一次 ⇒ 清除上限记忆，再次抢占时仍能切回 AirPods
+    _ = g.evaluate(now: 20, candidates: [ap], currentInput: ap, preferredInputUID: ap.uid, currentOutputUID: ap.uid, wantBluetoothInput: false)
+    let oRe = g.evaluate(now: 25, candidates: [ap, dji], currentInput: dji, preferredInputUID: ap.uid, currentOutputUID: dji.uid, wantBluetoothInput: false)
+    if case let .setPreferred(target, _) = oRe.action {
+        check("⑩ 大疆关掉重开后声音不跑（重新切回 AirPods）", target == ap)
+    } else {
+        check("⑩ 大疆关掉重开后声音不跑（重新切回 AirPods）", false)
+    }
+
+    // 只有大疆时：同一次连接只提示一次，断开重连才再提示；AirPods 连上后自动收起提示
+    var gSolo = BT.Guard()
+    let s1 = gSolo.evaluate(now: 100, candidates: [dji], currentInput: dji, preferredInputUID: nil, currentOutputUID: dji.uid, wantBluetoothInput: false)
+    check("⑩ 只有大疆首次连接弹轻提示", s1.notice == .show(BT.soloMicOnlyNotice))
+    let s2 = gSolo.evaluate(now: 105, candidates: [dji], currentInput: dji, preferredInputUID: nil, currentOutputUID: dji.uid, wantBluetoothInput: false)
+    check("⑩ 只有大疆同一次连接不重复提示", s2.notice == .none)
+    let s3 = gSolo.evaluate(now: 110, candidates: [dji, ap], currentInput: dji, preferredInputUID: nil, currentOutputUID: dji.uid, wantBluetoothInput: false)
+    if case let .setPreferred(target, _) = s3.action {
+        check("⑩ 之后连上 AirPods 自动切过去并收起提示", target == ap && s3.notice == .dismiss)
+    } else {
+        check("⑩ 之后连上 AirPods 自动切过去并收起提示", false)
+    }
+    // 断开再单独连回大疆 ⇒ 重新提示一次
+    _ = gSolo.evaluate(now: 120, candidates: [], currentInput: nil, preferredInputUID: nil, currentOutputUID: nil, wantBluetoothInput: false)
+    let s4 = gSolo.evaluate(now: 125, candidates: [dji], currentInput: dji, preferredInputUID: nil, currentOutputUID: dji.uid, wantBluetoothInput: false)
+    check("⑩ 断开重连大疆后再次提示一次", s4.notice == .show(BT.soloMicOnlyNotice))
+}
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

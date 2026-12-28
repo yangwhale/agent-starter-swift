@@ -117,6 +117,34 @@ final class CCAudioSessionPolicy {
         return CCAudioRecoveryRules.AudioYield.yieldedHintText
     }
 
+    /// 只有无喇叭蓝牙麦（如大疆 DJI Mic Mini 2）且没有其他耳机时的顶部轻提示（同一次连接只弹一次，自动 8 秒收起）。
+    private(set) var micOnlyNotice: String?
+    @ObservationIgnored private var micOnlyNoticeTask: Task<Void, Never>?
+
+    func handleMicOnlyNotice(_ action: CCInputPickRules.BluetoothHFP.NoticeAction) {
+        switch action {
+        case .none:
+            break
+        case let .show(text):
+            micOnlyNotice = text
+            micOnlyNoticeTask?.cancel()
+            micOnlyNoticeTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                guard !Task.isCancelled else { return }
+                self?.micOnlyNotice = nil
+            }
+            log("无喇叭蓝牙麦提示：\(text)")
+        case .dismiss:
+            dismissMicOnlyNotice()
+        }
+    }
+
+    func dismissMicOnlyNotice() {
+        micOnlyNoticeTask?.cancel()
+        micOnlyNoticeTask = nil
+        if micOnlyNotice != nil { micOnlyNotice = nil }
+    }
+
     /// 静音模式设成了什么。
     ///
     /// ## 为什么这条必须上诊断页
@@ -747,8 +775,12 @@ final class CCAudioSessionPolicy {
     /// 主线程（路由变化）和音频线程（`Observer.apply`）都会调，用锁隔开。
     nonisolated(unsafe) private static let inputLock = NSLock()
     nonisolated(unsafe) private static var inputGuard = CCInputPickRules.Guard()
+    /// 蓝牙 HFP 多设备优先选有喇叭耳机（AirPods 优先于大疆蓝牙麦）状态机，共用 `inputLock`。
+    nonisolated(unsafe) private static var bluetoothGuard = CCInputPickRules.BluetoothHFP.Guard()
     /// 上一条「本来想推外接麦但没推」的原因：变了才记，路由变化一多不刷屏。
     nonisolated(unsafe) private static var lastKeepReason: String?
+    /// 上一条蓝牙 HFP 选择日志摘要：避免同一路由连续多次回调刷屏，但候选/选法/原因一变立刻记。
+    nonisolated(unsafe) private static var lastBluetoothSummary: String?
 
     /// - Parameter why: 谁叫的（「路由变化 reason=1」「会话配好」），写进日志好还原现场。
     nonisolated static func followOutputForInput(_ session: AVAudioSession = .sharedInstance(), why: String) {
@@ -766,16 +798,20 @@ final class CCAudioSessionPolicy {
             default: .other
             }
         }
+        let now = ProcessInfo.processInfo.systemUptime
         let route = session.currentRoute
         let inputs = session.availableInputs ?? []
+        let availableKinds = inputs.map { kind($0.portType) }
         let shared = session.categoryOptions.contains(.mixWithOthers)
+        let allowsHFP = session.categoryOptions.contains(.allowBluetoothHFP)
+        let hasExternal = availableKinds.contains(.external)
         let outPort = route.outputs.first.map { CCInputPickRules.Port(output($0.portType), $0.uid) }
         let outName = route.outputs.first.map { "\($0.portType.rawValue)「\($0.portName)」" } ?? "?"
         let (decision, keepChanged): (CCInputPickRules.Decision, Bool) = inputLock.withLock {
-            let d = inputGuard.decide(now: ProcessInfo.processInfo.systemUptime,
+            let d = inputGuard.decide(now: now,
                                       output: outPort,
                                       current: route.inputs.first.map { kind($0.portType) },
-                                      available: inputs.map { kind($0.portType) },
+                                      available: availableKinds,
                                       shared: shared)
             var changed = false
             if case let .keep(r) = d {
@@ -787,6 +823,76 @@ final class CCAudioSessionPolicy {
             return (d, changed)
         }
         let mode = shared ? "共享" : "独占"
+
+        // ⭐ 蓝牙 HFP 多设备优先选有喇叭耳机（AirPods 优先于无喇叭蓝牙麦如 DJI Mic Mini 2，Chris 12-28 13:45）。
+        // 只在「非共享 + 未插 USB 外接麦 + 会话允许 HFP」下接管蓝牙 HFP 选择，USB-C 外接麦逻辑保持不变。
+        if !shared && !hasExternal && allowsHFP {
+            let hfpPorts = inputs.filter { $0.portType == .bluetoothHFP }
+            let hfpCandidates = hfpPorts.map { CCInputPickRules.BluetoothHFP.Candidate(uid: $0.uid, name: $0.portName) }
+            let curHFP = route.inputs.first(where: { $0.portType == .bluetoothHFP }).map {
+                CCInputPickRules.BluetoothHFP.Candidate(uid: $0.uid, name: $0.portName)
+            }
+            let curOutBTUID = route.outputs.first(where: {
+                $0.portType == .bluetoothHFP || $0.portType == .bluetoothA2DP || $0.portType == .bluetoothLE
+            })?.uid
+            let wantBT: Bool = {
+                if case .set(.bluetooth) = decision { return true }
+                return false
+            }()
+            if !hfpCandidates.isEmpty || curHFP != nil {
+                let (btOutcome, summaryChanged): (CCInputPickRules.BluetoothHFP.Outcome, Bool) = inputLock.withLock {
+                    let o = bluetoothGuard.evaluate(
+                        now: now,
+                        candidates: hfpCandidates,
+                        currentInput: curHFP,
+                        preferredInputUID: session.preferredInput?.uid,
+                        currentOutputUID: curOutBTUID,
+                        wantBluetoothInput: wantBT
+                    )
+                    let changed = o.summary != lastBluetoothSummary
+                    lastBluetoothSummary = o.summary
+                    return (o, changed)
+                }
+                if btOutcome.notice != .none {
+                    let noticeAction = btOutcome.notice
+                    Task { @MainActor in CCAudioSessionPolicy.shared.handleMicOnlyNotice(noticeAction) }
+                }
+                switch btOutcome.action {
+                case let .setPreferred(target, _):
+                    if let wantPort = hfpPorts.first(where: { $0.uid == target.uid }) {
+                        do {
+                            try session.setPreferredInput(wantPort)
+                            CCPTTTrace.mark("输入选择（\(mode)，\(why)）：出=\(outName) \(btOutcome.summary) → 已设首选入「\(wantPort.portName)」")
+                        } catch {
+                            inputLock.withLock {
+                                let curMicOnly = curHFP.flatMap {
+                                    CCInputPickRules.BluetoothHFP.isMicOnlyName($0.name) ? $0.uid : nil
+                                }
+                                bluetoothGuard.recordFailure(now: now, currentMicOnlyUID: curMicOnly)
+                            }
+                            CCPTTTrace.mark("⚠️ 输入选择设不上（\(why)）：\(btOutcome.summary) 错误=\(error.localizedDescription)")
+                        }
+                    }
+                    return
+                case .keep:
+                    if summaryChanged {
+                        CCPTTTrace.mark("输入选择（\(mode)，\(why)）：出=\(outName) \(btOutcome.summary)")
+                    }
+                    // 若外层本来想切 `.bluetooth`（例如刚进独占），此处由蓝牙规则决定不动（去抖/达上限/已有结论），
+                    // 不再落下去盲选 `inputs.first`（避免盲选到大疆无喇叭麦）。
+                    if wantBT { return }
+                }
+            }
+        } else {
+            let noticeAction: CCInputPickRules.BluetoothHFP.NoticeAction = inputLock.withLock {
+                lastBluetoothSummary = nil
+                return bluetoothGuard.resetForNonHFP()
+            }
+            if noticeAction != .none {
+                Task { @MainActor in CCAudioSessionPolicy.shared.handleMicOnlyNotice(noticeAction) }
+            }
+        }
+
         switch decision {
         case let .keep(reason):
             if keepChanged, let reason { CCPTTTrace.mark("输入选择（\(mode)，\(why)）：不动 —— \(reason)") }

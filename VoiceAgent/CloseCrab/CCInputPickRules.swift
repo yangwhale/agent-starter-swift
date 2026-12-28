@@ -180,4 +180,305 @@ nonisolated enum CCInputPickRules {
             return .set(.external)
         }
     }
+
+    // MARK: - 蓝牙 HFP 多设备优先选有喇叭的耳机（Chris 2026-12-28 13:45）
+
+    /// 同时连着多个蓝牙 HFP 设备（例如 AirPods ＋ 大疆 DJI Mic Mini 2）时：
+    /// 苹果文档写明 `setPreferredInput` 选了某个 HFP 输入，输出会跟着走到同一台设备；
+    /// 而大疆蓝牙麦没有喇叭，被系统抢成 HFP 后用户会完全听不到回复。
+    ///
+    /// 纯规则负责：
+    /// 1. 识别「只有麦、没有喇叭」的蓝牙设备（如 `DJI Mic ...`）；
+    /// 2. 多个 HFP 候选时优先选正在出声的耳机 / AirPods / 其他有喇叭的蓝牙耳机；
+    /// 3. 切回防抖（`switchCooldown`）＋ 失败/回弹上限（`maxAttempts`），防止与系统来回抢路由；
+    /// 4. 只有无喇叭蓝牙麦时照常放行，并按同一次连接只发一次轻提示。
+    nonisolated enum BluetoothHFP {
+        static let soloMicOnlyNotice = "大疆麦克风没有喇叭，用它收音时听不到声音，建议连上耳机"
+        /// 同一目标的最小切回间隔（秒），避免路由抖动期间反复 `setPreferredInput`。
+        static let switchCooldown: TimeInterval = 1.5
+        /// `attemptWindow` 内最多连续尝试切回几次（失败或被系统弹回均计），超限则停手防死循环。
+        static let maxAttempts = 3
+        static let attemptWindow: TimeInterval = 15.0
+
+        nonisolated struct Candidate: Equatable, Sendable {
+            var uid: String
+            var name: String
+            init(uid: String, name: String) {
+                self.uid = uid
+                self.name = name
+            }
+        }
+
+        /// 按名字认「只有麦、没有喇叭」的蓝牙 HFP 设备（目前覆盖大疆无线麦系列：`DJI Mic ...`）。
+        static func isMicOnlyName(_ name: String) -> Bool {
+            let low = name.lowercased()
+            return low.contains("dji mic") || low.contains("dji-mic") || low.contains("dji wireless mic")
+        }
+
+        /// 是否是 AirPods 系列耳机。
+        static func isAirPodsName(_ name: String) -> Bool {
+            name.lowercased().contains("airpods")
+        }
+
+        /// 提取同一蓝牙设备的 MAC 前缀：`08:E6:4B:A7:15:A0-tacl`（A2DP）与 `08:E6:4B:A7:15:A0-tsco`（HFP）归为同一副耳机。
+        static func deviceKey(_ uid: String) -> String {
+            for suffix in ["-tsco", "-tacl", "-tsco-2", "-tacl-2"] where uid.hasSuffix(suffix) {
+                return String(uid.dropLast(suffix.count))
+            }
+            return uid
+        }
+
+        static func sameBluetoothDevice(_ a: String?, _ b: String?) -> Bool {
+            guard let a, let b, !a.isEmpty, !b.isEmpty else { return false }
+            return a == b || deviceKey(a) == deviceKey(b)
+        }
+
+        nonisolated struct PickResult: Equatable, Sendable {
+            var chosen: Candidate?
+            var reason: String
+            /// 当前唯一可用的 HFP 候选都是「无喇叭蓝牙麦」，没有其他有喇叭的耳机。
+            var isMicOnlySolo: Bool
+        }
+
+        /// 从 HFP 候选中纯函数选出首选输入设备。
+        static func pickPreferred(
+            candidates: [Candidate],
+            currentInput: Candidate?,
+            currentOutputUID: String?
+        ) -> PickResult {
+            guard !candidates.isEmpty else {
+                return PickResult(chosen: nil, reason: "无蓝牙HFP候选", isMicOnlySolo: false)
+            }
+            let headsets = candidates.filter { !isMicOnlyName($0.name) }
+            let micOnlys = candidates.filter { isMicOnlyName($0.name) }
+
+            if headsets.isEmpty {
+                let target = currentInput.flatMap { cur in candidates.first(where: { $0.uid == cur.uid }) } ?? candidates[0]
+                return PickResult(
+                    chosen: target,
+                    reason: "仅有无喇叭蓝牙麦「\(target.name)」，照常使用并提示连耳机",
+                    isMicOnlySolo: true
+                )
+            }
+
+            let avoidSuffix = micOnlys.isEmpty
+                ? ""
+                : "（避开无喇叭蓝牙麦「\(micOnlys.map(\.name).joined(separator: "/"))」）"
+
+            // 1. 优先匹配当前正在出声的那副耳机（含 A2DP/HFP 同设备 MAC 前缀匹配）
+            if let outUID = currentOutputUID,
+               let matchOut = headsets.first(where: { sameBluetoothDevice($0.uid, outUID) }) {
+                return PickResult(chosen: matchOut, reason: "优先当前出声耳机「\(matchOut.name)」\(avoidSuffix)", isMicOnlySolo: false)
+            }
+            // 2. 优先 AirPods
+            if let airpods = headsets.first(where: { isAirPodsName($0.name) }) {
+                return PickResult(chosen: airpods, reason: "优先 AirPods「\(airpods.name)」\(avoidSuffix)", isMicOnlySolo: false)
+            }
+            // 3. 若当前输入已经是一副有喇叭的耳机，保持不动
+            if let cur = currentInput,
+               let matchCur = headsets.first(where: { $0.uid == cur.uid }) {
+                return PickResult(chosen: matchCur, reason: "保持当前蓝牙耳机「\(matchCur.name)」\(avoidSuffix)", isMicOnlySolo: false)
+            }
+            // 4. 其他有喇叭的蓝牙耳机
+            let first = headsets[0]
+            return PickResult(chosen: first, reason: "优先有喇叭蓝牙耳机「\(first.name)」\(avoidSuffix)", isMicOnlySolo: false)
+        }
+
+        nonisolated enum Action: Equatable, Sendable {
+            /// 需要调用 `setPreferredInput(target)`（可能是从大疆抢回 AirPods，或锁定 AirPods 偏好）。
+            case setPreferred(target: Candidate, reason: String)
+            /// 不切换输入（已是对的耳机 / 冷却中 / 达上限 / 仅有大疆）。
+            case keep(reason: String)
+        }
+
+        nonisolated enum NoticeAction: Equatable, Sendable {
+            case none
+            case show(String)
+            case dismiss
+        }
+
+        nonisolated struct Outcome: Equatable, Sendable {
+            var action: Action
+            var notice: NoticeAction
+            /// 日志摘要：候选列表、选了谁、为什么。
+            var summary: String
+        }
+
+        /// 防来回切换 + 失败上限 + 单次连接仅提示一次的状态机。
+        nonisolated struct Guard: Equatable, Sendable {
+            private(set) var warnedMicOnlyUID: String?
+            private(set) var lastSwitchAt: TimeInterval = -.infinity
+            private(set) var lastSwitchTargetUID: String?
+            private(set) var attemptTimestamps: [TimeInterval] = []
+            private(set) var suppressedMicOnlyUID: String?
+
+            init() {}
+
+            /// 不在 HFP 模式（共享模式、插了 USB 外接麦、非 playAndRecord）时调用：清空提示状态，不干预。
+            mutating func resetForNonHFP() -> NoticeAction {
+                attemptTimestamps.removeAll()
+                suppressedMicOnlyUID = nil
+                if warnedMicOnlyUID != nil {
+                    warnedMicOnlyUID = nil
+                    return .dismiss
+                }
+                return .none
+            }
+
+            /// 每次路由变化 / 会话配好时评估蓝牙 HFP 候选。
+            /// - Parameters:
+            ///   - now: 单调时钟（秒）。
+            ///   - candidates: `availableInputs` 里全部 `.bluetoothHFP` 端口。
+            ///   - currentInput: 当前输入如果是 `.bluetoothHFP` 则传，否则 nil。
+            ///   - preferredInputUID: 当前 `session.preferredInput?.uid`（用于判断是否已锁定到目标耳机）。
+            ///   - currentOutputUID: 当前输出如果是蓝牙（A2DP/LE/HFP）则传其 uid，否则 nil。
+            ///   - wantBluetoothInput: 外层输入规则是否希望切到蓝牙输入（例如从机身麦进入独占蓝牙）。
+            mutating func evaluate(
+                now: TimeInterval,
+                candidates: [Candidate],
+                currentInput: Candidate?,
+                preferredInputUID: String?,
+                currentOutputUID: String?,
+                wantBluetoothInput: Bool
+            ) -> Outcome {
+                // 同步清理已经断开的大疆记忆（大疆关机再开后重新生效、重新提示一次）。
+                let presentUIDs = Set(candidates.map(\.uid))
+                if let w = warnedMicOnlyUID, !presentUIDs.contains(w) {
+                    warnedMicOnlyUID = nil
+                }
+                if let sup = suppressedMicOnlyUID, !presentUIDs.contains(sup) {
+                    suppressedMicOnlyUID = nil
+                    attemptTimestamps.removeAll()
+                }
+
+                let pick = BluetoothHFP.pickPreferred(
+                    candidates: candidates,
+                    currentInput: currentInput,
+                    currentOutputUID: currentOutputUID
+                )
+                let candDesc = candidates.isEmpty
+                    ? "无"
+                    : candidates.map { "\($0.name)\(isMicOnlyName($0.name) ? "[无喇叭]" : "")" }.joined(separator: ", ")
+
+                guard let chosen = pick.chosen else {
+                    let notice: NoticeAction = warnedMicOnlyUID == nil ? .dismiss : .none
+                    return Outcome(
+                        action: .keep(reason: pick.reason),
+                        notice: notice,
+                        summary: "候选HFP=[\(candDesc)] 选=无 原因=\(pick.reason)"
+                    )
+                }
+
+                // 情况 1：只有无喇叭蓝牙麦（没有 AirPods 等其他 HFP 耳机）
+                if pick.isMicOnlySolo {
+                    let notice: NoticeAction
+                    let usingMicOnly = (currentInput?.uid == chosen.uid) || wantBluetoothInput
+                    if usingMicOnly, warnedMicOnlyUID != chosen.uid {
+                        warnedMicOnlyUID = chosen.uid
+                        notice = .show(BluetoothHFP.soloMicOnlyNotice)
+                    } else {
+                        notice = .none
+                    }
+                    if wantBluetoothInput, currentInput?.uid != chosen.uid {
+                        return Outcome(
+                            action: .setPreferred(target: chosen, reason: pick.reason),
+                            notice: notice,
+                            summary: "候选HFP=[\(candDesc)] 选=「\(chosen.name)」 原因=\(pick.reason)"
+                        )
+                    }
+                    return Outcome(
+                        action: .keep(reason: pick.reason),
+                        notice: notice,
+                        summary: "候选HFP=[\(candDesc)] 选=「\(chosen.name)」 原因=\(pick.reason)"
+                    )
+                }
+
+                // 情况 2：存在有喇叭的蓝牙耳机（例如 AirPods）⇒ 清掉「只有大疆」提示
+                let dismissNotice: NoticeAction = (warnedMicOnlyUID != nil) ? .dismiss : .none
+                if warnedMicOnlyUID != nil { warnedMicOnlyUID = nil }
+
+                let hasMicOnlyCandidate = candidates.contains { isMicOnlyName($0.name) }
+                let stolenByMicOnly = currentInput.map { isMicOnlyName($0.name) } ?? false
+
+                // 已经在目标耳机上：清掉失败计数；若大疆也在候选列表里且还没锁定 preferredInput，锁定到 AirPods 防被抢。
+                if currentInput?.uid == chosen.uid {
+                    attemptTimestamps.removeAll()
+                    suppressedMicOnlyUID = nil
+                    if hasMicOnlyCandidate && preferredInputUID != chosen.uid {
+                        let reason = "已用「\(chosen.name)」，锁定首选入防大疆抢占"
+                        return Outcome(
+                            action: .setPreferred(target: chosen, reason: reason),
+                            notice: dismissNotice,
+                            summary: "候选HFP=[\(candDesc)] 选=「\(chosen.name)」 原因=\(reason)"
+                        )
+                    }
+                    return Outcome(
+                        action: .keep(reason: "已在首选耳机「\(chosen.name)」"),
+                        notice: dismissNotice,
+                        summary: "候选HFP=[\(candDesc)] 选=「\(chosen.name)」 原因=已在首选耳机"
+                    )
+                }
+
+                // 需要切到目标耳机：外层要求切蓝牙，或当前被大疆无喇叭蓝牙麦抢走了。
+                guard wantBluetoothInput || stolenByMicOnly else {
+                    return Outcome(
+                        action: .keep(reason: "当前未走蓝牙且未被大疆抢占"),
+                        notice: dismissNotice,
+                        summary: "候选HFP=[\(candDesc)] 选=「\(chosen.name)」 原因=无需切换"
+                    )
+                }
+
+                // 防来回切换：去抖 + 15 秒内最多连续尝试 3 次
+                attemptTimestamps.removeAll { now - $0 > BluetoothHFP.attemptWindow || now < $0 }
+                if let cur = currentInput, suppressedMicOnlyUID == cur.uid {
+                    let reason = "切回「\(chosen.name)」已达重试上限(\(BluetoothHFP.maxAttempts)次)，暂停切换防抖动"
+                    return Outcome(
+                        action: .keep(reason: reason),
+                        notice: dismissNotice,
+                        summary: "候选HFP=[\(candDesc)] 选=「\(chosen.name)」 原因=\(reason)"
+                    )
+                }
+                if lastSwitchTargetUID == chosen.uid, now - lastSwitchAt >= 0, now - lastSwitchAt < BluetoothHFP.switchCooldown {
+                    let reason = "距上次切回「\(chosen.name)」不足 \(BluetoothHFP.switchCooldown)s，去抖等待"
+                    return Outcome(
+                        action: .keep(reason: reason),
+                        notice: dismissNotice,
+                        summary: "候选HFP=[\(candDesc)] 选=「\(chosen.name)」 原因=\(reason)"
+                    )
+                }
+                if attemptTimestamps.count >= BluetoothHFP.maxAttempts {
+                    if let cur = currentInput, isMicOnlyName(cur.name) {
+                        suppressedMicOnlyUID = cur.uid
+                    }
+                    let reason = "15s 内已连续切回 \(BluetoothHFP.maxAttempts) 次未稳定，暂停切换防来回抖动"
+                    return Outcome(
+                        action: .keep(reason: reason),
+                        notice: dismissNotice,
+                        summary: "候选HFP=[\(candDesc)] 选=「\(chosen.name)」 原因=\(reason)"
+                    )
+                }
+
+                lastSwitchAt = now
+                lastSwitchTargetUID = chosen.uid
+                attemptTimestamps.append(now)
+                let reason = stolenByMicOnly
+                    ? "大疆蓝牙麦「\(currentInput?.name ?? "?")」抢占，切回「\(chosen.name)」"
+                    : pick.reason
+                return Outcome(
+                    action: .setPreferred(target: chosen, reason: reason),
+                    notice: dismissNotice,
+                    summary: "候选HFP=[\(candDesc)] 选=「\(chosen.name)」 原因=\(reason)"
+                )
+            }
+
+            /// `setPreferredInput` 抛错时记录一次失败，计入上限防死循环。
+            mutating func recordFailure(now: TimeInterval, currentMicOnlyUID: String?) {
+                attemptTimestamps.removeAll { now - $0 > BluetoothHFP.attemptWindow || now < $0 }
+                attemptTimestamps.append(now)
+                if attemptTimestamps.count >= BluetoothHFP.maxAttempts, let uid = currentMicOnlyUID {
+                    suppressedMicOnlyUID = uid
+                }
+            }
+        }
+    }
 }

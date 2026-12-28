@@ -250,6 +250,11 @@ private struct CCShell: View {
                             CCAudioSessionPolicy.shared.retryNow()
                         }
                     }
+                    if let micOnly = CCAudioSessionPolicy.shared.micOnlyNotice {
+                        CCMicOnlyNoticeBanner(message: micOnly) {
+                            CCAudioSessionPolicy.shared.dismissMicOnlyNotice()
+                        }
+                    }
                     if CCMotionCapture.shared.isEnabled {
                         CCMotionCaptureBar()
                     }
@@ -1304,6 +1309,35 @@ private struct CCAudioRecoveryBanner: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Color.orange.gradient)
+    }
+}
+
+/// 只有无喇叭蓝牙麦（如大疆 DJI Mic Mini 2）且没有其他耳机时的顶部轻提示（同一次连接只弹一次，可手动关闭）。
+private struct CCMicOnlyNoticeBanner: View {
+    let message: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "speaker.slash.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+            Text(verbatim: message)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .padding(6)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.orange.opacity(0.92).gradient)
     }
 }
 #endif
