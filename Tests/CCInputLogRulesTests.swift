@@ -192,9 +192,6 @@ do {
     check("测试标签=无不改原行", R.withProbeTag("音量 0.500", tag: .none) == "音量 0.500")
     let tagged = R.withProbeTag("快门事件 primary began", tag: .djiButton)
     check("测试标签前置拼接", tagged == "[标签=大疆连接键] 快门事件 primary began", tagged)
-    let rawMerged = "# header\n2026-12-28 [app] start\n2026-12-28 [CCInput] a\n2026-12-28 [CCHeadset] b\n2026-12-28 [CCInput] c"
-    check("导出过滤只留 # 头与 [CCInput]",
-          R.filterInputLines(rawMerged) == "# header\n2026-12-28 [CCInput] a\n2026-12-28 [CCInput] c")
 }
 
 // MARK: - Now Playing 推断

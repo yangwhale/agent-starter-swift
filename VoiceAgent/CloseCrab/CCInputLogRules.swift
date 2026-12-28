@@ -190,13 +190,6 @@ nonisolated enum CCInputLogRules {
         return "[标签=\(tag.rawValue)] \(line)"
     }
 
-    /// 从合并诊断日志里抽出所有 `[CCInput]` 行（保留 `#` 开头的导出头），供「导出外设日志」直接导出。
-    static func filterInputLines(_ text: String) -> String {
-        text.split(separator: "\n", omittingEmptySubsequences: false)
-            .filter { $0.hasPrefix("#") || $0.contains("[\(tag)]") }
-            .joined(separator: "\n")
-    }
-
     /// `AVCaptureEventPhase.rawValue`：began 0 / ended 1 / cancelled 2。
     static func capturePhase(_ raw: Int) -> String {
         switch raw {

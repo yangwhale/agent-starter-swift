@@ -758,40 +758,6 @@ final class CCInputProbe {
                                      outputs: Self.ports(s.currentRoute.outputs),
                                      available: Self.ports(s.availableInputs)))
     }
-    /// 导出只包含 `[CCInput]` 行（加导出头）的独立日志文件，直接返回可分享的临时文件 URL。
-    /// 标为 `nonisolated`，避免 Swift 6 默认 MainActor 隔离给 `Task.detached` 闭包插队列断言陷阱。
-    nonisolated static func exportInputLogFile(device: String, header: String) async -> (url: URL, lineCount: Int)? {
-        await Task.detached(priority: .userInitiated) {
-            CCDiagLog.shared.flush()
-            guard let mergedURL = CCDiagLog.shared.exportMerged(device: device, header: header),
-                  let mergedText = try? String(contentsOf: mergedURL, encoding: .utf8)
-            else { return nil }
-            let filtered = CCInputLogRules.filterInputLines(mergedText)
-            let count = filtered.split(separator: "\n").filter { $0.contains("[\(CCInputLogRules.tag)]") }.count
-            let f = DateFormatter()
-            f.dateFormat = "yyyyMMdd-HHmmss"
-            let name = "CloseCrab-CCInput-\(device)-\(f.string(from: Date())).log"
-            let outURL = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-            do {
-                try (filtered + "\n").write(to: outURL, atomically: true, encoding: .utf8)
-                return (outURL, count)
-            } catch {
-                return nil
-            }
-        }.value
-    }
-
-    /// 找当前最前面的 `UIViewController`，直接在上面弹系统分享面板（不收起诊断页）。
-    static func topPresentedViewController() -> UIViewController? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let keyWin = scenes.flatMap(\.windows).first(where: \.isKeyWindow)
-            ?? scenes.flatMap(\.windows).first(where: { $0.windowLevel == .normal })
-        var cur = keyWin?.rootViewController
-        while let next = cur?.presentedViewController {
-            cur = next
-        }
-        return cur
-    }
 }
 
 // MARK: - 诊断页那一节
@@ -815,9 +781,6 @@ private struct CCCaptureSheetAnchor: UIViewRepresentable {
 
 /// 诊断页「外设输入」：最近 30 条，边按边看（实时刷新，`CCInputProbe` 是 @Observable）。
 struct CCInputSection: View {
-    @State private var exporting = false
-    @State private var exportNote: String?
-
     var body: some View {
         @Bindable var probe = CCInputProbe.shared
         Section {
@@ -866,31 +829,6 @@ struct CCInputSection: View {
             } label: {
                 Text(verbatim: "Session 状态")
             }
-            Button {
-                exportInputLog()
-            } label: {
-                Label {
-                    Text(verbatim: exporting ? "正在导出外设日志…" : "导出外设日志")
-                } icon: {
-                    Image(systemName: "square.and.arrow.up")
-                }
-            }
-            .disabled(exporting)
-            Button {
-                copyInputLog()
-            } label: {
-                Label {
-                    Text(verbatim: "拷贝外设日志")
-                } icon: {
-                    Image(systemName: "doc.on.doc")
-                }
-            }
-            .disabled(exporting)
-            if let exportNote {
-                Text(verbatim: exportNote)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
             LabeledContent {
                 Text(verbatim: probe.devices)
                     .font(.caption2.monospaced()).multilineTextAlignment(.trailing)
@@ -904,51 +842,7 @@ struct CCInputSection: View {
         } header: {
             Text(verbatim: "外设输入")
         } footer: {
-            Text(verbatim: "键盘码（GameController ＋ UIKit 两路）、AVCaptureEventInteraction 快门事件（iOS 17.2+，挂载至主窗口与当前 sheet）、鼠标滚轮 / 按钮、耳机 / 媒体键遥控命令、系统音量、音频路由。全部落盘（标签 CCInput），可在本段直接导出。打出来的字不记，只记长度。")
-        }
-    }
-
-    private func exportInputLog() {
-        exporting = true
-        exportNote = nil
-        let device = CCDiagBoot.deviceLabel
-        let header = CCDiagBoot.exportHeader
-        Task {
-            let res = await CCInputProbe.exportInputLogFile(device: device, header: header)
-            exporting = false
-            guard let res else {
-                exportNote = "导出失败：读取诊断日志目录失败"
-                return
-            }
-            exportNote = "已整理 \(res.lineCount) 条 [CCInput] 日志"
-            guard let host = CCInputProbe.topPresentedViewController() else {
-                exportNote = "已生成文件，但找不到可弹出分享面板的窗口"
-                return
-            }
-            let avc = UIActivityViewController(activityItems: [res.url], applicationActivities: nil)
-            if let pop = avc.popoverPresentationController {
-                pop.sourceView = host.view
-                pop.sourceRect = CGRect(x: host.view.bounds.midX, y: host.view.bounds.midY, width: 1, height: 1)
-                pop.permittedArrowDirections = []
-            }
-            host.present(avc, animated: true)
-        }
-    }
-
-    private func copyInputLog() {
-        exporting = true
-        exportNote = nil
-        let device = CCDiagBoot.deviceLabel
-        let header = CCDiagBoot.exportHeader
-        Task {
-            let res = await CCInputProbe.exportInputLogFile(device: device, header: header)
-            exporting = false
-            guard let res, let text = try? String(contentsOf: res.url, encoding: .utf8) else {
-                exportNote = "拷贝失败：读取外设日志失败"
-                return
-            }
-            UIPasteboard.general.string = text
-            exportNote = "已拷贝 \(res.lineCount) 条 [CCInput] 日志"
+            Text(verbatim: "键盘码（GameController ＋ UIKit 两路）、AVCaptureEventInteraction 快门事件（iOS 17.2+，挂载至主窗口与当前 sheet）、鼠标滚轮 / 按钮、耳机 / 媒体键遥控命令、系统音量、音频路由。全部落盘（标签 CCInput），可经远程诊断通道拉取。打出来的字不记，只记长度。")
         }
     }
 }
