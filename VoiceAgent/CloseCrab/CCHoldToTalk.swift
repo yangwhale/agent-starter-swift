@@ -103,12 +103,10 @@ struct CCTalkBar: View {
         #if os(macOS)
             .clipShape(RoundedRectangle(cornerRadius: CC.Radius.bar, style: .continuous))
             .ccFlatBar(radius: CC.Radius.bar, tint: macTint)
-            .overlay(alignment: .leading) { holdingPulse }
             .contentShape(.cc(CC.Radius.bar))
         #else
             .clipShape(RoundedRectangle(cornerRadius: flat ? 6 : CC.Radius.bar, style: .continuous))
             .modifier(TalkSurface(flat: flat, glass: glass, fill: flatFill))
-            .overlay(alignment: .leading) { holdingPulse }
         #endif
         // 变黄 / 变绿**不做渐变**：这是「可以开口了」的信号，0.18 s 的淡入就是 0.18 s 的迟疑。
         // 其余状态（发送中、已发、取消…）照旧淡入淡出。
@@ -258,18 +256,6 @@ struct CCTalkBar: View {
         case .warming: .black
         case .idle: .primary
         default: .white
-        }
-    }
-
-    /// 录音中左边那颗静止白点（Chris 2026-12-28 15:25：录音开始后去掉点上的 `.symbolEffect(.pulse)`
-    /// 与缩放过渡动画，绝不在点周围产生类似倒计时的转圈效果，保持干净稳定的实心白点）。
-    @ViewBuilder
-    private var holdingPulse: some View {
-        if look.tone == .live {
-            Circle()
-                .fill(.white)
-                .frame(width: 8, height: 8)
-                .padding(.leading, CC.Space.regular)
         }
     }
 }

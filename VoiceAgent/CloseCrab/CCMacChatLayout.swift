@@ -755,9 +755,6 @@ private struct CCMacMicButton: View {
         Group {
             if isLiveRecording {
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(.white)
-                        .frame(width: 6, height: 6)
                     Image(systemName: look.icon)
                         .font(.system(size: 13, weight: .semibold))
                     Text(verbatim: look.label)
