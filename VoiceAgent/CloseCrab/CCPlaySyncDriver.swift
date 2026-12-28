@@ -161,12 +161,31 @@ final class CCPlaySyncDriver {
         // 「推送 / 拉取」一起记：推送收不收得到，看这一栏就知道（13:27 那次查了半天才发现推送从没进来过）。
         CCPTTTrace.mark("播放状态 \(name) v\(s.ver)（\(via)\(s.op.isEmpty ? "" : ":\(s.op)")）：\(s.fid.isEmpty ? "-" : s.fid) \(s.st.rawValue) \(s.mode)"
             + String(format: " @%.2fs", s.pos) + (s.hold ? " 下一段先停住" : "") + " 排着 \(s.queued)")
+        let explicitSeek = rooms[name]?.pending == nil && CCPlaySync.isExplicitPlayingSeek(from: prev, to: s, serverNow: sn)
+        #if os(iOS) || os(visionOS)
+            // 服务端转发的用户显式播放操作（resume / replay / seek / 同段重播 start）在非通话态直接结束让出并出声；
+            // 自动同步对齐（reanchor / dur / queue / 新回复自动开播）继续留在让出拦截里。
+            if CCAudioSessionPolicy.shared.isYielded {
+                let shouldReclaim = CCAudioRecoveryRules.AudioYield.shouldReclaimForServerState(
+                    op: s.op,
+                    newStatusPlaying: s.st == .playing,
+                    prevStatusPaused: prev?.st == .paused,
+                    sameFid: !s.fid.isEmpty && prev?.fid == s.fid,
+                    explicitSeek: explicitSeek,
+                    hasPrev: prev != nil,
+                    hasActiveCall: CCAudioSessionPolicy.shared.hasActivePhoneCall
+                )
+                if shouldReclaim {
+                    let opTag = s.op.isEmpty ? "状态切为playing" : s.op
+                    CCAudioSessionPolicy.shared.reclaimIfYielded(source: "服务端转发用户操作(\(name) \(opTag))")
+                }
+            }
+        #endif
         if let slot = rooms[name]?.slot {
             slot.playback.applySynced(view(name) ?? CCPlaySync.remoteView(s, serverNow: s.now))
             // 「待播」撤掉：轮到了 / 不播了的段（服务端队列里没有它了）
             if !s.fid.isEmpty { slot.botStatus.clearQueued(fid: s.fid) }
         }
-        let explicitSeek = rooms[name]?.pending == nil && CCPlaySync.isExplicitPlayingSeek(from: prev, to: s, serverNow: sn)
         reconcile(name, explicitSeek: explicitSeek)
         startTicker()
         #if os(iOS)
@@ -194,7 +213,21 @@ final class CCPlaySyncDriver {
     /// 界面用的远程进度（按本机校过的钟往前推）。本机先动了还没落定时画本机推出来的那份。
     func view(_ room: String) -> CCPlaySync.RemoteView? {
         guard let r = rooms[room], let s = effective(room) else { return nil }
-        return CCPlaySync.remoteView(s, serverNow: r.link.clock.serverNow(local: Self.nowMs()))
+        let raw = CCPlaySync.remoteView(s, serverNow: r.link.clock.serverNow(local: Self.nowMs()))
+        #if os(iOS) || os(visionOS)
+            let paused = CCAudioRecoveryRules.AudioYield.effectiveDisplayedPaused(
+                active: raw.active,
+                paused: raw.paused,
+                isYielded: CCAudioSessionPolicy.shared.isYielded
+            )
+            if paused != raw.paused {
+                return CCPlaySync.RemoteView(
+                    active: raw.active, paused: paused, fid: raw.fid,
+                    played: raw.played, total: raw.total, queued: raw.queued, shelved: raw.shelved
+                )
+            }
+        #endif
+        return raw
     }
 
     // MARK: - 对齐
@@ -235,6 +268,7 @@ final class CCPlaySyncDriver {
                 }
                 if filtered.count < acts.count {
                     CCAudioSessionPolicy.shared.log("让出期间拦截激活尝试：来源=CCPlaySync对齐(\(name) \(acts)) → 已拦下")
+                    if let v = view(name) { slot.playback.applySynced(v) }
                 }
                 guard !filtered.isEmpty else { return }
                 for a in filtered {
@@ -345,7 +379,7 @@ final class CCPlaySyncDriver {
     /// `fromPTT` ＝ 按住说话自动发的（`CCPTTPause`）：RPC 带 `reason:"ptt"`，服务端据此区分「松手就接着放」和
     /// 「用户手动停的」（后者来了新消息就把旧段搁置、先放新回复，2026-12-22）。
     func perform(_ intent: CCPlaybackRules.Intent, slot: CCRoomSlot, fid: String?, refreshFirst: Bool,
-                 fromPTT: Bool = false) async {
+                 fromPTT: Bool = false, reclaimedFromYield: Bool = false) async {
         let name = slot.name
         let local = CCLocalReplyPlayer.shared
         let ownsCurrent = effective(name).map { !$0.fid.isEmpty && local.isLoaded(room: name, fid: $0.fid) } ?? false
@@ -356,6 +390,15 @@ final class CCPlaySyncDriver {
         let s = effective(name) ?? CCPlaySync.fallbackState(CCPlaySync.RemoteView(
             active: p.isActive, paused: p.isPaused, fid: p.fid, played: p.played, total: p.total, queued: p.queued,
             shelved: p.shelved))
+        // 刚才处于让出态且服务端本来就是 playing（本机界面因让出呈现为暂停/播放键）：
+        // 用户点播放 / 继续 / toggle 是要立刻出声，不要当成「已在播没事可做」或把 toggle 误翻成暂停。
+        if reclaimedFromYield, s.st == .playing, (intent == .resume || intent == .toggle),
+           (fid == nil || fid == s.fid) {
+            if let v = view(name) { p.applySynced(v) }
+            reconcile(name)
+            startTicker()
+            return
+        }
         guard let cmd = fromPTT ? CCPlaySync.pttCommand(intent, s) : CCPlaySync.command(intent, fid: fid, s) else {
             CCPTTTrace.mark("播放控制 \(intent) \(fid ?? "当前段")：状态 \(s.fid) \(s.st.rawValue)，没事可做")
             return
@@ -436,10 +479,13 @@ final class CCPlaySyncDriver {
 
     // MARK: - 音频「已让出」联动：静音远端音轨、暂停正在播的房间、shouldResume 时续播
 
-    /// 让出 / 恢复时统一把所有房间的远端音轨拧到 0 或还原，确保让出期间零出声。
+    /// 让出 / 恢复时统一把所有房间的远端音轨拧到 0 或还原，确保让出期间零出声，并同步刷新对外展示态。
     func setYieldSilenced(_ on: Bool) {
-        for entry in rooms.values {
+        for (name, entry) in rooms {
             entry.slot?.setYieldSilenced(on)
+            if let slot = entry.slot, let v = view(name) {
+                slot.playback.applySynced(v)
+            }
         }
     }
 

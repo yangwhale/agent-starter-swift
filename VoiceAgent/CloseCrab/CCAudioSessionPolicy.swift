@@ -4,6 +4,7 @@ import AVFAudio
 import Foundation
 import LiveKit
 #if os(iOS)
+import CallKit
 import UIKit
 #endif
 
@@ -110,6 +111,20 @@ final class CCAudioSessionPolicy {
     private(set) var yieldReason: String?
     @ObservationIgnored private var yieldState = CCAudioRecoveryRules.AudioYield.State()
     @ObservationIgnored private var passiveProbeTask: Task<Void, Never>?
+    @ObservationIgnored private var callEndRestoreTask: Task<Void, Never>?
+    #if os(iOS)
+        @ObservationIgnored private var callObserver: CXCallObserver?
+        @ObservationIgnored private var callObserverRelay: CallObserverRelay?
+    #endif
+
+    /// CallKit 当前是否有活跃通话（`!call.hasEnded`）。visionOS 上无 Telephony 恒为 false。
+    var hasActivePhoneCall: Bool {
+        #if os(iOS)
+            return callObserver?.calls.contains { !$0.hasEnded } ?? false
+        #else
+            return false
+        #endif
+    }
 
     /// 界面低调提示文案（仅语音常开 / 头部控制处于已让出态时显示，不弹失败）。
     var yieldedHint: String? {
@@ -1280,6 +1295,18 @@ final class CCAudioSessionPolicy {
 
         let nc = NotificationCenter.default
 
+        #if os(iOS)
+            let co = CXCallObserver()
+            let relay = CallObserverRelay { [weak self] hasActive, total, justEnded in
+                Task { @MainActor in
+                    self?.handleCallStateChanged(hasActiveCall: hasActive, totalCalls: total, callJustEnded: justEnded)
+                }
+            }
+            co.setDelegate(relay, queue: .main)
+            callObserver = co
+            callObserverRelay = relay
+        #endif
+
         nc.addObserver(forName: AVAudioSession.interruptionNotification,
                        object: nil, queue: .main) { [weak self] note in
             guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -1304,8 +1331,13 @@ final class CCAudioSessionPolicy {
                 self?.log("打断\(type == .began ? "开始" : "结束")\(detail)")
                 switch type {
                 case .began:
-                    // 进入「已让出」态：停录音与放音，不重试，回前台也不抢焦点，等 shouldResume 或用户主动操作。
-                    self?.enterYielded(reason: "音频被打断(reason=\(reasonCode))", startPassiveProbe: false)
+                    // 进入「已让出」态：电话类打断由 CallKit 全部通话结束直接驱动恢复；非电话类保留每 2s 兜底探测。
+                    let activeCall = self?.hasActivePhoneCall ?? false
+                    self?.enterYielded(
+                        reason: "音频被打断(reason=\(reasonCode))",
+                        startPassiveProbe: true,
+                        hasActiveCall: activeCall
+                    )
                 case .ended:
                     self?.handleInterruptionEnded(shouldResume: shouldResume)
                 @unknown default:
@@ -1428,19 +1460,25 @@ final class CCAudioSessionPolicy {
     // MARK: - 「已让出」状态管理（不跟微信输入法 / 来电 / 其他 App 抢焦点）
 
     /// 进入「已让出」态：暂停正在播的房间（发 cc.playback.pause reason=interrupt）、静音全部远端音轨、停后台挂麦引擎、退耳机静音模式、取消退避重试与错误条。
-    private func enterYielded(reason: String, startPassiveProbe: Bool) {
+    private func enterYielded(reason: String, startPassiveProbe: Bool, hasActiveCall: Bool = false) {
         let now = Date()
-        let newly = yieldState.beginYield(reason: reason, startPassiveProbe: startPassiveProbe, now: now)
+        let activeCallNow = hasActiveCall || hasActivePhoneCall
+        let newly = yieldState.beginYield(
+            reason: reason,
+            startPassiveProbe: startPassiveProbe,
+            hasActiveCall: activeCallNow,
+            now: now
+        )
         isYielded = true
         yieldReason = reason
         cancelRecoveryRetry(clearBanner: true)
         observer.setYielded(true)
         lastRecovery = "已让出（\(reason)）"
 
-        // 立刻静音所有房间的远端音轨（track.volume = 0），防止 WebRTC 直播流继续出声
-        CCPlaySyncDriver.shared.setYieldSilenced(true)
-        // 检查所有正在播的房间并发送 cc.playback.pause {reason:"interrupt"}，记下 fid 与位置以便 .shouldResume 续播
+        // 先检查所有正在播的房间并发送 cc.playback.pause {reason:"interrupt"}，记下 fid 与位置以便来电结束或 .shouldResume 续播
         let pausedNow = CCPlaySyncDriver.shared.pausePlayingRoomsForYield()
+        // 立刻静音所有房间的远端音轨（track.volume = 0），并刷新对外呈现态确保让出期间绝不显示 playing
+        CCPlaySyncDriver.shared.setYieldSilenced(true)
         if !pausedNow.isEmpty {
             yieldState.recordPausedRooms(pausedNow)
             let desc = pausedNow.map { "\($0.room) fid=\($0.fid) 位置=\(String(format: "%.2f", $0.pos))s" }.joined(separator: "; ")
@@ -1456,17 +1494,97 @@ final class CCAudioSessionPolicy {
             CCNowPlaying.shared.setSystemControls(false)
         #endif
 
-        let probeNote = startPassiveProbe ? "，启动每2s被动探测" : "，等中断结束或用户操作"
+        let runNonCallProbe = startPassiveProbe && !yieldState.sawCallDuringYield && !yieldState.callActive
+        let probeNote: String
+        if yieldState.callActive || yieldState.sawCallDuringYield {
+            probeNote = "，检测到活跃通话(CallKit)，等所有通话结束即恢复"
+        } else if runNonCallProbe {
+            probeNote = "，启动非电话打断兜底探测(每2s)"
+        } else {
+            probeNote = "，等中断结束或用户操作"
+        }
         if newly {
             log("已让出音频：原因=\(reason) 模式=\(voiceMode.label)\(probeNote)")
         } else {
             log("保持已让出：原因=\(reason)\(probeNote)")
         }
-        if startPassiveProbe {
+        if runNonCallProbe {
             startPassiveProbeLoop()
         } else {
             passiveProbeTask?.cancel()
             passiveProbeTask = nil
+        }
+    }
+
+    private func handleCallStateChanged(hasActiveCall: Bool, totalCalls: Int, callJustEnded: Bool) {
+        if isYielded || callJustEnded {
+            log("CallKit 通话状态变化：活跃通话=\(hasActiveCall ? "有" : "无")（总计=\(totalCalls) 本次hasEnded=\(callJustEnded ? "是" : "否") 让出中=\(isYielded ? "是" : "否")）")
+        }
+        let decision = yieldState.updateCallState(hasActiveCall: hasActiveCall, now: Date())
+        switch decision {
+        case let .stayYielded(cancelPendingRestore):
+            passiveProbeTask?.cancel()
+            passiveProbeTask = nil
+            if cancelPendingRestore {
+                callEndRestoreTask?.cancel()
+                callEndRestoreTask = nil
+                log("CallKit 检测到新活跃通话：已取消待执行的挂断恢复缓冲")
+            }
+        case let .scheduleCallEndRestore(delaySec):
+            passiveProbeTask?.cancel()
+            passiveProbeTask = nil
+            callEndRestoreTask?.cancel()
+            let bufferMs = Int((delaySec * 1000).rounded())
+            log("CallKit 报告所有通话已结束 → 等待 \(bufferMs)ms 音频路由切回缓冲后立刻恢复")
+            callEndRestoreTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(bufferMs))
+                guard let self, !Task.isCancelled else { return }
+                self.callEndRestoreTask = nil
+                self.executeCallEndRestore()
+            }
+        case .ignore:
+            break
+        }
+    }
+
+    private func executeCallEndRestore() {
+        guard isYielded, !isSessionSuspended else { return }
+        let savedPaused = yieldState.pausedEntries
+        let decision = yieldState.completeCallEndRestore(now: Date())
+        guard case let .restoreNow(durationMs) = decision else { return }
+        passiveProbeTask?.cancel()
+        passiveProbeTask = nil
+        callEndRestoreTask?.cancel()
+        callEndRestoreTask = nil
+        isYielded = false
+        yieldReason = nil
+        observer.setYielded(false)
+        CCPlaySyncDriver.shared.setYieldSilenced(false)
+        log("结束让出并恢复：触发来源=通话全部结束(CallKit) 让出时长=\(durationMs)ms 模式=\(voiceMode.label)")
+        let ok = recover(reason: "通话全部结束(CallKit)", forceSyncPeripherals: true, forceActivate: true, suppressYieldOnFailure: true)
+        if ok {
+            resumeAfterCallEnd(savedPaused)
+        } else {
+            log("通话全部结束(CallKit) 首次激活未成，500ms 后补试一次以等系统电话通道彻底释放")
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, !self.isYielded, !self.isSessionSuspended else { return }
+                let ok2 = self.recover(reason: "通话全部结束(CallKit重试)", forceSyncPeripherals: true, forceActivate: true)
+                if ok2 {
+                    self.resumeAfterCallEnd(savedPaused)
+                }
+            }
+        }
+    }
+
+    private func resumeAfterCallEnd(_ savedPaused: [CCAudioRecoveryRules.AudioYield.PausedEntry]) {
+        let willResume = CCAudioRecoveryRules.AudioYield.shouldAutoResumePlayback(trigger: .callKitAllCallsEnded) && !savedPaused.isEmpty
+        if willResume {
+            let desc = savedPaused.map { "\($0.room) fid=\($0.fid) 位置=\(String(format: "%.2f", $0.pos))s" }.joined(separator: "; ")
+            log("恢复后自动续播=是（来源=通话全部结束(CallKit)，\(desc)）")
+            CCPlaySyncDriver.shared.resumeRoomsAfterInterrupt(savedPaused)
+        } else {
+            log("恢复后自动续播=否（来源=通话全部结束(CallKit)，来电前无在播房间）")
         }
     }
 
@@ -1478,12 +1596,14 @@ final class CCAudioSessionPolicy {
         case let .restoreNow(durationMs):
             passiveProbeTask?.cancel()
             passiveProbeTask = nil
+            callEndRestoreTask?.cancel()
+            callEndRestoreTask = nil
             isYielded = false
             yieldReason = nil
             observer.setYielded(false)
             CCPlaySyncDriver.shared.setYieldSilenced(false)
             log("结束让出并恢复：触发来源=中断结束(shouldResume) 让出时长=\(durationMs)ms 模式=\(voiceMode.label)")
-            recover(reason: "中断结束(shouldResume)", forceSyncPeripherals: true)
+            recover(reason: "中断结束(shouldResume)", forceSyncPeripherals: true, forceActivate: true)
             let willResume = CCAudioRecoveryRules.AudioYield.shouldAutoResumePlayback(trigger: .interruptionEndedShouldResume) && !savedPaused.isEmpty
             if willResume {
                 let desc = savedPaused.map { "\($0.room) fid=\($0.fid) 位置=\(String(format: "%.2f", $0.pos))s" }.joined(separator: "; ")
@@ -1494,8 +1614,12 @@ final class CCAudioSessionPolicy {
             }
         case .stayYieldedStartProbe:
             isYielded = true
-            log("中断结束未带 shouldResume：保持已让出，启动被动探测（每 2s 检查，双 false 持续 ≥2s 安静恢复）")
-            startPassiveProbeLoop()
+            if yieldState.callActive || yieldState.sawCallDuringYield {
+                log("中断结束未带 shouldResume（电话主导中）：保持已让出，等待 CallKit 通话全部结束")
+            } else {
+                log("中断结束未带 shouldResume：保持已让出，启动非电话兜底探测（每 2s 检查，双 false 持续 ≥2s 安静恢复）")
+                startPassiveProbeLoop()
+            }
         case .notYielded:
             // 极少数未收到 began 直接收到 ended 的情况：只有带 shouldResume 且无其他 App 占音才恢复。
             let s = AVAudioSession.sharedInstance()
@@ -1532,20 +1656,22 @@ final class CCAudioSessionPolicy {
                     continue
                 case let .quietRestore(durationMs):
                     self.passiveProbeTask = nil
+                    self.callEndRestoreTask?.cancel()
+                    self.callEndRestoreTask = nil
                     self.isYielded = false
                     self.yieldReason = nil
                     self.observer.setYielded(false)
                     CCPlaySyncDriver.shared.setYieldSilenced(false)
-                    self.log("结束让出并恢复：触发来源=被动探测(双false持续≥2s) 让出时长=\(durationMs)ms 模式=\(self.voiceMode.label)")
-                    self.recover(reason: "被动探测恢复", forceSyncPeripherals: true)
+                    self.log("结束让出并恢复：触发来源=非电话兜底探测(双false持续≥2s) 让出时长=\(durationMs)ms 模式=\(self.voiceMode.label)")
+                    self.recover(reason: "非电话兜底探测恢复", forceSyncPeripherals: true, forceActivate: true)
                     // 被动探测恢复绝不自动续播，保留暂停态并更新卡片为「已暂停，可继续」由用户决定
                     let willResume = CCAudioRecoveryRules.AudioYield.shouldAutoResumePlayback(trigger: .passiveProbe)
                     if !willResume, !savedPaused.isEmpty {
                         let desc = savedPaused.map { "\($0.room) fid=\($0.fid)" }.joined(separator: "; ")
-                        self.log("恢复后自动续播=否（来源=被动探测，保持暂停由用户决定，已刷卡片为「已暂停，可继续」：\(desc)）")
+                        self.log("恢复后自动续播=否（来源=非电话兜底探测，保持暂停由用户决定，已刷卡片为「已暂停，可继续」：\(desc)）")
                         CCPlaySyncDriver.shared.publishPausedCardsForRooms(savedPaused)
                     } else {
-                        self.log("恢复后自动续播=否（来源=被动探测）")
+                        self.log("恢复后自动续播=否（来源=非电话兜底探测）")
                     }
                     return
                 }
@@ -1557,6 +1683,8 @@ final class CCAudioSessionPolicy {
     private func clearYieldStateForUserAction(source: String) {
         passiveProbeTask?.cancel()
         passiveProbeTask = nil
+        callEndRestoreTask?.cancel()
+        callEndRestoreTask = nil
         let savedPaused = yieldState.pausedEntries
         let ms = yieldState.reclaimByUser(now: Date()) ?? 0
         isYielded = false
@@ -1569,17 +1697,19 @@ final class CCAudioSessionPolicy {
         }
     }
 
-    /// 用户主动操作（按住说话 / 点头说话 / 外接麦开麦）时主动把音频焦点接回。
+    /// 用户主动操作（按住说话 / 点头说话 / 外接麦开麦 / 显式播放控制）时主动把音频焦点接回。
     func reclaimIfYielded(source: String) {
         guard isYielded else { return }
         clearYieldStateForUserAction(source: source)
         guard !isSessionSuspended else { return }
-        recover(reason: "用户主动(\(source))", forceSyncPeripherals: true)
+        recover(reason: "用户主动(\(source))", forceSyncPeripherals: true, forceActivate: true)
     }
 
     private func resetYieldState() {
         passiveProbeTask?.cancel()
         passiveProbeTask = nil
+        callEndRestoreTask?.cancel()
+        callEndRestoreTask = nil
         yieldState.reset()
         isYielded = false
         yieldReason = nil
@@ -1647,7 +1777,13 @@ final class CCAudioSessionPolicy {
         }
     }
 
-    private func recover(reason: String, forceSyncPeripherals: Bool = false) {
+    @discardableResult
+    private func recover(
+        reason: String,
+        forceSyncPeripherals: Bool = false,
+        forceActivate: Bool = false,
+        suppressYieldOnFailure: Bool = false
+    ) -> Bool {
         // 挂断全部 / 闲置休眠 / 已让出中：绝不自动抢回音频会话。
         guard sessionGate.allowsRecovery else {
             cancelRecoveryRetry(clearBanner: true)
@@ -1658,14 +1794,14 @@ final class CCAudioSessionPolicy {
             } else {
                 log("自愈：\(lastRecovery)")
             }
-            return
+            return false
         }
-        // **让出状态下什么都不做**（除非正处于激活失败退避重试中）。
-        guard !isReleased || recoveryState.isFailing else {
+        // **让出状态下什么都不做**（除非正处于激活失败退避重试中，或刚结束打断让出需要强制重新激活）。
+        guard !isReleased || recoveryState.isFailing || forceActivate else {
             lastRecovery = "\(reason) → 跳过（当前是让出状态，没有东西要恢复）"
             print("[CCAudioSessionPolicy] \(lastRecovery)")
             log("自愈：\(lastRecovery)")
-            return
+            return true
         }
 
         // 回前台 / 手动触发时先掐掉还在睡的退避定时器，避免重复触发。
@@ -1730,12 +1866,35 @@ final class CCAudioSessionPolicy {
                     evaluateTransitionRecovery(reason: "音频自愈(\(reason))")
                 }
             }
+            return true
         } catch {
             observer.invalidateActive()
             let nsErr = error as NSError
+            if suppressYieldOnFailure {
+                log("自愈（\(reason)）激活失败（暂不退回让出，等待重试）：\(error)")
+                return false
+            }
             scheduleRecoveryRetry(reason: reason, errorText: "\(error)", errorCode: nsErr.code)
+            return false
         }
     }
+
+    #if os(iOS)
+        private final class CallObserverRelay: NSObject, CXCallObserverDelegate, @unchecked Sendable {
+            private let onChange: @Sendable (Bool, Int, Bool) -> Void
+
+            init(onChange: @escaping @Sendable (Bool, Int, Bool) -> Void) {
+                self.onChange = onChange
+                super.init()
+            }
+
+            nonisolated func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
+                let calls = callObserver.calls
+                let hasActive = calls.contains { !$0.hasEnded }
+                onChange(hasActive, calls.count, call.hasEnded)
+            }
+        }
+    #endif
 
     // MARK: - 观察者
 

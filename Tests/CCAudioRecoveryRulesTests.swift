@@ -429,6 +429,116 @@ do {
     let resE = st.interruptionEnded(shouldResume: true, now: t0.addingTimeInterval(10.0))
     check(resE == .restoreNow(durationMs: 10000) && st.pausedEntries.isEmpty,
           "shouldResume 恢复后应清空暂停记录并给出总让出时长 10000ms")
+
+    // (g) 真实时间线回归（2026-12-28 21:03:28–21:04:31 + Chris 21:13 拍板）：
+    //     来电打断后 iOS 从未发 interruptionEnded → CallKit 报告全部通话结束后，经 0.4s 路由缓冲立刻恢复并从 62.47s 续播，
+    //     不叠加 isOtherAudioPlaying / secondarySilenced / 1-2s 安静条件。
+    check(Y.callEndRouteBufferSec >= 0.3 && Y.callEndRouteBufferSec <= 0.5,
+          "通话挂断路由切回缓冲须在 0.3–0.5s 之间，实际 \(Y.callEndRouteBufferSec)")
+    check(Y.shouldAutoResumePlayback(trigger: .callKitAllCallsEnded),
+          "CallKit 全部通话结束恢复必须允许自动续播（来电前在播才续）")
+
+    var callSt = Y.State()
+    let callStart = Date(timeIntervalSince1970: 3_100_000) // 模拟 21:03:28.810
+    let pausedJarvis = [Y.PausedEntry(room: "jarvis", fid: "jarvis-2103", pos: 62.47)]
+    check(callSt.beginYield(reason: "音频被打断(reason=0)", startPassiveProbe: true, hasActiveCall: true, now: callStart),
+          "21:03:28.810 来电打断应进入已让出态并标记通话主导")
+    callSt.recordPausedRooms(pausedJarvis)
+    check(callSt.callActive && callSt.sawCallDuringYield, "有活跃来电时须记录 callActive 与 sawCallDuringYield")
+
+    // 通话期间（21:03:28–21:04:15）：非电话兜底轮询即使看到双 false 也绝不得抢回
+    check(callSt.pollPassive(isOtherAudioPlaying: false, secondarySilenced: false, now: callStart.addingTimeInterval(10.0)) == .keepWaiting,
+          "通话进行中非电话兜底探测不得抢跑")
+    check(callSt.pollPassive(isOtherAudioPlaying: false, secondarySilenced: false, now: callStart.addingTimeInterval(20.0)) == .keepWaiting,
+          "通话持续超过 2s 后非电话兜底探测仍不得抢跑")
+
+    // 让出期间对外绝不显示 playing（修复 3）
+    check(Y.effectiveDisplayedPaused(active: true, paused: false, isYielded: true) == true,
+          "让出期间服务端为 playing 时对外必须呈现 paused，绝不显示在播")
+    check(Y.effectiveDisplayedPaused(active: true, paused: false, isYielded: false) == false,
+          "非让出态 playing 对外正常呈现 playing")
+    check(Y.effectiveDisplayedPaused(active: false, paused: false, isYielded: true) == false,
+          "无活跃播放时（active=false）保持原 paused 标志")
+
+    // 21:04:15 挂断电话（iOS 没发 interruptionEnded）：CallKit 报告活跃通话归零 → 立刻排 0.4s 缓冲
+    let hangupAt = callStart.addingTimeInterval(46.0)
+    let callDecision = callSt.updateCallState(hasActiveCall: false, now: hangupAt)
+    check(callDecision == .scheduleCallEndRestore(delaySec: Y.callEndRouteBufferSec),
+          "所有通话结束应立刻排 \(Y.callEndRouteBufferSec)s 路由缓冲恢复，实际 \(callDecision)")
+    // 缓冲期内重复收到 hasActiveCall=false 幂等忽略
+    check(callSt.updateCallState(hasActiveCall: false, now: hangupAt.addingTimeInterval(0.1)) == .ignore,
+          "缓冲等待期间重复收到无活跃通话应幂等忽略")
+    // 即使期间又接进第二通电话 → 取消待执行的挂断缓冲
+    check(callSt.updateCallState(hasActiveCall: true, now: hangupAt.addingTimeInterval(0.2)) == .stayYielded(cancelPendingRestore: true),
+          "缓冲期内新来电进入必须取消待执行的恢复")
+    check(callSt.completeCallEndRestore(now: hangupAt.addingTimeInterval(0.4)) == .ignore,
+          "新来电期间到期的旧缓冲任务必须忽略")
+
+    // 第二通也挂断 → 再次排 0.4s 缓冲 → 到期立刻恢复（不查 otherAudio / silenced / 安静 1-2s），且带回 62.47s 暂停记录
+    let hangup2At = callStart.addingTimeInterval(55.0)
+    check(callSt.updateCallState(hasActiveCall: false, now: hangup2At) == .scheduleCallEndRestore(delaySec: Y.callEndRouteBufferSec),
+          "第二通挂断后应重新排 0.4s 缓冲恢复")
+    let savedBeforeComplete = callSt.pausedEntries
+    let restored = callSt.completeCallEndRestore(now: hangup2At.addingTimeInterval(0.4))
+    check(restored == .restoreNow(durationMs: 55400) && !callSt.isYielded && savedBeforeComplete == pausedJarvis,
+          "挂断缓冲到期后应立刻恢复（总让出 55400ms）并保留 62.47s 暂停记录供续播，实际 \(restored)")
+
+    // 来电前未在播：挂断恢复会话但 pausedEntries 为空 → 不自动开播
+    var idleCallSt = Y.State()
+    _ = idleCallSt.beginYield(reason: "音频被打断(reason=0)", startPassiveProbe: true, hasActiveCall: true, now: callStart)
+    check(idleCallSt.updateCallState(hasActiveCall: false, now: callStart.addingTimeInterval(12.0)) == .scheduleCallEndRestore(delaySec: Y.callEndRouteBufferSec),
+          "来电前未在播挂断后同样应恢复会话")
+    let savedIdle = idleCallSt.pausedEntries
+    check(idleCallSt.completeCallEndRestore(now: callStart.addingTimeInterval(12.4)) == .restoreNow(durationMs: 12400) && savedIdle.isEmpty,
+          "来电前未在播时恢复后 pausedEntries 必须为空（不自动续播）")
+
+    // (h) 非电话类打断（无 CallKit 通话且 iOS 从未发 interruptionEnded）：不依赖 CallKit 的 2s 兜底轮询照常生效
+    var nonCallSt = Y.State()
+    _ = nonCallSt.beginYield(reason: "音频被打断(reason=0)", startPassiveProbe: true, hasActiveCall: false, now: callStart)
+    check(nonCallSt.pollPassive(isOtherAudioPlaying: true, secondarySilenced: false, now: callStart.addingTimeInterval(2.0)) == .keepWaiting,
+          "非电话打断期间别人仍在播应继续等")
+    check(nonCallSt.pollPassive(isOtherAudioPlaying: false, secondarySilenced: false, now: callStart.addingTimeInterval(4.0)) == .keepWaiting,
+          "非电话打断首次双 false 开始计安静时长")
+    check(nonCallSt.pollPassive(isOtherAudioPlaying: false, secondarySilenced: false, now: callStart.addingTimeInterval(6.0)) == .quietRestore(durationMs: 6000),
+          "非电话打断双 false 持续满 2s 应由兜底轮询安静恢复")
+
+    // (i) 真实时间线 21:04:23–21:04:30：用户显式播放操作与服务端转发的用户 resume/replay/seek 应直接结束让出，只有自动同步对齐才拦
+    check(Y.shouldReclaimForUserPlayback(.resume, fromPTT: false, stateIsPlaying: false, isYielded: true),
+          "用户点播放/继续必须结束让出")
+    check(Y.shouldReclaimForUserPlayback(.replay, fromPTT: false, stateIsPlaying: false, isYielded: true),
+          "用户点重播必须结束让出")
+    check(Y.shouldReclaimForUserPlayback(.seek, fromPTT: false, stateIsPlaying: false, isYielded: true),
+          "用户拖进度/±10s 必须结束让出")
+    check(Y.shouldReclaimForUserPlayback(.skip, fromPTT: false, stateIsPlaying: false, isYielded: true),
+          "用户跳过本段必须结束让出")
+    check(Y.shouldReclaimForUserPlayback(.toggle, fromPTT: false, stateIsPlaying: true, isYielded: true),
+          "让出期间界面呈暂停态，锁屏/耳机 toggle 必须结束让出")
+    check(!Y.shouldReclaimForUserPlayback(.pause, fromPTT: false, stateIsPlaying: false, isYielded: true),
+          "用户点暂停不得抢焦")
+    check(!Y.shouldReclaimForUserPlayback(.stop, fromPTT: false, stateIsPlaying: false, isYielded: true),
+          "用户点停止不得抢焦")
+    check(!Y.shouldReclaimForUserPlayback(.resume, fromPTT: true, stateIsPlaying: false, isYielded: true),
+          "PTT 自动触发的播放控制不走用户播放接回通道")
+
+    // 服务端推送状态：resume / replay / seek / 同段 start 接回；自动同步 reanchor / dur / queue / 新回复 start / 通话中 全部拦下
+    check(Y.shouldReclaimForServerState(op: "resume", newStatusPlaying: true, prevStatusPaused: true, sameFid: true, explicitSeek: false, hasPrev: true, hasActiveCall: false),
+          "21:04:24.697 服务端转来的用户 resume 必须直接结束让出")
+    check(Y.shouldReclaimForServerState(op: "replay", newStatusPlaying: true, prevStatusPaused: false, sameFid: false, explicitSeek: false, hasPrev: true, hasActiveCall: false),
+          "服务端转来的用户 replay 必须直接结束让出")
+    check(Y.shouldReclaimForServerState(op: "seek", newStatusPlaying: true, prevStatusPaused: false, sameFid: true, explicitSeek: true, hasPrev: true, hasActiveCall: false),
+          "服务端转来的播放态 seek 必须直接结束让出")
+    check(Y.shouldReclaimForServerState(op: "start", newStatusPlaying: true, prevStatusPaused: false, sameFid: true, explicitSeek: true, hasPrev: true, hasActiveCall: false),
+          "服务端转来的同段重播 start 必须直接结束让出")
+    check(!Y.shouldReclaimForServerState(op: "reanchor", newStatusPlaying: true, prevStatusPaused: false, sameFid: true, explicitSeek: false, hasPrev: true, hasActiveCall: false),
+          "自动同步对齐 reanchor 在让出期间必须继续拦截")
+    check(!Y.shouldReclaimForServerState(op: "dur", newStatusPlaying: true, prevStatusPaused: false, sameFid: true, explicitSeek: false, hasPrev: true, hasActiveCall: false),
+          "服务端补总长 dur 在让出期间必须继续拦截")
+    check(!Y.shouldReclaimForServerState(op: "start", newStatusPlaying: true, prevStatusPaused: false, sameFid: false, explicitSeek: false, hasPrev: true, hasActiveCall: false),
+          "新回复自动开播（不同 fid）在让出期间不得抢焦")
+    check(!Y.shouldReclaimForServerState(op: "resume", newStatusPlaying: true, prevStatusPaused: true, sameFid: true, explicitSeek: false, hasPrev: true, hasActiveCall: true),
+          "活跃通话进行中不得被服务端状态抢焦")
+    check(!Y.shouldReclaimForServerState(op: "resume", newStatusPlaying: true, prevStatusPaused: false, sameFid: false, explicitSeek: false, hasPrev: false, hasActiveCall: false),
+          "首次拉取无 prev 状态不得抢焦")
 }
 
 print("CCAudioRecoveryRulesTests: \(passed) passed, \(failed) failed")

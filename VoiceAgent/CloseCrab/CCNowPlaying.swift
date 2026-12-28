@@ -334,6 +334,7 @@
                         0.15
                     }
                     Task {
+                        CCAudioSessionPolicy.shared.reclaimIfYielded(source: "锁屏/耳机(\(sign > 0 ? "快进" : "快退"))")
                         await remote.seek(sign * ratio)
                         self.log("\(sign > 0 ? "skipForward" : "skipBackward") → \(remote.lastError ?? "ok")")
                     }
@@ -517,6 +518,9 @@
                 return .noActionableNowPlayingItem
             }
             Task {
+                if CCAudioSessionPolicy.shared.isYielded {
+                    CCAudioSessionPolicy.shared.reclaimIfYielded(source: "锁屏/耳机(\(name))")
+                }
                 // 判定（含先 refresh）在 `CCPlaybackRemote.smartToggle`。
                 let r = await remote.smartToggle()
                 log("\(name) [\(r.before)] → \(r.action)：\(remote.lastError ?? "ok")")
@@ -533,6 +537,7 @@
                 return .noActionableNowPlayingItem
             }
             Task {
+                CCAudioSessionPolicy.shared.reclaimIfYielded(source: "锁屏/耳机(play)")
                 await remote.refresh()
                 let before = "active=\(remote.isActive) paused=\(remote.isPaused)"
                 let action: String
@@ -555,7 +560,10 @@
             guard let slot else {
                 switch intent {
                 case .stop: return run(name) { await $0.stop() }
-                case .replay: return run(name) { await $0.replay() }
+                case .replay: return run(name) {
+                    CCAudioSessionPolicy.shared.reclaimIfYielded(source: "锁屏/耳机(\(name))")
+                    await $0.replay()
+                }
                 default:
                     log("\(name) → 没有挂接的房间")
                     return .noActionableNowPlayingItem

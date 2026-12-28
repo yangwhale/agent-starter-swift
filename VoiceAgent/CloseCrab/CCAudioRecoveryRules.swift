@@ -224,37 +224,106 @@ nonisolated enum CCAudioRecoveryRules {
     // MARK: - 音频「已让出」状态机（Chris 2026-12-27 22:06：不跟微信输入法 / 其他 App 抢焦点）
 
     enum AudioYield {
-        /// 中断结束未带 `.shouldResume` 或遇 `!pri` / `cannotInterruptOthers` 让出后，温和被动探测周期（秒）。
+        /// CallKit 报告所有通话都结束后，留给系统把音频路由切回耳机/扬声器的最大缓冲（秒，0.3–0.5s）。
+        static let callEndRouteBufferSec: TimeInterval = 0.4
+        /// 非电话类打断的兜底被动探测周期（秒）。
         static let passiveProbeIntervalSec: TimeInterval = 2.0
-        /// 被动探测要求 `isOtherAudioPlaying == false && secondaryAudioShouldBeSilencedHint == false` 连续保持至少这么多秒才安静恢复。
+        /// 非电话类兜底探测要求 `isOtherAudioPlaying == false && secondaryAudioShouldBeSilencedHint == false` 连续保持至少这么多秒才安静恢复。
         static let passiveClearHoldSec: TimeInterval = 2.0
         /// 界面低调提示（不弹失败）。
         static let yieldedHintText = "已让给其他 App，说话时自动接回"
         /// 进入「已让出」时暂停当前播放带的 RPC reason（服务端不认识时按手动暂停处理，恢复时由 App 显式 resume）。
         static let interruptPauseReason = "interrupt"
 
-        /// 让出时被暂停的房间与进度快照（用于收到 `.shouldResume` 后精确续播）。
+        /// 让出时被暂停的房间与进度快照（用于来电结束或收到 `.shouldResume` 后精确续播）。
         struct PausedEntry: Sendable, Equatable {
             let room: String
             let fid: String
             let pos: Double
         }
 
-        /// 退出「已让出」态的三种恢复触发来源。
+        /// 退出「已让出」态的恢复触发来源。
         enum RestoreTrigger: Sendable, Equatable {
             /// 系统发来 `interruptionEnded` 且带 `.shouldResume`（如来电挂断、微信输入法松手结束）。
             case interruptionEndedShouldResume
-            /// 无 `.shouldResume` 结束或错误让出后，经每 2s 被动探测连续 ≥2s 静默安静恢复。
+            /// CallKit `CXCallObserver` 报告所有通话已结束（经 0.4s 路由切回缓冲，不叠加静音探测）。
+            case callKitAllCallsEnded
+            /// 非电话类打断经每 2s 兜底探测连续 ≥2s 静默安静恢复。
             case passiveProbe
-            /// 用户主动操作（按住说话 / 点头说话 / 外接麦开麦 / 点击模式选择器）。
+            /// 用户主动操作（按住说话 / 点头说话 / 外接麦开麦 / 点击模式选择器 / 显式播放操作）。
             case userAction
         }
 
         /// 恢复音频会话后，是否应自动续播因打断被暂停的那段回复：
-        /// - 仅 `interruptionEnded(.shouldResume)` 自动续播（同 YouTube Music）；
-        /// - 被动探测恢复与用户主动操作均不自动续播（前者保留「已暂停，可继续」卡片由用户决定，后者按交互逻辑走）。
+        /// - `interruptionEnded(.shouldResume)` 与 `callKitAllCallsEnded`（来电前在播才续）自动续播；
+        /// - 非电话类兜底探测恢复保留「已暂停，可继续」卡片由用户决定；
+        /// - 用户主动操作按用户当次交互意图执行。
         static func shouldAutoResumePlayback(trigger: RestoreTrigger) -> Bool {
-            trigger == .interruptionEndedShouldResume
+            trigger == .interruptionEndedShouldResume || trigger == .callKitAllCallsEnded
+        }
+
+        /// 用户的播放控制动作（纯值类型，零 UI / 播放器依赖）。
+        enum UserPlaybackAction: String, Sendable, Equatable {
+            case resume
+            case replay
+            case seek
+            case skip
+            case toggle
+            case pause
+            case stop
+        }
+
+        /// 用户显式发起的播放操作是否应直接结束让出并接回音频焦点：
+        /// - 播放 / 重播 / 拖进度 / 跳过 / 让出态或未在播时的 toggle：算用户主动操作，直接接回；
+        /// - 暂停 / 停止 / 按住说话自动暂停恢复（`fromPTT`）：不借播放控制抢焦。
+        static func shouldReclaimForUserPlayback(
+            _ action: UserPlaybackAction,
+            fromPTT: Bool,
+            stateIsPlaying: Bool,
+            isYielded: Bool
+        ) -> Bool {
+            guard !fromPTT else { return false }
+            switch action {
+            case .resume, .replay, .seek, .skip:
+                return true
+            case .toggle:
+                return isYielded || !stateIsPlaying
+            case .pause, .stop:
+                return false
+            }
+        }
+
+        /// 服务端转发下来的播放状态变化是否来自用户显式播放操作（如飞书/另一端点的 resume / replay / seek）：
+        /// - 活跃通话进行中绝不抢焦；
+        /// - 仅显式操作（`resume` / `replay` / 播放态 `seek` / 同段重播 `start`；或老服务端由 paused→playing / 显式跳变）接回；
+        /// - 自动同步对齐（`reanchor` / `dur` / `queue` / 首次拉取 / 新回复自动 `start`）在让出期间继续拦截。
+        static func shouldReclaimForServerState(
+            op: String,
+            newStatusPlaying: Bool,
+            prevStatusPaused: Bool,
+            sameFid: Bool,
+            explicitSeek: Bool,
+            hasPrev: Bool,
+            hasActiveCall: Bool
+        ) -> Bool {
+            guard !hasActiveCall, newStatusPlaying, hasPrev else { return false }
+            if !op.isEmpty {
+                switch op {
+                case "resume", "replay", "seek":
+                    return true
+                case "start":
+                    return sameFid
+                default:
+                    return false
+                }
+            }
+            return sameFid && (prevStatusPaused || explicitSeek)
+        }
+
+        /// 让出期间对外呈现的暂停态修正：被拦截不能出声时，绝不把界面状态推成 `playing`。
+        static func effectiveDisplayedPaused(active: Bool, paused: Bool, isYielded: Bool) -> Bool {
+            guard active else { return paused }
+            return isYielded ? true : paused
         }
 
         /// AVAudioSession.ErrorCode.insufficientPriority ('!pri')
@@ -298,10 +367,26 @@ nonisolated enum CCAudioRecoveryRules {
             case notYielded
         }
 
+        enum CallStateDecision: Sendable, Equatable {
+            /// 仍有活跃通话（或新来电进入）；`cancelPendingRestore` 表示是否需取消已排的挂断缓冲任务。
+            case stayYielded(cancelPendingRestore: Bool)
+            /// CallKit 报告所有通话都已结束：等待 `delaySec`（0.4s）音频路由切回缓冲后立刻恢复。
+            case scheduleCallEndRestore(delaySec: TimeInterval)
+            /// 当前未让出或无状态迁移需要处理。
+            case ignore
+        }
+
+        enum CallEndRestoreDecision: Sendable, Equatable {
+            /// 挂断缓冲结束且无新通话：立刻结束让出、重新激活并按需续播。
+            case restoreNow(durationMs: Int)
+            /// 已退出让出或期间又有新通话进入。
+            case ignore
+        }
+
         enum PassiveProbeDecision: Sendable, Equatable {
-            /// 仍有其他 App 占着或静默持续时间不足 2s：继续保持已让出。
+            /// 仍有其他 App 占着、有电话通话在管、或静默持续时间不足 2s：继续保持已让出。
             case keepWaiting
-            /// 连续 ≥2s 无其他 App 占音：安静恢复。
+            /// 非电话类打断连续 ≥2s 无其他 App 占音：安静恢复。
             case quietRestore(durationMs: Int)
         }
 
@@ -309,12 +394,18 @@ nonisolated enum CCAudioRecoveryRules {
             private(set) var isYielded: Bool = false
             private(set) var reason: String?
             private(set) var yieldedAt: Date?
-            /// 是否允许跑每 2s 被动探测（打断进行中为 false，绝不打扰输入法/通话；中断结束无 shouldResume 或错误让出后为 true）。
+            /// 是否允许跑每 2s 非电话类兜底探测。
             private(set) var awaitingPassiveProbe: Bool = false
             /// 被动探测中首次连续看到「双 false」的时刻。
             private(set) var clearSince: Date?
-            /// 本次让出时因正在出声而被自动暂停的房间列表（收到 `.shouldResume` 时按此续播）。
+            /// 本次让出时因正在出声而被自动暂停的房间列表（收到 `.shouldResume` 或 CallKit 全部挂断时按此续播）。
             private(set) var pausedEntries: [PausedEntry] = []
+            /// 当前是否存在活跃 CallKit 通话（`!call.hasEnded`）。
+            private(set) var callActive: Bool = false
+            /// 本轮让出期间是否观察到过电话通话（若为 true，恢复由 CallKit 通话结束驱动，非电话兜底探测不得抢跑）。
+            private(set) var sawCallDuringYield: Bool = false
+            /// CallKit 报告所有通话结束后，是否正处于 0.4s 路由切回缓冲等待中。
+            private(set) var callEndRestorePending: Bool = false
 
             /// 记录本次让出时被暂停的播放（若同一轮让出里再次收到打断开始，不覆盖已有记录）。
             mutating func recordPausedRooms(_ entries: [PausedEntry]) {
@@ -326,7 +417,12 @@ nonisolated enum CCAudioRecoveryRules {
 
             /// 进入「已让出」态。返回是否为新进入（之前未让出）。
             @discardableResult
-            mutating func beginYield(reason: String, startPassiveProbe: Bool, now: Date) -> Bool {
+            mutating func beginYield(
+                reason: String,
+                startPassiveProbe: Bool,
+                hasActiveCall: Bool = false,
+                now: Date
+            ) -> Bool {
                 let newlyYielded = !isYielded
                 isYielded = true
                 if newlyYielded || yieldedAt == nil {
@@ -335,7 +431,45 @@ nonisolated enum CCAudioRecoveryRules {
                 self.reason = reason
                 awaitingPassiveProbe = startPassiveProbe
                 clearSince = nil
+                if hasActiveCall {
+                    callActive = true
+                    sawCallDuringYield = true
+                    callEndRestorePending = false
+                }
                 return newlyYielded
+            }
+
+            /// CallKit `CXCallObserver` 通话状态变化：
+            /// - 存在活跃通话：标记电话主导，取消待执行的挂断缓冲；
+            /// - 所有通话都结束（`hasActiveCall == false` 且此前 `callActive == true`）：立刻排 0.4s 路由切回缓冲后恢复，
+            ///   不再叠加 `secondaryAudioShouldBeSilencedHint` / `isOtherAudioPlaying` / 安静 1–2s 条件。
+            mutating func updateCallState(hasActiveCall: Bool, now: Date) -> CallStateDecision {
+                guard isYielded else {
+                    callActive = hasActiveCall
+                    return .ignore
+                }
+                if hasActiveCall {
+                    let hadPending = callEndRestorePending
+                    callActive = true
+                    sawCallDuringYield = true
+                    callEndRestorePending = false
+                    clearSince = nil
+                    return .stayYielded(cancelPendingRestore: hadPending)
+                }
+                if callActive {
+                    callActive = false
+                    callEndRestorePending = true
+                    return .scheduleCallEndRestore(delaySec: AudioYield.callEndRouteBufferSec)
+                }
+                return .ignore
+            }
+
+            /// CallKit 全部通话结束后的 0.4s 缓冲到期：只要仍在让出态且未接进新通话，立刻恢复。
+            mutating func completeCallEndRestore(now: Date) -> CallEndRestoreDecision {
+                guard isYielded, callEndRestorePending, !callActive else { return .ignore }
+                let ms = elapsedMs(until: now)
+                reset()
+                return .restoreNow(durationMs: ms)
             }
 
             /// 收到系统 `interruptionEnded`。
@@ -351,13 +485,17 @@ nonisolated enum CCAudioRecoveryRules {
                 return .stayYieldedStartProbe
             }
 
-            /// 每 2 秒温和被动探测一次：两者都为 false 且持续 ≥2 秒才安静恢复。
+            /// 非电话类打断兜底：每 2 秒温和被动探测一次，两者都为 false 且持续 ≥2 秒才安静恢复。
+            /// 电话类打断（`callActive || sawCallDuringYield`）由 CallKit 主导，这里绝不抢跑。
             mutating func pollPassive(
                 isOtherAudioPlaying: Bool,
                 secondarySilenced: Bool,
                 now: Date
             ) -> PassiveProbeDecision {
-                guard isYielded, awaitingPassiveProbe else { return .keepWaiting }
+                guard isYielded, awaitingPassiveProbe, !callActive, !sawCallDuringYield else {
+                    clearSince = nil
+                    return .keepWaiting
+                }
                 if isOtherAudioPlaying || secondarySilenced {
                     clearSince = nil
                     return .keepWaiting
@@ -374,7 +512,7 @@ nonisolated enum CCAudioRecoveryRules {
                 return .keepWaiting
             }
 
-            /// 用户主动操作（按住说话 / 点头说话 / 外接麦开麦 / 点模式选择器）主动接回。
+            /// 用户主动操作（按住说话 / 点头说话 / 外接麦开麦 / 点模式选择器 / 显式播放操作）主动接回。
             /// 返回让出持续的毫秒数；若本来未让出返回 nil。
             @discardableResult
             mutating func reclaimByUser(now: Date) -> Int? {
@@ -391,6 +529,9 @@ nonisolated enum CCAudioRecoveryRules {
                 awaitingPassiveProbe = false
                 clearSince = nil
                 pausedEntries = []
+                callActive = false
+                sawCallDuringYield = false
+                callEndRestorePending = false
             }
 
             private func elapsedMs(until now: Date) -> Int {

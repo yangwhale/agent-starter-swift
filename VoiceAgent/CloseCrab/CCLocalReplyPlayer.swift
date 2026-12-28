@@ -419,6 +419,24 @@ extension CCLocalReplyPlayer {
     func perform(_ intent: CCPlaybackRules.Intent, slot: CCRoomSlot, fid: String?, refreshFirst: Bool = false,
                  fromPTT: Bool = false) async {
         if !fromPTT { CCPTTPause.shared.noteManual(room: slot.name, intent) }
+        var reclaimedFromYield = false
+        #if os(iOS) || os(visionOS)
+            if CCAudioSessionPolicy.shared.isYielded {
+                let stateIsPlaying: Bool = {
+                    if let st = CCPlaySyncDriver.shared.effective(slot.name)?.st { return st == .playing }
+                    return (room == slot.name && isPlaying) || (slot.playback.isActive && !slot.playback.isPaused)
+                }()
+                if CCAudioRecoveryRules.AudioYield.shouldReclaimForUserPlayback(
+                    Self.yieldAction(for: intent),
+                    fromPTT: fromPTT,
+                    stateIsPlaying: stateIsPlaying,
+                    isYielded: true
+                ) {
+                    reclaimedFromYield = true
+                    CCAudioSessionPolicy.shared.reclaimIfYielded(source: "用户显式播放(\(Self.intentLabel(intent)))")
+                }
+            }
+        #endif
         // 服务端支持播放状态（2026-12-15）：每颗键都只改服务端状态，本机跟着状态走（`CCPlaySyncDriver`）——
         // Mac 上点重播，戴着耳机的手机一起响（Chris 11:07）。老服务端才走下面那套本地 / 远程分开判的老路。
         //
@@ -435,7 +453,8 @@ extension CCLocalReplyPlayer {
         var synced = driver.synced(slot.name)
         if !synced { synced = await driver.pull(slot) }      // 还没收到过状态：先拉一次
         if CCPlaySync.route(synced: synced, legacy: driver.isLegacy(slot.name)) == .state {
-            await driver.perform(intent, slot: slot, fid: fid, refreshFirst: refreshFirst, fromPTT: fromPTT)
+            await driver.perform(intent, slot: slot, fid: fid, refreshFirst: refreshFirst,
+                                 fromPTT: fromPTT, reclaimedFromYield: reclaimedFromYield)
             return
         }
         var intent = intent
@@ -583,6 +602,30 @@ extension CCLocalReplyPlayer {
         if await slot.playback.replayChecked(fid: fid) { return }
         if await CCHistoryAudio.shared.fetch(slot, kind: .reply, ref: fid) != nil {
             play(slot: slot, fid: fid)
+        }
+    }
+
+    private static func yieldAction(for intent: CCPlaybackRules.Intent) -> CCAudioRecoveryRules.AudioYield.UserPlaybackAction {
+        switch intent {
+        case .resume: .resume
+        case .replay: .replay
+        case .seek: .seek
+        case .skip: .skip
+        case .toggle: .toggle
+        case .pause: .pause
+        case .stop: .stop
+        }
+    }
+
+    private static func intentLabel(_ intent: CCPlaybackRules.Intent) -> String {
+        switch intent {
+        case .resume: "播放/继续"
+        case .replay: "重播"
+        case let .seek(d): String(format: "拖进度%+.0fs", d)
+        case .skip: "跳过本段"
+        case .toggle: "播放/暂停键"
+        case .pause: "暂停"
+        case .stop: "停止"
         }
     }
 }

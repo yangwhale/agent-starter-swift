@@ -176,7 +176,16 @@ final class CCPlaybackRemote {
         if let slot = owner, await CCPlaySyncDriver.shared.pull(slot) { return }
         guard let json = await invoke("progress") else { return }
         isActive = json["active"] as? Bool ?? false
-        isPaused = json["paused"] as? Bool ?? false
+        let rawPaused = json["paused"] as? Bool ?? false
+        #if os(iOS) || os(visionOS)
+            isPaused = CCAudioRecoveryRules.AudioYield.effectiveDisplayedPaused(
+                active: isActive,
+                paused: rawPaused,
+                isYielded: CCAudioSessionPolicy.shared.isYielded
+            )
+        #else
+            isPaused = rawPaused
+        #endif
         played = json["played"] as? Double ?? 0
         // `total` 可能是 JSON null ⇒ `as? Double` 自然得到 nil，正是我们要的。
         total = json["total"] as? Double
@@ -203,8 +212,17 @@ final class CCPlaybackRemote {
 
     /// 服务端播放状态算出来的远程进度（`CCPlaySyncDriver` 调；收到推送、拉到状态、在放时每秒一次）。
     func applySynced(_ v: CCPlaySync.RemoteView) {
+        #if os(iOS) || os(visionOS)
+            let shownPaused = CCAudioRecoveryRules.AudioYield.effectiveDisplayedPaused(
+                active: v.active,
+                paused: v.paused,
+                isYielded: CCAudioSessionPolicy.shared.isYielded
+            )
+        #else
+            let shownPaused = v.paused
+        #endif
         if isActive != v.active { isActive = v.active }
-        if isPaused != v.paused { isPaused = v.paused }
+        if isPaused != shownPaused { isPaused = shownPaused }
         if fid != v.fid { fid = v.fid }
         if abs(played - v.played) > 0.05 { played = v.played }
         if total != v.total { total = v.total }
