@@ -154,14 +154,6 @@ struct CCSoundSection: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                Toggle(isOn: $config.volumeUpPTT) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: "音量加键当按住说话")
-                        Text(verbatim: "按一下开始说话，再按一下发送（兼容大疆连接键与机身音量+）；开启时音量会压到 95% 以下")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
                 Toggle(isOn: $config.motionCaptureMode) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: "运动采集模式")

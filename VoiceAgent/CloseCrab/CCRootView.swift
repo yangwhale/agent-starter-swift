@@ -330,9 +330,6 @@ private struct CCShell: View {
             // 只戴 AirPods：耳机静音手势 ＝ 按住说话（见 CCHeadsetMute）
             CCHeadsetMute.shared.attach(active.isConnected ? active.voiceNote : nil,
                                         micOn: { slot.localMedia.isMicrophoneEnabled })
-            // 「音量加键当按住说话」原型（默认关，见 CCVolumePTT）
-            CCVolumePTT.shared.attach(active.isConnected ? active.voiceNote : nil,
-                                      micOn: { slot.localMedia.isMicrophoneEnabled })
         }
         #endif
         #if os(macOS)
