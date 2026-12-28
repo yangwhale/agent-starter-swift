@@ -464,9 +464,10 @@ final class CCInputProbe {
 
     @available(iOS 17.2, *)
     private static func makeCaptureInteraction(sourceLabel: String) -> AVCaptureEventInteraction {
+        // 12-28 真机实测：iPhone 上大疆连接键与机身音量+ 均走 secondary（primary 留给相机控制/音量-）。
         AVCaptureEventInteraction(
-            primary: makeCaptureHandler(button: "primary(Vol+)[\(sourceLabel)]"),
-            secondary: makeCaptureHandler(button: "secondary(Vol-)[\(sourceLabel)]")
+            primary: makeCaptureHandler(button: "primary[\(sourceLabel)]"),
+            secondary: makeCaptureHandler(button: "secondary(Vol+)[\(sourceLabel)]")
         )
     }
 
@@ -501,6 +502,10 @@ final class CCInputProbe {
             shouldPlaySound: shouldPlaySound
         )
         record(line)
+        CCVolumePTT.shared.handleCaptureEvent(
+            isSecondary: button.hasPrefix("secondary"),
+            phaseBegan: phaseRaw == 0
+        )
     }
 
     private func applyCaptureSessionMode(_ mode: CCInputLogRules.CaptureSessionMode) {

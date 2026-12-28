@@ -58,6 +58,8 @@ nonisolated enum CCStore {
         static let headGestureDebugBubbleOff = "cc.headGesture.debugBubble.off"
         /// 运动采集模式开关（默认关，50Hz 原始运动数据采集）。
         static let motionCaptureMode = "cc.motionCapture.enabled"
+        /// 「音量加键当按住说话」原型开关（默认关，仅 iOS；兼容大疆连接键与机身音量+）。
+        static let volumeUpPTT = "cc.volumeUpPTT.enabled"
     }
 
     private static let keychainService = "com.higcp.closecrab.voice"
@@ -438,6 +440,12 @@ nonisolated enum CCStore {
     static var motionCaptureMode: Bool {
         get { UserDefaults.standard.bool(forKey: Key.motionCaptureMode) }
         set { UserDefaults.standard.set(newValue, forKey: Key.motionCaptureMode) }
+    }
+
+    /// 「音量加键当按住说话」原型开关（默认关；开启后用音量加/大疆连接键切换开始说话与发送）。
+    static var volumeUpPTT: Bool {
+        get { UserDefaults.standard.bool(forKey: Key.volumeUpPTT) }
+        set { UserDefaults.standard.set(newValue, forKey: Key.volumeUpPTT) }
     }
 
     /// 耗电对照测试的 `cc.power` 探针（`-ccPowerReport YES`）：**持久化**的那几项原值，测前测后各读一次比对。

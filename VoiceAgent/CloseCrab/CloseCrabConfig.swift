@@ -87,6 +87,15 @@ final class CloseCrabConfig {
             #endif
         }
     }
+    /// 「音量加键当按住说话」原型开关（默认关，仅 iOS；大疆连接键与机身音量+统一触发按住说话）。
+    var volumeUpPTT: Bool {
+        didSet {
+            CCStore.volumeUpPTT = volumeUpPTT
+            #if os(iOS)
+                CCVolumePTT.shared.setEnabled(volumeUpPTT)
+            #endif
+        }
+    }
     /// 后台闲置多久休眠（`CCIdleSleep`，只在 iPhone / iPad 生效）。改了立刻按新时长重算。
     var idleSleep: CCIdleSleepPolicy.Choice {
         didSet {
@@ -111,6 +120,7 @@ final class CloseCrabConfig {
         headGestureRequireDouble = CCStore.headGestureRequireDouble
         headGestureDebugBubble = CCStore.headGestureDebugBubble
         motionCaptureMode = CCStore.motionCaptureMode
+        volumeUpPTT = CCStore.volumeUpPTT
         idleSleep = CCStore.idleSleep
     }
 
