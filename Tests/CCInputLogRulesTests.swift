@@ -143,12 +143,13 @@ do {
           && rich.contains("类别=PlayAndRecord/Default")
           && rich.contains("远端trackVol=[jarvis-speaker:1.00]")
           && rich.contains("vp=en=false/bypass=false"), rich)
-    let djiVol = R.volume(old: 0.5, new: 0.5625, outputRoute: "BluetoothA2DP「AirPods」",
+    let djiVol = R.volume(old: 0.5, new: 0.5625, outputRoute: "BluetoothA2DP「AirPods」uid=bt1",
                           category: "PlayAndRecord/Default",
                           inputRoute: "USBAudio「DJI Mic Mini」uid=AppleUSBAudioEngine:DJI:1",
-                          appState: .locked, externalMic: "开(DJI Mic Mini)")
-    check("音量带前后台/锁屏状态、输入路由与外接麦",
-          djiVol.contains("状态=锁屏")
+                          appState: .locked, externalMic: "开(DJI Mic Mini)", deltaMs: 420)
+    check("音量带前后台/锁屏状态、输入路由、外接麦、5位步长与间隔",
+          djiVol.contains("步长=+0.06250 间隔=420ms")
+          && djiVol.contains("状态=锁屏")
           && djiVol.contains("入=[USBAudio「DJI Mic Mini」uid=AppleUSBAudioEngine:DJI:1]")
           && djiVol.contains("外接麦=开(DJI Mic Mini)"), djiVol)
 }

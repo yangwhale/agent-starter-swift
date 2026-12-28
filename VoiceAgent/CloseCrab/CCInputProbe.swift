@@ -61,6 +61,7 @@ final class CCInputProbe {
     @ObservationIgnored private var scroll = CCInputLogRules.ScrollBatch()
     @ObservationIgnored private var tappedWindows: [ObjectIdentifier: WeakWindow] = [:]
     @ObservationIgnored private var isLocked = false
+    @ObservationIgnored private var lastVolumeUptime: TimeInterval?
     private let pressTap = PressTap()
 
     private struct WeakWindow {
@@ -446,19 +447,27 @@ final class CCInputProbe {
             let inDesc = ins.isEmpty ? "无" : ins
             let outs = session.currentRoute.outputs.map {
                 let t = $0.portType.rawValue.replacingOccurrences(of: "AVAudioSessionPort", with: "")
-                return "\(t)「\($0.portName)」"
+                return "\(t)「\($0.portName)」uid=\($0.uid)"
             }.joined(separator: "|")
             let outDesc = outs.isEmpty ? "无" : outs
             let cat = session.category.rawValue.replacingOccurrences(of: "AVAudioSessionCategory", with: "")
             let mode = session.mode.rawValue.replacingOccurrences(of: "AVAudioSessionMode", with: "")
             let catDesc = "\(cat)/\(mode)"
+            let uptime = ProcessInfo.processInfo.systemUptime
             Task { @MainActor in
-                CCInputProbe.shared.recordVolume(old: old, new: new, inputRoute: inDesc, outputRoute: outDesc, category: catDesc)
+                CCInputProbe.shared.recordVolume(old: old, new: new, uptime: uptime, inputRoute: inDesc, outputRoute: outDesc, category: catDesc)
             }
         }
     }
 
-    private func recordVolume(old: Float?, new: Float, inputRoute: String, outputRoute: String, category: String) {
+    private func recordVolume(old: Float?, new: Float, uptime: TimeInterval, inputRoute: String, outputRoute: String, category: String) {
+        let deltaMs: Int?
+        if old != nil, let prev = lastVolumeUptime {
+            deltaMs = max(0, Int(((uptime - prev) * 1000).rounded()))
+        } else {
+            deltaMs = nil
+        }
+        lastVolumeUptime = uptime
         let trackVols = currentRemoteTrackVolumes()
         let am = AudioManager.shared
         let vp = "en=\(am.isVoiceProcessingEnabled)/bypass=\(am.isVoiceProcessingBypassed)"
@@ -472,7 +481,8 @@ final class CCInputProbe {
             voiceProcessing: vp,
             inputRoute: inputRoute,
             appState: currentAppState(),
-            externalMic: ext
+            externalMic: ext,
+            deltaMs: deltaMs
         )
         record(line)
     }

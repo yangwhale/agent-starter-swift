@@ -241,7 +241,7 @@ nonisolated enum CCInputLogRules {
         "遥控 \(name)（\(handled ? "已有处理" : "未处理→commandFailed")）\(detail.isEmpty ? "" : detail + " ")会话=\(session)"
     }
 
-    /// 系统音量：`音量 0.500 → 0.563（↑ +0.063）`；可选附带前后台/锁屏状态、输入/出声路由、外接麦状态、会话类别、远端 track.volume 与 voice processing 状态。
+    /// 系统音量：`音量 0.500 → 0.563（↑ +0.063）`；可选附带 5 位精度步长、与上次变化间隔、前后台/锁屏状态、输入/出声路由、外接麦状态、会话类别、远端 track.volume 与 voice processing 状态。
     static func volume(
         old: Float?,
         new: Float,
@@ -251,7 +251,8 @@ nonisolated enum CCInputLogRules {
         voiceProcessing: String? = nil,
         inputRoute: String? = nil,
         appState: AppState? = nil,
-        externalMic: String? = nil
+        externalMic: String? = nil,
+        deltaMs: Int? = nil
     ) -> String {
         let n = String(format: "%.3f", new)
         var s: String
@@ -259,6 +260,9 @@ nonisolated enum CCInputLogRules {
             let d = new - old
             let arrow = d > 0 ? "↑" : d < 0 ? "↓" : "="
             s = "音量 \(String(format: "%.3f", old)) → \(n)（\(arrow) \(String(format: "%+.3f", d))）"
+            if let deltaMs {
+                s += " 步长=\(String(format: "%+.5f", d)) 间隔=\(deltaMs)ms"
+            }
         } else {
             s = "音量 初值 \(n)"
         }
