@@ -185,6 +185,9 @@ do {
     check("UIKit按键带状态", uWithState.hasSuffix("状态=后台"), uWithState)
     let gWithState = R.gcKey(usage: 0x80, pressed: true, device: "DJI", appState: .foreground)
     check("GC键盘带状态", gWithState.hasSuffix("状态=前台"), gWithState)
+    let cs = R.captureSessionStatus(mode: .audioOnly, result: "仅音频Session running=true")
+    check("快门探针 Session 状态行", cs == "快门探针Session 模式=仅音频Session 结果=仅音频Session running=true", cs)
+    check("快门探针 Session 四档全覆盖", R.CaptureSessionMode.allCases.count == 4)
 }
 
 // MARK: - Now Playing 推断

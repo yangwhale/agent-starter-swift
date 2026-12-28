@@ -53,6 +53,15 @@ final class CCInputProbe {
     }
     /// 诊断页读：`AVCaptureEventInteraction` 此刻是否启用。
     private(set) var captureEventActive = false
+    /// 诊断页读 / 设：配套 `AVCaptureSession` 实验模式（默认无 Session，绝不自动申请相机权限）。
+    var captureSessionMode: CCInputLogRules.CaptureSessionMode = .none {
+        didSet {
+            guard captureSessionMode != oldValue else { return }
+            applyCaptureSessionMode(captureSessionMode)
+        }
+    }
+    /// 诊断页读：当前 `AVCaptureSession` 探针状态文案。
+    private(set) var captureSessionStatus = "未启动"
 
     @ObservationIgnored private var started = false
     @ObservationIgnored private weak var rooms: CCRooms?
@@ -63,6 +72,7 @@ final class CCInputProbe {
     @ObservationIgnored private var isLocked = false
     @ObservationIgnored private var lastVolumeUptime: TimeInterval?
     private let pressTap = PressTap()
+    @ObservationIgnored private let captureSessionProbe = CaptureSessionProbe()
 
     private struct WeakWindow {
         weak var window: UIWindow?
@@ -304,11 +314,14 @@ final class CCInputProbe {
         tappedWindows = tappedWindows.filter { $0.value.window != nil }
         guard tappedWindows[id] == nil else { return }
         var interactionObj: AnyObject?
-        if #available(iOS 17.2, *) {
+        var targetDesc = "未挂快门探针(非主窗口)"
+        if #available(iOS 17.2, *), w.windowLevel == .normal {
             let interaction = Self.makeCaptureInteraction()
             interaction.isEnabled = captureEventActive
-            w.addInteraction(interaction)
+            let targetView: UIView = w.rootViewController?.view ?? w
+            targetView.addInteraction(interaction)
             interactionObj = interaction
+            targetDesc = "快门探针→\(type(of: targetView)) 启用=\(captureEventActive ? "是" : "否")"
         }
         tappedWindows[id] = WeakWindow(window: w, captureInteraction: interactionObj)
         let g = UIGestureRecognizer(target: nil, action: nil)
@@ -317,7 +330,7 @@ final class CCInputProbe {
         g.delaysTouchesEnded = false
         g.delegate = pressTap
         w.addGestureRecognizer(g)
-        record("UIKit按键＋快门探针 观察挂到窗口 \(type(of: w))（快门探针启用=\(captureEventActive ? "是" : "否")）")
+        record("UIKit按键＋快门探针 观察挂到窗口 \(type(of: w))（\(targetDesc)）")
     }
 
     /// ⚠️ 闭包在 nonisolated 函数里构造，避免 Swift 6 默认 MainActor 隔离插入 `dispatch_assert_queue` 陷阱。
@@ -382,6 +395,122 @@ final class CCInputProbe {
             shouldPlaySound: shouldPlaySound
         )
         record(line)
+    }
+
+    private func applyCaptureSessionMode(_ mode: CCInputLogRules.CaptureSessionMode) {
+        captureSessionStatus = "切换中…"
+        captureSessionProbe.setMode(mode)
+    }
+
+    fileprivate func captureSessionUpdated(mode: CCInputLogRules.CaptureSessionMode, result: String) {
+        captureSessionStatus = result
+        record(CCInputLogRules.captureSessionStatus(mode: mode, result: result))
+    }
+
+    /// 独立的 `AVCaptureSession` 探针执行器（全 nonisolated，跑在专用串行队列，绝不阻塞主线程、不触碰 `AVAudioSession`）。
+    nonisolated final class CaptureSessionProbe: @unchecked Sendable {
+        private let queue = DispatchQueue(label: "cc.captureprobe", qos: .userInitiated)
+        private var session: AVCaptureSession?
+        private var generation: UInt64 = 0
+
+        func setMode(_ mode: CCInputLogRules.CaptureSessionMode) {
+            queue.async { [weak self] in
+                guard let self else { return }
+                self.generation &+= 1
+                let gen = self.generation
+                self.stopCurrent()
+                switch mode {
+                case .none:
+                    self.report(mode: mode, result: "已停止")
+                case .empty:
+                    self.startSession(mode: mode, configure: { _ in "空Session" })
+                case .audioOnly:
+                    self.startSession(mode: mode, configure: { s in
+                        guard let dev = AVCaptureDevice.default(for: .audio) else {
+                            return "失败:无音频采集设备"
+                        }
+                        let input = try AVCaptureDeviceInput(device: dev)
+                        guard s.canAddInput(input) else { return "失败:canAddInput(audio)=false" }
+                        s.addInput(input)
+                        let out = AVCaptureAudioDataOutput()
+                        if s.canAddOutput(out) { s.addOutput(out) }
+                        return "仅音频Session(不动相机权限)"
+                    })
+                case .camera:
+                    let status = AVCaptureDevice.authorizationStatus(for: .video)
+                    switch status {
+                    case .authorized:
+                        self.startCameraSession(mode: mode)
+                    case .notDetermined:
+                        self.report(mode: mode, result: "正在申请相机权限…")
+                        AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                            guard let self else { return }
+                            self.queue.async {
+                                guard self.generation == gen else { return }
+                                if granted {
+                                    self.startCameraSession(mode: mode)
+                                } else {
+                                    self.report(mode: mode, result: "相机权限被拒绝")
+                                }
+                            }
+                        }
+                    default:
+                        self.report(mode: mode, result: "相机权限未授予(status=\(status.rawValue))")
+                    }
+                }
+            }
+        }
+
+        private func stopCurrent() {
+            if let s = session {
+                if s.isRunning { s.stopRunning() }
+                session = nil
+            }
+        }
+
+        private func startCameraSession(mode: CCInputLogRules.CaptureSessionMode) {
+            startSession(mode: mode, configure: { s in
+                if s.canSetSessionPreset(.low) { s.sessionPreset = .low }
+                guard let dev = AVCaptureDevice.default(for: .video) else {
+                    return "失败:无相机设备"
+                }
+                let input = try AVCaptureDeviceInput(device: dev)
+                guard s.canAddInput(input) else { return "失败:canAddInput(video)=false" }
+                s.addInput(input)
+                let out = AVCaptureVideoDataOutput()
+                if s.canAddOutput(out) { s.addOutput(out) }
+                return "相机Session(\(dev.localizedName))"
+            })
+        }
+
+        private func startSession(
+            mode: CCInputLogRules.CaptureSessionMode,
+            configure: (AVCaptureSession) throws -> String
+        ) {
+            let s = AVCaptureSession()
+            s.automaticallyConfiguresApplicationAudioSession = false
+            do {
+                s.beginConfiguration()
+                let desc = try configure(s)
+                s.commitConfiguration()
+                if desc.hasPrefix("失败:") {
+                    report(mode: mode, result: desc)
+                    return
+                }
+                s.startRunning()
+                session = s
+                report(mode: mode, result: "\(desc) running=\(s.isRunning) autoAudio=\(s.automaticallyConfiguresApplicationAudioSession)")
+            } catch {
+                s.commitConfiguration()
+                report(mode: mode, result: "异常:\(error.localizedDescription)")
+            }
+        }
+
+        private func report(mode: CCInputLogRules.CaptureSessionMode, result: String) {
+            Task { @MainActor in
+                CCInputProbe.shared.captureSessionUpdated(mode: mode, result: result)
+            }
+        }
     }
 
     /// 手势识别器的 delegate：每个事件到识别器之前问一次 —— 在这里看一眼 `UIPressesEvent` 就返回 false，
@@ -546,6 +675,17 @@ struct CCInputSection: View {
                     .font(.caption2.monospaced())
             } label: {
                 Text(verbatim: "AVCaptureEventInteraction")
+            }
+            Picker("快门探针 Session", selection: $probe.captureSessionMode) {
+                ForEach(CCInputLogRules.CaptureSessionMode.allCases, id: \.self) { m in
+                    Text(verbatim: m.rawValue).tag(m)
+                }
+            }
+            LabeledContent {
+                Text(verbatim: probe.captureSessionStatus)
+                    .font(.caption2.monospaced()).multilineTextAlignment(.trailing)
+            } label: {
+                Text(verbatim: "Session 状态")
             }
             LabeledContent {
                 Text(verbatim: probe.devices)

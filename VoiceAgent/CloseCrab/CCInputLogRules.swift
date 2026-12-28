@@ -162,6 +162,20 @@ nonisolated enum CCInputLogRules {
         }
     }
 
+    /// `AVCaptureEventInteraction` 探针配套的 `AVCaptureSession` 实验模式（只在诊断页手动切换，默认无 Session）。
+    /// 用于真机实测 iOS 17.2+ 是否要求活跃的 `AVCaptureSession` 或相机权限才派发快门事件。
+    enum CaptureSessionMode: String, CaseIterable, Equatable, Sendable {
+        case none = "无Session"
+        case empty = "空Session"
+        case audioOnly = "仅音频Session"
+        case camera = "相机Session(对照)"
+    }
+
+    /// 诊断日志一行：`快门探针Session 模式=仅音频Session 结果=已运行(无相机权限)`。
+    static func captureSessionStatus(mode: CaptureSessionMode, result: String) -> String {
+        "快门探针Session 模式=\(mode.rawValue) 结果=\(result)"
+    }
+
     /// `AVCaptureEventPhase.rawValue`：began 0 / ended 1 / cancelled 2。
     static func capturePhase(_ raw: Int) -> String {
         switch raw {
