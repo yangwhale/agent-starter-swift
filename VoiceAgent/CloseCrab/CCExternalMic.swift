@@ -181,17 +181,35 @@ final class CCExternalMic {
         /// 开 / 关检测。关的时候正在讲 ⇒ 返回 `.release`（调用方当场处理，不走异步）。
         @discardableResult
         func setEnabled(_ on: Bool) -> CCExternalMicRules.Event? {
-            lock.withLock {
+            let now = ProcessInfo.processInfo.systemUptime
+            return lock.withLock {
                 enabled = on
-                return gate.reset()
+                return gate.reset(at: on ? now : nil, reason: .engineRestart)
             }
         }
 
         /// 引擎停了 / 重挂：检测从头来，正在讲的那段按松手发出去。
         func restart() {
-            let (e, on) = lock.withLock { (gate.reset(), enabled) }
+            let now = ProcessInfo.processInfo.systemUptime
+            let (e, on) = lock.withLock { (gate.reset(at: now, reason: .engineRestart), enabled) }
             guard on else { return }
-            Self.post(e, .waitingForSignal)
+            Self.post(e, .waitingForSignal, ignored: [])
+        }
+
+        /// 路由变化（如摘戴 AirPods）：0ms 直接通知音频线程状态机进入稳定期，不等主线程跳转。
+        func noteRouteChange(at now: TimeInterval) {
+            lock.withLock {
+                guard enabled else { return }
+                gate.noteRouteChange(at: now)
+            }
+        }
+
+        /// 常开引擎（重新）启动：进入稳定期，重挂引入的零不算关麦。
+        func noteEngineStarted(at now: TimeInterval) {
+            lock.withLock {
+                guard enabled else { return }
+                gate.noteEngineStarted(at: now)
+            }
         }
 
         func feed(_ buffer: AVAudioPCMBuffer) {
@@ -200,23 +218,30 @@ final class CCExternalMic {
             // 交错多声道：所有声道排成一串，按「采样率 × 声道数」数时长（判零不分声道）。
             let n = f.isInterleaved ? Int(buffer.frameLength) * Int(f.channelCount) : Int(buffer.frameLength)
             let rate = f.isInterleaved ? f.sampleRate * Double(f.channelCount) : f.sampleRate
-            let r: ([CCExternalMicRules.Event], CCExternalMicRules.GateState, Bool)? = lock.withLock {
+            let now = ProcessInfo.processInfo.systemUptime
+            let r: ([CCExternalMicRules.Event], CCExternalMicRules.GateState, Bool, [String])? = lock.withLock {
                 guard enabled else { return nil }
                 let before = gate.state
-                let evs = gate.feed(UnsafeBufferPointer(start: ch[0], count: n), sampleRate: rate)
-                return (evs, gate.state, before != gate.state)
+                let evs = gate.feed(UnsafeBufferPointer(start: ch[0], count: n), sampleRate: rate, now: now)
+                let ignored = gate.drainIgnoredLogs()
+                return (evs, gate.state, before != gate.state, ignored)
             }
             guard let r else { return }
-            let (evs, state, changed) = r
+            let (evs, state, changed, ignored) = r
             if evs.isEmpty {
-                if changed { Self.post(nil, state) }
+                if changed || !ignored.isEmpty { Self.post(nil, state, ignored: ignored) }
             } else {
-                for e in evs { Self.post(e, state) }
+                for (idx, e) in evs.enumerated() {
+                    Self.post(e, state, ignored: idx == 0 ? ignored : [])
+                }
             }
         }
 
-        private static func post(_ e: CCExternalMicRules.Event?, _ state: CCExternalMicRules.GateState) {
-            Task { @MainActor in CCExternalMic.shared.handle(e, state: state) }
+        private static func post(_ e: CCExternalMicRules.Event?, _ state: CCExternalMicRules.GateState, ignored: [String]) {
+            Task { @MainActor in
+                for msg in ignored { CCPTTTrace.mark(msg) }
+                CCExternalMic.shared.handle(e, state: state)
+            }
         }
     }
 }

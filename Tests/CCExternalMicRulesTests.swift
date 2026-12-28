@@ -418,6 +418,96 @@ check("手指按着（不是开麦触发）照旧松开发送",
 check("外接麦参数不给时原文案不变", V.look(phase: .idle, micAlwaysOn: false, botName: "j").label == "按住说话")
 check("发送中不受外接麦影响", V.look(phase: .sending, micAlwaysOn: false, botName: "j", externalIdle: lArmed, externalHeld: true).label == "发送中…")
 
+// MARK: - 路由变化 / 引擎重挂稳定期防误触（Chris 2026-12-28 14:41 真实时序回归）
+
+do {
+    /// 逐 10ms 推进 `Gate`，同时推进单调时钟 `now`。
+    func feedTimed(_ gate: inout R.Gate, open: Bool, duration: TimeInterval, startNow: TimeInterval) -> [R.Event] {
+        var evs: [R.Event] = []
+        let steps = Int((duration / R.chunk).rounded())
+        for i in 0 ..< steps {
+            let t = startNow + Double(i + 1) * R.chunk
+            if let e = gate.step(open: open, seconds: R.chunk, now: t) { evs.append(e) }
+        }
+        return evs
+    }
+
+    // 真实时序 1/2/3（14:37:17 / 14:40:17 / 14:40:35）：
+    // 插着猛玛 USB 外接麦已待命（armed）→ 戴上 AirPods 触发路由变化 newDeviceAvailable（t=100.000）→
+    // +42ms 后缓冲出现有声（路由抖动/恢复），必须拦下，且 2s 稳定期结束若仍是有声，视为基线不触发按下！
+    for label in ["14:37:17", "14:40:17", "14:40:35"] {
+        var g = R.Gate()
+        // 先跑过 warmup + 有声 + 关麦进 armed
+        _ = feedTimed(&g, open: true, duration: 1.2, startNow: 0)
+        _ = feedTimed(&g, open: false, duration: 0.9, startNow: 1.2)
+        check("[\(label)] 初始已进待命 armed", g.state == .armed)
+
+        // 戴上 AirPods：newDeviceAvailable 到达
+        g.noteRouteChange(at: 100.0)
+        // +40ms ~ +2.0s 内持续有声：不能触发 .press，且记下忽略日志
+        let during = feedTimed(&g, open: true, duration: 1.95, startNow: 100.04)
+        let logsDuring = g.drainIgnoredLogs()
+        check("⭐ [\(label)] 路由变化后 2s 稳定期内有声绝不按下", during.isEmpty)
+        check("⭐ [\(label)] 记录路由变化忽略日志",
+              logsDuring.contains { $0.contains("外接麦开麦判定忽略") && $0.contains("路由变化后") })
+
+        // 稳定期结束（102.0s 之后）仍是有声：把有声当基线（退回 waitingForClose），仍绝不触发 .press！
+        let after = feedTimed(&g, open: true, duration: 0.5, startNow: 102.05)
+        let logsAfter = g.drainIgnoredLogs()
+        check("⭐ [\(label)] 稳定期结束仍是有声 ⇒ 视为基线不按下", after.isEmpty && g.state == .waitingForClose)
+        check("[\(label)] 基线降级也记录日志", logsAfter.contains { $0.contains("基线") })
+
+        // 之后用户真关麦 ≥0.8s 再开麦 ⇒ 照常灵敏触发按下！
+        _ = feedTimed(&g, open: false, duration: 0.9, startNow: 103.0)
+        check("[\(label)] 稳定期后真关麦回到 armed", g.state == .armed)
+        let realPress = feedTimed(&g, open: true, duration: 0.15, startNow: 104.0)
+        check("⭐ [\(label)] 猛玛静音键真关了再开 ⇒ 正常触发按下", realPress == [.press])
+    }
+
+    // 场景 B：麦本来就关着（armed），摘戴 AirPods 导致路由变化期间闪了一下 150ms 杂音，随后继续真实静音：
+    // 2s 稳定期过后观察到 300ms 真实全零 ⇒ 保持 armed，之后真开麦 100ms 立即按下！
+    do {
+        var g = R.Gate()
+        _ = feedTimed(&g, open: true, duration: 1.2, startNow: 0)
+        _ = feedTimed(&g, open: false, duration: 0.9, startNow: 1.2)
+        g.noteRouteChange(at: 200.0)
+        let glitch = feedTimed(&g, open: true, duration: 0.15, startNow: 200.04)
+        check("稳定期内 150ms 杂音不按下", glitch.isEmpty)
+        // 接着静音度过稳定期并再静 0.35s（≥ stableCloseHold 300ms）
+        _ = feedTimed(&g, open: false, duration: 2.2, startNow: 200.20)
+        check("稳定期后看到 ≥300ms 真实全零：保持 armed", g.state == .armed && g.hasStableClose)
+        // 现在真开麦：100ms 立即按下
+        let press = feedTimed(&g, open: true, duration: 0.12, startNow: 202.50)
+        check("⭐ 摘戴 AirPods 后麦仍静音，随后真按静音键开麦 ⇒ 100ms 立即按下", press == [.press])
+    }
+
+    // 场景 C：常开引擎重挂（reset + noteEngineStarted）引入的 1.5s 假全零不算关麦
+    do {
+        var g = R.Gate()
+        _ = g.reset(at: 300.0, reason: .engineRestart)
+        // 重挂稳定期内先喂 1.5s 假全零
+        let ev1 = feedTimed(&g, open: false, duration: 1.5, startNow: 300.0)
+        check("引擎重挂稳定期内的全零不算关麦（还在 waitingForSignal）", ev1.isEmpty && g.state == .waitingForSignal)
+        // 稳定期过后恢复有声 ⇒ 只算基线（waitingForClose），不按下
+        let ev2 = feedTimed(&g, open: true, duration: 0.5, startNow: 302.1)
+        check("重挂后恢复有声视为基线不按下", ev2.isEmpty && g.state == .waitingForClose)
+    }
+
+    // 场景 D：正在说话（talking）中途遇路由变化，不误打断；真关麦仍正常松开发送
+    do {
+        var g = R.Gate()
+        _ = feedTimed(&g, open: true, duration: 1.2, startNow: 0)
+        _ = feedTimed(&g, open: false, duration: 0.9, startNow: 1.2)
+        let p = feedTimed(&g, open: true, duration: 0.15, startNow: 2.2)
+        check("进入 talking", p == [.press] && g.state == .talking)
+        g.noteRouteChange(at: 3.0)
+        let keepTalking = feedTimed(&g, open: true, duration: 0.5, startNow: 3.05)
+        check("说话途中路由变化不误松手", keepTalking.isEmpty && g.state == .talking)
+        let rel = feedTimed(&g, open: false, duration: 0.35, startNow: 3.6)
+        check("说话途中真关麦照常松开发送", rel == [.release] && g.state == .armed)
+    }
+}
+
 // MARK: - 可选：真录音
 
 if let path = ProcessInfo.processInfo.environment["CC_EXTMIC_WAV"], let d = FileManager.default.contents(atPath: path) {

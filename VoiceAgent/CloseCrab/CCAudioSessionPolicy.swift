@@ -1329,6 +1329,10 @@ final class CCAudioSessionPolicy {
             let unplugged = reasonEnum == .oldDeviceUnavailable
             let newlyAvailable = reasonEnum == .newDeviceAvailable
             let eventUptime = ProcessInfo.processInfo.systemUptime
+            #if os(iOS)
+                // 0ms 通知外接麦监测器进入路由稳定期，防止摘戴 AirPods 引起的抖动/假零在跳主线程前就误触发开麦。
+                CCExternalMic.monitor.noteRouteChange(at: eventUptime)
+            #endif
             let cat = AVAudioSession.sharedInstance().category.rawValue
                 .replacingOccurrences(of: "AVAudioSessionCategory", with: "")
             Task { @MainActor in

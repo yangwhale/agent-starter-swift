@@ -219,6 +219,7 @@ final class CCBackgroundMic {
             try e.start()
             engine = e
             cancelRetry()
+            CCExternalMic.monitor.noteEngineStarted(at: ProcessInfo.processInfo.systemUptime)
             CCPTTTrace.mark("后台挂麦：开始（\(Int(format.sampleRate)) Hz × \(format.channelCount)）")
             CCAudioSessionPolicy.shared.transitionSignalChanged()
         } catch {

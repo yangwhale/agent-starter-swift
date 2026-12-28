@@ -44,6 +44,11 @@ nonisolated enum CCExternalMicRules {
     static let armHold: TimeInterval = 0.8
     /// 每次开始检测后先丢掉不数的时长（秒）：引擎 / 设备起步那几百毫秒的假全零。
     static let warmup: TimeInterval = 1.0
+    /// 路由变化（如摘戴 AirPods）或常开引擎重挂后的稳定期（秒）：
+    /// 期内不接受「开麦」判定，期内出现的零也不算真实关麦；稳定期结束时若是有声，视为基线而非按下（Chris 12-28 14:41）。
+    static let routeSettleHold: TimeInterval = 2.0
+    /// 稳定期内至少连续观察到这么久的真实全零（秒），才承认当前处于真实关麦态（重挂/路由抖动引入的零不算）。
+    static let stableCloseHold: TimeInterval = 0.3
     /// 判零 / 非零的小块长度（秒）。块内任何一个采样超过容差 ⇒ 这一块算「有声」。
     static let chunk: TimeInterval = 0.01
     /// 「零」的容差，按 int16 刻度：|x| ≤ 2 算零（041.wav 开麦底噪每 10 ms 峰值最小 5）。
@@ -162,6 +167,11 @@ nonisolated enum CCExternalMicRules {
         case talking
     }
 
+    enum SettleReason: String, Equatable, Sendable {
+        case routeChange = "路由变化"
+        case engineRestart = "引擎重挂"
+    }
+
     /// 零 / 非零状态机。音频线程上用（调用方自己加锁），值类型，测试直接推。
     struct Gate: Equatable, Sendable {
         private(set) var state: GateState = .waitingForSignal
@@ -176,12 +186,62 @@ nonisolated enum CCExternalMicRules {
         private var partialOpen = false
         private var partialRate: Double = 0
 
+        /// 路由变化 / 引擎重挂后的稳定期截止时间（单调时钟秒，-.infinity = 不在稳定期）。
+        private(set) var settleUntil: TimeInterval = -.infinity
+        /// 最近一次触发稳定期的起点（单调时钟秒），用于日志打印「路由变化后 …ms」。
+        private(set) var settleStartedAt: TimeInterval = -.infinity
+        /// 最近一次触发稳定期的来源（路由变化 / 引擎重挂）。
+        private(set) var settleReason: SettleReason? = nil
+        /// 最近一次稳定期结束后，是否已经观察到连续 ≥ `stableCloseHold`（300 ms）的真实全零。
+        /// 未观察到真实稳定全零之前，绝不因为重挂/路由抖动后的恢复有声而触发 `.press`。
+        private(set) var hasStableClose: Bool = false
+        /// 当前这次稳定期内是否已经打过一次「忽略开麦」日志（防每个 10ms 小块刷屏）。
+        private var loggedIgnoreForSettle = false
+        /// 被拦下的开麦判定日志（调用方取出写盘）。
+        private var ignoredLogs: [String] = []
+
         init() {}
+
+        /// 取出并清空被拦下的开麦判定日志。
+        mutating func drainIgnoredLogs() -> [String] {
+            guard !ignoredLogs.isEmpty else { return [] }
+            let out = ignoredLogs
+            ignoredLogs.removeAll()
+            return out
+        }
+
+        /// 路由变化（如摘戴 AirPods 导致输出在 Speaker ↔ A2DP 切换）：
+        /// 开启 `routeSettleHold`（2.0s）稳定期，清掉之前可能来自抖动的待命全零，但不打断已经在进行中的录音（`.talking`）。
+        mutating func noteRouteChange(at now: TimeInterval) {
+            settleReason = .routeChange
+            settleStartedAt = now
+            settleUntil = now + CCExternalMicRules.routeSettleHold
+            loggedIgnoreForSettle = false
+            openRun = 0
+            closeRun = 0
+            if state != .talking {
+                hasStableClose = false
+            }
+        }
+
+        /// 常开引擎（重新）启动：开启 `routeSettleHold`（2.0s）稳定期，重挂引入的零不算关麦。
+        mutating func noteEngineStarted(at now: TimeInterval) {
+            settleReason = .engineRestart
+            settleStartedAt = now
+            settleUntil = now + CCExternalMicRules.routeSettleHold
+            loggedIgnoreForSettle = false
+            openRun = 0
+            closeRun = 0
+            if state != .talking {
+                hasStableClose = false
+            }
+        }
 
         /// 喂一块浮点采样（单声道，或多声道里的一路）。跨块凑满 `chunk` 才判一次。
         /// 采样率变了（引擎重挂、换设备）⇒ 没凑满的那一截作废、从新采样率重新数（状态和累计不清）。
         /// 一块很长时可能同时出「松开」和「按下」，按发生顺序返回。
-        mutating func feed(_ samples: UnsafeBufferPointer<Float>, sampleRate: Double) -> [Event] {
+        /// - Parameter now: 单调时钟（秒）；离线旧测试不传时为 `nil`（不启用路由/重挂墙钟稳定期）。
+        mutating func feed(_ samples: UnsafeBufferPointer<Float>, sampleRate: Double, now: TimeInterval? = nil) -> [Event] {
             guard sampleRate > 0 else { return [] }
             if sampleRate != partialRate {
                 partialRate = sampleRate
@@ -195,7 +255,7 @@ nonisolated enum CCExternalMicRules {
                 if x > tol || x < -tol { partialOpen = true }
                 partialCount += 1
                 if partialCount == per {
-                    if let e = step(open: partialOpen, seconds: Double(per) / sampleRate) { out.append(e) }
+                    if let e = step(open: partialOpen, seconds: Double(per) / sampleRate, now: now) { out.append(e) }
                     partialCount = 0
                     partialOpen = false
                 }
@@ -204,12 +264,20 @@ nonisolated enum CCExternalMicRules {
         }
 
         /// 判好的一小块：有声没有、多长。
-        mutating func step(open: Bool, seconds: TimeInterval) -> Event? {
+        mutating func step(open: Bool, seconds: TimeInterval, now: TimeInterval? = nil) -> Event? {
             // 起步那一截不数：假全零不能算关过麦（只在等关麦时才可能处在这段，reset 后才重置）。
             if warmupLeft > 1e-9 {
                 warmupLeft -= seconds
                 return nil
             }
+
+            let inSettle: Bool
+            if let now, settleUntil.isFinite {
+                inSettle = now < settleUntil && now >= settleStartedAt
+            } else {
+                inSettle = false
+            }
+
             if open {
                 openRun += seconds
                 closeRun = 0
@@ -217,21 +285,76 @@ nonisolated enum CCExternalMicRules {
                 closeRun += seconds
                 openRun = 0
             }
+
             // 1e-9：0.01 × 10 在浮点里不一定正好到 0.1
             let slack = 1e-9
+
+            // ⭐ 稳定期内（路由变化 / 引擎重挂后 2.0s 内）：
+            //    - 期内出现的零不算真实关麦（不置 hasStableClose，也不从 waitingForClose 进 armed）；
+            //    - 期内出现有声绝不触发 .press，记录一次忽略日志；
+            //    - 若正在说话（.talking）则照常允许真实关麦松手。
+            if inSettle {
+                if state == .talking {
+                    guard closeRun + slack >= CCExternalMicRules.closeHold else { return nil }
+                    state = .armed
+                    return .release
+                }
+                if state == .armed, open, openRun + slack >= CCExternalMicRules.openHold, !loggedIgnoreForSettle {
+                    loggedIgnoreForSettle = true
+                    let ms = now.map { max(0, Int((($0 - settleStartedAt) * 1000).rounded())) } ?? 0
+                    let why = settleReason == .engineRestart ? "零段来自重挂" : "路由变化后 \(ms)ms"
+                    ignoredLogs.append("外接麦开麦判定忽略（\(why)）")
+                }
+                return nil
+            }
+
+            // 稳定期之外：若此前发生过路由变化 / 引擎重挂，尚未看到稳定期内的真实全零（≥300ms）
+            if settleUntil.isFinite, !hasStableClose {
+                if !open, closeRun + slack >= CCExternalMicRules.stableCloseHold {
+                    hasStableClose = true
+                } else if open, openRun + slack >= CCExternalMicRules.openHold {
+                    // 稳定期结束时仍是有声：把「开着麦」当成基线，不算一次按下！
+                    if state == .armed {
+                        let ms = now.map { max(0, Int((($0 - settleStartedAt) * 1000).rounded())) } ?? 0
+                        let detail = settleReason == .engineRestart
+                            ? "零段来自重挂，稳定期结束有声视为基线"
+                            : "路由变化后 \(ms)ms / 零段来自重挂，有声视为基线"
+                        ignoredLogs.append("外接麦开麦判定忽略（\(detail)）")
+                        state = .waitingForClose
+                        settleUntil = -.infinity
+                        return nil
+                    } else if state == .waitingForSignal {
+                        state = .waitingForClose
+                        settleUntil = -.infinity
+                        return nil
+                    } else if state == .waitingForClose {
+                        settleUntil = -.infinity
+                    }
+                }
+            }
+
             switch state {
             case .waitingForSignal:
                 if openRun + slack >= CCExternalMicRules.openHold { state = .waitingForClose }
                 return nil
             case .waitingForClose:
-                if closeRun + slack >= CCExternalMicRules.armHold { state = .armed }
+                if closeRun + slack >= CCExternalMicRules.armHold {
+                    hasStableClose = true
+                    settleUntil = -.infinity
+                    state = .armed
+                }
                 return nil
             case .armed:
+                if settleUntil.isFinite && !hasStableClose {
+                    // 还在等稳定期内的真实全零：不能开麦。
+                    return nil
+                }
                 guard openRun + slack >= CCExternalMicRules.openHold else { return nil }
                 state = .talking
                 return .press
             case .talking:
                 guard closeRun + slack >= CCExternalMicRules.closeHold else { return nil }
+                hasStableClose = true
                 state = .armed
                 return .release
             }
@@ -239,9 +362,13 @@ nonisolated enum CCExternalMicRules {
 
         /// 停检测（拔掉 / 出模式 / 引擎停了）。正在讲 ⇒ 返回「松开」：**跟松手一样把这段发出去**，不丢。
         /// 之后回到「等信号」—— 重新开始检测（拔插 / 引擎重挂）时第一次有声只算连上，不能直接当按下。
-        mutating func reset() -> Event? {
+        mutating func reset(at now: TimeInterval? = nil, reason: SettleReason = .engineRestart) -> Event? {
             let wasTalking = state == .talking
             self = Gate()
+            if let now {
+                noteEngineStarted(at: now)
+                settleReason = reason
+            }
             return wasTalking ? .release : nil
         }
     }
