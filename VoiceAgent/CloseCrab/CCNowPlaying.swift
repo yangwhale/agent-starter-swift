@@ -440,17 +440,19 @@
                 let msNew = policy.lastBTNewDeviceUptime.map { max(0, Int(((now - $0) * 1000).rounded())) }
                 let msOld = policy.lastBTOldDeviceUptime.map { max(0, Int(((now - $0) * 1000).rounded())) }
                 let msRoute = policy.lastRouteChangeUptime.map { max(0, Int(((now - $0) * 1000).rounded())) }
+                let awaiting = policy.awaitingBTReconnect
                 switch CCVoiceNoteRules.earDetectionFilter(
                     command: cmd,
                     talking: talking,
                     outputIsBluetooth: outBT,
                     outputName: outName,
+                    awaitingBTReconnect: awaiting,
                     msSinceNewBTDevice: msNew,
                     msSinceOldBTDevice: msOld,
                     msSinceRouteChange: msRoute
                 ) {
                 case .allow:
-                    break
+                    CCPTTTrace.mark("入耳检查通过：\(name) 出=\(outName) 等待重连=\(awaiting ? "是" : "否") 距新连=\(msNew.map(String.init) ?? "?")ms")
                 case let .ignoreEarResume(reason):
                     CCPTTTrace.mark(reason)
                     log(reason)

@@ -317,6 +317,12 @@ final class CCAudioSessionPolicy {
     /// 最近一次 `oldDeviceUnavailable`（摘下/断开耳机）的单调时钟（秒）。
     @ObservationIgnored private(set) var lastBTOldDeviceUptime: TimeInterval? = nil
 
+    /// 摘下耳机（`oldDeviceUnavailable`）后，新的蓝牙 `newDeviceAvailable` 还没到达前的重连空窗期。
+    var awaitingBTReconnect: Bool {
+        guard let oldAt = lastBTOldDeviceUptime else { return false }
+        return oldAt > (lastBTNewDeviceUptime ?? -.infinity)
+    }
+
     /// 专用串行切档队列：把耗时 2–4s 的 `AVAudioSession.setCategory` / `setActive` 移出主线程，
     /// 让界面立刻渲染转圈与状态文案；同一时刻只跑一次切档，过期的旧点击自动跳过。
     nonisolated private static let switchQueue = DispatchQueue(label: "cc.audio.policy.switch", qos: .userInitiated)

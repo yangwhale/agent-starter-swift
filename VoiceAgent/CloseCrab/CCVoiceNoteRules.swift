@@ -169,14 +169,18 @@ public nonisolated enum CCVoiceNoteRules {
     /// 规则：
     /// 1. 未在录音时，收到 `play` / `toggle`（以及闲置态 `pause`），若当前出声路由不是蓝牙耳机（如 Speaker / Receiver），
     ///    视为入耳自动恢复或摘耳机残留事件，忽略、不开始录音。
-    /// 2. 未在录音时，刚收到蓝牙耳机 `newDeviceAvailable` 后 1.5 秒内来的 `play`，同样视为入耳恢复，忽略。
-    /// 3. 正在录音时，收到 `pause`（或 `toggle`）且当前出声已非蓝牙耳机、或刚在 1.5 秒内收到 `oldDeviceUnavailable`，
+    /// 2. 未在录音时，收到 `play` / `toggle` 若处于「摘下耳机（`oldDeviceUnavailable`）后、新的 `newDeviceAvailable` 尚未到达」
+    ///    的重连空窗期（`awaitingBTReconnect`），即使 iOS 提前把 `currentRoute.outputs` 切成了 BluetoothHFP（12-28 14:16:03 实证），
+    ///    仍判为入耳自动恢复并忽略。
+    /// 3. 未在录音时，刚收到蓝牙耳机 `newDeviceAvailable` 后 1.5 秒内来的 `play`，同样视为入耳恢复，忽略。
+    /// 4. 正在录音时，收到 `pause`（或 `toggle`）且当前出声已非蓝牙耳机、或刚在 1.5 秒内收到 `oldDeviceUnavailable`，
     ///    视为摘下耳机中断录音：取消并丢弃半截录音，不误发给 bot。
     public static func earDetectionFilter(
         command: RemoteCommandKind,
         talking: Bool,
         outputIsBluetooth: Bool,
         outputName: String,
+        awaitingBTReconnect: Bool = false,
         msSinceNewBTDevice: Int?,
         msSinceOldBTDevice: Int?,
         msSinceRouteChange: Int?
@@ -190,6 +194,10 @@ public nonisolated enum CCVoiceNoteRules {
             if command == .play || command == .toggle {
                 if !outputIsBluetooth {
                     return .ignoreEarResume(reason: "入耳恢复 \(command.rawValue)，忽略（出=\(outDesc) 距路由变化 \(routeMs)ms）")
+                }
+                if awaitingBTReconnect {
+                    let oldMs = msSinceOldBTDevice.map(String.init) ?? routeMs
+                    return .ignoreEarResume(reason: "入耳恢复 \(command.rawValue)，忽略（出=\(outDesc) 距拔出 \(oldMs)ms，newDeviceAvailable尚未到达）")
                 }
                 if command == .play, let newMs = msSinceNewBTDevice, newMs >= 0, newMs <= resumeLimitMs {
                     return .ignoreEarResume(reason: "入耳恢复 play，忽略（出=\(outDesc) 距路由变化 \(newMs)ms）")

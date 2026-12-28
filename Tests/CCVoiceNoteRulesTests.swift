@@ -210,6 +210,20 @@ do {
         check("非蓝牙路由(Receiver)收到 toggle 也忽略", false, "\(togSpeaker)")
     }
 
+    // 真实时序 3（12-28 14:16:03）：14:15:54 摘下(oldDeviceUnavailable)，14:16:02.6 iOS 提前把 currentRoute.outputs
+    // 切成 BluetoothHFP，14:16:03.836 play 到达时 newDeviceAvailable 还要 26ms 才到（awaitingBTReconnect == true）
+    let t3 = R.earDetectionFilter(
+        command: .play, talking: false, outputIsBluetooth: true, outputName: "BluetoothHFP",
+        awaitingBTReconnect: true,
+        msSinceNewBTDevice: 20000, msSinceOldBTDevice: 9646, msSinceRouteChange: 9646
+    )
+    if case let .ignoreEarResume(reason) = t3 {
+        check("⭐ 真实时序3(14:16:03)：currentRoute已提前切回蓝牙但newDeviceAvailable未到仍拦截",
+              reason.contains("入耳恢复 play，忽略") && reason.contains("newDeviceAvailable尚未到达"), reason)
+    } else {
+        check("⭐ 真实时序3(14:16:03)：currentRoute已提前切回蓝牙但newDeviceAvailable未到仍拦截", false, "\(t3)")
+    }
+
     // 规则 2：play 晚于 newDeviceAvailable（出已切回 BluetoothHFP），但在 1.5s 窗内（如 400ms / 1500ms）仍忽略
     let latePlay = R.earDetectionFilter(
         command: .play, talking: false, outputIsBluetooth: true, outputName: "BluetoothHFP",
