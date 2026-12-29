@@ -23,6 +23,11 @@ extension EnvironmentValues {
   /// Called with the content node when the trigger fires; return `true` when handled, `false` to
   /// fall back to the sheet. `nil` (the default) always uses the sheet.
   @Entry public var a2uiModalPresenter: (@MainActor (Node) -> Bool)? = nil
+
+  /// When `true`, the host owns the ``A2UIAudioPlayerModel`` it passed to ``A2UIAudioPlayer``: the
+  /// view neither loads `url` nor tears the player down when it disappears, so playback survives
+  /// scrolling and card updates.
+  @Entry public var a2uiHostManagedAudio: Bool = false
 }
 
 extension View {

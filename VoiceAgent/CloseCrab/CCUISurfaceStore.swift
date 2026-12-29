@@ -241,7 +241,10 @@ final class CCUISurfaceStore {
             return false
         }
 
-        let parsedSID = ingestMessagesJSON(msgsJSON, isMock: isMock)
+        // 投屏卡先到一份只有图的，录音合成好再来一份「图 ＋ 播放条」：在原来的 Surface 上改组件，不拆了重建，
+        // 图不重新加载、动画不从头放、录音不断。
+        let parsedSID = template == "show" && !sid.isEmpty && updateInPlace(sid, msgsJSON: msgsJSON)
+            ? sid : ingestMessagesJSON(msgsJSON, isMock: isMock)
         let effectiveSID = !sid.isEmpty ? sid : (parsedSID ?? "")
         guard !effectiveSID.isEmpty else { return false }
 
@@ -285,6 +288,42 @@ final class CCUISurfaceStore {
 
         revision += 1
         return true
+    }
+
+    /// 快照固定是 `[deleteSurface, createSurface]`。这张卡已经画着、清单也没变，就把 `createSurface` 换成官方的
+    /// `updateComponents`（＋ `updateDataModel`）交给渲染器。不满足 / 没改成 ⇒ false，调用方照常整张重建。
+    private func updateInPlace(_ sid: String, msgsJSON: String) -> Bool {
+        guard let vm = surface(for: sid), vm.rootNode != nil,
+              let msgs = (try? JSONSerialization.jsonObject(with: Data(msgsJSON.utf8))) as? [[String: Any]],
+              msgs.count == 2, msgs[0]["deleteSurface"] != nil,
+              let create = msgs[1]["createSurface"] as? [String: Any], create["surfaceId"] as? String == sid,
+              let components = create["components"] as? [[String: Any]], !components.isEmpty
+        else { return false }
+        let version = msgs[1]["version"] ?? "v1.0"
+        var out: [[String: Any]] = [["version": version, "updateComponents": ["surfaceId": sid, "components": components]]]
+        if let data = create["dataModel"] as? [String: Any], !data.isEmpty {
+            out.append(["version": version, "updateDataModel": ["surfaceId": sid, "path": "/", "value": data]])
+        }
+        do {
+            for m in out {
+                let s = String(decoding: try JSONSerialization.data(withJSONObject: m), as: UTF8.self)
+                processor.process(message: try parser.parse(jsonString: s))
+            }
+        } catch {
+            CCDiagLog.log("CCUISurfaceStore", "\(roomName) 原地更新 \(sid) 失败，整张重建：\(error.localizedDescription)")
+            return false
+        }
+        // 新快照里的组件都得在；少了就是渲染器没收下，退回整张重建
+        let want = Set(components.compactMap { $0["id"] as? String })
+        guard surface(for: sid) === vm, let root = vm.rootNode, want.isSubset(of: Self.nodeIDs(root)) else {
+            CCDiagLog.log("CCUISurfaceStore", "\(roomName) 原地更新 \(sid) 没生效，整张重建")
+            return false
+        }
+        return true
+    }
+
+    private static func nodeIDs(_ n: Node) -> Set<String> {
+        n.allChildNodes.reduce(into: [n.id]) { $0.formUnion(nodeIDs($1)) }
     }
 
     @discardableResult

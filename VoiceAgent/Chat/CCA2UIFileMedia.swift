@@ -6,7 +6,7 @@ import BasicCatalogSwiftUI
 import ImageIO
 import SwiftUI
 
-/// Basic 清单，把 `Image` / `Video` 两个组件的画法换成「先认 `cc-file://<附件 id>`」的版本
+/// Basic 清单，把 `Image` / `Video` / `AudioPlayer` 三个组件的画法换成「先认 `cc-file://<附件 id>`」的版本
 /// （服务端 `docs/a2ui-app-handoff.md` §13）。组件名、属性、schema 都是官方的；别的地址原样交给官方组件。
 /// Mac 上 `Modal` 还是官方的，只是投屏卡「放大看」的内容改在独立窗口里打开（`CCProjector`）。
 enum CCA2UICatalogs {
@@ -17,6 +17,9 @@ enum CCA2UICatalogs {
         }
         if let video = base.components["Video"] {
             c.components["Video"] = ComponentImplementation(api: video) { CCA2UIVideo(node: $0) }
+        }
+        if let audio = base.components["AudioPlayer"] {
+            c.components["AudioPlayer"] = ComponentImplementation(api: audio) { CCA2UIAudio(node: $0) }
         }
         #if os(macOS)
         if let modal = base.components["Modal"] {
@@ -130,8 +133,6 @@ struct CCFileMediaView<Content: View>: View {
     @State private var gaveUp = false
     @State private var round = 0
 
-    private static var waits: [Double] { [0.5, 1, 1, 2, 2, 3, 3, 5, 5, 5, 8, 8, 8, 8] }
-
     var body: some View {
         if let slot, let url = CCFileStore.shared.fullURL(room: slot.name, id: id) {
             content(url)
@@ -168,13 +169,23 @@ struct CCFileMediaView<Content: View>: View {
 
     private func load() async {
         guard let slot else { gaveUp = true; return }
-        for wait in Self.waits {
-            // 落盘后 `CCFileStore.revision` 会变，body 自己换成内容；这里只管把它要过来
-            if await CCFileStore.shared.fetch(slot, id: id, variant: .full) != nil || expired { return }
+        // 落盘后 `CCFileStore.revision` 会变，body 自己换成内容；这里只管把它要过来
+        if await CCFileFetch.wait(slot, id: id) == .gaveUp { gaveUp = true }
+    }
+}
+
+/// 把附件要到本地。附件可能比卡片晚到，取不到先接着等，前后约一分钟。
+enum CCFileFetch {
+    enum Outcome { case ready, expired, gaveUp, cancelled }
+
+    static func wait(_ slot: CCRoomSlot, id: String) async -> Outcome {
+        for wait in [0.5, 1, 1, 2, 2, 3, 3, 5, 5, 5, 8, 8, 8, 8] {
+            if await CCFileStore.shared.fetch(slot, id: id, variant: .full) != nil { return .ready }
+            if CCFileStore.shared.status(room: slot.name, id: id, variant: .full) == .expired { return .expired }
             try? await Task.sleep(for: .seconds(wait))
-            if Task.isCancelled { return }
+            if Task.isCancelled { return .cancelled }
         }
-        gaveUp = true
+        return .gaveUp
     }
 }
 

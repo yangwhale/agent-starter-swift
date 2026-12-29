@@ -20,7 +20,9 @@ import Observation
 @MainActor
 @Observable
 public final class A2UIAudioPlayerModel {
-  var isPlaying = false
+  public internal(set) var isPlaying = false
+  /// Called when playback starts, so a host can keep a single player audible.
+  @ObservationIgnored public var onPlay: (() -> Void)?
   var currentTime: Double = 0
   var duration: Double = 0
   var isScrubbing = false
@@ -59,6 +61,30 @@ public final class A2UIAudioPlayerModel {
       cleanUp()
       return
     }
+    load(url: url)
+  }
+
+  /// Loads a local file the host resolved itself (`sanitizeMediaURL` only accepts remote URLs).
+  public func load(fileURL: URL) {
+    guard fileURL.isFileURL else { return }
+    load(url: fileURL)
+    // The time observer only fires once playback starts; a local file can show its length right away.
+    guard duration == 0, let asset = player?.currentItem?.asset else { return }
+    Task { [weak self] in
+      guard let seconds = try? await asset.load(.duration).seconds, seconds.isFinite, seconds > 0,
+        let self, self.currentURL == fileURL, self.duration == 0
+      else { return }
+      self.duration = seconds
+    }
+  }
+
+  public func pause() {
+    guard isPlaying else { return }
+    player?.pause()
+    isPlaying = false
+  }
+
+  private func load(url: URL) {
     // Compare the parsed URL so whitespace around an already loaded URL keeps playback going.
     guard url != currentURL else { return }
     cleanUp()
@@ -117,6 +143,7 @@ public final class A2UIAudioPlayerModel {
       }
       player.play()
       isPlaying = true
+      onPlay?()
     }
   }
 

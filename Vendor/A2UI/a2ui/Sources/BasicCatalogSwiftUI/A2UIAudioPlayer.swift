@@ -35,6 +35,7 @@ extension BasicCatalogImplementation {
 public struct A2UIAudioPlayer: View {
   public let node: Node
   @Environment(\.a2uiLazyMediaLoading) private var lazyMediaLoading
+  @Environment(\.a2uiHostManagedAudio) private var hostManaged
   @State private var model: A2UIAudioPlayerModel
 
   public init(
@@ -64,7 +65,7 @@ public struct A2UIAudioPlayer: View {
 
       HStack(spacing: 12) {
         Button(action: {
-          if lazyMediaLoading && model.player == nil {
+          if !hostManaged && lazyMediaLoading && model.player == nil {
             model.load(urlString: urlString)
           }
           model.togglePlay()
@@ -111,11 +112,12 @@ public struct A2UIAudioPlayer: View {
     .clipShape(.rect(cornerRadius: 10))
     .frame(maxWidth: .infinity)
     .onAppear {
-      guard !lazyMediaLoading else { return }
+      guard !lazyMediaLoading, !hostManaged else { return }
       model.load(urlString: urlString)
     }
     .a2uiAccessibilityElement(for: node, children: .contain)
     .onChange(of: urlString) { _, newURL in
+      guard !hostManaged else { return }
       if lazyMediaLoading {
         model.cleanUp()
       } else {
@@ -123,6 +125,7 @@ public struct A2UIAudioPlayer: View {
       }
     }
     .onDisappear {
+      guard !hostManaged else { return }
       model.cleanUp()
     }
   }
