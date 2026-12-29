@@ -43,6 +43,11 @@ struct CCChatPage<Composer: View>: View {
 }
 
 #if os(macOS)
+    import A2UICore
+    import A2UISwiftUI
+    import AppKit
+    import BasicCatalogSwiftUI
+
     /// Mac 本期的列表：SwiftUI 懒列表、底部锚点，数据只读仓库（每一行一个 id、按 oseq 排）。
     /// 往上翻着时新消息会把内容往上推（SwiftUI 列表挡不住，S5–S7 本期豁免，第二期换 `NSCollectionView`）。
     struct CCChatListMac: View {
@@ -55,12 +60,17 @@ struct CCChatPage<Composer: View>: View {
         @State private var jumpToken = 0
         /// 右键浮层（含表情浮条）：跟老界面一样挂在整个聊天区上（SwiftUI 列表，坐标系连得上）。
         @State private var menuHost = CCMessageMenuHost()
+        @State private var demoAutoLoadedRoom: String?
+        @State private var snapshotCaptured = false
 
         private static let bottomAnchorID = "__cc_mac_chat_bottom__"
 
         var body: some View {
             let feed = slot.feed
             _ = feed.revision
+            let uiStore = slot.uiStore
+            _ = uiStore.revision
+            let demoIDs = uiStore.demoSurfaceIDs
             // 行的值本身进 ForEach 数据（`CCChatDisplayRow`）：只改状态的那一行也会重画（Chris 12-17 15:46）
             let rows = feed.store.displayRows()
             let lastRow = rows.last
@@ -82,9 +92,22 @@ struct CCChatPage<Composer: View>: View {
                                     .padding(.top, CGFloat(gap))
                                     .id(r.id)
                             }
+                            ForEach(Array(demoIDs.enumerated()), id: \.element) { idx, sid in
+                                if let vm = uiStore.surface(for: sid), vm.rootNode != nil {
+                                    let prevSender: String? = idx == 0 ? rows.last?.item.side.rawValue : CCChatItem.Side.bot.rawValue
+                                    let gap = CCChatListRules.rowSpacing(
+                                        previousSender: prevSender,
+                                        currentSender: CCChatItem.Side.bot.rawValue,
+                                        showsTime: false
+                                    )
+                                    CCUISurfaceRow(surfaceID: sid, viewModel: vm, slot: slot, chatWidth: width)
+                                        .padding(.top, CGFloat(gap))
+                                        .id("cck-\(sid)")
+                                }
+                            }
                             if working {
                                 let workingGap = CCChatListRules.rowSpacing(
-                                    previousSender: rows.last?.item.side.rawValue,
+                                    previousSender: demoIDs.isEmpty ? rows.last?.item.side.rawValue : CCChatItem.Side.bot.rawValue,
                                     currentSender: CCChatItem.Side.bot.rawValue,
                                     showsTime: false
                                 )
@@ -149,9 +172,19 @@ struct CCChatPage<Composer: View>: View {
                         }
                     }
                 }
+                .onChange(of: demoIDs) { _, ids in
+                    if !ids.isEmpty {
+                        proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                    }
+                }
                 .onAppear {
                     lastSeenLocal = rows.map(\.item.local).max() ?? 0
+                    if UserDefaults.standard.bool(forKey: "ccA2UIDemo"), demoAutoLoadedRoom != slot.name {
+                        demoAutoLoadedRoom = slot.name
+                        slot.uiStore.loadDemoCards()
+                    }
                     proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                    captureDemoSnapshotsIfRequested()
                 }
                 .onChange(of: feed.macJump) { _, id in
                     guard let id else { return }
@@ -191,6 +224,59 @@ struct CCChatPage<Composer: View>: View {
             .coordinateSpace(.named(CCMessageMenuHost.space))
             .overlay { CCMessageMenuOverlay(host: menuHost) }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        }
+
+        private func captureDemoSnapshotsIfRequested() {
+            guard !snapshotCaptured,
+                  let folderName = UserDefaults.standard.string(forKey: "ccA2UISnapshot"),
+                  !folderName.isEmpty else { return }
+            snapshotCaptured = true
+            let store = slot.uiStore
+            Task { @MainActor in
+                if store.demoSurfaceIDs.isEmpty {
+                    store.loadDemoCards()
+                }
+                try? await Task.sleep(for: .milliseconds(1600))
+                guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+                let outDir = docs.appendingPathComponent(folderName, isDirectory: true)
+                try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+                if let win = NSApp.windows.first(where: { $0.isVisible }) ?? NSApp.windows.first,
+                   let contentView = win.contentView {
+                    let bounds = contentView.bounds
+                    if let rep = contentView.bitmapImageRepForCachingDisplay(in: bounds) {
+                        contentView.cacheDisplay(in: bounds, to: rep)
+                        if let png = rep.representation(using: .png, properties: [:]) {
+                            try? png.write(to: outDir.appendingPathComponent("mac-chat-window.png"))
+                        }
+                    }
+                }
+
+                for (sid, filename) in [
+                    (CCUIMockCards.choiceSurfaceID, "mac-card-choice.png"),
+                    (CCUIMockCards.confirmSurfaceID, "mac-card-confirm.png"),
+                ] {
+                    if let vm = store.surface(for: sid) {
+                        let cardView = Surface(viewModel: vm, catalogs: BasicCatalogImplementation.allCatalogs)
+                            .frame(width: 480, alignment: .leading)
+                            .padding(16)
+                            .background(Color(nsColor: .windowBackgroundColor))
+                        let host = NSHostingView(rootView: cardView)
+                        host.layoutSubtreeIfNeeded()
+                        let fit = host.fittingSize
+                        let w = max(fit.width, 512)
+                        let h = max(fit.height, 120)
+                        host.frame = NSRect(x: 0, y: 0, width: w, height: h)
+                        host.layoutSubtreeIfNeeded()
+                        if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                            host.cacheDisplay(in: host.bounds, to: rep)
+                            if let png = rep.representation(using: .png, properties: [:]) {
+                                try? png.write(to: outDir.appendingPathComponent(filename))
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 #endif

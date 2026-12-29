@@ -34,6 +34,8 @@ final class CCRoomSlot: Identifiable {
     let attach: CCAttachSender
     /// 新聊天页的仓库 ＋ LiveKit 那一层（`feat/chat-pipeline`，`CCChatFeed`）。**一个槽位一份**。
     let feed: CCChatFeed
+    /// A2UI Surface 状态仓库（收 `cc.ui` 文本流、发 `cc.ui.action` / `cc.ui.sync` RPC）。**一个槽位一份**。
+    let uiStore: CCUISurfaceStore
 
     /// 输入框上挂着的引用（App「引用」第一期，2026-12-15，`docs/quote-design.md` §2）。**跟着会话走**：
     /// 一个槽位一条，切出去再切回来还在，不会带到别的会话；再点别的「引用」就替换；App 重启不保留（第一期只在内存里）。
@@ -150,6 +152,7 @@ final class CCRoomSlot: Identifiable {
         chatSync = CCChatSync(room: session.room, roomName: name, voiceNote: voiceNote)
         attach = CCAttachSender(session: session, roomName: name)
         feed = CCChatFeed(room: session.room, roomName: name)
+        uiStore = CCUISurfaceStore(room: session.room, roomName: name)
         quickReply.feed = feed
         feed.onReplyLogs = { [weak bs = botStatus] pairs in bs?.noteReplyLogs(pairs) }
         if CCChatPipeline.enabled {
@@ -571,6 +574,7 @@ final class CCRoomSlot: Identifiable {
         #endif
         // bot 那张嘴刚进房间（连上 / 重连 / 服务端重启回来）→ 补拉断线期间的聊天记录。
         if CCChatPipeline.enabled { feed.observe() } else { chatSync.observe() }
+        uiStore.publishCapabilitiesIfNeeded()
 
         let ac = session.agent.isConnected
         if ac != agentConnected {

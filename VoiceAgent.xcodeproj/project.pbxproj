@@ -15,6 +15,50 @@
 		B5E1B9122D14E9F500A38CB6 /* LiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = B5E1B9112D14E9F500A38CB6 /* LiveKit */; };
 		CC1A00000000000000000002 /* CloseCrabActivity.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CC1A00000000000000000001 /* CloseCrabActivity.appex */; platformFilters = (ios, ); settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		CC3C00000000000000000002 /* CloseCrabWatchWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CC3C00000000000000000001 /* CloseCrabWatchWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		AA2U00900000000000000002 /* BasicCatalogBundleShim.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2U00900000000000000001 /* BasicCatalogBundleShim.swift */; };
+		AA2U00990000000000000002 /* AVKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00990000000000000001 /* AVKit.framework */; };
+		AA2U00990000000000000003 /* AVKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00990000000000000001 /* AVKit.framework */; };
+		AA2U02010000000000000002 /* PluralCategories.stringsdict in Resources */ = {isa = PBXBuildFile; fileRef = AA2U02010000000000000001 /* PluralCategories.stringsdict */; };
+		AA2U02020000000000000002 /* schema.json in Resources */ = {isa = PBXBuildFile; fileRef = AA2U02020000000000000001 /* schema.json */; };
+		AA2U02030000000000000002 /* applicator.json in Resources */ = {isa = PBXBuildFile; fileRef = AA2U02030000000000000001 /* applicator.json */; };
+		AA2U02040000000000000002 /* content.json in Resources */ = {isa = PBXBuildFile; fileRef = AA2U02040000000000000001 /* content.json */; };
+		AA2U02050000000000000002 /* core.json in Resources */ = {isa = PBXBuildFile; fileRef = AA2U02050000000000000001 /* core.json */; };
+		AA2U02060000000000000002 /* format-annotation.json in Resources */ = {isa = PBXBuildFile; fileRef = AA2U02060000000000000001 /* format-annotation.json */; };
+		AA2U02070000000000000002 /* meta-data.json in Resources */ = {isa = PBXBuildFile; fileRef = AA2U02070000000000000001 /* meta-data.json */; };
+		AA2U02080000000000000002 /* unevaluated.json in Resources */ = {isa = PBXBuildFile; fileRef = AA2U02080000000000000001 /* unevaluated.json */; };
+		AA2U02090000000000000002 /* validation.json in Resources */ = {isa = PBXBuildFile; fileRef = AA2U02090000000000000001 /* validation.json */; };
+		AA2U00010000000000000002 /* libInternalCollectionsUtilities.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00010000000000000001 /* libInternalCollectionsUtilities.a */; };
+		AA2U00020000000000000002 /* libOrderedCollections.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00020000000000000001 /* libOrderedCollections.a */; };
+		AA2U0102010000000000000002 /* libInternalCollectionsUtilities.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00010000000000000001 /* libInternalCollectionsUtilities.a */; };
+		AA2U00030000000000000002 /* libOrderedJSON.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00030000000000000001 /* libOrderedJSON.a */; };
+		AA2U0103020000000000000002 /* libOrderedCollections.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00020000000000000001 /* libOrderedCollections.a */; };
+		AA2U00040000000000000002 /* libJSONSchema.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00040000000000000001 /* libJSONSchema.a */; };
+		AA2U0104030000000000000002 /* libOrderedJSON.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00030000000000000001 /* libOrderedJSON.a */; };
+		AA2U0104020000000000000002 /* libOrderedCollections.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00020000000000000001 /* libOrderedCollections.a */; };
+		AA2U00050000000000000002 /* libA2UIJSON.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00050000000000000001 /* libA2UIJSON.a */; };
+		AA2U0105040000000000000002 /* libJSONSchema.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00040000000000000001 /* libJSONSchema.a */; };
+		AA2U0105030000000000000002 /* libOrderedJSON.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00030000000000000001 /* libOrderedJSON.a */; };
+		AA2U00060000000000000002 /* libA2UICore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00060000000000000001 /* libA2UICore.a */; };
+		AA2U0106050000000000000002 /* libA2UIJSON.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00050000000000000001 /* libA2UIJSON.a */; };
+		AA2U0106040000000000000002 /* libJSONSchema.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00040000000000000001 /* libJSONSchema.a */; };
+		AA2U0106030000000000000002 /* libOrderedJSON.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00030000000000000001 /* libOrderedJSON.a */; };
+		AA2U0106020000000000000002 /* libOrderedCollections.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00020000000000000001 /* libOrderedCollections.a */; };
+		AA2U00070000000000000002 /* libBasicCatalog.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00070000000000000001 /* libBasicCatalog.a */; };
+		AA2U0107060000000000000002 /* libA2UICore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00060000000000000001 /* libA2UICore.a */; };
+		AA2U0107050000000000000002 /* libA2UIJSON.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00050000000000000001 /* libA2UIJSON.a */; };
+		AA2U0107040000000000000002 /* libJSONSchema.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00040000000000000001 /* libJSONSchema.a */; };
+		AA2U0107030000000000000002 /* libOrderedJSON.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00030000000000000001 /* libOrderedJSON.a */; };
+		AA2U00080000000000000002 /* libA2UISwiftUI.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00080000000000000001 /* libA2UISwiftUI.a */; };
+		AA2U0108060000000000000002 /* libA2UICore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00060000000000000001 /* libA2UICore.a */; };
+		AA2U0108050000000000000002 /* libA2UIJSON.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00050000000000000001 /* libA2UIJSON.a */; };
+		AA2U0108040000000000000002 /* libJSONSchema.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00040000000000000001 /* libJSONSchema.a */; };
+		AA2U0108030000000000000002 /* libOrderedJSON.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00030000000000000001 /* libOrderedJSON.a */; };
+		AA2U00090000000000000002 /* libBasicCatalogSwiftUI.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00090000000000000001 /* libBasicCatalogSwiftUI.a */; };
+		AA2U0109060000000000000002 /* libA2UICore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00060000000000000001 /* libA2UICore.a */; };
+		AA2U0109080000000000000002 /* libA2UISwiftUI.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00080000000000000001 /* libA2UISwiftUI.a */; };
+		AA2U0109070000000000000002 /* libBasicCatalog.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00070000000000000001 /* libBasicCatalog.a */; };
+		AA2U0109030000000000000002 /* libOrderedJSON.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00030000000000000001 /* libOrderedJSON.a */; };
+		AA2U0109040000000000000002 /* libJSONSchema.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA2U00040000000000000001 /* libJSONSchema.a */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -45,6 +89,230 @@
 			proxyType = 1;
 			remoteGlobalIDString = CC3C0000000000000000000B;
 			remoteInfo = CloseCrabWatchWidget;
+		};
+		AA2U00010000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0001000000000000000B;
+			remoteInfo = InternalCollectionsUtilities;
+		};
+		AA2U00020000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0002000000000000000B;
+			remoteInfo = OrderedCollections;
+		};
+		AA2U0102010000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0001000000000000000B;
+			remoteInfo = InternalCollectionsUtilities;
+		};
+		AA2U00030000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0003000000000000000B;
+			remoteInfo = OrderedJSON;
+		};
+		AA2U0103020000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0002000000000000000B;
+			remoteInfo = OrderedCollections;
+		};
+		AA2U00040000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0004000000000000000B;
+			remoteInfo = JSONSchema;
+		};
+		AA2U0104030000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0003000000000000000B;
+			remoteInfo = OrderedJSON;
+		};
+		AA2U0104020000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0002000000000000000B;
+			remoteInfo = OrderedCollections;
+		};
+		AA2U00050000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0005000000000000000B;
+			remoteInfo = A2UIJSON;
+		};
+		AA2U0105040000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0004000000000000000B;
+			remoteInfo = JSONSchema;
+		};
+		AA2U0105030000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0003000000000000000B;
+			remoteInfo = OrderedJSON;
+		};
+		AA2U00060000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0006000000000000000B;
+			remoteInfo = A2UICore;
+		};
+		AA2U0106050000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0005000000000000000B;
+			remoteInfo = A2UIJSON;
+		};
+		AA2U0106040000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0004000000000000000B;
+			remoteInfo = JSONSchema;
+		};
+		AA2U0106030000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0003000000000000000B;
+			remoteInfo = OrderedJSON;
+		};
+		AA2U0106020000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0002000000000000000B;
+			remoteInfo = OrderedCollections;
+		};
+		AA2U00070000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0007000000000000000B;
+			remoteInfo = BasicCatalog;
+		};
+		AA2U0107060000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0006000000000000000B;
+			remoteInfo = A2UICore;
+		};
+		AA2U0107050000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0005000000000000000B;
+			remoteInfo = A2UIJSON;
+		};
+		AA2U0107040000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0004000000000000000B;
+			remoteInfo = JSONSchema;
+		};
+		AA2U0107030000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0003000000000000000B;
+			remoteInfo = OrderedJSON;
+		};
+		AA2U00080000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0008000000000000000B;
+			remoteInfo = A2UISwiftUI;
+		};
+		AA2U0108060000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0006000000000000000B;
+			remoteInfo = A2UICore;
+		};
+		AA2U0108050000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0005000000000000000B;
+			remoteInfo = A2UIJSON;
+		};
+		AA2U0108040000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0004000000000000000B;
+			remoteInfo = JSONSchema;
+		};
+		AA2U0108030000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0003000000000000000B;
+			remoteInfo = OrderedJSON;
+		};
+		AA2U00090000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0009000000000000000B;
+			remoteInfo = BasicCatalogSwiftUI;
+		};
+		AA2U0109060000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0006000000000000000B;
+			remoteInfo = A2UICore;
+		};
+		AA2U0109080000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0008000000000000000B;
+			remoteInfo = A2UISwiftUI;
+		};
+		AA2U0109070000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0007000000000000000B;
+			remoteInfo = BasicCatalog;
+		};
+		AA2U0109030000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0003000000000000000B;
+			remoteInfo = OrderedJSON;
+		};
+		AA2U0109040000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B5B5E3AA2D124AE00099C9BE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA2U0004000000000000000B;
+			remoteInfo = JSONSchema;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -92,6 +360,26 @@
 		B5B5E3B22D124AE00099C9BE /* VoiceAgent.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VoiceAgent.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		CC1A00000000000000000001 /* CloseCrabActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = CloseCrabActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		CC3C00000000000000000001 /* CloseCrabWatchWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = CloseCrabWatchWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA2U00900000000000000001 /* BasicCatalogBundleShim.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BasicCatalogBundleShim.swift; path = Vendor/A2UI/Shims/BasicCatalogBundleShim.swift; sourceTree = "<group>"; };
+		AA2U00990000000000000001 /* AVKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVKit.framework; path = System/Library/Frameworks/AVKit.framework; sourceTree = SDKROOT; };
+		AA2U02010000000000000001 /* PluralCategories.stringsdict */ = {isa = PBXFileReference; lastKnownFileType = text.plist.stringsdict; name = PluralCategories.stringsdict; path = Vendor/A2UI/a2ui/Sources/BasicCatalog/Resources/PluralCategories.stringsdict; sourceTree = "<group>"; };
+		AA2U02020000000000000001 /* schema.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = schema.json; path = Vendor/A2UI/swift-json-schema/Sources/JSONSchema/Resources/draft2020-12/schema.json; sourceTree = "<group>"; };
+		AA2U02030000000000000001 /* applicator.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = applicator.json; path = Vendor/A2UI/swift-json-schema/Sources/JSONSchema/Resources/draft2020-12/meta/applicator.json; sourceTree = "<group>"; };
+		AA2U02040000000000000001 /* content.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = content.json; path = Vendor/A2UI/swift-json-schema/Sources/JSONSchema/Resources/draft2020-12/meta/content.json; sourceTree = "<group>"; };
+		AA2U02050000000000000001 /* core.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = core.json; path = Vendor/A2UI/swift-json-schema/Sources/JSONSchema/Resources/draft2020-12/meta/core.json; sourceTree = "<group>"; };
+		AA2U02060000000000000001 /* format-annotation.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = format-annotation.json; path = Vendor/A2UI/swift-json-schema/Sources/JSONSchema/Resources/draft2020-12/meta/format-annotation.json; sourceTree = "<group>"; };
+		AA2U02070000000000000001 /* meta-data.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = meta-data.json; path = Vendor/A2UI/swift-json-schema/Sources/JSONSchema/Resources/draft2020-12/meta/meta-data.json; sourceTree = "<group>"; };
+		AA2U02080000000000000001 /* unevaluated.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = unevaluated.json; path = Vendor/A2UI/swift-json-schema/Sources/JSONSchema/Resources/draft2020-12/meta/unevaluated.json; sourceTree = "<group>"; };
+		AA2U02090000000000000001 /* validation.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = validation.json; path = Vendor/A2UI/swift-json-schema/Sources/JSONSchema/Resources/draft2020-12/meta/validation.json; sourceTree = "<group>"; };
+		AA2U00010000000000000001 /* libInternalCollectionsUtilities.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libInternalCollectionsUtilities.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA2U00020000000000000001 /* libOrderedCollections.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libOrderedCollections.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA2U00030000000000000001 /* libOrderedJSON.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libOrderedJSON.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA2U00040000000000000001 /* libJSONSchema.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libJSONSchema.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA2U00050000000000000001 /* libA2UIJSON.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libA2UIJSON.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA2U00060000000000000001 /* libA2UICore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libA2UICore.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA2U00070000000000000001 /* libBasicCatalog.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libBasicCatalog.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA2U00080000000000000001 /* libA2UISwiftUI.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libA2UISwiftUI.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA2U00090000000000000001 /* libBasicCatalogSwiftUI.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libBasicCatalogSwiftUI.a; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -148,6 +436,27 @@
 			);
 			target = CC3C0000000000000000000B /* CloseCrabWatchWidget */;
 		};
+		AA2U00040000000000000006 /* Exceptions for "JSONSchema" folder in "JSONSchema" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Resources/draft2020-12/schema.json,
+				Resources/draft2020-12/meta/applicator.json,
+				Resources/draft2020-12/meta/content.json,
+				Resources/draft2020-12/meta/core.json,
+				Resources/draft2020-12/meta/format-annotation.json,
+				Resources/draft2020-12/meta/meta-data.json,
+				Resources/draft2020-12/meta/unevaluated.json,
+				Resources/draft2020-12/meta/validation.json,
+			);
+			target = AA2U0004000000000000000B /* JSONSchema */;
+		};
+		AA2U00070000000000000006 /* Exceptions for "BasicCatalog" folder in "BasicCatalog" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Resources/PluralCategories.stringsdict,
+			);
+			target = AA2U0007000000000000000B /* BasicCatalog */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -190,6 +499,57 @@
 			path = CloseCrabWatchWidget;
 			sourceTree = "<group>";
 		};
+		AA2U00010000000000000005 /* InternalCollectionsUtilities */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Vendor/A2UI/swift-collections/Sources/InternalCollectionsUtilities;
+			sourceTree = "<group>";
+		};
+		AA2U00020000000000000005 /* OrderedCollections */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Vendor/A2UI/swift-collections/Sources/OrderedCollections;
+			sourceTree = "<group>";
+		};
+		AA2U00030000000000000005 /* OrderedJSON */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Vendor/A2UI/swift-json-schema/Sources/OrderedJSON;
+			sourceTree = "<group>";
+		};
+		AA2U00040000000000000005 /* JSONSchema */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				AA2U00040000000000000006 /* Exceptions for "JSONSchema" folder in "JSONSchema" target */,
+			);
+			path = Vendor/A2UI/swift-json-schema/Sources/JSONSchema;
+			sourceTree = "<group>";
+		};
+		AA2U00050000000000000005 /* A2UIJSON */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Vendor/A2UI/a2ui/Sources/A2UIJSON;
+			sourceTree = "<group>";
+		};
+		AA2U00060000000000000005 /* A2UICore */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Vendor/A2UI/a2ui/Sources/A2UICore;
+			sourceTree = "<group>";
+		};
+		AA2U00070000000000000005 /* BasicCatalog */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				AA2U00070000000000000006 /* Exceptions for "BasicCatalog" folder in "BasicCatalog" target */,
+			);
+			path = Vendor/A2UI/a2ui/Sources/BasicCatalog;
+			sourceTree = "<group>";
+		};
+		AA2U00080000000000000005 /* A2UISwiftUI */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Vendor/A2UI/a2ui/Sources/A2UISwiftUI;
+			sourceTree = "<group>";
+		};
+		AA2U00090000000000000005 /* BasicCatalogSwiftUI */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Vendor/A2UI/a2ui/Sources/BasicCatalogSwiftUI;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -215,6 +575,16 @@
 			files = (
 				B5E1B90F2D14E9EC00A38CB6 /* LiveKitComponents in Frameworks */,
 				B5E1B9122D14E9F500A38CB6 /* LiveKit in Frameworks */,
+				AA2U00010000000000000002 /* libInternalCollectionsUtilities.a in Frameworks */,
+				AA2U00020000000000000002 /* libOrderedCollections.a in Frameworks */,
+				AA2U00030000000000000002 /* libOrderedJSON.a in Frameworks */,
+				AA2U00040000000000000002 /* libJSONSchema.a in Frameworks */,
+				AA2U00050000000000000002 /* libA2UIJSON.a in Frameworks */,
+				AA2U00060000000000000002 /* libA2UICore.a in Frameworks */,
+				AA2U00070000000000000002 /* libBasicCatalog.a in Frameworks */,
+				AA2U00080000000000000002 /* libA2UISwiftUI.a in Frameworks */,
+				AA2U00090000000000000002 /* libBasicCatalogSwiftUI.a in Frameworks */,
+				AA2U00990000000000000002 /* AVKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -232,6 +602,94 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA2U00010000000000000009 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA2U00020000000000000009 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA2U0102010000000000000002 /* libInternalCollectionsUtilities.a in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA2U00030000000000000009 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA2U0103020000000000000002 /* libOrderedCollections.a in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA2U00040000000000000009 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA2U0104030000000000000002 /* libOrderedJSON.a in Frameworks */,
+				AA2U0104020000000000000002 /* libOrderedCollections.a in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA2U00050000000000000009 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA2U0105040000000000000002 /* libJSONSchema.a in Frameworks */,
+				AA2U0105030000000000000002 /* libOrderedJSON.a in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA2U00060000000000000009 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA2U0106050000000000000002 /* libA2UIJSON.a in Frameworks */,
+				AA2U0106040000000000000002 /* libJSONSchema.a in Frameworks */,
+				AA2U0106030000000000000002 /* libOrderedJSON.a in Frameworks */,
+				AA2U0106020000000000000002 /* libOrderedCollections.a in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA2U00070000000000000009 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA2U0107060000000000000002 /* libA2UICore.a in Frameworks */,
+				AA2U0107050000000000000002 /* libA2UIJSON.a in Frameworks */,
+				AA2U0107040000000000000002 /* libJSONSchema.a in Frameworks */,
+				AA2U0107030000000000000002 /* libOrderedJSON.a in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA2U00080000000000000009 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA2U0108060000000000000002 /* libA2UICore.a in Frameworks */,
+				AA2U0108050000000000000002 /* libA2UIJSON.a in Frameworks */,
+				AA2U0108040000000000000002 /* libJSONSchema.a in Frameworks */,
+				AA2U0108030000000000000002 /* libOrderedJSON.a in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA2U00090000000000000009 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA2U00990000000000000003 /* AVKit.framework in Frameworks */,
+				AA2U0109060000000000000002 /* libA2UICore.a in Frameworks */,
+				AA2U0109080000000000000002 /* libA2UISwiftUI.a in Frameworks */,
+				AA2U0109070000000000000002 /* libBasicCatalog.a in Frameworks */,
+				AA2U0109030000000000000002 /* libOrderedJSON.a in Frameworks */,
+				AA2U0109040000000000000002 /* libJSONSchema.a in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -239,6 +697,7 @@
 			isa = PBXGroup;
 			children = (
 				ACAEBA5A2DE6EE970072E93E /* ReplayKit.framework */,
+				AA2U00990000000000000001 /* AVKit.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -251,6 +710,7 @@
 				CC1A00000000000000000005 /* CloseCrabActivity */,
 				CC2B00000000000000000005 /* CloseCrabWatch */,
 				CC3C00000000000000000005 /* CloseCrabWatchWidget */,
+				AA2U00980000000000000001 /* VendorA2UI */,
 				ACAEBA592DE6EE970072E93E /* Frameworks */,
 				B5B5E3B32D124AE00099C9BE /* Products */,
 			);
@@ -264,8 +724,51 @@
 				CC1A00000000000000000001 /* CloseCrabActivity.appex */,
 				CC2B00000000000000000001 /* CloseCrabWatch.app */,
 				CC3C00000000000000000001 /* CloseCrabWatchWidget.appex */,
+				AA2U00010000000000000001 /* libInternalCollectionsUtilities.a */,
+				AA2U00020000000000000001 /* libOrderedCollections.a */,
+				AA2U00030000000000000001 /* libOrderedJSON.a */,
+				AA2U00040000000000000001 /* libJSONSchema.a */,
+				AA2U00050000000000000001 /* libA2UIJSON.a */,
+				AA2U00060000000000000001 /* libA2UICore.a */,
+				AA2U00070000000000000001 /* libBasicCatalog.a */,
+				AA2U00080000000000000001 /* libA2UISwiftUI.a */,
+				AA2U00090000000000000001 /* libBasicCatalogSwiftUI.a */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		AA2U00980000000000000001 /* VendorA2UI */ = {
+			isa = PBXGroup;
+			children = (
+				AA2U00010000000000000005 /* InternalCollectionsUtilities */,
+				AA2U00020000000000000005 /* OrderedCollections */,
+				AA2U00030000000000000005 /* OrderedJSON */,
+				AA2U00040000000000000005 /* JSONSchema */,
+				AA2U00050000000000000005 /* A2UIJSON */,
+				AA2U00060000000000000005 /* A2UICore */,
+				AA2U00070000000000000005 /* BasicCatalog */,
+				AA2U00080000000000000005 /* A2UISwiftUI */,
+				AA2U00090000000000000005 /* BasicCatalogSwiftUI */,
+				AA2U00900000000000000001 /* BasicCatalogBundleShim.swift */,
+				AA2U00980000000000000002 /* A2UIResources */,
+			);
+			name = VendorA2UI;
+			sourceTree = "<group>";
+		};
+		AA2U00980000000000000002 /* A2UIResources */ = {
+			isa = PBXGroup;
+			children = (
+				AA2U02010000000000000001 /* PluralCategories.stringsdict */,
+				AA2U02020000000000000001 /* schema.json */,
+				AA2U02030000000000000001 /* applicator.json */,
+				AA2U02040000000000000001 /* content.json */,
+				AA2U02050000000000000001 /* core.json */,
+				AA2U02060000000000000001 /* format-annotation.json */,
+				AA2U02070000000000000001 /* meta-data.json */,
+				AA2U02080000000000000001 /* unevaluated.json */,
+				AA2U02090000000000000001 /* validation.json */,
+			);
+			name = A2UIResources;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -334,6 +837,15 @@
 				ACAEBA612DE6EE970072E93E /* PBXTargetDependency */,
 				CC1A00000000000000000004 /* PBXTargetDependency */,
 				CC2B00000000000000000004 /* PBXTargetDependency */,
+				AA2U00010000000000000004 /* PBXTargetDependency */,
+				AA2U00020000000000000004 /* PBXTargetDependency */,
+				AA2U00030000000000000004 /* PBXTargetDependency */,
+				AA2U00040000000000000004 /* PBXTargetDependency */,
+				AA2U00050000000000000004 /* PBXTargetDependency */,
+				AA2U00060000000000000004 /* PBXTargetDependency */,
+				AA2U00070000000000000004 /* PBXTargetDependency */,
+				AA2U00080000000000000004 /* PBXTargetDependency */,
+				AA2U00090000000000000004 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				B5B5E3B42D124AE00099C9BE /* VoiceAgent */,
@@ -391,6 +903,219 @@
 			productReference = CC3C00000000000000000001 /* CloseCrabWatchWidget.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		AA2U0001000000000000000B /* InternalCollectionsUtilities */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA2U0001000000000000000C /* Build configuration list for PBXNativeTarget "InternalCollectionsUtilities" */;
+			buildPhases = (
+				AA2U00010000000000000008 /* Sources */,
+				AA2U00010000000000000009 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+
+			);
+			fileSystemSynchronizedGroups = (
+				AA2U00010000000000000005 /* InternalCollectionsUtilities */,
+			);
+			name = InternalCollectionsUtilities;
+			packageProductDependencies = (
+			);
+			productName = InternalCollectionsUtilities;
+			productReference = AA2U00010000000000000001 /* libInternalCollectionsUtilities.a */;
+			productType = "com.apple.product-type.library.static";
+		};
+		AA2U0002000000000000000B /* OrderedCollections */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA2U0002000000000000000C /* Build configuration list for PBXNativeTarget "OrderedCollections" */;
+			buildPhases = (
+				AA2U00020000000000000008 /* Sources */,
+				AA2U00020000000000000009 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AA2U0102010000000000000004 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				AA2U00020000000000000005 /* OrderedCollections */,
+			);
+			name = OrderedCollections;
+			packageProductDependencies = (
+			);
+			productName = OrderedCollections;
+			productReference = AA2U00020000000000000001 /* libOrderedCollections.a */;
+			productType = "com.apple.product-type.library.static";
+		};
+		AA2U0003000000000000000B /* OrderedJSON */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA2U0003000000000000000C /* Build configuration list for PBXNativeTarget "OrderedJSON" */;
+			buildPhases = (
+				AA2U00030000000000000008 /* Sources */,
+				AA2U00030000000000000009 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AA2U0103020000000000000004 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				AA2U00030000000000000005 /* OrderedJSON */,
+			);
+			name = OrderedJSON;
+			packageProductDependencies = (
+			);
+			productName = OrderedJSON;
+			productReference = AA2U00030000000000000001 /* libOrderedJSON.a */;
+			productType = "com.apple.product-type.library.static";
+		};
+		AA2U0004000000000000000B /* JSONSchema */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA2U0004000000000000000C /* Build configuration list for PBXNativeTarget "JSONSchema" */;
+			buildPhases = (
+				AA2U00040000000000000008 /* Sources */,
+				AA2U00040000000000000009 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AA2U0104030000000000000004 /* PBXTargetDependency */,
+				AA2U0104020000000000000004 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				AA2U00040000000000000005 /* JSONSchema */,
+			);
+			name = JSONSchema;
+			packageProductDependencies = (
+			);
+			productName = JSONSchema;
+			productReference = AA2U00040000000000000001 /* libJSONSchema.a */;
+			productType = "com.apple.product-type.library.static";
+		};
+		AA2U0005000000000000000B /* A2UIJSON */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA2U0005000000000000000C /* Build configuration list for PBXNativeTarget "A2UIJSON" */;
+			buildPhases = (
+				AA2U00050000000000000008 /* Sources */,
+				AA2U00050000000000000009 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AA2U0105040000000000000004 /* PBXTargetDependency */,
+				AA2U0105030000000000000004 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				AA2U00050000000000000005 /* A2UIJSON */,
+			);
+			name = A2UIJSON;
+			packageProductDependencies = (
+			);
+			productName = A2UIJSON;
+			productReference = AA2U00050000000000000001 /* libA2UIJSON.a */;
+			productType = "com.apple.product-type.library.static";
+		};
+		AA2U0006000000000000000B /* A2UICore */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA2U0006000000000000000C /* Build configuration list for PBXNativeTarget "A2UICore" */;
+			buildPhases = (
+				AA2U00060000000000000008 /* Sources */,
+				AA2U00060000000000000009 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AA2U0106050000000000000004 /* PBXTargetDependency */,
+				AA2U0106040000000000000004 /* PBXTargetDependency */,
+				AA2U0106030000000000000004 /* PBXTargetDependency */,
+				AA2U0106020000000000000004 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				AA2U00060000000000000005 /* A2UICore */,
+			);
+			name = A2UICore;
+			packageProductDependencies = (
+			);
+			productName = A2UICore;
+			productReference = AA2U00060000000000000001 /* libA2UICore.a */;
+			productType = "com.apple.product-type.library.static";
+		};
+		AA2U0007000000000000000B /* BasicCatalog */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA2U0007000000000000000C /* Build configuration list for PBXNativeTarget "BasicCatalog" */;
+			buildPhases = (
+				AA2U00070000000000000008 /* Sources */,
+				AA2U00070000000000000009 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AA2U0107060000000000000004 /* PBXTargetDependency */,
+				AA2U0107050000000000000004 /* PBXTargetDependency */,
+				AA2U0107040000000000000004 /* PBXTargetDependency */,
+				AA2U0107030000000000000004 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				AA2U00070000000000000005 /* BasicCatalog */,
+			);
+			name = BasicCatalog;
+			packageProductDependencies = (
+			);
+			productName = BasicCatalog;
+			productReference = AA2U00070000000000000001 /* libBasicCatalog.a */;
+			productType = "com.apple.product-type.library.static";
+		};
+		AA2U0008000000000000000B /* A2UISwiftUI */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA2U0008000000000000000C /* Build configuration list for PBXNativeTarget "A2UISwiftUI" */;
+			buildPhases = (
+				AA2U00080000000000000008 /* Sources */,
+				AA2U00080000000000000009 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AA2U0108060000000000000004 /* PBXTargetDependency */,
+				AA2U0108050000000000000004 /* PBXTargetDependency */,
+				AA2U0108040000000000000004 /* PBXTargetDependency */,
+				AA2U0108030000000000000004 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				AA2U00080000000000000005 /* A2UISwiftUI */,
+			);
+			name = A2UISwiftUI;
+			packageProductDependencies = (
+			);
+			productName = A2UISwiftUI;
+			productReference = AA2U00080000000000000001 /* libA2UISwiftUI.a */;
+			productType = "com.apple.product-type.library.static";
+		};
+		AA2U0009000000000000000B /* BasicCatalogSwiftUI */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA2U0009000000000000000C /* Build configuration list for PBXNativeTarget "BasicCatalogSwiftUI" */;
+			buildPhases = (
+				AA2U00090000000000000008 /* Sources */,
+				AA2U00090000000000000009 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AA2U0109060000000000000004 /* PBXTargetDependency */,
+				AA2U0109080000000000000004 /* PBXTargetDependency */,
+				AA2U0109070000000000000004 /* PBXTargetDependency */,
+				AA2U0109030000000000000004 /* PBXTargetDependency */,
+				AA2U0109040000000000000004 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				AA2U00090000000000000005 /* BasicCatalogSwiftUI */,
+			);
+			name = BasicCatalogSwiftUI;
+			packageProductDependencies = (
+			);
+			productName = BasicCatalogSwiftUI;
+			productReference = AA2U00090000000000000001 /* libBasicCatalogSwiftUI.a */;
+			productType = "com.apple.product-type.library.static";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -441,6 +1166,15 @@
 				CC1A0000000000000000000B /* CloseCrabActivity */,
 				CC2B0000000000000000000B /* CloseCrabWatch */,
 				CC3C0000000000000000000B /* CloseCrabWatchWidget */,
+				AA2U0001000000000000000B /* InternalCollectionsUtilities */,
+				AA2U0002000000000000000B /* OrderedCollections */,
+				AA2U0003000000000000000B /* OrderedJSON */,
+				AA2U0004000000000000000B /* JSONSchema */,
+				AA2U0005000000000000000B /* A2UIJSON */,
+				AA2U0006000000000000000B /* A2UICore */,
+				AA2U0007000000000000000B /* BasicCatalog */,
+				AA2U0008000000000000000B /* A2UISwiftUI */,
+				AA2U0009000000000000000B /* BasicCatalogSwiftUI */,
 			);
 		};
 /* End PBXProject section */
@@ -464,6 +1198,15 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AA2U02010000000000000002 /* PluralCategories.stringsdict in Resources */,
+				AA2U02020000000000000002 /* schema.json in Resources */,
+				AA2U02030000000000000002 /* applicator.json in Resources */,
+				AA2U02040000000000000002 /* content.json in Resources */,
+				AA2U02050000000000000002 /* core.json in Resources */,
+				AA2U02060000000000000002 /* format-annotation.json in Resources */,
+				AA2U02070000000000000002 /* meta-data.json in Resources */,
+				AA2U02080000000000000002 /* unevaluated.json in Resources */,
+				AA2U02090000000000000002 /* validation.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -519,6 +1262,78 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA2U00010000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA2U00020000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA2U00030000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA2U00040000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA2U00050000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA2U00060000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA2U00070000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA2U00900000000000000002 /* BasicCatalogBundleShim.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA2U00080000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA2U00090000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -551,6 +1366,166 @@
 			isa = PBXTargetDependency;
 			target = CC3C0000000000000000000B /* CloseCrabWatchWidget */;
 			targetProxy = CC3C00000000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U00010000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0001000000000000000B /* InternalCollectionsUtilities */;
+			targetProxy = AA2U00010000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U00020000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0002000000000000000B /* OrderedCollections */;
+			targetProxy = AA2U00020000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0102010000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0001000000000000000B /* InternalCollectionsUtilities */;
+			targetProxy = AA2U0102010000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U00030000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0003000000000000000B /* OrderedJSON */;
+			targetProxy = AA2U00030000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0103020000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0002000000000000000B /* OrderedCollections */;
+			targetProxy = AA2U0103020000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U00040000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0004000000000000000B /* JSONSchema */;
+			targetProxy = AA2U00040000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0104030000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0003000000000000000B /* OrderedJSON */;
+			targetProxy = AA2U0104030000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0104020000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0002000000000000000B /* OrderedCollections */;
+			targetProxy = AA2U0104020000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U00050000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0005000000000000000B /* A2UIJSON */;
+			targetProxy = AA2U00050000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0105040000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0004000000000000000B /* JSONSchema */;
+			targetProxy = AA2U0105040000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0105030000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0003000000000000000B /* OrderedJSON */;
+			targetProxy = AA2U0105030000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U00060000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0006000000000000000B /* A2UICore */;
+			targetProxy = AA2U00060000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0106050000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0005000000000000000B /* A2UIJSON */;
+			targetProxy = AA2U0106050000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0106040000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0004000000000000000B /* JSONSchema */;
+			targetProxy = AA2U0106040000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0106030000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0003000000000000000B /* OrderedJSON */;
+			targetProxy = AA2U0106030000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0106020000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0002000000000000000B /* OrderedCollections */;
+			targetProxy = AA2U0106020000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U00070000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0007000000000000000B /* BasicCatalog */;
+			targetProxy = AA2U00070000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0107060000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0006000000000000000B /* A2UICore */;
+			targetProxy = AA2U0107060000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0107050000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0005000000000000000B /* A2UIJSON */;
+			targetProxy = AA2U0107050000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0107040000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0004000000000000000B /* JSONSchema */;
+			targetProxy = AA2U0107040000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0107030000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0003000000000000000B /* OrderedJSON */;
+			targetProxy = AA2U0107030000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U00080000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0008000000000000000B /* A2UISwiftUI */;
+			targetProxy = AA2U00080000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0108060000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0006000000000000000B /* A2UICore */;
+			targetProxy = AA2U0108060000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0108050000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0005000000000000000B /* A2UIJSON */;
+			targetProxy = AA2U0108050000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0108040000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0004000000000000000B /* JSONSchema */;
+			targetProxy = AA2U0108040000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0108030000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0003000000000000000B /* OrderedJSON */;
+			targetProxy = AA2U0108030000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U00090000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0009000000000000000B /* BasicCatalogSwiftUI */;
+			targetProxy = AA2U00090000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0109060000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0006000000000000000B /* A2UICore */;
+			targetProxy = AA2U0109060000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0109080000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0008000000000000000B /* A2UISwiftUI */;
+			targetProxy = AA2U0109080000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0109070000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0007000000000000000B /* BasicCatalog */;
+			targetProxy = AA2U0109070000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0109030000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0003000000000000000B /* OrderedJSON */;
+			targetProxy = AA2U0109030000000000000003 /* PBXContainerItemProxy */;
+		};
+		AA2U0109040000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA2U0004000000000000000B /* JSONSchema */;
+			targetProxy = AA2U0109040000000000000003 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -1023,6 +1998,384 @@
 			};
 			name = Release;
 		};
+		AA2U0001000000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = InternalCollectionsUtilities;
+				SWIFT_PACKAGE_NAME = swift_collections;
+				PRODUCT_NAME = InternalCollectionsUtilities;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		AA2U0001000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = InternalCollectionsUtilities;
+				SWIFT_PACKAGE_NAME = swift_collections;
+				PRODUCT_NAME = InternalCollectionsUtilities;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
+		AA2U0002000000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = OrderedCollections;
+				SWIFT_PACKAGE_NAME = swift_collections;
+				PRODUCT_NAME = OrderedCollections;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		AA2U0002000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = OrderedCollections;
+				SWIFT_PACKAGE_NAME = swift_collections;
+				PRODUCT_NAME = OrderedCollections;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
+		AA2U0003000000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = OrderedJSON;
+				SWIFT_PACKAGE_NAME = swift_json_schema;
+				PRODUCT_NAME = OrderedJSON;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		AA2U0003000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = OrderedJSON;
+				SWIFT_PACKAGE_NAME = swift_json_schema;
+				PRODUCT_NAME = OrderedJSON;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
+		AA2U0004000000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = JSONSchema;
+				SWIFT_PACKAGE_NAME = swift_json_schema;
+				PRODUCT_NAME = JSONSchema;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		AA2U0004000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = JSONSchema;
+				SWIFT_PACKAGE_NAME = swift_json_schema;
+				PRODUCT_NAME = JSONSchema;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
+		AA2U0005000000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = A2UIJSON;
+				SWIFT_PACKAGE_NAME = a2ui;
+				PRODUCT_NAME = A2UIJSON;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		AA2U0005000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = A2UIJSON;
+				SWIFT_PACKAGE_NAME = a2ui;
+				PRODUCT_NAME = A2UIJSON;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
+		AA2U0006000000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = A2UICore;
+				SWIFT_PACKAGE_NAME = a2ui;
+				PRODUCT_NAME = A2UICore;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		AA2U0006000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = A2UICore;
+				SWIFT_PACKAGE_NAME = a2ui;
+				PRODUCT_NAME = A2UICore;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
+		AA2U0007000000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = BasicCatalog;
+				SWIFT_PACKAGE_NAME = a2ui;
+				PRODUCT_NAME = BasicCatalog;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		AA2U0007000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = BasicCatalog;
+				SWIFT_PACKAGE_NAME = a2ui;
+				PRODUCT_NAME = BasicCatalog;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
+		AA2U0008000000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = A2UISwiftUI;
+				SWIFT_PACKAGE_NAME = a2ui;
+				PRODUCT_NAME = A2UISwiftUI;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		AA2U0008000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = A2UISwiftUI;
+				SWIFT_PACKAGE_NAME = a2ui;
+				PRODUCT_NAME = A2UISwiftUI;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
+		AA2U0009000000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = BasicCatalogSwiftUI;
+				SWIFT_PACKAGE_NAME = a2ui;
+				PRODUCT_NAME = BasicCatalogSwiftUI;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		AA2U0009000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_MODULE_NAME = BasicCatalogSwiftUI;
+				SWIFT_PACKAGE_NAME = a2ui;
+				PRODUCT_NAME = BasicCatalogSwiftUI;
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -1076,6 +2429,87 @@
 			buildConfigurations = (
 				CC3C0000000000000000000D /* Debug */,
 				CC3C0000000000000000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA2U0001000000000000000C /* Build configuration list for PBXNativeTarget "InternalCollectionsUtilities" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA2U0001000000000000000D /* Debug */,
+				AA2U0001000000000000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA2U0002000000000000000C /* Build configuration list for PBXNativeTarget "OrderedCollections" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA2U0002000000000000000D /* Debug */,
+				AA2U0002000000000000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA2U0003000000000000000C /* Build configuration list for PBXNativeTarget "OrderedJSON" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA2U0003000000000000000D /* Debug */,
+				AA2U0003000000000000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA2U0004000000000000000C /* Build configuration list for PBXNativeTarget "JSONSchema" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA2U0004000000000000000D /* Debug */,
+				AA2U0004000000000000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA2U0005000000000000000C /* Build configuration list for PBXNativeTarget "A2UIJSON" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA2U0005000000000000000D /* Debug */,
+				AA2U0005000000000000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA2U0006000000000000000C /* Build configuration list for PBXNativeTarget "A2UICore" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA2U0006000000000000000D /* Debug */,
+				AA2U0006000000000000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA2U0007000000000000000C /* Build configuration list for PBXNativeTarget "BasicCatalog" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA2U0007000000000000000D /* Debug */,
+				AA2U0007000000000000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA2U0008000000000000000C /* Build configuration list for PBXNativeTarget "A2UISwiftUI" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA2U0008000000000000000D /* Debug */,
+				AA2U0008000000000000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA2U0009000000000000000C /* Build configuration list for PBXNativeTarget "BasicCatalogSwiftUI" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA2U0009000000000000000D /* Debug */,
+				AA2U0009000000000000000E /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
