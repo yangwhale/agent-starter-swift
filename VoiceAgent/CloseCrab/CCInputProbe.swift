@@ -294,6 +294,7 @@ final class CCInputProbe {
 
     /// `CCNowPlaying` 每个 `MPRemoteCommand` 处理器进门先调。`handled` ＝ 原来就有处理（行为照旧）。
     func remote(_ name: String, handled: Bool, detail: String = "") {
+        CCStemEarProbe.shared.command(name)
         record(CCInputLogRules.remote(name: name, handled: handled, detail: detail, session: sessionSummary()))
     }
 
