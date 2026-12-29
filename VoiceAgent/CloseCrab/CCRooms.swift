@@ -155,6 +155,8 @@ final class CCRoomSlot: Identifiable {
         uiStore = CCUISurfaceStore(room: session.room, roomName: name)
         quickReply.feed = feed
         feed.onReplyLogs = { [weak bs = botStatus] pairs in bs?.noteReplyLogs(pairs) }
+        feed.onUILines = { [weak ui = uiStore] items in ui?.reconcileFromHistory(items) }
+        feed.replayPersistedUILines()
         if CCChatPipeline.enabled {
             // 附件消息（托盘）仍走 `CCAttachSender` 的上传 / `cc.post`，本机那一行同时进仓库
             attach.onLocalSend = { [weak f = feed] id, text, atts, quote in

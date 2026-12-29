@@ -46,10 +46,22 @@ nonisolated struct CCChatItem: Codable, Equatable, Sendable {
     var local: Int = 0
     /// 发送失败的原因（显示用）。
     var error: String? = nil
+    /// A2UI 卡片字段（方案 `docs/a2ui-proposal.md` §4.3）：与普通消息共用同一仓库与 `(key, id)` 排序。
+    var uiSid: String? = nil
+    var uiSeq: Int? = nil
+    var uiState: String? = nil
+    /// 可选内联 A2UI 快照 JSON（服务端历史行带回或本机演示卡持久化时用，重启后可直接重建 Surface）。
+    var uiPayload: String? = nil
 
     var isPending: Bool { key == nil }
     var isNotice: Bool { side == .notice }
     var hasAtts: Bool { !(atts?.isEmpty ?? true) }
+    var effectiveUISid: String? {
+        if let uiSid, !uiSid.isEmpty { return uiSid }
+        guard id.hasPrefix("cck-") else { return nil }
+        let s = String(id.dropFirst(4))
+        return s.isEmpty ? nil : s
+    }
 
     /// 段 id 前缀 → 哪一侧（服务端 `_SIDE_BY_PREFIX`）。
     static func side(forID id: String) -> Side {
@@ -78,6 +90,10 @@ nonisolated struct CCServerLine: Equatable, Sendable {
     var trev: Int? = nil
     var rrev: Int? = nil
     var ts: Double? = nil
+    var uiSid: String? = nil
+    var uiSeq: Int? = nil
+    var uiState: String? = nil
+    var uiPayload: String? = nil
 
     /// `cc.history` / `cc.line.get` 回包里的一行（服务端影子行）。
     static func parse(_ d: [String: Any]) -> CCServerLine? {
@@ -85,6 +101,13 @@ nonisolated struct CCServerLine: Equatable, Sendable {
         func int(_ k: String) -> Int? {
             guard let n = d[k] as? NSNumber, !(d[k] is Bool) else { return nil }
             return n.intValue
+        }
+        func jsonString(_ raw: Any?) -> String? {
+            if let s = raw as? String { return s.isEmpty ? nil : s }
+            guard let raw, JSONSerialization.isValidJSONObject(raw),
+                  let data = try? JSONSerialization.data(withJSONObject: raw),
+                  let s = String(data: data, encoding: .utf8), !s.isEmpty else { return nil }
+            return s
         }
         var side: CCChatItem.Side?
         switch d["side"] as? String {
@@ -97,12 +120,17 @@ nonisolated struct CCServerLine: Equatable, Sendable {
         var text = d["text"] as? String
         if let t = text { text = t.trimmingCharacters(in: .whitespacesAndNewlines) }
         if side == .mine, ref != nil, let t = text, !t.hasPrefix("🎤") { text = "🎤 " + t }
+        let uiSid = (d["ui_sid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (id.hasPrefix("cck-") && id.count > 4 ? String(id.dropFirst(4)) : nil)
+        let uiState = (d["ui_state"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let uiPayload = jsonString(d["ui_payload"]) ?? jsonString(d["ui_snapshot"]) ?? jsonString(d["ui_messages"])
         return CCServerLine(id: id, side: side, text: text, cut: d["cut"] as? Bool ?? false,
                             atts: CCAttachMeta.parseList(d["atts"]), quote: CCQuoteRef.parse(d["quote"]),
                             reactions: CCReactionRules.parse(d["reactions"]) ?? (d["reactions"] == nil && int("rrev") != nil ? [] : nil),
                             voiceRef: ref, log: d["log"] as? String, state: d["state"] as? String,
                             oseq: int("oseq"), trev: int("trev"), rrev: int("rrev"),
-                            ts: (d["ts"] as? NSNumber)?.doubleValue)
+                            ts: (d["ts"] as? NSNumber)?.doubleValue,
+                            uiSid: uiSid, uiSeq: int("ui_seq"), uiState: uiState, uiPayload: uiPayload)
     }
 
     /// 实时 `lk.transcription` 一行：正文 ＋ 属性 `cc.oseq` / `cc.trev` / `cc.rrev` / `cc.ts` / `cc.log` / `cc.state`（S7）。
@@ -111,9 +139,12 @@ nonisolated struct CCServerLine: Equatable, Sendable {
         var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let ref = CCChatStore.clipID(lineID: id)
         if ref != nil, !t.hasPrefix("🎤") { t = "🎤 " + t }
+        let uiSid = a["cc.sid"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? (id.hasPrefix("cck-") && id.count > 4 ? String(id.dropFirst(4)) : nil)
         return CCServerLine(id: id, side: CCChatItem.side(forID: id), text: t, voiceRef: ref,
                             log: a["cc.log"], state: a["cc.state"], oseq: int("cc.oseq"), trev: int("cc.trev"),
-                            rrev: int("cc.rrev"), ts: a["cc.ts"].flatMap { Double($0) })
+                            rrev: int("cc.rrev"), ts: a["cc.ts"].flatMap { Double($0) },
+                            uiSid: uiSid, uiSeq: int("cc.seq"), uiState: a["cc.ui_state"])
     }
 }
 
@@ -209,6 +240,52 @@ final class CCChatStore {
         ids.insert(id, at: pos)
         emit([.insert(id: id, index: pos)])
         return id
+    }
+
+    /// 插一条本机 A2UI 卡片行（演示或离线联调）：跟普通消息共用同一列表与 `(key, id)` 排序，
+    /// 落进已确认段并随仓库持久化，后续新消息自然排到它下面（不再沉底）。
+    @discardableResult
+    func appendLocalCard(id: String, uiSid: String, text: String, uiPayload: String,
+                         uiState: String? = nil, now: Double = Date().timeIntervalSince1970) -> String {
+        if var existing = items[id] {
+            existing.uiSid = uiSid
+            existing.uiPayload = uiPayload
+            if let uiState { existing.uiState = uiState }
+            if !text.isEmpty { existing.text = text }
+            items[id] = existing
+            emit([.update(id: id, height: true)])
+            return id
+        }
+        let ts = now + clockSkew
+        let o = Int(ts * 1000)
+        var it = CCChatItem(id: id, side: .bot, text: text, ts: ts)
+        it.oseq = o
+        it.key = max(o, maxKey + 1)
+        it.uiSid = uiSid
+        it.uiSeq = 1
+        it.uiState = uiState
+        it.uiPayload = uiPayload
+        items[id] = it
+        let pos = firstPendingIndex(excluding: nil)
+        ids.insert(id, at: pos)
+        emit([.insert(id: id, index: pos)])
+        return id
+    }
+
+    /// 删除一条本机临时/演示行，不写入 `deletedLocal`（方便后续重新加载）。
+    func removeLocalTransient(_ id: String) {
+        guard items[id] != nil, let i = ids.firstIndex(of: id) else { return }
+        items[id] = nil
+        ids.remove(at: i)
+        emit([.remove(id: id)])
+    }
+
+    /// 仓库里所有带 A2UI 卡片元数据的行（冷启动恢复和历史重建用）。
+    func uiItems() -> [CCChatItem] {
+        ids.compactMap { id in
+            guard let it = items[id], it.effectiveUISid != nil else { return nil }
+            return it
+        }
     }
 
     /// 一条本机行服务端那边永远不会有（老服务端没有 `cc.line.get`、服务端说 gone、没人声的语音老服务端不记）：
@@ -345,6 +422,13 @@ final class CCChatStore {
             if it.quote == nil, let q = l.quote { it.quote = q; height = true; any = true }
             if it.turnLog == nil, let g = l.log { it.turnLog = g; any = true }
             if it.voiceRef == nil, let v = l.voiceRef { it.voiceRef = v; any = true }
+            if it.uiSid == nil, let s = l.uiSid, !s.isEmpty { it.uiSid = s; height = true; any = true }
+            let uiNewer = l.uiSeq.map { $0 >= (it.uiSeq ?? 0) } ?? true
+            if uiNewer {
+                if let seq = l.uiSeq, seq != it.uiSeq { it.uiSeq = seq; any = true }
+                if let st = l.uiState, st != it.uiState { it.uiState = st; height = true; any = true }
+                if let p = l.uiPayload, p != it.uiPayload { it.uiPayload = p; height = true; any = true }
+            }
             // 回执 / 第一次见到服务端版本：拿到 oseq，从待发尾段移进已确认段（§4.6 规则 4）
             var moved = false
             if it.oseq == nil, let o = l.oseq ?? l.ts.map({ Int($0 * 1000) }) {
@@ -380,7 +464,27 @@ final class CCChatStore {
             return [.update(id: l.id, height: height)]
         }
         // 新行
-        guard let text = l.text, !text.isEmpty || l.atts != nil else {
+        let hasUI = l.uiSid != nil
+        guard let text = l.text, !text.isEmpty || l.atts != nil || hasUI else {
+            if hasUI {
+                // 允许服务端只发 ui_sid / ui_payload 而文字为空的卡片行
+                let oseq = l.oseq ?? l.ts.map { Int($0 * 1000) } ?? Int(Date().timeIntervalSince1970 * 1000)
+                var it = CCChatItem(id: l.id, side: l.side ?? CCChatItem.side(forID: l.id), text: "",
+                                    ts: l.ts ?? Date().timeIntervalSince1970)
+                it.oseq = oseq
+                it.key = oseq
+                it.trev = l.trev ?? 0
+                it.rrev = l.rrev ?? 0
+                it.uiSid = l.uiSid
+                it.uiSeq = l.uiSeq
+                it.uiState = l.uiState
+                it.uiPayload = l.uiPayload
+                mergeParked(&it)
+                items[l.id] = it
+                let at = insertionIndex(key: oseq, id: l.id)
+                ids.insert(l.id, at: at)
+                return [.insert(id: l.id, index: at)]
+            }
             // 只有附属物（表情 / 附件 / 引用）：进待挂
             park(l)
             return []
@@ -398,6 +502,10 @@ final class CCChatStore {
         it.key = oseq
         it.trev = l.trev ?? 0
         it.rrev = l.rrev ?? 0
+        it.uiSid = l.uiSid
+        it.uiSeq = l.uiSeq
+        it.uiState = l.uiState
+        it.uiPayload = l.uiPayload
         if it.side == .mine, let s = sendState(l.state) {
             it.send = (s == .failed || s == .queued || s == .cancelled) ? s : .none
         }

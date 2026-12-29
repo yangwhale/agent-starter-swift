@@ -70,7 +70,6 @@ struct CCChatPage<Composer: View>: View {
             _ = feed.revision
             let uiStore = slot.uiStore
             _ = uiStore.revision
-            let demoIDs = uiStore.demoSurfaceIDs
             // 行的值本身进 ForEach 数据（`CCChatDisplayRow`）：只改状态的那一行也会重画（Chris 12-17 15:46）
             let rows = feed.store.displayRows()
             let lastRow = rows.last
@@ -92,22 +91,9 @@ struct CCChatPage<Composer: View>: View {
                                     .padding(.top, CGFloat(gap))
                                     .id(r.id)
                             }
-                            ForEach(Array(demoIDs.enumerated()), id: \.element) { idx, sid in
-                                if let vm = uiStore.surface(for: sid), vm.rootNode != nil {
-                                    let prevSender: String? = idx == 0 ? rows.last?.item.side.rawValue : CCChatItem.Side.bot.rawValue
-                                    let gap = CCChatListRules.rowSpacing(
-                                        previousSender: prevSender,
-                                        currentSender: CCChatItem.Side.bot.rawValue,
-                                        showsTime: false
-                                    )
-                                    CCUISurfaceRow(surfaceID: sid, viewModel: vm, slot: slot, chatWidth: width)
-                                        .padding(.top, CGFloat(gap))
-                                        .id("cck-\(sid)")
-                                }
-                            }
                             if working {
                                 let workingGap = CCChatListRules.rowSpacing(
-                                    previousSender: demoIDs.isEmpty ? rows.last?.item.side.rawValue : CCChatItem.Side.bot.rawValue,
+                                    previousSender: rows.last?.item.side.rawValue,
                                     currentSender: CCChatItem.Side.bot.rawValue,
                                     showsTime: false
                                 )
@@ -172,16 +158,11 @@ struct CCChatPage<Composer: View>: View {
                         }
                     }
                 }
-                .onChange(of: demoIDs) { _, ids in
-                    if !ids.isEmpty {
-                        proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                    }
-                }
                 .onAppear {
                     lastSeenLocal = rows.map(\.item.local).max() ?? 0
                     if UserDefaults.standard.bool(forKey: "ccA2UIDemo"), demoAutoLoadedRoom != slot.name {
                         demoAutoLoadedRoom = slot.name
-                        slot.uiStore.loadDemoCards()
+                        slot.uiStore.loadDemoCards(into: slot.feed)
                     }
                     proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                     captureDemoSnapshotsIfRequested()
@@ -232,9 +213,10 @@ struct CCChatPage<Composer: View>: View {
                   !folderName.isEmpty else { return }
             snapshotCaptured = true
             let store = slot.uiStore
+            let feed = slot.feed
             Task { @MainActor in
-                if store.demoSurfaceIDs.isEmpty {
-                    store.loadDemoCards()
+                if !store.hasDemoCards(in: feed) {
+                    store.loadDemoCards(into: feed)
                 }
                 try? await Task.sleep(for: .milliseconds(1600))
                 guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }

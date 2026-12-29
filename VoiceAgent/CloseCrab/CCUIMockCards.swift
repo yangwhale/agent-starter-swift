@@ -5,11 +5,24 @@ import Foundation
 /// 1) 升级版选项卡（多选 ChoicePicker + 单选 ChoicePicker + 补充输入 TextField + 滑杆 Slider + 日期时间 DateTimeInput）；
 /// 2) 操作确认卡（锁形图标 + 操作/影响/可撤回说明 + 确认/取消按钮，回传带 ticket）。
 enum CCUIMockCards {
+    struct Entry {
+        let surfaceID: String
+        let fallbackText: String
+        let payload: String
+    }
+
     static let choiceSurfaceID = "demo-choice-1"
     static let confirmSurfaceID = "demo-confirm-1"
 
+    static var entries: [Entry] {
+        [
+            Entry(surfaceID: choiceSurfaceID, fallbackText: "[A2UI 选项卡] 这周先做哪几个？", payload: choiceCardJSON),
+            Entry(surfaceID: confirmSurfaceID, fallbackText: "[A2UI 确认卡] 需要你确认 · 重启 bot", payload: confirmCardJSON),
+        ]
+    }
+
     static var allPayloads: [String] {
-        [choiceCardJSON, confirmCardJSON]
+        entries.map(\.payload)
     }
 
     static let choiceCardJSON: String = #"""

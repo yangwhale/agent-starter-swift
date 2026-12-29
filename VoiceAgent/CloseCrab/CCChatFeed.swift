@@ -53,6 +53,8 @@ final class CCChatFeed {
     @ObservationIgnored private var foregroundObserver: (any NSObjectProtocol)?
     /// 回复属于哪一轮（给 `CCBotStatus`，它据此去拉那一轮的步骤，回复气泡上的步骤入口才挂得上）。
     @ObservationIgnored var onReplyLogs: (([(fid: String, log: String)]) -> Void)?
+    /// 聊天仓库里出现或更新了带 A2UI 元数据的行（冷启动恢复、`cc.history` 补拉、实时 `cck-` 行）→ 交给 `CCUISurfaceStore` 重建 Surface。
+    @ObservationIgnored var onUILines: (([CCChatItem]) -> Void)?
 
     /// 实时处理器在后台线程里拿到一行，按房间名找回这一份（处理器必须 nonisolated 构造，不能捕获 MainActor 对象）。
     private static var registry: [String: CCChatFeed] = [:]
@@ -120,9 +122,25 @@ final class CCChatFeed {
 
     private func receivedLive(id: String, text: String, attributes: [String: String]) {
         let line = CCServerLine.live(id: id, text: text, attributes: attributes)
-        guard !(line.text ?? "").isEmpty else { return }
+        guard !(line.text ?? "").isEmpty || line.uiSid != nil else { return }
         store.apply(line)
         noteLogs([line])
+        notifyUILines(ids: [line.id])
+    }
+
+    private func notifyUILines(ids: [String]) {
+        guard let onUILines else { return }
+        let items = ids.compactMap { id -> CCChatItem? in
+            guard let it = store.item(id), it.effectiveUISid != nil else { return nil }
+            return it
+        }
+        if !items.isEmpty { onUILines(items) }
+    }
+
+    /// 启动挂好 `onUILines` 后调一次：把从本地磁盘恢复出来的历史卡片行交给 `CCUISurfaceStore` 重建 Surface。
+    func replayPersistedUILines() {
+        let items = store.uiItems()
+        if !items.isEmpty { onUILines?(items) }
     }
 
     private func noteLogs(_ lines: [CCServerLine]) {
@@ -208,6 +226,7 @@ final class CCChatFeed {
         let lines = (d["lines"] as? [[String: Any]] ?? []).compactMap(CCServerLine.parse)
         store.apply(lines)
         noteLogs(lines)
+        notifyUILines(ids: lines.map(\.id))
         return lines.count
     }
 

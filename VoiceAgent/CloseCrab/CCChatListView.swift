@@ -240,12 +240,13 @@ struct CCChatListView: View {
                 Button { onRooms() } label: { Label("管理房间", systemImage: "person.2") }
                 Button { onSettings() } label: { Label("设置", systemImage: "gearshape") }
                 if let active = rooms.active {
-                    let hasDemo = !active.uiStore.demoSurfaceIDs.isEmpty
+                    let _ = active.feed.revision
+                    let hasDemo = active.uiStore.hasDemoCards(in: active.feed)
                     Button {
                         if hasDemo {
-                            active.uiStore.clearDemoCards()
+                            active.uiStore.clearDemoCards(from: active.feed)
                         } else {
-                            active.uiStore.loadDemoCards()
+                            active.uiStore.loadDemoCards(into: active.feed)
                         }
                     } label: {
                         Label(hasDemo ? "隐藏 A2UI 示例卡" : "显示 A2UI 示例卡",

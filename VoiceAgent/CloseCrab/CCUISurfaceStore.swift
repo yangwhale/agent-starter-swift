@@ -28,8 +28,6 @@ final class CCUISurfaceStore {
 
     /// 每次 surface 变化、新消息到达或动作状态更新递增，触发 SwiftUI 视图刷新。
     private(set) var revision = 0
-    /// 本机演示用的 surface ID 列表（不落盘进聊天记录，仅内存展示）。
-    private(set) var demoSurfaceIDs: [String] = []
     /// 每个 surface 的最近动作反馈（提交中 / 已提交 / 失败）。
     private(set) var actionStatus: [String: ActionStatus] = [:]
     /// 每个 surface 最近一次序列化出的 `cc.ui.action` RPC 请求体（便于诊断与验证）。
@@ -44,6 +42,8 @@ final class CCUISurfaceStore {
     @ObservationIgnored private var placeBySurface: [String: String] = [:]
     @ObservationIgnored private var insertionOrder: [String] = []
     @ObservationIgnored private var mockSurfaceIDs: Set<String> = []
+    /// 冷启动从本地历史恢复时 bot 还没进房，先把缺快照的真实 sid 记下来，连上后自动 `cc.ui.sync` 补拉。
+    @ObservationIgnored private var pendingSyncSids: Set<String> = []
     @ObservationIgnored private var cancellables = Set<AnyCancellable>()
     @ObservationIgnored private var capsPublished = false
 
@@ -105,25 +105,92 @@ final class CCUISurfaceStore {
 
     // MARK: - 能力声明（cc.ui.caps）
 
-    /// 连接房间后把本端支持的 A2UI 清单写进本地参与者属性 `cc.ui.caps`。
+    /// 连接房间后把本端支持的 A2UI 清单写进本地参与者属性 `cc.ui.caps`，并补拉历史行里尚未加载的卡片快照。
     func publishCapabilitiesIfNeeded() {
-        guard !capsPublished, room.connectionState == .connected else { return }
-        capsPublished = true
-        let capsObject: [String: Any] = [
-            "1.0": [
-                "supportedCatalogIds": [V10BasicCatalog.catalogURI]
+        guard room.connectionState == .connected else { return }
+        if !capsPublished {
+            capsPublished = true
+            let capsObject: [String: Any] = [
+                "1.0": [
+                    "supportedCatalogIds": [V10BasicCatalog.catalogURI]
+                ]
             ]
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: capsObject),
-              let raw = String(data: data, encoding: .utf8) else { return }
-        let r = room
-        Task {
-            do {
-                try await r.localParticipant.set(attributes: [Self.capsAttributeKey: raw])
-            } catch {
-                await MainActor.run { [weak self] in self?.capsPublished = false }
-                CCDiagLog.log("CCUISurfaceStore", "\(roomName) 写 \(Self.capsAttributeKey) 失败：\(error.localizedDescription)")
+            if let data = try? JSONSerialization.data(withJSONObject: capsObject),
+               let raw = String(data: data, encoding: .utf8) {
+                let r = room
+                Task {
+                    do {
+                        try await r.localParticipant.set(attributes: [Self.capsAttributeKey: raw])
+                    } catch {
+                        await MainActor.run { [weak self] in self?.capsPublished = false }
+                        CCDiagLog.log("CCUISurfaceStore", "\(roomName) 写 \(Self.capsAttributeKey) 失败：\(error.localizedDescription)")
+                    }
+                }
             }
+        }
+        flushPendingSyncIfConnected()
+    }
+
+    // MARK: - 从历史行重建 Surface（冷启动恢复 + cc.history 补拉统一入口）
+
+    /// 根据聊天仓库里的历史行重建或刷新对应 Surface：
+    /// - 行自带内联 `uiPayload`（如服务端历史快照或本机演示卡）→ 直接解析重建，不发网络请求；
+    /// - 只有 `uiSid` / 远端 `uiSeq` 更新且本机没有最新快照 → 记录并在 bot 在房时走 `cc.ui.sync` 补拉；
+    /// - 行带终态 `uiState`（submitted / confirmed / cancelled / expired）→ 同步卡片底部状态。
+    func reconcileFromHistory(_ items: [CCChatItem]) {
+        var needSync: [String] = []
+        var changed = false
+
+        for item in items {
+            guard let sid = item.effectiveUISid else { continue }
+            let isMock = sid.hasPrefix("demo-")
+
+            if let state = item.uiState, !state.isEmpty {
+                if let mapped = Self.actionStatus(forServerState: state), actionStatus[sid] != mapped {
+                    actionStatus[sid] = mapped
+                    changed = true
+                }
+            }
+
+            let existing = surface(for: sid)
+            let localSeq = seqBySurface[sid] ?? 0
+            let remoteSeq = item.uiSeq ?? 0
+            let needsRebuild = existing == nil || existing?.rootNode == nil || (remoteSeq > localSeq)
+
+            guard needsRebuild else { continue }
+
+            if let payload = item.uiPayload, !payload.isEmpty {
+                let applied = ingestJSONString(payload, isMock: isMock)
+                if applied > 0 {
+                    if remoteSeq > 0 { seqBySurface[sid] = max(localSeq, remoteSeq) }
+                    pendingSyncSids.remove(sid)
+                    changed = true
+                }
+            } else if !isMock {
+                pendingSyncSids.insert(sid)
+                needSync.append(sid)
+            }
+        }
+
+        if changed { revision += 1 }
+        if !needSync.isEmpty { flushPendingSyncIfConnected() }
+    }
+
+    func flushPendingSyncIfConnected() {
+        guard !pendingSyncSids.isEmpty, room.remoteParticipants[target] != nil else { return }
+        let batch = Array(pendingSyncSids).sorted()
+        pendingSyncSids.removeAll()
+        Task { await sync(sids: batch) }
+    }
+
+    private static func actionStatus(forServerState state: String) -> ActionStatus? {
+        switch state {
+        case "submitted": return .submitted("已提交")
+        case "confirmed", "approved": return .submitted("已确认")
+        case "cancelled", "canceled": return .submitted("已取消")
+        case "expired": return .failed("已过期")
+        case "rejected": return .failed("已拒绝")
+        default: return nil
         }
     }
 
@@ -343,9 +410,6 @@ final class CCUISurfaceStore {
     private func recordSurface(_ sid: String, isMock: Bool) {
         if isMock {
             mockSurfaceIDs.insert(sid)
-            if !demoSurfaceIDs.contains(sid) {
-                demoSurfaceIDs.append(sid)
-            }
         }
         insertionOrder.removeAll { $0 == sid }
         insertionOrder.append(sid)
@@ -359,15 +423,32 @@ final class CCUISurfaceStore {
         }
     }
 
-    func loadDemoCards() {
-        for payload in CCUIMockCards.allPayloads {
-            _ = ingestJSONString(payload, isMock: true)
+    func hasDemoCards(in feed: CCChatFeed) -> Bool {
+        CCUIMockCards.entries.contains { feed.store.item(Self.linePrefix + $0.surfaceID) != nil }
+    }
+
+    /// 把本机演示卡写入与普通消息相同的聊天仓库（带 `oseq`/`key` 编号和持久化 `uiPayload`），
+    /// 后续新消息自动排在它后面，重启后也会通过 `reconcileFromHistory` 自动重建。
+    func loadDemoCards(into feed: CCChatFeed) {
+        let base = Date().timeIntervalSince1970
+        for (idx, entry) in CCUIMockCards.entries.enumerated() {
+            let lineID = Self.linePrefix + entry.surfaceID
+            feed.store.appendLocalCard(
+                id: lineID,
+                uiSid: entry.surfaceID,
+                text: entry.fallbackText,
+                uiPayload: entry.payload,
+                now: base + Double(idx) * 0.002
+            )
+            _ = ingestJSONString(entry.payload, isMock: true)
         }
         revision += 1
     }
 
-    func clearDemoCards() {
-        for sid in demoSurfaceIDs {
+    func clearDemoCards(from feed: CCChatFeed) {
+        for entry in CCUIMockCards.entries {
+            let sid = entry.surfaceID
+            feed.store.removeLocalTransient(Self.linePrefix + sid)
             let del = """
             {"version":"1.0","deleteSurface":{"surfaceId":"\(sid)"}}
             """
@@ -376,7 +457,6 @@ final class CCUISurfaceStore {
             actionStatus.removeValue(forKey: sid)
             lastActionPayload.removeValue(forKey: sid)
         }
-        demoSurfaceIDs.removeAll()
         revision += 1
     }
 }

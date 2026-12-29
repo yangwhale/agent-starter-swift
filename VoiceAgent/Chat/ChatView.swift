@@ -1452,7 +1452,7 @@ struct CCChatRowView: View {
     @ViewBuilder
     private var content: some View {
         let _ = slot.uiStore.revision
-        if let sid = CCUISurfaceStore.surfaceID(forLineID: item.id),
+        if let sid = item.effectiveUISid,
            let vm = slot.uiStore.surface(for: sid),
            vm.rootNode != nil {
             CCUISurfaceRow(surfaceID: sid, viewModel: vm, slot: slot, chatWidth: chatWidth)
