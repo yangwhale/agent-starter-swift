@@ -137,7 +137,9 @@
         private var workingShown = false
         /// `workingShown` 变了、还没提交（拖动 / 键盘动画中先攒着，跟 `pending` 一起提交）。
         private var workingDirty = false
-        private var hasPending: Bool { !pending.isEmpty || workingDirty }
+        /// 显示中的卡片自己报上来的新行高，还没提交。
+        private var liveHeights: [String: CGFloat] = [:]
+        private var hasPending: Bool { !pending.isEmpty || workingDirty || !liveHeights.isEmpty }
 
         init(slot: CCRoomSlot, env: CCChatEnv, composer: AnyView) {
             self.slot = slot
@@ -157,6 +159,26 @@
             return AnyView(CCChatRowView(item: it, slot: slot, chatWidth: rowWidth, showTime: showTime[id] ?? false,
                                          flash: flashID == id)
                 .modifier(CCChatEnvModifier(slot: slot, env: env)))
+        }
+
+        /// 格子里显示的行。A2UI 卡片装好以后还会自己变高（切页签、图片晚到、底部回执出现 / 消失），
+        /// 而行高是进列表前量好的，所以卡片要把实际高度报回来，不然多出来的部分会被裁掉。
+        private func cellRow(_ id: String) -> AnyView {
+            guard store.item(id)?.effectiveUISid != nil else { return row(id) }
+            return AnyView(row(id)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak self] h in
+                    self?.cardHeightChanged(id, h)
+                }
+                .frame(maxHeight: .infinity, alignment: .top))
+        }
+
+        private func cardHeightChanged(_ id: String, _ height: CGFloat) {
+            let h = max(1, ceil(height))
+            guard loaded, let old = heights[id] else { return }
+            guard abs(old - h) >= 1 else { liveHeights[id] = nil; return }
+            liveHeights[id] = h
+            scheduleFlush()
         }
 
         override func viewDidLoad() {
@@ -180,7 +202,7 @@
 
             let reg = UICollectionView.CellRegistration<UICollectionViewCell, String> { [weak self] cell, _, id in
                 guard let self else { return }
-                let v = self.row(id)
+                let v = self.cellRow(id)
                 cell.contentConfiguration = UIHostingConfiguration { v }.margins(.all, 0)
             }
             dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: cv) { cv, ip, id in
@@ -460,7 +482,9 @@
                                                           deferring: deferring)
             let workingChanges = working != committedWorking
             if !deferring { workingDirty = false }
-            guard !now.isEmpty || workingChanges else { return }
+            let grown = deferring ? [:] : liveHeights
+            if !deferring { liveHeights = [:] }
+            guard !now.isEmpty || workingChanges || !grown.isEmpty else { return }
 
             let ids = CCChatListRules.rowIDs(messages: store.ids, working: working)
             var index: [String: Int] = [:]
@@ -492,6 +516,11 @@
                 case .reload:
                     break
                 }
+            }
+            for (id, h) in grown where heights[id] != nil {
+                heights[id] = h
+                estimated.remove(id)
+                if let key = cacheKey(id) { Self.heightCache[key] = h }
             }
             // 卡片这一行刚出现：量它（同一宽度只真量一次，之后走缓存）
             if working, !committedWorking, let i = idx(CCChatListRules.workingRowID) { setRow(i, ids: ids) }
