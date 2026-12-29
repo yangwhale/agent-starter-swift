@@ -1,0 +1,263 @@
+import A2UICore
+import A2UISwiftUI
+import AVFoundation
+import BasicCatalog
+import BasicCatalogSwiftUI
+import ImageIO
+import SwiftUI
+
+/// Basic 清单，只把 `Image` / `Video` 两个组件的画法换成「先认 `cc-file://<附件 id>`」的版本
+/// （服务端 `docs/a2ui-app-handoff.md` §13）。组件名、属性、schema 都是官方的；别的地址原样交给官方组件。
+enum CCA2UICatalogs {
+    static let all: [Catalog<ComponentImplementation>] = BasicCatalogImplementation.allCatalogs.map { base in
+        var c = base
+        if let image = base.components["Image"] {
+            c.components["Image"] = ComponentImplementation(api: image) { CCA2UIImage(node: $0) }
+        }
+        if let video = base.components["Video"] {
+            c.components["Video"] = ComponentImplementation(api: video) { CCA2UIVideo(node: $0) }
+        }
+        return c
+    }
+
+    static let fileScheme = "cc-file://"
+
+    static func fileID(_ url: String?) -> String? {
+        guard let url, url.hasPrefix(fileScheme) else { return nil }
+        let id = String(url.dropFirst(fileScheme.count))
+        return CCAttachMeta.validID(id) ? id : nil
+    }
+}
+
+extension EnvironmentValues {
+    /// 这张卡属于哪个房间：`cc-file://` 取文件要用。
+    @Entry var ccA2UISlot: CCRoomSlot?
+}
+
+private struct CCA2UIImage: View {
+    let node: Node
+
+    var body: some View {
+        if let id = CCA2UICatalogs.fileID(node.string(for: "url")) {
+            let large = node.string(for: "variant") == "largeFeature"
+            CCFileMediaView(id: id, large: large) { url in
+                CCFileImage(url: url, label: node.string(for: "description") ?? "", large: large)
+            }
+        } else {
+            A2UIImage(node: node)
+        }
+    }
+}
+
+private struct CCA2UIVideo: View {
+    let node: Node
+
+    var body: some View {
+        if let id = CCA2UICatalogs.fileID(node.string(for: "url")) {
+            // `Video` 没有 variant，弹窗里那份靠服务端给的 id（`z_vid`，§13.1）认
+            let large = node.id.hasPrefix("z_")
+            CCFileMediaView(id: id, large: large) { CCLoopingVideo(url: $0, large: large) }
+        } else {
+            A2UIVideo(node: node)
+        }
+    }
+}
+
+private extension View {
+    /// 卡片里：撑满卡宽、最高 420。「放大看」弹窗里：定死一个尺寸 ——
+    /// Mac 的弹窗按内容定大小，不给准数会小得看不清或高出屏幕。
+    @ViewBuilder
+    func ccMediaFrame(aspect: CGFloat, large: Bool) -> some View {
+        if large {
+            let w = min(960, 620 * aspect)
+            frame(width: w, height: w / aspect)
+        } else {
+            aspectRatio(aspect, contentMode: .fit).frame(maxWidth: .infinity, maxHeight: 420)
+        }
+    }
+}
+
+/// 把附件 id 变成本地文件：本地有就画，没有就取。附件可能比卡片晚到，所以取不到先当「加载中」继续等，
+/// 等了一轮还没有才说没取到（点一下再试）；服务端说过期了就直说。
+private struct CCFileMediaView<Content: View>: View {
+    let id: String
+    let large: Bool
+    @ViewBuilder let content: (URL) -> Content
+
+    @Environment(\.ccA2UISlot) private var slot
+    @State private var gaveUp = false
+    @State private var round = 0
+
+    private static var waits: [Double] { [0.5, 1, 1, 2, 2, 3, 3, 5, 5, 5, 8, 8, 8, 8] }
+
+    var body: some View {
+        if let slot, let url = CCFileStore.shared.fullURL(room: slot.name, id: id) {
+            content(url)
+        } else {
+            placeholder
+                .task(id: "\(id)#\(round)") { await load() }
+        }
+    }
+
+    private var expired: Bool {
+        slot.map { CCFileStore.shared.status(room: $0.name, id: id, variant: .full) == .expired } ?? false
+    }
+
+    private var placeholder: some View {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(Color.primary.opacity(0.05))
+            .ccMediaFrame(aspect: 16.0 / 9, large: large)
+            .overlay {
+                if expired {
+                    Text(verbatim: "原文件已过期")
+                } else if gaveUp {
+                    Button {
+                        gaveUp = false
+                        round += 1
+                    } label: { Text(verbatim: "没取到，点一下再试") }
+                        .buttonStyle(.plain)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+    }
+
+    private func load() async {
+        guard let slot else { gaveUp = true; return }
+        for wait in Self.waits {
+            // 落盘后 `CCFileStore.revision` 会变，body 自己换成内容；这里只管把它要过来
+            if await CCFileStore.shared.fetch(slot, id: id, variant: .full) != nil || expired { return }
+            try? await Task.sleep(for: .seconds(wait))
+            if Task.isCancelled { return }
+        }
+        gaveUp = true
+    }
+}
+
+/// 本地图片：后台线程解码并按需缩小（讲义图是 2× 大图，在主线程解会卡滚动），解好的留在内存里。
+private struct CCFileImage: View {
+    let url: URL
+    let label: String
+    let large: Bool
+
+    @State private var image: CGImage?
+
+    private var maxPixels: Int { large ? 3200 : 1600 }
+    private var shown: CGImage? { image ?? CCFileImageCache.get(url, maxPixels) }
+
+    var body: some View {
+        Group {
+            if let img = shown {
+                Image(decorative: img, scale: 2).resizable()
+            } else {
+                // 宽高先从图片头读出来占好位置，图出来时这一行不跳高
+                Color.primary.opacity(0.05)
+            }
+        }
+        .ccMediaFrame(aspect: CCFileImageCache.aspect(url), large: large)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .accessibilityElement()
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityAddTraits(.isImage)
+        .task(id: url) {
+            guard shown == nil else { return }
+            image = await CCFileImageCache.decode(url, maxPixels)
+        }
+    }
+}
+
+enum CCFileImageCache {
+    private final class Box { let image: CGImage; init(_ i: CGImage) { image = i } }
+    private static let cache: NSCache<NSString, Box> = {
+        let c = NSCache<NSString, Box>()
+        c.totalCostLimit = 160 * 1024 * 1024
+        return c
+    }()
+    private static var aspects: [URL: CGFloat] = [:]
+
+    private static func key(_ url: URL, _ px: Int) -> NSString { "\(px)|\(url.path)" as NSString }
+
+    static func get(_ url: URL, _ px: Int) -> CGImage? { cache.object(forKey: key(url, px))?.image }
+
+    static func aspect(_ url: URL) -> CGFloat {
+        if let a = aspects[url] { return a }
+        var a: CGFloat = 16.0 / 9
+        if let s = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let p = CGImageSourceCopyPropertiesAtIndex(s, 0, nil) as? [CFString: Any],
+           let w = p[kCGImagePropertyPixelWidth] as? CGFloat, let h = p[kCGImagePropertyPixelHeight] as? CGFloat, w > 0, h > 0 {
+            a = w / h
+        }
+        aspects[url] = a
+        return a
+    }
+
+    static func decode(_ url: URL, _ px: Int) async -> CGImage? {
+        let img = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+            guard let s = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            return CGImageSourceCreateThumbnailAtIndex(s, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: px,
+            ] as CFDictionary)
+        }.value
+        if let img { cache.setObject(Box(img), forKey: key(url, px), cost: img.bytesPerRow * img.height) }
+        return img
+    }
+}
+
+/// 讲课动画：无声循环，点一下暂停 / 继续。只用 `AVPlayerLayer`，不用 `VideoPlayer` ——
+/// 后者放在会滚动的列表里会让窗口反复重排（见 `Vendor/A2UI/VENDORED.md`）。
+private struct CCLoopingVideo: View {
+    let url: URL
+    let large: Bool
+
+    @State private var player: AVQueuePlayer?
+    @State private var looper: AVPlayerLooper?
+    @State private var aspect: CGFloat = 16.0 / 9
+    @State private var paused = false
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let player { A2UIPlayerLayerView(player: player) }
+            if paused {
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 46))
+                    .foregroundStyle(.white.opacity(0.9))
+            }
+        }
+        .ccMediaFrame(aspect: aspect, large: large)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            paused.toggle()
+            if paused { player?.pause() } else { player?.play() }
+        }
+        .accessibilityLabel(Text(verbatim: paused ? "播放动画" : "暂停动画"))
+        .accessibilityAddTraits(.isButton)
+        .task(id: url) {
+            let asset = AVURLAsset(url: url)
+            if let track = try? await asset.loadTracks(withMediaType: .video).first,
+               let (size, t) = try? await track.load(.naturalSize, .preferredTransform) {
+                let r = CGRect(origin: .zero, size: size).applying(t)
+                if r.width != 0, r.height != 0 { aspect = abs(r.width / r.height) }
+            }
+            guard !Task.isCancelled else { return }
+            let q = AVQueuePlayer()
+            q.isMuted = true
+            q.preventsDisplaySleepDuringVideoPlayback = false
+            looper = AVPlayerLooper(player: q, templateItem: AVPlayerItem(asset: asset))
+            player = q
+            if !paused { q.play() }
+        }
+        .onDisappear {
+            player?.pause()
+            looper?.disableLooping()
+            looper = nil
+            player = nil
+        }
+    }
+}

@@ -357,6 +357,10 @@ final class CCUISurfaceStore {
                 guard let self else { return }
                 let resp = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
                 if resp["ok"] as? Bool == true {
+                    if resp["result"] as? String == "ignored" {
+                        let reason = resp["reason"] as? String ?? "ignored"
+                        CCDiagLog.log("CCUISurfaceStore", "\(roomName) cc.ui.action 幂等忽略 sid=\(sid) reason=\(reason)")
+                    }
                     self.actionStatus.removeValue(forKey: sid)
                     if self.activeConfirmSheet?.surfaceID == sid {
                         self.activeConfirmSheet = nil

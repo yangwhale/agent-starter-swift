@@ -1,13 +1,12 @@
 import A2UICore
 import A2UISwiftUI
-import BasicCatalogSwiftUI
 import SwiftUI
 
-/// 聊天流里渲染一张官方 A2UI `Surface`（使用官方 `BasicCatalogImplementation.allCatalogs`，无自定义组件）。
+/// 聊天流里渲染一张官方 A2UI `Surface`（官方 Basic 清单，见 `CCA2UICatalogs`，无自定义组件）。
 /// 左侧对齐 bot 头像，宽度跟 bot 气泡 / 处理中卡片一致；提交动作时在底部展示轻量回执。
 struct CCUISurfaceRow: View {
     let surfaceID: String
-    @ObservedObject var viewModel: SurfaceViewModel
+    let viewModel: SurfaceViewModel
     let slot: CCRoomSlot
     let chatWidth: CGFloat
 
@@ -19,31 +18,47 @@ struct CCUISurfaceRow: View {
 
     var body: some View {
         let store = slot.uiStore
-        let _ = store.revision
         let status = store.actionStatus[surfaceID]
         let submitting = store.isSubmitting(surfaceID)
+        let resolvedWidth = cardWidth.isFinite && cardWidth > 0 ? cardWidth.rounded() : 0
 
         HStack(alignment: .top, spacing: CCChatRowView.avatarGap) {
             CCChatRowView.botAvatarView(room: slot.name)
             VStack(alignment: .leading, spacing: 6) {
-                Surface(
-                    viewModel: viewModel,
-                    catalogs: BasicCatalogImplementation.allCatalogs
-                )
-                .id(ObjectIdentifier(viewModel))
-                .disabled(submitting)
-                .opacity(submitting ? 0.65 : 1.0)
+                CCUISurfaceCardBody(viewModel: viewModel, slot: slot, submitting: submitting)
+                    .equatable()
 
                 if let status {
                     statusBar(status)
                 }
             }
-            .frame(width: cardWidth.isFinite && cardWidth > 0 ? cardWidth : nil, alignment: .leading)
+            .frame(width: resolvedWidth > 0 ? resolvedWidth : nil, alignment: .leading)
             Spacer(minLength: CCChatRowView.trailingGap)
         }
-        .padding(.horizontal, CCChatRowView.sideInset)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("cc.row.a2ui.\(surfaceID)")
+    }
+
+    /// 隔离 `Surface` 子树：只要 `viewModel` 实例与提交态未变，外层列表或兄弟行刷新时直接跳过整棵卡片 diff。
+    private struct CCUISurfaceCardBody: View, Equatable {
+        let viewModel: SurfaceViewModel
+        let slot: CCRoomSlot
+        let submitting: Bool
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.viewModel === rhs.viewModel && lhs.slot === rhs.slot && lhs.submitting == rhs.submitting
+        }
+
+        var body: some View {
+            Surface(
+                viewModel: viewModel,
+                catalogs: CCA2UICatalogs.all
+            )
+            .ccA2UIStyling(slot: slot)
+            .id(ObjectIdentifier(viewModel))
+            .disabled(submitting)
+            .opacity(submitting ? 0.65 : 1.0)
+        }
     }
 
     @ViewBuilder

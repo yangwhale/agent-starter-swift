@@ -46,6 +46,8 @@ public struct A2UIText: View {
 
   public let node: Node
 
+  @Environment(\.a2uiCaptionItalic) private var captionItalic
+
   public init(node: Node) {
     self.node = node
   }
@@ -122,7 +124,7 @@ public struct A2UIText: View {
     case "caption":
       Text(attributedMarkdown(text))
         .font(.caption)
-        .italic()
+        .italic(captionItalic)
         .foregroundStyle(.secondary)
     default:
       MarkdownBlockView(text: text)

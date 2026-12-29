@@ -1,0 +1,38 @@
+import SwiftUI
+
+extension EnvironmentValues {
+  /// When `true`, vertical ``A2UIList`` renders inline without an inner `ScrollView(.vertical)`
+  /// and ``A2UITabs`` omits its horizontal `ScrollView` when tabs fit, so cards inside a chat
+  /// list expand to natural height and pass scroll-wheel events to the outer list.
+  @Entry public var a2uiInlineVerticalList: Bool = false
+
+  /// When `true`, ``A2UIColumn`` detects contiguous uniform `Row` grids (2+ rows with the same
+  /// 2+ column count, optionally separated by `Divider`s) and renders them with cross-row aligned
+  /// columns and automatic horizontal scrolling on narrow widths.
+  @Entry public var a2uiAlignRowGrid: Bool = false
+
+  /// Controls whether ``A2UIText`` `caption` variant applies `.italic()` (upstream default `true`).
+  @Entry public var a2uiCaptionItalic: Bool = true
+
+  /// When `true`, ``A2UIVideo`` and ``A2UIAudioPlayer`` defer `AVPlayer`/`AVPlayerView` creation
+  /// until the user taps play, and ``A2UIImage`` uses an in-memory image cache to prevent scroll hitches.
+  @Entry public var a2uiLazyMediaLoading: Bool = false
+}
+
+extension View {
+  public func a2uiInlineVerticalList(_ enabled: Bool) -> some View {
+    environment(\.a2uiInlineVerticalList, enabled)
+  }
+
+  public func a2uiAlignRowGrid(_ enabled: Bool) -> some View {
+    environment(\.a2uiAlignRowGrid, enabled)
+  }
+
+  public func a2uiCaptionItalic(_ enabled: Bool) -> some View {
+    environment(\.a2uiCaptionItalic, enabled)
+  }
+
+  public func a2uiLazyMediaLoading(_ enabled: Bool) -> some View {
+    environment(\.a2uiLazyMediaLoading, enabled)
+  }
+}

@@ -36,6 +36,7 @@ public struct A2UIColumn: View {
   @Environment(\.a2uiWeightedRowChildID) private var weightedRowChildID
   @Environment(\.a2uiCatalogs) private var catalogs
   @Environment(\.a2uiDefaultCatalogID) private var defaultCatalogID
+  @Environment(\.a2uiAlignRowGrid) private var alignRowGrid
 
   public init(node: Node) {
     self.node = node
@@ -57,8 +58,74 @@ public struct A2UIColumn: View {
     justify == "spaceBetween" || justify == "spaceAround" || justify == "spaceEvenly"
   }
 
+  private enum ColumnSegment: Identifiable {
+    case node(Node)
+    case table(id: String, rows: [A2UITableGrid.TableRow], columnCount: Int)
+
+    var id: String {
+      switch self {
+      case .node(let n): n.id
+      case .table(let id, _, _): id
+      }
+    }
+  }
+
+  private func segmentChildren(_ nodes: [Node]) -> [ColumnSegment] {
+    guard alignRowGrid else { return nodes.map { .node($0) } }
+    var segments: [ColumnSegment] = []
+    var i = 0
+    while i < nodes.count {
+      guard nodes[i].type == "Row" else {
+        segments.append(.node(nodes[i]))
+        i += 1
+        continue
+      }
+      let firstCells = nodes[i].renderedChildren(
+        for: "children", in: catalogs, defaultCatalogID: defaultCatalogID)
+      guard firstCells.count >= 2 else {
+        segments.append(.node(nodes[i]))
+        i += 1
+        continue
+      }
+      let colCount = firstCells.count
+      var tableRows: [A2UITableGrid.TableRow] = [
+        A2UITableGrid.TableRow(id: nodes[i].id, cells: firstCells)
+      ]
+      var j = i + 1
+      var lastRowIndex = i
+      while j < nodes.count {
+        let candidate = nodes[j]
+        if candidate.type == "Divider" {
+          j += 1
+          continue
+        }
+        if candidate.type == "Row" {
+          let cells = candidate.renderedChildren(
+            for: "children", in: catalogs, defaultCatalogID: defaultCatalogID)
+          if cells.count == colCount {
+            tableRows.append(A2UITableGrid.TableRow(id: candidate.id, cells: cells))
+            lastRowIndex = j
+            j += 1
+            continue
+          }
+        }
+        break
+      }
+      if tableRows.count >= 2 {
+        segments.append(
+          .table(id: "table-\(nodes[i].id)", rows: tableRows, columnCount: colCount))
+        i = lastRowIndex + 1
+      } else {
+        segments.append(.node(nodes[i]))
+        i += 1
+      }
+    }
+    return segments
+  }
+
   public var body: some View {
     let renderedChildren = children
+    let segments = segmentChildren(renderedChildren)
     VStack(alignment: horizontalAlignment, spacing: spacing) {
       if justify == "end" || justify == "center" || justify == "spaceAround"
         || justify == "spaceEvenly"
@@ -66,11 +133,17 @@ public struct A2UIColumn: View {
         Spacer(minLength: 0)
       }
 
-      ForEach(Array(renderedChildren.enumerated()), id: \.element.id) { index, childNode in
-        ComponentNodeView(node: childNode)
-          .frame(maxWidth: align == "stretch" ? .infinity : nil, alignment: childAlignment)
+      ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
+        switch segment {
+        case .node(let childNode):
+          ComponentNodeView(node: childNode)
+            .frame(maxWidth: align == "stretch" ? .infinity : nil, alignment: childAlignment)
+        case .table(_, let tableRows, let columnCount):
+          A2UITableGrid(rows: tableRows, columnCount: columnCount)
+            .frame(maxWidth: align == "stretch" ? .infinity : nil, alignment: childAlignment)
+        }
 
-        if isDistributed, index < renderedChildren.count - 1 {
+        if isDistributed, index < segments.count - 1 {
           Spacer(minLength: 0)
         }
       }

@@ -60,8 +60,9 @@ struct CCChatPage<Composer: View>: View {
                 if let vm = store.surface(for: item.surfaceID), vm.rootNode != nil {
                     Surface(
                         viewModel: vm,
-                        catalogs: BasicCatalogImplementation.allCatalogs
+                        catalogs: CCA2UICatalogs.all
                     )
+                    .ccA2UIStyling(slot: slot)
                     .id(ObjectIdentifier(vm))
                     .disabled(submitting)
                     .opacity(submitting ? 0.65 : 1.0)
@@ -93,6 +94,10 @@ struct CCChatPage<Composer: View>: View {
     import AppKit
     import BasicCatalogSwiftUI
 
+    private final class CCScrollPhaseBox {
+        var userScrolling = false
+    }
+
     /// Mac 本期的列表：SwiftUI 懒列表、底部锚点，数据只读仓库（每一行一个 id、按 oseq 排）。
     /// 往上翻着时新消息会把内容往上推（SwiftUI 列表挡不住，S5–S7 本期豁免，第二期换 `NSCollectionView`）。
     struct CCChatListMac: View {
@@ -100,7 +105,8 @@ struct CCChatPage<Composer: View>: View {
         @State private var width: CGFloat = 0
         @State private var flash: String?
         @State private var scrollState = CCMacChatScrollState()
-        @State private var userScrolling = false
+        /// 放进非 Observable 引用框，避免每次开始/停止滚动修改 `@State` 触发整张列表 `body` 重算。
+        @State private var scrollPhase = CCScrollPhaseBox()
         @State private var lastSeenLocal = 0
         @State private var jumpToken = 0
         /// 右键浮层（含表情浮条）：跟老界面一样挂在整个聊天区上（SwiftUI 列表，坐标系连得上）。
@@ -113,8 +119,6 @@ struct CCChatPage<Composer: View>: View {
         var body: some View {
             let feed = slot.feed
             _ = feed.revision
-            let uiStore = slot.uiStore
-            _ = uiStore.revision
             // 行的值本身进 ForEach 数据（`CCChatDisplayRow`）：只改状态的那一行也会重画（Chris 12-17 15:46）
             let rows = feed.store.displayRows()
             let lastRow = rows.last
@@ -165,12 +169,12 @@ struct CCChatPage<Composer: View>: View {
                         insetBottom: Double(g.contentInsets.bottom)
                     )
                 } action: { old, new in
-                    if scrollState.geometryChanged(old: old, new: new, userScrolling: userScrolling) == .scrollToBottom {
+                    if scrollState.geometryChanged(old: old, new: new, userScrolling: scrollPhase.userScrolling) == .scrollToBottom {
                         proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                     }
                 }
                 .onScrollPhaseChange { _, phase in
-                    userScrolling = (phase == .interacting || phase == .decelerating)
+                    scrollPhase.userScrolling = (phase == .interacting || phase == .decelerating)
                     if phase != .idle {
                         menuHost.dismiss()
                         CCBubbleSelection.clearActive()
@@ -284,7 +288,7 @@ struct CCChatPage<Composer: View>: View {
                     (CCUIMockCards.confirmSurfaceID, "mac-card-confirm.png"),
                 ] {
                     if let vm = store.surface(for: sid) {
-                        let cardView = Surface(viewModel: vm, catalogs: BasicCatalogImplementation.allCatalogs)
+                        let cardView = Surface(viewModel: vm, catalogs: CCA2UICatalogs.all)
                             .frame(width: 480, alignment: .leading)
                             .padding(16)
                             .background(Color(nsColor: .windowBackgroundColor))

@@ -33,8 +33,11 @@ extension BasicCatalogImplementation {
 /// SwiftUI component view for the A2UI Basic Catalog `Video` component.
 public struct A2UIVideo: View {
   public let node: Node
+  @Environment(\.a2uiLazyMediaLoading) private var lazyMediaLoading
   @State private var model: A2UIVideoPlayerModel
   @State private var isShowingPoster: Bool = true
+  @State private var isActivated: Bool = false
+  @State private var inlineModel = A2UIAudioPlayerModel()
 
   public init(
     node: Node,
@@ -75,9 +78,57 @@ public struct A2UIVideo: View {
     return true
   }()
 
+  private func activate(_ url: URL) {
+    isActivated = true
+    inlineModel.load(urlString: url.absoluteString)
+    inlineModel.togglePlay()
+  }
+
   public var body: some View {
     Group {
-      if let player = model.player {
+      if lazyMediaLoading && !isActivated {
+        if let url = resolvedURL {
+          Button {
+            activate(url)
+          } label: {
+            ZStack {
+              if let posterURL = BasicCatalog.sanitizeMediaURL(posterURLString) {
+                A2UICachedRemoteImageView(url: posterURL, placeholderHeight: 220) { image in
+                  image.resizable().scaledToFill()
+                }
+              } else {
+                LinearGradient(
+                  colors: [Color.black.opacity(0.78), Color.black.opacity(0.58)],
+                  startPoint: .topLeading,
+                  endPoint: .bottomTrailing
+                )
+              }
+              VStack(spacing: 8) {
+                Image(systemName: "play.circle.fill")
+                  .font(.system(size: 46))
+                  .foregroundStyle(.white)
+                  .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+                Text("点击播放")
+                  .font(.system(size: 12, weight: .medium))
+                  .foregroundStyle(.white.opacity(0.88))
+              }
+            }
+            .frame(maxWidth: .infinity, minHeight: 220, maxHeight: 220)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("Play video")
+        } else {
+          ContentUnavailableView("No video URL provided", systemImage: "video.slash")
+            .frame(maxWidth: .infinity, minHeight: 220, maxHeight: 220)
+            .background(Color.gray.opacity(0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+      } else if lazyMediaLoading {
+        A2UIInlineVideo(model: inlineModel)
+          .frame(height: 220)
+          .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+      } else if let player = model.player {
         ZStack {
           if Self.canHostSystemVideoPlayer {
             VideoPlayer(player: player)
@@ -127,13 +178,21 @@ public struct A2UIVideo: View {
       }
     }
     .onAppear {
+      guard !lazyMediaLoading else { return }
       model.load(url: resolvedURL)
     }
     .onChange(of: urlString) {
       isShowingPoster = true
-      model.load(url: resolvedURL)
+      isActivated = false
+      if lazyMediaLoading {
+        inlineModel.cleanUp()
+      } else {
+        model.load(url: resolvedURL)
+      }
     }
     .onDisappear {
+      isActivated = false
+      inlineModel.cleanUp()
       model.cleanUp()
     }
   }

@@ -32,6 +32,7 @@ extension BasicCatalogImplementation {
 /// SwiftUI component view for the A2UI Basic Catalog `Image` component.
 public struct A2UIImage: View {
   public let node: Node
+  @Environment(\.a2uiLazyMediaLoading) private var lazyMediaLoading
 
   public init(node: Node) {
     self.node = node
@@ -56,21 +57,29 @@ public struct A2UIImage: View {
 
   public var body: some View {
     if let url = BasicCatalog.sanitizeMediaURL(urlString) {
-      AsyncImage(url: url) { phase in
-        switch phase {
-        case .empty:
-          ProgressView()
-            .frame(maxWidth: .infinity, minHeight: placeholderHeight)
-        case .success(let image):
-          applyVariantSizing(image: image)
-        case .failure:
-          Image(systemName: "photo")
-            .font(.largeTitle)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, minHeight: placeholderHeight)
-            .background(Color.gray.opacity(0.15))
-        @unknown default:
-          EmptyView()
+      Group {
+        if lazyMediaLoading {
+          A2UICachedRemoteImageView(url: url, placeholderHeight: placeholderHeight) { image in
+            applyVariantSizing(image: image)
+          }
+        } else {
+          AsyncImage(url: url) { phase in
+            switch phase {
+            case .empty:
+              ProgressView()
+                .frame(maxWidth: .infinity, minHeight: placeholderHeight)
+            case .success(let image):
+              applyVariantSizing(image: image)
+            case .failure:
+              Image(systemName: "photo")
+                .font(.largeTitle)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: placeholderHeight)
+                .background(Color.gray.opacity(0.15))
+            @unknown default:
+              EmptyView()
+            }
+          }
         }
       }
       .accessibilityLabel(
@@ -114,8 +123,16 @@ public struct A2UIImage: View {
         .clipped()
 
     default:  // mediumFeature
-      aspectBox(image: image)
-        .frame(maxWidth: .infinity)
+      if lazyMediaLoading {
+        image
+          .resizable()
+          .aspectRatio(contentMode: fit == .cover ? .fill : .fit)
+          .frame(maxWidth: .infinity, maxHeight: 280)
+          .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+      } else {
+        aspectBox(image: image)
+          .frame(maxWidth: .infinity)
+      }
     }
   }
 

@@ -1451,11 +1451,13 @@ struct CCChatRowView: View {
 
     @ViewBuilder
     private var content: some View {
-        let _ = slot.uiStore.revision
-        if let sid = item.effectiveUISid,
-           let vm = slot.uiStore.surface(for: sid),
-           vm.rootNode != nil {
-            CCUISurfaceRow(surfaceID: sid, viewModel: vm, slot: slot, chatWidth: chatWidth)
+        if let sid = item.effectiveUISid {
+            let _ = slot.uiStore.revision
+            if let vm = slot.uiStore.surface(for: sid), vm.rootNode != nil {
+                CCUISurfaceRow(surfaceID: sid, viewModel: vm, slot: slot, chatWidth: chatWidth)
+            } else {
+                agentBubble
+            }
         } else if item.isNotice {
             noticeLine
         } else if item.side == .mine, item.hasAtts, let ref = item.voiceRef {

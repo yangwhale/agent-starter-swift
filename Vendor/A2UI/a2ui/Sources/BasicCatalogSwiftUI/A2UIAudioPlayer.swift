@@ -34,6 +34,7 @@ extension BasicCatalogImplementation {
 /// SwiftUI component view for the A2UI Basic Catalog `AudioPlayer` component.
 public struct A2UIAudioPlayer: View {
   public let node: Node
+  @Environment(\.a2uiLazyMediaLoading) private var lazyMediaLoading
   @State private var model: A2UIAudioPlayerModel
 
   public init(
@@ -62,7 +63,12 @@ public struct A2UIAudioPlayer: View {
       }
 
       HStack(spacing: 12) {
-        Button(action: { model.togglePlay() }) {
+        Button(action: {
+          if lazyMediaLoading && model.player == nil {
+            model.load(urlString: urlString)
+          }
+          model.togglePlay()
+        }) {
           Image(systemName: model.isPlaying ? "pause.circle.fill" : "play.circle.fill")
             .font(.system(size: 36))
             .foregroundStyle(Color.accentColor)
@@ -105,11 +111,16 @@ public struct A2UIAudioPlayer: View {
     .clipShape(.rect(cornerRadius: 10))
     .frame(maxWidth: .infinity)
     .onAppear {
+      guard !lazyMediaLoading else { return }
       model.load(urlString: urlString)
     }
     .a2uiAccessibilityElement(for: node, children: .contain)
     .onChange(of: urlString) { _, newURL in
-      model.load(urlString: newURL)
+      if lazyMediaLoading {
+        model.cleanUp()
+      } else {
+        model.load(urlString: newURL)
+      }
     }
     .onDisappear {
       model.cleanUp()

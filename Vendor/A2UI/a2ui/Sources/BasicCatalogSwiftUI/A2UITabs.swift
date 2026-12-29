@@ -33,6 +33,7 @@ extension BasicCatalogImplementation {
 public struct A2UITabs: View {
   public let node: Node
 
+  @Environment(\.a2uiInlineVerticalList) private var inlineVerticalList
   private let externalSelectedIndex: Binding<Int>?
   @State private var internalSelectedIndex = 0
 
@@ -78,41 +79,53 @@ public struct A2UITabs: View {
   public var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       // Tab Bar Headers
-      ScrollView(.horizontal) {
-        HStack(spacing: 8) {
-          ForEach(tabs) { tab in
-            Button(action: {
-              if let externalSelectedIndex {
-                externalSelectedIndex.wrappedValue = tab.id
-              } else {
-                internalSelectedIndex = tab.id
-              }
-            }) {
-              Text(tab.title)
-                .font(.subheadline.weight(activeSelectedIndex == tab.id ? .semibold : .regular))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(
-                  activeSelectedIndex == tab.id
-                    ? Color.accentColor.opacity(0.12)
-                    : Color.clear
-                )
-                .foregroundStyle(
-                  activeSelectedIndex == tab.id
-                    ? Color.accentColor
-                    : Color.secondary
-                )
-                .clipShape(Capsule())
+      let headerBar = HStack(spacing: 8) {
+        ForEach(tabs) { tab in
+          Button(action: {
+            if let externalSelectedIndex {
+              externalSelectedIndex.wrappedValue = tab.id
+            } else {
+              internalSelectedIndex = tab.id
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("a2ui-\(node.id)-tab-\(tab.id)")
-            .accessibilityAddTraits(activeSelectedIndex == tab.id ? .isSelected : [])
+          }) {
+            Text(tab.title)
+              .font(.subheadline.weight(activeSelectedIndex == tab.id ? .semibold : .regular))
+              .padding(.horizontal, 14)
+              .padding(.vertical, 7)
+              .background(
+                activeSelectedIndex == tab.id
+                  ? Color.accentColor.opacity(0.12)
+                  : Color.clear
+              )
+              .foregroundStyle(
+                activeSelectedIndex == tab.id
+                  ? Color.accentColor
+                  : Color.secondary
+              )
+              .clipShape(Capsule())
           }
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("a2ui-\(node.id)-tab-\(tab.id)")
+          .accessibilityAddTraits(activeSelectedIndex == tab.id ? .isSelected : [])
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isTabBar)
       }
-      .scrollIndicators(.hidden, axes: .horizontal)
+      .accessibilityElement(children: .contain)
+      .accessibilityAddTraits(.isTabBar)
+
+      if inlineVerticalList {
+        ViewThatFits(in: .horizontal) {
+          headerBar
+          ScrollView(.horizontal) {
+            headerBar
+          }
+          .scrollIndicators(.hidden, axes: .horizontal)
+        }
+      } else {
+        ScrollView(.horizontal) {
+          headerBar
+        }
+        .scrollIndicators(.hidden, axes: .horizontal)
+      }
 
       Divider()
 

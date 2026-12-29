@@ -32,6 +32,7 @@ extension BasicCatalogImplementation {
 /// SwiftUI component view for the A2UI Basic Catalog `List` scrollable container component.
 public struct A2UIList: View {
   public let node: Node
+  @Environment(\.a2uiInlineVerticalList) private var inlineVerticalList
 
   public init(node: Node) {
     self.node = node
@@ -63,6 +64,17 @@ public struct A2UIList: View {
         .padding(.horizontal, 4)
       }
       .scrollIndicators(.hidden, axes: .horizontal)
+      .a2uiAccessibilityElement(for: node, children: .contain)
+    } else if inlineVerticalList {
+      VStack(alignment: horizontalAlignment, spacing: 8) {
+        ForEach(children) { childNode in
+          ComponentNodeView(node: childNode)
+            .frame(
+              maxWidth: align == "stretch" ? .infinity : nil, alignment: verticalChildAlignment)
+        }
+      }
+      .padding(.vertical, 4)
+      .frame(maxWidth: align == "stretch" ? .infinity : nil, alignment: verticalChildAlignment)
       .a2uiAccessibilityElement(for: node, children: .contain)
     } else {
       ScrollView(.vertical) {
