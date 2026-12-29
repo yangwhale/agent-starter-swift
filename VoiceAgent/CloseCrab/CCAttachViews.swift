@@ -575,16 +575,11 @@ struct CCAttachFileActions: View {
 struct CCAttachViewer: View {
     let item: CCAttachViewerItem
     @Environment(\.dismiss) private var dismiss
-    @State private var image: CCPlatformImage?
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let image {
-                CCZoomableImage(image: Image(ccPlatform: image)) { dismiss() }
-            } else {
-                ProgressView().tint(.white)
-            }
+            CCZoomImage(url: item.url, onClose: { dismiss() }).ignoresSafeArea()
         }
         .overlay(alignment: .top) {
             HStack(spacing: 18) {
@@ -636,73 +631,6 @@ struct CCAttachViewer: View {
             .padding(.horizontal, 12)
             .padding(.top, 8)
         }
-        .task {
-            #if os(macOS)
-                image = NSImage(contentsOf: item.url)
-            #else
-                image = UIImage(contentsOfFile: item.url.path)
-            #endif
-        }
-    }
-}
-
-/// 能缩放的图：双指缩放（1–6 倍）、放大后拖动、双击在 1 倍和 2.5 倍之间切换；1 倍时往下拖超过 120 就关。
-private struct CCZoomableImage: View {
-    let image: Image
-    let onClose: () -> Void
-    @State private var scale: CGFloat = 1
-    @State private var lastScale: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    @State private var lastOffset: CGSize = .zero
-
-    var body: some View {
-        image
-            .resizable()
-            .scaledToFit()
-            .scaleEffect(scale)
-            .offset(offset)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .gesture(
-                MagnifyGesture()
-                    .onChanged { v in scale = min(6, max(1, lastScale * v.magnification)) }
-                    .onEnded { _ in
-                        lastScale = scale
-                        if scale <= 1.01 { reset() }
-                    }
-            )
-            .simultaneousGesture(
-                DragGesture()
-                    .onChanged { v in
-                        if scale > 1 {
-                            offset = CGSize(width: lastOffset.width + v.translation.width,
-                                            height: lastOffset.height + v.translation.height)
-                        } else {
-                            offset = CGSize(width: 0, height: max(0, v.translation.height))
-                        }
-                    }
-                    .onEnded { v in
-                        if scale > 1 {
-                            lastOffset = offset
-                        } else if v.translation.height > 120 {
-                            onClose()
-                        } else {
-                            withAnimation(.easeOut(duration: 0.2)) { offset = .zero }
-                        }
-                    }
-            )
-            .onTapGesture(count: 2) {
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    if scale > 1 { reset() } else { scale = 2.5; lastScale = 2.5 }
-                }
-            }
-    }
-
-    private func reset() {
-        scale = 1
-        lastScale = 1
-        offset = .zero
-        lastOffset = .zero
     }
 }
 
