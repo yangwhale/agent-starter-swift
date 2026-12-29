@@ -8,7 +8,7 @@ import SwiftUI
 
 /// Basic 清单，把 `Image` / `Video` / `AudioPlayer` 三个组件的画法换成「先认 `cc-file://<附件 id>`」的版本
 /// （服务端 `docs/a2ui-app-handoff.md` §13）。组件名、属性、schema 都是官方的；别的地址原样交给官方组件。
-/// Mac 上 `Modal` 还是官方的，只是投屏卡「放大看」的内容改在独立窗口里打开（`CCProjector`）。
+/// `Modal` 还是官方的，只是投屏卡「放大看」的内容 Mac 在独立窗口里打开（`CCProjector`），手机全屏打开（`CCPhoneProjector`）。
 enum CCA2UICatalogs {
     static let all: [Catalog<ComponentImplementation>] = BasicCatalogImplementation.allCatalogs.map { base in
         var c = base
@@ -21,7 +21,7 @@ enum CCA2UICatalogs {
         if let audio = base.components["AudioPlayer"] {
             c.components["AudioPlayer"] = ComponentImplementation(api: audio) { CCA2UIAudio(node: $0) }
         }
-        #if os(macOS)
+        #if os(macOS) || os(iOS)
         if let modal = base.components["Modal"] {
             c.components["Modal"] = ComponentImplementation(api: modal) { CCA2UIModal(node: $0) }
         }
@@ -43,7 +43,7 @@ extension EnvironmentValues {
     @Entry var ccA2UISlot: CCRoomSlot?
 }
 
-#if os(macOS)
+#if os(macOS) || os(iOS)
 private struct CCA2UIModal: View {
     let node: Node
     @Environment(\.self) private var environment
@@ -51,9 +51,13 @@ private struct CCA2UIModal: View {
     var body: some View {
         A2UIModal(node: node)
             .environment(\.a2uiModalPresenter) { content in
+                #if os(macOS)
                 guard CCProjector.handles(content) else { return false }
                 CCProjector.shared.open(content, environment: environment)
                 return true
+                #else
+                return CCPhoneProjector.open(content, environment: environment)
+                #endif
             }
     }
 }

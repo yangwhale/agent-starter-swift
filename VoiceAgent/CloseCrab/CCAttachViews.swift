@@ -574,16 +574,31 @@ struct CCAttachFileActions: View {
 /// 黑底，双指缩放 / 双击放大，手机上往下拖关闭；右上角分享（含「存储图像」）、存相册 / 存储为…。
 struct CCAttachViewer: View {
     let item: CCAttachViewerItem
+    /// 顶上显示的字；没给就是文件名。
+    var title: String?
+    var onClose: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
 
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
+    }
+
     var body: some View {
+        #if os(iOS)
+            CCRotating { viewer($0) }.ignoresSafeArea()
+        #else
+            viewer(EdgeInsets())
+        #endif
+    }
+
+    private func viewer(_ insets: EdgeInsets) -> some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            CCZoomImage(url: item.url, onClose: { dismiss() }).ignoresSafeArea()
+            CCZoomImage(url: item.url, onClose: { close() }).ignoresSafeArea()
         }
         .overlay(alignment: .top) {
             HStack(spacing: 18) {
-                Button { dismiss() } label: {
+                Button { close() } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 17, weight: .semibold))
                         .frame(width: 36, height: 36)
@@ -592,7 +607,7 @@ struct CCAttachViewer: View {
                 .buttonStyle(.plain)
                 .keyboardShortcut(.cancelAction)
                 .accessibilityLabel(Text(verbatim: "关闭"))
-                Text(verbatim: item.thumbOnly ? "原文件已过期，只剩缩略图" : item.name)
+                Text(verbatim: item.thumbOnly ? "原文件已过期，只剩缩略图" : title ?? item.name)
                     .font(.system(size: 13))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -630,6 +645,7 @@ struct CCAttachViewer: View {
             .foregroundStyle(.white)
             .padding(.horizontal, 12)
             .padding(.top, 8)
+            .padding(insets)
         }
     }
 }
