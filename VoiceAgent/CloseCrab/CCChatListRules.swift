@@ -91,15 +91,41 @@ nonisolated enum CCChatListRules {
 
     // MARK: - 布局
 
+    /// 同一发送者连续消息之间的垂直间距（pt，落在 8–12pt 合理区间）。
+    static let sameSenderSpacing: Double = 10
+    /// 不同发送者切换、插入时间分隔行或收件箱通知行之间的垂直间距（pt）。
+    static let differentSenderSpacing: Double = 18
+
+    /// 相邻两行之间的垂直间距（iPhone / iPad / Mac 三端共用）：
+    /// - 首行无上间距（0）；
+    /// - 同为 `mine` 或同为 `bot` 且不插时间分隔 ⇒ `sameSenderSpacing`（10pt）；
+    /// - 不同发送者 / 插时间分隔 / `notice` 行 ⇒ `differentSenderSpacing`（18pt）。
+    static func rowSpacing(previousSender: String?, currentSender: String, showsTime: Bool) -> Double {
+        guard let prev = previousSender else { return 0 }
+        if showsTime { return differentSenderSpacing }
+        if prev == currentSender, currentSender == "mine" || currentSender == "bot" {
+            return sameSenderSpacing
+        }
+        return differentSenderSpacing
+    }
+
     /// 每行的内容 y（顶边）和内容总高。`heights` 按显示顺序；行与行之间 `spacing`，上下各留 `pad`。
     static func origins(heights: [Double], spacing: Double, pad: Double) -> (ys: [Double], contentHeight: Double) {
+        let spacings = heights.indices.map { $0 == 0 ? 0 : spacing }
+        return origins(heights: heights, spacings: spacings, pad: pad)
+    }
+
+    /// 每行的内容 y（顶边）和内容总高（支持相邻行差异化间距：`spacings[i]` 为第 i 行与第 i-1 行之间的间距）。
+    static func origins(heights: [Double], spacings: [Double], pad: Double) -> (ys: [Double], contentHeight: Double) {
         var ys: [Double] = []
         ys.reserveCapacity(heights.count)
         var y = pad
         for (i, h) in heights.enumerated() {
+            if i > 0 {
+                y += i < spacings.count ? spacings[i] : sameSenderSpacing
+            }
             ys.append(y)
             y += h
-            if i < heights.count - 1 { y += spacing }
         }
         return (ys, heights.isEmpty ? 0 : y + pad)
     }

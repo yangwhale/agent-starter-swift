@@ -318,5 +318,37 @@ do {
     check("拖动中出现、松手后提交", seq == [false, false, true])
 }
 
+// ⑪ 连续消息垂直间距（同发送者 10pt，不同发送者 / 时间分隔 / 收件箱通知 18pt）
+do {
+    check("同发送者间距在 8–12pt 之间", L.sameSenderSpacing >= 8 && L.sameSenderSpacing <= 12, "\(L.sameSenderSpacing)")
+    check("不同发送者间距大于同发送者", L.differentSenderSpacing > L.sameSenderSpacing,
+          "\(L.differentSenderSpacing) vs \(L.sameSenderSpacing)")
+    check("首行无上间距", L.rowSpacing(previousSender: nil, currentSender: "bot", showsTime: true) == 0)
+    check("同 bot 连续两条回复（不插时间）⇒ 10pt",
+          L.rowSpacing(previousSender: "bot", currentSender: "bot", showsTime: false) == L.sameSenderSpacing)
+    check("同 mine 连续两条消息（不插时间）⇒ 10pt",
+          L.rowSpacing(previousSender: "mine", currentSender: "mine", showsTime: false) == L.sameSenderSpacing)
+    check("不同发送者 mine → bot ⇒ 18pt",
+          L.rowSpacing(previousSender: "mine", currentSender: "bot", showsTime: false) == L.differentSenderSpacing)
+    check("不同发送者 bot → mine ⇒ 18pt",
+          L.rowSpacing(previousSender: "bot", currentSender: "mine", showsTime: false) == L.differentSenderSpacing)
+    check("同发送者但带时间分隔 ⇒ 18pt",
+          L.rowSpacing(previousSender: "bot", currentSender: "bot", showsTime: true) == L.differentSenderSpacing)
+    check("notice 行一律用不同发送者间距 ⇒ 18pt",
+          L.rowSpacing(previousSender: "notice", currentSender: "notice", showsTime: false) == L.differentSenderSpacing)
+
+    // 差异化间距布局计算：mine(40) → bot(80) → bot(60) → mine(40)
+    // ys: [8, 8+40+18=66, 66+80+10=156, 156+60+18=234], contentHeight: 234+40+8=282
+    let gaps = [
+        L.rowSpacing(previousSender: nil, currentSender: "mine", showsTime: true),
+        L.rowSpacing(previousSender: "mine", currentSender: "bot", showsTime: false),
+        L.rowSpacing(previousSender: "bot", currentSender: "bot", showsTime: false),
+        L.rowSpacing(previousSender: "bot", currentSender: "mine", showsTime: false),
+    ]
+    let diffLay = L.origins(heights: [40, 80, 60, 40], spacings: gaps, pad: 8)
+    check("差异化间距行顶边准确", diffLay.ys == [8, 66, 156, 234], "\(diffLay.ys)")
+    check("差异化间距内容总高准确", diffLay.contentHeight == 282, "\(diffLay.contentHeight)")
+}
+
 print("CCChatListRules: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

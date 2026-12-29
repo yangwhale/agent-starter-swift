@@ -127,11 +127,18 @@ struct ChatView: View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 3 * .grid) {
+                    LazyVStack(spacing: 0) {
                         ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
+                            let showTime = i == 0 || row.date.timeIntervalSince(rows[i - 1].date) > 300
+                            let prevSender: String? = i > 0 ? Self.rowSender(rows[i - 1]) : nil
+                            let topGap = CCChatListRules.rowSpacing(
+                                previousSender: prevSender,
+                                currentSender: Self.rowSender(row),
+                                showsTime: showTime
+                            )
                             VStack(spacing: 3 * .grid) {
                                 // 跟上一条隔了 5 分钟以上，先插一行时间（微信那样）。
-                                if i == 0 || row.date.timeIntervalSince(rows[i - 1].date) > 300 {
+                                if showTime {
                                     Text(verbatim: Self.stamp(row.date, twentyFourHour: wide))
                                         .font(.system(size: 12))
                                         .foregroundStyle(timestampColor)
@@ -139,6 +146,7 @@ struct ChatView: View {
                                 }
                                 view(for: row, lastAgent: lastAgent, turns: turns)
                             }
+                            .padding(.top, CGFloat(topGap))
                             .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(Color.yellow.opacity(flashRow == row.id ? 0.25 : 0)))
                             // 第 0 步探针校准（`-ccSpikeLegacy YES` 才开）：每行挂一个看不见的 UIKit 标记，探针读它在屏幕上的真实位置
@@ -147,7 +155,13 @@ struct ChatView: View {
                         }
                         // 「处理中」卡片永远在最底下
                         if working {
+                            let workingGap = CCChatListRules.rowSpacing(
+                                previousSender: rows.last.map(Self.rowSender),
+                                currentSender: "bot",
+                                showsTime: false
+                            )
                             workingCard
+                                .padding(.top, CGFloat(workingGap))
                                 .transition(.opacity)
                                 .id(Self.workingID)
                         }
@@ -689,6 +703,16 @@ struct ChatView: View {
         l.id.hasPrefix("ccr-") ? String(l.id.dropFirst(4)) : nil
     }
 
+    private static func rowSender(_ row: Row) -> String {
+        switch row {
+        case let .line(l):
+            if l.isNotice { return "notice" }
+            return l.agent ? "bot" : "mine"
+        case .clip:
+            return "mine"
+        }
+    }
+
     /// 「我」的语音气泡：播放键 ＋ 时长，转写回来以后**写在同一个气泡里**。点一下回放原声，再点停。
     ///
     /// Chris 12-07 22:51：一句话原来出现三遍（语音条、条下灰字、左边服务端回显）。
@@ -979,14 +1003,18 @@ private struct CCReplyControls: View {
         // 先画「待播」占位，轮到它（服务端在放的换成它）或整段音频到了再换成四颗按钮。
         let pending = !isLocal && s.botStatus.isReplyPending(
             fid: fid, currentFid: p.fid, hasLocal: { CCReplyAudioStore.shared.has(room: s.name, fid: $0) })
+        let barMinHeight = CCHitRules.Reply.key(CCHitRules.current).height
         if pending {
             HStack(spacing: Self.spacing) {
                 Image(systemName: "hourglass")
                 Text(verbatim: "待播")
                     .font(.system(size: 12))
+                    .lineLimit(1)
             }
             .font(.system(size: Self.iconSize - 2, weight: Self.iconWeight))
             .foregroundStyle(Self.tint)
+            // 锁定与四颗播放按钮等高（iOS 36pt / Mac 16pt）：从「待播」切到播放控制条时行高零跳变，避免固定高度格子溢出压到下一条气泡。
+            .frame(minHeight: barMinHeight)
             .opacity(Self.dimsWhenIdle && !hovering ? 0.5 : 0.8)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: "语音排队中，轮到了会自动播放"))
@@ -1026,6 +1054,7 @@ private struct CCReplyControls: View {
                     Text(verbatim: CCPlaySync.shelfLabel(shelvedAt))
                         .font(.system(size: 12))
                         .monospacedDigit()
+                        .lineLimit(1)
                 }
                 // 服务端重播不了、`cc.audio` 也取不到（历史回复，服务端重播缓存 7 天）：如实写出来（12-10）。
                 // 服务端说这段**根本没合成出来**（12-16）：写「语音没生成」，旁边给「重新生成」 —— 点了让服务端
@@ -1035,6 +1064,7 @@ private struct CCReplyControls: View {
                     if let note = CCHistoryAudioRules.label(hs) {
                         Text(verbatim: note)
                             .font(.system(size: 12))
+                            .lineLimit(1)
                     }
                     if CCHistoryAudioRules.offersRegen(hs) {
                         Button {
@@ -1047,6 +1077,7 @@ private struct CCReplyControls: View {
                             Text(verbatim: CCHistoryAudioRules.regenTitle)
                                 .font(.system(size: 12, weight: .semibold))
                                 .underline()
+                                .lineLimit(1)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(CCHistoryAudioRules.regenTitle)
@@ -1063,6 +1094,7 @@ private struct CCReplyControls: View {
                         .frame(maxWidth: 60)
                 }
             }
+            .frame(minHeight: barMinHeight)
             .labelStyle(.iconOnly)
             .font(.system(size: Self.iconSize, weight: Self.iconWeight))
             .foregroundStyle(Self.tint)

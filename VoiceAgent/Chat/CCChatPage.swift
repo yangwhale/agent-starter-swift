@@ -69,14 +69,27 @@ struct CCChatPage<Composer: View>: View {
             return ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 0) {
-                        LazyVStack(spacing: 3 * .grid) {
-                            ForEach(rows) { r in
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(rows.enumerated()), id: \.element.id) { idx, r in
+                                let prevSender: String? = idx > 0 ? rows[idx - 1].item.side.rawValue : nil
+                                let gap = CCChatListRules.rowSpacing(
+                                    previousSender: prevSender,
+                                    currentSender: r.item.side.rawValue,
+                                    showsTime: r.showTime
+                                )
                                 CCChatRowView(item: r.item, slot: slot, chatWidth: width,
                                               showTime: r.showTime, flash: flash == r.id)
+                                    .padding(.top, CGFloat(gap))
                                     .id(r.id)
                             }
                             if working {
+                                let workingGap = CCChatListRules.rowSpacing(
+                                    previousSender: rows.last?.item.side.rawValue,
+                                    currentSender: CCChatItem.Side.bot.rawValue,
+                                    showsTime: false
+                                )
                                 CCWorkingRow(slot: slot, chatWidth: width)
+                                    .padding(.top, CGFloat(workingGap))
                                     .id(CCChatListRules.workingRowID)
                             }
                         }

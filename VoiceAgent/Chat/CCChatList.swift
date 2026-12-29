@@ -23,10 +23,10 @@
         static let spacing: Double = 12
         static let pad: Double = 8
 
-        func update(ids: [String], heights: [String: CGFloat]) {
+        func update(ids: [String], heights: [String: CGFloat], spacings: [Double]) {
             self.ids = ids
             self.heights = ids.map { Double(heights[$0] ?? 44) }
-            let r = CCChatListRules.origins(heights: self.heights, spacing: Self.spacing, pad: Self.pad)
+            let r = CCChatListRules.origins(heights: self.heights, spacings: spacings, pad: Self.pad)
             ys = r.ys
             contentHeight = r.contentHeight
             invalidateLayout()
@@ -262,8 +262,33 @@
             // 卡片高度固定（`CCWorkingCardRules`）：只跟宽度、宽屏与否有关，一个宽度量一次
             if CCChatListRules.isWorkingRow(id) { return "\(id)|\(Int(rowWidth))|\(env.wide)" }
             guard let it = store.item(id) else { return nil }
-            return "\(id)|\(Int(rowWidth))|\(showTime[id] ?? false)|\(it.trev)|\(it.text.count)|\(it.rrev)|"
-                + "\(it.reactions?.count ?? 0)|\(it.atts?.count ?? 0)|\(it.quote?.id ?? "")|\(it.turnLog ?? "")|\(it.send.rawValue)|\(it.error ?? "")"
+            let hasTurn = it.turnLog.map { g in !g.isEmpty && slot.botStatus.turnRefs.contains { $0.log == g } } ?? false
+            return "\(id)|\(Int(rowWidth))|\(env.wide)|\(showTime[id] ?? false)|\(it.trev)|\(it.text.count)|\(it.rrev)|"
+                + "\(it.reactions?.count ?? 0)|\(it.atts?.count ?? 0)|\(it.quote?.id ?? "")|\(it.turnLog ?? "")|\(hasTurn)|\(it.send.rawValue)|\(it.error ?? "")"
+        }
+
+        /// 按相邻两行的发送者与时间分隔计算每行与上一行的间距（同发送者 10pt、不同发送者 / 时间分隔 18pt）。
+        private func rowSpacings(for ids: [String]) -> [Double] {
+            var out: [Double] = []
+            out.reserveCapacity(ids.count)
+            var prevSender: String?
+            for id in ids {
+                let sender: String
+                let st: Bool
+                if CCChatListRules.isWorkingRow(id) {
+                    sender = CCChatItem.Side.bot.rawValue
+                    st = false
+                } else if let it = store.item(id) {
+                    sender = it.side.rawValue
+                    st = showTime[id] ?? false
+                } else {
+                    sender = CCChatItem.Side.notice.rawValue
+                    st = false
+                }
+                out.append(CCChatListRules.rowSpacing(previousSender: prevSender, currentSender: sender, showsTime: st))
+                prevSender = sender
+            }
+            return out
         }
 
         private func measure(_ id: String) -> CGFloat {
@@ -336,7 +361,7 @@
                 if i >= syncFrom { setRow(i, ids: ids) } else { cachedOrEstimate(i, ids: ids) }
             }
             committedIDs = ids
-            layout.update(ids: ids, heights: heights)
+            layout.update(ids: ids, heights: heights, spacings: rowSpacings(for: ids))
             var snap = NSDiffableDataSourceSnapshot<Int, String>()
             snap.appendSections([0])
             snap.appendItems(ids)
@@ -486,7 +511,7 @@
                 let id = layout.ids[r.lowerBound]
                 if let f = layout.frame(of: id) { anchor = (id, f.minY - offset) }
             }
-            layout.update(ids: committedIDs, heights: heights)
+            layout.update(ids: committedIDs, heights: heights, spacings: rowSpacings(for: committedIDs))
             var target: CGFloat?
             if anchorFollow {
                 target = maxOffset()
