@@ -115,7 +115,12 @@
         private var heights: [String: CGFloat] = [:]
         private var showTime: [String: Bool] = [:]
         private var flashID: String?
-        private(set) var committedIDs: [String] = []
+        private(set) var committedIDs: [String] = [] {
+            didSet { committedOseqs = committedIDs.compactMap { store.item($0)?.oseq } }
+        }
+
+        /// 未读角标每滚一帧都要算，别每帧把几百行数据翻一遍。
+        private var committedOseqs: [Int] = []
         private(set) var following = true
         private var pending: [CCChatStore.Change] = []
         private var flushScheduled = false
@@ -731,7 +736,7 @@
                 maxSeenOseq = CCChatListRules.updatedMaxSeen(previous: maxSeenOseq, visibleOseqs: seen)
             }
             if following { maxSeenOseq = max(maxSeenOseq, store.latestOseq) }
-            unread = CCChatListRules.unread(oseqs: committedIDs.compactMap { store.item($0)?.oseq }, maxSeen: maxSeenOseq)
+            unread = CCChatListRules.unread(oseqs: committedOseqs, maxSeen: maxSeenOseq)
             if let a = newCard, following || topIsVisible(a.line) { setNewCard(nil) }
             let show = CCChatListRules.showsJumpButton(following: following, distanceFromBottom: distanceFromBottom,
                                                        viewportHeight: Double(collectionView.bounds.height))

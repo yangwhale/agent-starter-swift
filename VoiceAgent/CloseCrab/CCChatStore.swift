@@ -174,6 +174,8 @@ final class CCChatStore {
 
     private(set) var ids: [String] = []
     private(set) var items: [String: CCChatItem] = [:]
+    /// 投屏卡 → 它引用的附件（`shownIDs`）。
+    private var projectedFiles: [String: (payload: String, files: Set<String>)] = [:]
     /// 待挂（§4.9）：行还没到，附属物先到了。
     private(set) var parked: [String: Parked] = [:]
     /// 补拉游标（S9：拉全以后从 `head_seq` 起增量）。
@@ -814,7 +816,15 @@ extension CCChatStore {
     func shownIDs() -> [String] {
         var projected = Set<String>()
         for it in items.values where it.uiTemplate == "show" {
-            if let p = it.uiPayload { projected.formUnion(Self.fileIDs(inPayload: p)) }
+            guard let p = it.uiPayload else { continue }
+            // 一张卡的内容几 KB，扫一遍不便宜；内容没变就用上次的
+            if let c = projectedFiles[it.id], c.payload == p {
+                projected.formUnion(c.files)
+            } else {
+                let f = Self.fileIDs(inPayload: p)
+                projectedFiles[it.id] = (p, f)
+                projected.formUnion(f)
+            }
         }
         guard !projected.isEmpty else { return ids }
         return ids.filter { id in

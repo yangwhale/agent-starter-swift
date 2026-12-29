@@ -18,10 +18,11 @@
         private weak var scroll: NSScrollView?
         private var lastUserScroll = -Double.infinity
         private var trigger = -Double.infinity
-        private var generation = 0
+        private var scheduled = false
 
-        /// 布局变化后分几次核对：当场那一次之后，行高还会随着新行真正画出来再变。
-        private static let checks: [Double] = [0, 0.03, 0.12, 0.35]
+        /// 最后一次布局变化之后再盯这么久：新行真正画出来时行高还会变。
+        private static let watch = 0.35
+        private static let interval = 0.05
 
         func attach(_ s: NSScrollView?) {
             guard s !== scroll else { return }
@@ -39,19 +40,31 @@
         }
 
         @objc private func userScrolled() { lastUserScroll = ProcessInfo.processInfo.systemUptime }
-        @objc private func layoutChanged() { check() }
+        /// 滚过长消息时一帧里总高会变很多次，这里必须几乎不花时间：不该贴底就走，已经排了一次就不再排。
+        /// （12-29 晚的教训：原来每变一次排 4 个定时器，占掉滚动时四成主线程。）
+        @objc private func layoutChanged() {
+            guard !userScrolling, follows() else { return }
+            check()
+        }
 
-        /// 列表尾部换了 / 布局变了 / 用户松手了：接下来零点几秒内盯着，直到真的到底。
+        /// 列表尾部换了 / 布局变了 / 用户松手了：接下来零点几秒内盯着，直到真的到底。同一时间最多排着一次核对。
         func check() {
             trigger = ProcessInfo.processInfo.systemUptime
-            generation += 1
-            let g = generation
-            for d in Self.checks {
-                DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak self] in
-                    guard let self, g == generation || d == 0 else { return }
-                    correct()
+            guard !scheduled else { return }
+            schedule(after: 0)
+        }
+
+        private func schedule(after delay: Double) {
+            scheduled = true
+            let run: @MainActor () -> Void = { [weak self] in
+                guard let self else { return }
+                scheduled = false
+                correct()
+                if !userScrolling, ProcessInfo.processInfo.systemUptime - trigger < Self.watch, !scheduled {
+                    schedule(after: Self.interval)
                 }
             }
+            if delay == 0 { DispatchQueue.main.async { run() } } else { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { run() } }
         }
 
         private func correct() {

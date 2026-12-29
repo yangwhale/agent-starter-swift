@@ -115,6 +115,10 @@ struct CCChatPage<Composer: View>: View {
         }
     }
 
+    private final class CCScrollStateBox {
+        var state = CCMacChatScrollState()
+    }
+
     private final class CCCardFrames {
         var frames: [String: CGRect] = [:]
         var height: CGFloat = 0
@@ -132,7 +136,10 @@ struct CCChatPage<Composer: View>: View {
         let slot: CCRoomSlot
         @State private var width: CGFloat = 0
         @State private var flash: String?
-        @State private var scrollState = CCMacChatScrollState()
+        /// 滚动状态每帧都在变：放引用盒子里、不参与观察，不然每滚一帧整张列表（几百行数据）重算一遍。
+        /// 界面要用的只有下面这个开关，变了才写。
+        @State private var scrollBox = CCScrollStateBox()
+        @State private var showsJump = false
         /// 引用类型、不参与观察：开始 / 停止滚动不会触发整张列表 `body` 重算。
         @State private var scrollGuard = CCMacScrollGuard()
         /// 卡片行此刻在可见区里的位置（只记卡片）。引用类型、不参与观察。
@@ -146,6 +153,15 @@ struct CCChatPage<Composer: View>: View {
         @State private var menuHost = CCMessageMenuHost()
         @State private var demoAutoLoadedRoom: String?
         @State private var snapshotCaptured = false
+
+        private var scrollState: CCMacChatScrollState {
+            get { scrollBox.state }
+            nonmutating set {
+                scrollBox.state = newValue
+                if showsJump != newValue.showsJumpButton { showsJump = newValue.showsJumpButton }
+                if newValue.following, newCard != nil { newCard = nil }
+            }
+        }
 
         private static let bottomAnchorID = "__cc_mac_chat_bottom__"
 
@@ -237,9 +253,6 @@ struct CCChatPage<Composer: View>: View {
                     guard let a else { return }
                     Task { await cardArrived(a, proxy) }
                 }
-                .onChange(of: scrollState.following) { _, f in
-                    if f { newCard = nil }
-                }
                 .onChange(of: slot.name) { _, _ in
                     newCard = nil
                     scrollState.resetForRoomSwitch()
@@ -254,8 +267,8 @@ struct CCChatPage<Composer: View>: View {
                     }
                 }
                 .onAppear {
-                    let state = $scrollState
-                    scrollGuard.follows = { state.wrappedValue.following && !state.wrappedValue.pinnedToCard }
+                    let box = scrollBox
+                    scrollGuard.follows = { box.state.following && !box.state.pinnedToCard }
                     lastSeenLocal = rows.map(\.item.local).max() ?? 0
                     if UserDefaults.standard.bool(forKey: "ccA2UIDemo"), demoAutoLoadedRoom != slot.name {
                         demoAutoLoadedRoom = slot.name
@@ -301,7 +314,7 @@ struct CCChatPage<Composer: View>: View {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if scrollState.showsJumpButton {
+                if showsJump {
                     Button {
                         jumpToken += 1
                     } label: {
