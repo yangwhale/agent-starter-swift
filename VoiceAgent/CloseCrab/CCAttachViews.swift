@@ -643,6 +643,7 @@ struct CCAttachViewer: View {
                 }
             }
             .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.55), radius: 2.5)   // 白底图放大后顶到按钮下面，白字还看得见
             .padding(.horizontal, 12)
             .padding(.top, 8)
             .padding(insets)

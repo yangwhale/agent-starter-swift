@@ -193,6 +193,9 @@ private let ccMaxDecode = 8192
             decelerationRate = .fast
             bouncesZoom = true
             minimumZoomScale = 1
+            // iOS 26 会在压着按钮的那一侧自动加一层渐变模糊 ＋ 压暗。看图不要它；而且内容是我们自己转的 90°，
+            // 系统按没转的方向算范围，横过来会把大半张图糊住（Chris 12-29 22:25）。
+            for e in [topEdgeEffect, leftEdgeEffect, bottomEdgeEffect, rightEdgeEffect] { e.isHidden = true }
             imageView.contentMode = .scaleToFill
             imageView.isAccessibilityElement = true
             imageView.accessibilityTraits = .image

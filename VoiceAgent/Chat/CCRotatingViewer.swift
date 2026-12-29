@@ -179,6 +179,7 @@
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(16)
                             }
+                            .scrollEdgeEffectHidden(true, for: .all)   // 同 `CCZoomScrollView`：转过来以后会糊住内容
                         }
                     }
                     .padding(insets)
