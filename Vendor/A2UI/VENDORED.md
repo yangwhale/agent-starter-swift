@@ -59,7 +59,7 @@
   - `A2UIAudioPlayer.swift`：当 `a2uiLazyMediaLoading == true` 时，不在 `onAppear` 中提前创建 `AVPlayer` 与周期观察者，改为首次点击播放时按需加载。
   - `A2UIImage.swift`：当 `a2uiLazyMediaLoading == true` 时，改用 `A2UICachedRemoteImageView` 走内存缓存，并为 `mediumFeature` 设定 280pt 上限与连续圆角，防止滚动复用时反复闪烁和高度跳动。
   - `A2UIModal.swift`：打开前先问 `a2uiModalPresenter`，宿主自己接了（Mac 投屏卡「放大看」开可调大小的窗口）就不弹 sheet；没设时照旧。
-  - `A2UIAudioPlayerModel.swift`：加 `load(fileURL:)`（宿主自己解析出来的本地文件，加载完就显示总时长）、`pause()`、`onPlay`；`isPlaying` 对外可读。`A2UIAudioPlayer.swift` 在 `a2uiHostManagedAudio == true` 时不自己加载、消失时不停播，播放器归宿主管（滚出屏幕、卡片更新都接着放）。
+  - `A2UIAudioPlayerModel.swift`：加 `load(fileURL:)`（宿主自己解析出来的本地文件，加载完就显示总时长）、`pause()`、`onPlay`；`isPlaying` 对外可读、`togglePlay()` 对外可调。`A2UIAudioPlayer.swift` 在 `a2uiHostManagedAudio == true` 时不自己加载、消失时不停播，播放器归宿主管（滚出屏幕、卡片更新都接着放）。
 - **外部桥接文件（1 个，位于 `Shims/`，不修改上游文件）**：
   - `Shims/BasicCatalogBundleShim.swift`：为脱离 SwiftPM 编译的 `BasicCatalog` 静态库 target 提供 `Bundle.module` 静态属性指向 `.main`（仅用于读取 `PluralCategories.stringsdict`）。
 

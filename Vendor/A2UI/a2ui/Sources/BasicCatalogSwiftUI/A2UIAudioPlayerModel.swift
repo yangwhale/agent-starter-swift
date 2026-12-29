@@ -130,7 +130,7 @@ public final class A2UIAudioPlayerModel {
     }
   }
 
-  func togglePlay() {
+  public func togglePlay() {
     guard let player else { return }
 
     if isPlaying {

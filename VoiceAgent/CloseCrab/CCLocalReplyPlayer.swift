@@ -157,6 +157,7 @@ final class CCLocalReplyPlayer {
         duration = p.duration
         played = p.currentTime
         isPlaying = !paused
+        if isPlaying { CCCardAudio.shared.pauseAll() }
         ducks = duck
         // 只有真在出声才占住远程那路；暂停着装段不占（Chris 12-09 10:00：不播就别占着）。
         if duck { slot.setSpeakerDucked(!paused) }
@@ -191,6 +192,7 @@ final class CCLocalReplyPlayer {
         guard let p = player, !isPlaying else { return }
         if p.currentTime >= p.duration - 0.05 { p.currentTime = 0 }
         isPlaying = p.play()
+        if isPlaying { CCCardAudio.shared.pauseAll() }
         if isPlaying, ducks { slot?.setSpeakerDucked(true) }
         played = p.currentTime
         startTicker()

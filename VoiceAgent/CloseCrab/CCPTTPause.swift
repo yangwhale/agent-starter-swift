@@ -47,6 +47,7 @@ final class CCPTTPause {
     /// 按下（`CCVoiceNote.press`）。同步返回，不挡开麦。
     func press(room: String) {
         holdUnmanaged(true)
+        CCCardAudio.shared.pauseAll()
         guard let slot = slots[room]?.slot else { return }
         holding = room
         manualStop.remove(room)

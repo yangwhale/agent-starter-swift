@@ -88,6 +88,23 @@ final class CCPlaySyncDriver {
         rooms[room]?.link.route(now: Self.nowMs()) == .legacy
     }
 
+    /// 卡片里的录音要出声了：哪个房间正在出声，就等于在那儿按一下「暂停」（跟播放控制按钮同一条路，别的设备也停）。
+    /// 卡片自己的房间在这台静音着也算：Mac 静音、手机在念同一节时，在 Mac 上点卡片，手机那边也得停。
+    func pauseAudible(cardRoom: String, reason: String) {
+        let local = CCLocalReplyPlayer.shared
+        for (name, r) in rooms {
+            guard let slot = r.slot, name == cardRoom || !slot.isMuted else { continue }
+            let here = local.isPlaying && local.room == name
+            let there = effective(name).map { $0.st == .playing } ?? (slot.playback.isActive && !slot.playback.isPaused)
+            guard here || there else { continue }
+            CCPTTTrace.mark("\(reason)：\(name) 在放，按暂停")
+            // 点名是哪段：不点名会先去服务端问一次现在放的是谁，那一下的工夫两边就叠着响了
+            let fid = here ? local.fid : (effective(name)?.fid ?? slot.playback.fid)
+            if here { local.pauseLocal() }      // 本机当场停，断网也不叠
+            Task { await local.perform(.pause, slot: slot, fid: fid) }
+        }
+    }
+
     // MARK: - 收
 
     private func ingestPush(room name: String, _ data: Data, receivedAt t1: Double) {
@@ -181,6 +198,11 @@ final class CCPlaySyncDriver {
                 }
             }
         #endif
+        // bot 这边开始出声（新的一段、继续、重播）：卡片里的录音停下
+        if CCPlaybackRules.startsAudible(prevPlaying: prev?.st == .playing, prevFid: prev?.fid ?? "", playing: s.st == .playing, fid: s.fid) {
+            // 这台静音着的房间：声音在别的设备上，只停它自己的卡
+            CCCardAudio.shared.pauseAll(room: rooms[name]?.slot?.isMuted == true ? name : nil)
+        }
         if let slot = rooms[name]?.slot {
             slot.playback.applySynced(view(name) ?? CCPlaySync.remoteView(s, serverNow: s.now))
             // 「待播」撤掉：轮到了 / 不播了的段（服务端队列里没有它了）

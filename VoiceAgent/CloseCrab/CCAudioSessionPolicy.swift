@@ -1489,6 +1489,7 @@ final class CCAudioSessionPolicy {
 
         #if os(iOS)
             CCLocalReplyPlayer.shared.pauseLocal()
+            CCCardAudio.shared.pauseAll()
             CCHeadsetMute.shared.evaluate("已让出(\(reason))")
             CCBackgroundMic.shared.suspendForYield()
             CCNowPlaying.shared.setSystemControls(false)

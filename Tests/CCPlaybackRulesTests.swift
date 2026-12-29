@@ -603,5 +603,15 @@ do {
 nonisolated func offMain() -> Bool { R.decide(.pause, fid: nil, hasFile: { _ in false }, R.Snapshot()) == [.holdNext] }
 check("nonisolated 可用", offMain())
 
+// 卡片里的录音和 bot 出声互斥（handoff §13.5 第 8 条）：只有「开始出声」才停卡片，对表 / 拖动 / 暂停不停
+do {
+    let f = CCPlaybackRules.startsAudible
+    check("新的一段开始", f(false, "", true, "a"))
+    check("接着放下一段", f(true, "a", true, "b"))
+    check("暂停后继续", f(false, "a", true, "a"))
+    check("同一段对表 / 拖动不算", !f(true, "a", true, "a"))
+    check("暂停 / 放完不算", !f(true, "a", false, "a") && !f(true, "a", false, ""))
+}
+
 print("CCPlaybackRules: \(passed) 过 / \(failed) 挂")
 exit(failed == 0 ? 0 : 1)

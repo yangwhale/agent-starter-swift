@@ -121,6 +121,11 @@ nonisolated enum CCPlaybackRules {
 
     // MARK: - 派生
 
+    /// 服务端状态从 prev 变到现在，算不算「开始出声」（新的一段 / 从停着变成在放）。同一段在放着的对表、拖动不算。
+    static func startsAudible(prevPlaying: Bool, prevFid: String, playing: Bool, fid: String) -> Bool {
+        playing && !fid.isEmpty && !(prevPlaying && prevFid == fid)
+    }
+
     /// 远程正在推（含暂停）这一段。
     static func remoteOn(_ s: Snapshot, _ fid: String) -> Bool {
         s.remoteActive && !fid.isEmpty && s.remoteFid == fid

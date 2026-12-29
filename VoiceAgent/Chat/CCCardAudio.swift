@@ -6,7 +6,8 @@ import SwiftUI
 /// 卡片里的讲解录音（官方 `AudioPlayer`，地址是 `cc-file://<附件 id>`）。界面是官方那个，这里只管文件和播放器：
 /// - 文件先看本地，没有就补取（同图片 / 视频，`CCFileFetch`）；取的时候先画一个点不动的播放条占位，到了不跳高。
 /// - 播放器跟着附件走、不跟着这一行走：滚出屏幕、卡片原地更新，都接着放、进度不丢。
-/// - 同一时间只放一段。
+/// - 同一时间只有一处出声：点卡里的播放 ⇒ 别的卡停、bot 正在念的（直播 / 气泡重播）按一下「暂停」；
+///   反过来 bot 那边开始出声、按住说话、来电让出 ⇒ 卡里的停。
 final class CCCardAudio {
     static let shared = CCCardAudio()
     private static let keep = 6
@@ -18,7 +19,11 @@ final class CCCardAudio {
         if let i = models.firstIndex(where: { $0.key == key }) { return models[i].model }
         let m = A2UIAudioPlayerModel()
         m.onPlay = { [weak self, weak m] in
-            for x in self?.models ?? [] where x.model !== m { x.model.pause() }
+            self?.pauseAll(except: m)
+            #if os(iOS)
+                CCAudioSessionPolicy.shared.reclaimIfYielded(source: "点了卡片里的录音")
+            #endif
+            CCPlaySyncDriver.shared.pauseAudible(cardRoom: room, reason: "点了卡片里的录音 \(id)")
         }
         models.append((key, m))
         // 只留最近几段；正在放的不动
@@ -26,6 +31,24 @@ final class CCCardAudio {
             models.remove(at: i).model.cleanUp()
         }
         return m
+    }
+
+    /// `room` 给了就只停这个房间的卡。
+    func pauseAll(room: String? = nil, except keep: A2UIAudioPlayerModel? = nil) {
+        for x in models where x.model !== keep && (room.map { x.key.hasPrefix($0 + "|") } ?? true) { x.model.pause() }
+    }
+
+    /// 讲课一节的录音（`au-<fid>`）跟这一节气泡的完整音频是同一份：本地已经有那份就直接用，不再下载。
+    static func replyFID(_ id: String) -> String? {
+        id.hasPrefix("au-") ? String(id.dropFirst(3)) : nil
+    }
+
+    static func isLocal(room: String, id: String) -> Bool {
+        CCFileStore.shared.fullURL(room: room, id: id) != nil || CCReplyAudioStore.shared.has(room: room, fid: replyFID(id))
+    }
+
+    static func localURL(room: String, id: String) -> URL? {
+        CCFileStore.shared.fullURL(room: room, id: id) ?? replyFID(id).flatMap { CCReplyAudioStore.shared.url(room: room, fid: $0) }
     }
 }
 
@@ -52,16 +75,18 @@ private struct CCCardAudioPlayer: View {
 
     var body: some View {
         let model = CCCardAudio.shared.model(room: slot.name, id: id)
-        let url = CCFileStore.shared.fullURL(room: slot.name, id: id)
+        // 播放器装好了就一直能放（原文件后来被清掉也不影响）
+        let ready = model.player != nil || CCCardAudio.isLocal(room: slot.name, id: id)
         A2UIAudioPlayer(node: node, model: model)
             .environment(\.a2uiHostManagedAudio, true)
-            .disabled(url == nil)
-            .opacity(url == nil ? 0.55 : 1)
+            .disabled(!ready)
+            .opacity(ready ? 1 : 0.55)
             .overlay(alignment: .topTrailing) {
-                if url == nil { status.padding(8) }
+                if !ready { status.padding(8) }
             }
-            .task(id: "\(url?.path ?? "")#\(round)") {
-                if let url {
+            .task(id: "\(ready)#\(round)") {
+                guard model.player == nil else { return }
+                if let url = CCCardAudio.localURL(room: slot.name, id: id) {
                     model.load(fileURL: url)
                 } else {
                     outcome = nil
