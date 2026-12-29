@@ -498,5 +498,19 @@ do {
     check("不是投屏卡就不折叠", s.shownIDs() == ["cck-show", "ccf-1"], "\(s.shownIDs())")
 }
 
+// 投屏卡晚到：排序位置比最新几行靠前，插到讲稿后面、不沉底；历史先带来过的同一行再到一次不重复
+do {
+    let s = CCChatStore()
+    s.apply([bot("ccr-talk", "讲稿", o: 1000), bot("ccr-new", "后来的一行", o: 9000)])
+    func card(_ id: String, _ o: Int) -> CCServerLine {
+        CCServerLine(id: id, side: .bot, text: "", oseq: o, trev: o, ts: Double(o) / 1000, uiSid: "s-" + id, uiKind: "ui_card",
+                     uiState: "open", uiTemplate: "show", uiPayload: "[]")
+    }
+    s.apply(card("cck-1", 1001))
+    s.apply(card("cck-2", 1002))
+    s.apply(card("cck-1", 1001))
+    check("投屏卡按排序位置插入", s.ids == ["ccr-talk", "cck-1", "cck-2", "ccr-new"], "\(s.ids)")
+}
+
 print("CCChatStoreTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

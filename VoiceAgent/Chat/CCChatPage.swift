@@ -94,6 +94,38 @@ struct CCChatPage<Composer: View>: View {
     import AppKit
     import BasicCatalogSwiftUI
 
+    /// 只给卡片行（`cck-`）记位置；行 id 不变，所以这个分支不会换来换去。
+    private struct CCCardFrameReader: ViewModifier {
+        let id: String
+        let box: CCCardFrames
+        let onVisible: (String) -> Void
+
+        @ViewBuilder
+        func body(content: Content) -> some View {
+            if id.hasPrefix("cck-") {
+                content
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { f in
+                        box.frames[id] = f
+                        if box.shows(id) { onVisible(id) }
+                    }
+                    .onDisappear { box.frames[id] = nil }
+            } else {
+                content
+            }
+        }
+    }
+
+    private final class CCCardFrames {
+        var frames: [String: CGRect] = [:]
+        var height: CGFloat = 0
+
+        /// 整张都在可见区里；比可见区还高的，卡顶在就算。
+        func shows(_ id: String) -> Bool {
+            guard let f = frames[id], height > 0 else { return false }
+            return f.minY >= -1 && (f.maxY <= height + 1 || (f.height > height && f.minY < height / 3))
+        }
+    }
+
     /// Mac 本期的列表：SwiftUI 懒列表、底部锚点，数据只读仓库（每一行一个 id、按 oseq 排）。
     /// 往上翻着时新消息会把内容往上推（SwiftUI 列表挡不住，S5–S7 本期豁免，第二期换 `NSCollectionView`）。
     struct CCChatListMac: View {
@@ -103,8 +135,13 @@ struct CCChatPage<Composer: View>: View {
         @State private var scrollState = CCMacChatScrollState()
         /// 引用类型、不参与观察：开始 / 停止滚动不会触发整张列表 `body` 重算。
         @State private var scrollGuard = CCMacScrollGuard()
+        /// 卡片行此刻在可见区里的位置（只记卡片）。引用类型、不参与观察。
+        @State private var cardFrames = CCCardFrames()
+        /// 往上翻着时新到的卡：底部「新图 ↓」提示。
+        @State private var newCard: CCUISurfaceStore.Arrival?
         @State private var lastSeenLocal = 0
         @State private var jumpToken = 0
+        @State private var cardJump: CCUISurfaceStore.Arrival?
         /// 右键浮层（含表情浮条）：跟老界面一样挂在整个聊天区上（SwiftUI 列表，坐标系连得上）。
         @State private var menuHost = CCMessageMenuHost()
         @State private var demoAutoLoadedRoom: String?
@@ -133,6 +170,7 @@ struct CCChatPage<Composer: View>: View {
                                 )
                                 CCChatRowView(item: r.item, slot: slot, chatWidth: width,
                                               showTime: r.showTime, flash: flash == r.id)
+                                    .modifier(CCCardFrameReader(id: r.id, box: cardFrames, onVisible: cardBecameVisible))
                                     .padding(.top, CGFloat(gap))
                                     .id(r.id)
                             }
@@ -166,6 +204,7 @@ struct CCChatPage<Composer: View>: View {
                         insetBottom: Double(g.contentInsets.bottom)
                     )
                 } action: { old, new in
+                    cardFrames.height = CGFloat(new.containerHeight)
                     if scrollState.geometryChanged(old: old, new: new, userScrolling: scrollGuard.userScrolling) == .scrollToBottom {
                         proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                     }
@@ -183,18 +222,26 @@ struct CCChatPage<Composer: View>: View {
                     let local = lastRow?.item.local ?? 0
                     let isLocalSend = local > lastSeenLocal
                     if isLocalSend { lastSeenLocal = local }
-                    if scrollState.tailChanged(isLocalSend: isLocalSend) == .scrollToBottom {
+                    if scrollState.tailChanged(isLocalSend: isLocalSend, isNotice: lastRow?.item.isNotice ?? false) == .scrollToBottom {
                         proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                         scrollGuard.check()
                     }
                 }
                 // 卡片这一行出现 / 消失 ＝ 列表尾部换了一行，跟别人发来的新消息同一条规则：贴底就跟、读历史不拉回
                 .onChange(of: working) { _, _ in
-                    if scrollState.tailChanged(isLocalSend: false) == .scrollToBottom {
+                    if scrollState.tailChanged(isLocalSend: false, isNotice: true) == .scrollToBottom {
                         proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                     }
                 }
+                .onChange(of: slot.uiStore.arrival) { _, a in
+                    guard let a else { return }
+                    Task { await cardArrived(a, proxy) }
+                }
+                .onChange(of: scrollState.following) { _, f in
+                    if f { newCard = nil }
+                }
                 .onChange(of: slot.name) { _, _ in
+                    newCard = nil
                     scrollState.resetForRoomSwitch()
                     lastSeenLocal = rows.map(\.item.local).max() ?? 0
                     proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
@@ -208,7 +255,7 @@ struct CCChatPage<Composer: View>: View {
                 }
                 .onAppear {
                     let state = $scrollState
-                    scrollGuard.follows = { state.wrappedValue.following }
+                    scrollGuard.follows = { state.wrappedValue.following && !state.wrappedValue.pinnedToCard }
                     lastSeenLocal = rows.map(\.item.local).max() ?? 0
                     if UserDefaults.standard.bool(forKey: "ccA2UIDemo"), demoAutoLoadedRoom != slot.name {
                         demoAutoLoadedRoom = slot.name
@@ -216,6 +263,12 @@ struct CCChatPage<Composer: View>: View {
                     }
                     proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                     captureDemoSnapshotsIfRequested()
+                }
+                .onChange(of: cardJump) { _, a in
+                    guard let a else { return }
+                    cardJump = nil
+                    newCard = nil
+                    show(a, proxy)
                 }
                 .onChange(of: feed.macJump) { _, id in
                     guard let id else { return }
@@ -227,6 +280,24 @@ struct CCChatPage<Composer: View>: View {
                         try? await Task.sleep(for: .milliseconds(900))
                         if flash == id { flash = nil }
                     }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if let a = newCard {
+                    Button { cardJump = a } label: {
+                        Text(verbatim: "\(a.hint) ↓")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .frame(height: 30)
+                            .background(Capsule().fill(CCA2UIPalette.brandBlue))
+                            .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("cc.newCard")
+                    .padding(.bottom, 14)
+                    .transition(.opacity)
                 }
             }
             .overlay(alignment: .bottomTrailing) {
@@ -255,6 +326,38 @@ struct CCChatPage<Composer: View>: View {
             .coordinateSpace(.named(CCMessageMenuHost.space))
             .overlay { CCMessageMenuOverlay(host: menuHost) }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        }
+
+        /// 一张卡实时到了：跟着看就让它露出来、描边闪一下；往上翻着看历史就只提示，不抢滚动。
+        private func cardArrived(_ a: CCUISurfaceStore.Arrival, _ proxy: ScrollViewProxy) async {
+            guard scrollState.following else {
+                newCard = a
+                return
+            }
+            // 等这一行排好（在最底下的话，贴底跟随已经把它带出来了）
+            try? await Task.sleep(for: .milliseconds(120))
+            guard scrollState.following, slot.uiStore.arrival == a else { return }
+            if cardFrames.shows(a.line) { slot.uiStore.highlight(a.surfaceID) } else { show(a, proxy) }
+        }
+
+        private func show(_ a: CCUISurfaceStore.Arrival, _ proxy: ScrollViewProxy) {
+            scrollState.pinToCard()
+            let tall = (cardFrames.frames[a.line]?.height ?? 0) > cardFrames.height
+            withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(a.line, anchor: tall ? .top : .bottom) }
+            slot.uiStore.highlight(a.surfaceID)
+            // 离得远时那一带的行高是估的，第一下可能停偏；到了再核对两次
+            Task {
+                for wait in [350, 300] {
+                    try? await Task.sleep(for: .milliseconds(wait))
+                    guard scrollState.pinnedToCard, slot.uiStore.highlighted == a.surfaceID, !cardFrames.shows(a.line) else { return }
+                    let tall = (cardFrames.frames[a.line]?.height ?? 0) > cardFrames.height
+                    proxy.scrollTo(a.line, anchor: tall ? .top : .bottom)
+                }
+            }
+        }
+
+        private func cardBecameVisible(_ id: String) {
+            if newCard?.line == id { newCard = nil }
         }
 
         private func captureDemoSnapshotsIfRequested() {

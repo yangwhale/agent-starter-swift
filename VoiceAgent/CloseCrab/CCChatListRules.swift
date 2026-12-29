@@ -89,6 +89,30 @@ nonisolated enum CCChatListRules {
         return min(max(offsetY + (newInsetBottom - oldInsetBottom), -insetTop), hi)
     }
 
+    // MARK: - 新到的卡片（投屏卡跟着语音一张张到，按排序位置插在讲稿后面，不一定在最底下）
+
+    /// 要把这张卡放进可见区，偏移该是多少；已经整张看得见 ⇒ nil（不动）。
+    /// 放得下就底边对齐可见区底边（动得最少、下面的行照样露着）；比可见区还高就从卡顶看起。
+    static let cardGap: Double = 8
+    static func cardOffset(cardTop: Double, cardHeight: Double, offsetY: Double, contentHeight: Double,
+                           viewportHeight: Double, insetTop: Double, insetBottom: Double) -> Double? {
+        let visible = viewportHeight - insetTop - insetBottom
+        let top = offsetY + insetTop, bottom = offsetY + viewportHeight - insetBottom
+        let hi = maxOffset(contentHeight: contentHeight, viewportHeight: viewportHeight, insetTop: insetTop, insetBottom: insetBottom)
+        func clamp(_ y: Double) -> Double { min(max(y, -insetTop), hi) }
+        let target: Double
+        if cardHeight + cardGap > visible {
+            target = clamp(cardTop - cardGap - insetTop)
+        } else if cardTop >= top - 1, cardTop + cardHeight <= bottom + 1 {
+            return nil
+        } else if cardTop < top {
+            target = clamp(cardTop - cardGap - insetTop)
+        } else {
+            target = clamp(cardTop + cardHeight + cardGap - viewportHeight + insetBottom)
+        }
+        return abs(target - offsetY) > 1 ? target : nil
+    }
+
     // MARK: - 布局
 
     /// 同一发送者连续消息之间的垂直间距（pt，落在 8–12pt 合理区间）。
@@ -277,6 +301,9 @@ nonisolated struct CCMacChatScrollState: Equatable, Sendable {
 
     /// 逻辑上是否处于「贴底跟随」态。只有用户主动上翻或引用跳转才变 false，布局变化绝不误改。
     private(set) var following: Bool = true
+    /// 停在一张新到的卡上（它不在最底下）。仍算「跟着看」（`following` 不变），只是不往底部拉；
+    /// 用户一滚、自己发消息、bot 来新回复就解除。
+    private(set) var pinnedToCard = false
     private(set) var distanceFromBottom: Double = 0
     private(set) var containerHeight: Double = 0
     private var lastGeometry: Geometry?
@@ -290,7 +317,13 @@ nonisolated struct CCMacChatScrollState: Equatable, Sendable {
         distanceFromBottom = newDist
         containerHeight = new.containerHeight
 
+        if pinnedToCard, !userScrolling {
+            pendingBounce = nil
+            return .none
+        }
+
         if userScrolling {
+            pinnedToCard = false
             pendingBounce = nil
             // 手还没离开触控板 / 惯性没停时来了新消息：是内容变高、不是用户往上翻，原来贴底就还算贴底（松手后补到底）
             let grewUnderneath = prev.map { new.contentHeight > $0.contentHeight + 0.5 && new.offsetY >= $0.offsetY - 0.5 } ?? false
@@ -350,27 +383,41 @@ nonisolated struct CCMacChatScrollState: Equatable, Sendable {
 
     /// 列表尾部换了：新的一条消息到了，或者「处理中」卡片这一行出现 / 消失（它是最后一行，算别人发来的、`isLocalSend == false`）。
     /// 本机发送一律回到底部；其余贴底才跟，读历史时不拉回。
-    mutating func tailChanged(isLocalSend: Bool) -> Action {
+    /// 停在卡上时，通知行（`isNotice`，别的 bot 回报之类）和「处理中」卡片不打断。
+    mutating func tailChanged(isLocalSend: Bool, isNotice: Bool = false) -> Action {
         if isLocalSend {
             following = true
+            pinnedToCard = false
             return .scrollToBottom
         }
+        if pinnedToCard, isNotice { return .none }
+        pinnedToCard = false
         return following ? .scrollToBottom : .none
+    }
+
+    /// 跟着看的时候来了一张不在最底下的卡：停到它上面。
+    mutating func pinToCard() {
+        following = true
+        pinnedToCard = true
+        pendingBounce = nil
     }
 
     mutating func jumpToBottom() -> Action {
         following = true
+        pinnedToCard = false
         pendingBounce = nil
         return .scrollToBottom
     }
 
     mutating func jumpToMessage() {
         following = false
+        pinnedToCard = false
         pendingBounce = nil
     }
 
     mutating func resetForRoomSwitch() {
         following = true
+        pinnedToCard = false
         distanceFromBottom = 0
         lastGeometry = nil
         pendingBounce = nil

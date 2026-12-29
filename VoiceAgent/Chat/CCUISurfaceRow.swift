@@ -27,6 +27,14 @@ struct CCUISurfaceRow: View {
             VStack(alignment: .leading, spacing: 6) {
                 CCUISurfaceCardBody(viewModel: viewModel, slot: slot, submitting: submitting)
                     .equatable()
+                    .overlay {
+                        // 刚到达：描一圈边再淡掉，提示「讲到这张了」
+                        RoundedRectangle(cornerRadius: CCA2UICardStyle.cornerRadius, style: .continuous)
+                            .strokeBorder(CCA2UIPalette.brandBlue, lineWidth: 2.5)
+                            .opacity(store.highlighted == surfaceID ? 1 : 0)
+                            .animation(.easeOut(duration: store.highlighted == surfaceID ? 0.15 : 0.7), value: store.highlighted == surfaceID)
+                            .allowsHitTesting(false)
+                    }
 
                 if let status {
                     statusBar(status)

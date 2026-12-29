@@ -13,10 +13,11 @@ enum CCA2UIPalette {
 /// CloseCrab 现代卡片外观（通过官方 `A2UICardStyle` 入口，不改动组件内部逻辑）：
 /// 白底 / 深灰底与聊天气泡一致，12pt continuous 圆角、0.5pt 细描边与克制投影，对齐 macOS 原生设置页观感。
 struct CCA2UICardStyle: A2UICardStyle {
+    static let cornerRadius: CGFloat = 12
     @Environment(\.colorScheme) private var colorScheme
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         configuration.content
             .padding(16)
             .background(shape.fill(CCChatLook.theirs))

@@ -40,6 +40,31 @@ final class CCUISurfaceStore {
     /// 当前需要以 sheet 弹出的待确认卡（`kind == "confirm"` / `place == "sheet"` 且 `state == "pending"`）。
     var activeConfirmSheet: ConfirmSheetItem?
 
+    /// 一张卡实时到达（历史补拉不算）。列表据此滚过去或提示「新图 ↓」。
+    struct Arrival: Equatable {
+        let line: String
+        let surfaceID: String
+        let isShow: Bool
+        let token: Int
+        var hint: String { isShow ? "新图" : "新卡片" }
+    }
+
+    private(set) var arrival: Arrival?
+    @ObservationIgnored var onArrival: ((Arrival) -> Void)?
+    /// 正在高亮的 surface（刚到达 / 从提示点过去），约 1.5 秒。
+    private(set) var highlighted: String?
+    @ObservationIgnored private var highlightTask: Task<Void, Never>?
+
+    func highlight(_ surfaceID: String) {
+        highlighted = surfaceID
+        highlightTask?.cancel()
+        highlightTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            self?.highlighted = nil
+        }
+    }
+
     @ObservationIgnored let roomName: String
     @ObservationIgnored let processor: MessageProcessor
     @ObservationIgnored weak var feed: CCChatFeed?
@@ -155,6 +180,15 @@ final class CCUISurfaceStore {
         let state = a["cc.state"] ?? ""
         let place = a["cc.place"] ?? "inline"
 
+        // 第一次见到，或者历史补拉已经带来过、现在念到它了（同 trev 重推）；状态变化（trev 变大）不算到达
+        let arrives = place != "sheet" && (trevByLine[line].map { $0 == trev } ?? true)
+        defer {
+            if arrives, let sid = feed?.store.item(line)?.effectiveUISid {
+                let a = Arrival(line: line, surfaceID: sid, isShow: template == "show", token: (arrival?.token ?? 0) + 1)
+                arrival = a
+                onArrival?(a)
+            }
+        }
         let ok = applySnapshot(
             line: line, oseq: oseq, trev: trev, ts: ts,
             sid: sid, kind: kind, template: template, state: state, place: place,

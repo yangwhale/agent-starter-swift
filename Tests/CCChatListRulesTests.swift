@@ -366,5 +366,32 @@ do {
     check("读历史时来消息不会变回贴底", !s.following)
 }
 
+// 投屏卡跟着语音到，插在讲稿后面、不一定在最底下（handoff §13.5）
+do {
+    func off(_ top: Double, _ h: Double, at y: Double) -> Double? {
+        CCChatListRules.cardOffset(cardTop: top, cardHeight: h, offsetY: y, contentHeight: 3000, viewportHeight: 600, insetTop: 0, insetBottom: 100)
+    }
+    check("卡片整张看得见就不动", off(2600, 300, at: 2500) == nil)
+    check("卡片在上面放得下：顶边对齐", off(2000, 300, at: 2500) == 1992)
+    check("卡片在下面放得下：底边露全", off(2600, 300, at: 2000) == 2408)
+    check("比可见区高：从卡顶看起", off(2100, 700, at: 2500) == 2092)
+    check("已经从卡顶看着高卡：不动", off(2100, 700, at: 2092) == nil)
+
+    typealias G = CCMacChatScrollState.Geometry
+    var s = CCMacChatScrollState()
+    let bottom = G(offsetY: 1530, contentHeight: 2000, containerHeight: 470)
+    _ = s.geometryChanged(old: nil, new: bottom, userScrolling: false)
+    s.pinToCard()
+    let onCard = G(offsetY: 1200, contentHeight: 2000, containerHeight: 470)
+    check("停到卡上不往回拉、仍算跟着看", s.geometryChanged(old: bottom, new: onCard, userScrolling: false) == .none && s.following && s.pinnedToCard)
+    check("停在卡上时来通知行不打断", s.tailChanged(isLocalSend: false, isNotice: true) == .none && s.pinnedToCard)
+    check("停在卡上时播放条出现不往回拉",
+          s.geometryChanged(old: onCard, new: G(offsetY: 1200, contentHeight: 2000, containerHeight: 410), userScrolling: false) == .none)
+    check("bot 来新回复就回到底部", s.tailChanged(isLocalSend: false) == .scrollToBottom && !s.pinnedToCard)
+    s.pinToCard()
+    _ = s.geometryChanged(old: onCard, new: G(offsetY: 1100, contentHeight: 2000, containerHeight: 470), userScrolling: true)
+    check("停在卡上时用户往上翻 ⇒ 解除", !s.pinnedToCard && !s.following)
+}
+
 print("CCChatListRules: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

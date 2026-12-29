@@ -139,7 +139,13 @@
         private var workingDirty = false
         /// 显示中的卡片自己报上来的新行高，还没提交。
         private var liveHeights: [String: CGFloat] = [:]
-        private var hasPending: Bool { !pending.isEmpty || workingDirty || !liveHeights.isEmpty }
+        /// 刚到达、还没处理的卡（等它进了列表、手也离开屏幕再处理）。
+        private var arrivals: [CCUISurfaceStore.Arrival] = []
+        /// 停在一张新到的卡上（它不在最底下）：仍算跟着看，bot 来新回复 / 自己发消息就回到底部；手一拖就解除。
+        private var pinned: String?
+        private var newCard: CCUISurfaceStore.Arrival?
+        private let cardHint = UIButton(type: .custom)
+        private var hasPending: Bool { !pending.isEmpty || workingDirty || !liveHeights.isEmpty || !arrivals.isEmpty }
 
         init(slot: CCRoomSlot, env: CCChatEnv, composer: AnyView) {
             self.slot = slot
@@ -226,8 +232,13 @@
             h.didMove(toParent: self)
             composerHost = h
             setupJumpButton()
+            setupCardHint()
             listenID = slot.feed.listen { [weak self] changes in self?.enqueue(changes) }
             observeWorking()
+            slot.uiStore.onArrival = { [weak self] a in
+                self?.arrivals.append(a)
+                self?.scheduleFlush()
+            }
             NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillChange(_:)),
                                                    name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         }
@@ -459,6 +470,11 @@
         private var userTouching: Bool { collectionView.isTracking || collectionView.isDragging || collectionView.isDecelerating }
 
         func flush() {
+            flushChanges()
+            handleArrivals()
+        }
+
+        private func flushChanges() {
             guard loaded, hasPending else { return }
             if pending.contains(.reload) {
                 pending = []
@@ -524,11 +540,91 @@
             }
             // 卡片这一行刚出现：量它（同一宽度只真量一次，之后走缓存）
             if working, !committedWorking, let i = idx(CCChatListRules.workingRowID) { setRow(i, ids: ids) }
+            if pinned != nil {
+                // 停在卡上时尾部来了新消息：通知行、「处理中」卡片不打断，别的就回到底部
+                func tail(_ x: [String]) -> String? { x.last { !CCChatListRules.isWorkingRow($0) } }
+                if let t = tail(ids), t != tail(committedIDs), let it = store.item(t), !it.isNotice {
+                    pinned = nil
+                    following = true
+                }
+            }
             let inserted = Set(ids).subtracting(committedIDs)
             reconfigure.subtract(inserted)
             committedIDs = ids
             commit(reconfigure: reconfigure, anchorFollow: following, reloadAll: false)
+            // 停着的那张卡后来又变高了（图片晚到）：还让它整张露着
+            if let p = pinned, !programmaticScroll, !userTouching, let y = offsetShowing(p) { collectionView.contentOffset.y = y }
             refreshSeenAndButton()
+        }
+
+        // MARK: 新到的卡
+
+        private func offsetShowing(_ id: String) -> CGFloat? {
+            guard let f = layout.frame(of: id) else { return nil }
+            return CCChatListRules.cardOffset(
+                cardTop: Double(f.minY), cardHeight: Double(f.height), offsetY: Double(collectionView.contentOffset.y),
+                contentHeight: Double(layout.height), viewportHeight: Double(collectionView.bounds.height),
+                insetTop: Double(collectionView.contentInset.top), insetBottom: Double(collectionView.contentInset.bottom)
+            ).map { CGFloat($0) }
+        }
+
+        /// 用户自己翻到这张卡了（卡顶露出来就算）。
+        private func topIsVisible(_ id: String) -> Bool {
+            guard let f = layout.frame(of: id) else { return false }
+            let top = collectionView.contentOffset.y + collectionView.contentInset.top
+            let bottom = collectionView.contentOffset.y + collectionView.bounds.height - collectionView.contentInset.bottom
+            return f.minY >= top - 1 && f.minY + min(f.height, 80) <= bottom
+        }
+
+        /// 跟着看就让新卡露出来、描边闪一下；往上翻着看历史就只提示，不抢滚动。
+        private func handleArrivals() {
+            guard loaded, !arrivals.isEmpty, !userTouching, !keyboardAnimating else { return }
+            guard let a = arrivals.last(where: { committedIDs.contains($0.line) }) else { return }
+            arrivals = []
+            if following || pinned != nil { show(a) } else { setNewCard(a) }
+        }
+
+        private func show(_ a: CCUISurfaceStore.Arrival) {
+            setNewCard(nil)
+            slot.uiStore.highlight(a.surfaceID)
+            guard let y = offsetShowing(a.line) else { return }
+            pinned = a.line
+            following = false
+            programmaticScroll = true
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut], animations: {
+                self.collectionView.contentOffset.y = y
+            }, completion: { _ in
+                self.programmaticScroll = false
+                self.refreshSeenAndButton()
+                if self.hasPending { self.flush() }
+            })
+        }
+
+        private func setNewCard(_ a: CCUISurfaceStore.Arrival?) {
+            newCard = a
+            if let a { cardHint.configuration?.title = "\(a.hint) ↓" }
+            UIView.animate(withDuration: 0.15) { self.cardHint.alpha = a == nil ? 0 : 1 }
+        }
+
+        private func setupCardHint() {
+            var c = UIButton.Configuration.filled()
+            c.cornerStyle = .capsule
+            c.baseBackgroundColor = UIColor(CCA2UIPalette.brandBlue)
+            c.baseForegroundColor = .white
+            c.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16)
+            cardHint.configuration = c
+            cardHint.alpha = 0
+            cardHint.accessibilityIdentifier = "cc.newCard"
+            cardHint.translatesAutoresizingMaskIntoConstraints = false
+            cardHint.addAction(UIAction { [weak self] _ in
+                guard let self, let a = newCard else { return }
+                show(a)
+            }, for: .touchUpInside)
+            view.addSubview(cardHint)
+            NSLayoutConstraint.activate([
+                cardHint.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                cardHint.bottomAnchor.constraint(equalTo: composerHost?.view.topAnchor ?? view.keyboardLayoutGuide.topAnchor, constant: -12),
+            ])
         }
 
         /// 一批提交：记锚点 → 快照（不带动画）→ 布局 → 补偏移，同一个回合里完成。
@@ -636,6 +732,7 @@
             }
             if following { maxSeenOseq = max(maxSeenOseq, store.latestOseq) }
             unread = CCChatListRules.unread(oseqs: committedIDs.compactMap { store.item($0)?.oseq }, maxSeen: maxSeenOseq)
+            if let a = newCard, following || topIsVisible(a.line) { setNewCard(nil) }
             let show = CCChatListRules.showsJumpButton(following: following, distanceFromBottom: distanceFromBottom,
                                                        viewportHeight: Double(collectionView.bounds.height))
             if show != jumpVisible {
@@ -657,6 +754,7 @@
                     collectionView.layoutIfNeeded()
                 }
             }
+            pinned = nil
             following = true
             programmaticScroll = true
             UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut], animations: {
@@ -676,10 +774,12 @@
 
         /// 自己发送：一律回到底部、切回贴底（S5 例外）。在发送的那个回合里调，插入那一批就按贴底提交。
         func willSendMine() {
+            pinned = nil
             following = true
         }
 
         func scrollToBottom(animated: Bool) {
+            pinned = nil
             following = true
             if animated {
                 programmaticScroll = true
@@ -695,6 +795,7 @@
         @discardableResult
         func jump(to id: String) -> Bool {
             guard let f = layout.frame(of: id) else { return false }
+            pinned = nil
             following = false
             let target = min(max(f.midY - collectionView.bounds.height / 2, -collectionView.contentInset.top), maxOffset())
             programmaticScroll = true
@@ -721,6 +822,7 @@
         // MARK: 滚动代理
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            pinned = nil
             following = false
         }
 
