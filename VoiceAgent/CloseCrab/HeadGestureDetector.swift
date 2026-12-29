@@ -2707,7 +2707,6 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
 
     nonisolated private func handleMotion(_ m: CMDeviceMotion) {
         CCMotionCaptureCore.shared.recordHeadphoneMotion(m)
-        CCStemEarProbe.shared.record(m)
         let wallNow = Date().timeIntervalSinceReferenceDate
         let ctx = readContext()
         let g = m.gravity
