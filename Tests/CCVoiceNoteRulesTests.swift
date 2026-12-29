@@ -276,5 +276,20 @@ do {
                                msSinceNewBTDevice: 10000, msSinceOldBTDevice: nil, msSinceRouteChange: 5000) == .allow)
 }
 
+// 外接麦模式：耳机命令不碰录音（12-29 15:40 只摘一只 AirPod 误开麦）
+do {
+    typealias R = CCVoiceNoteRules
+    let kinds: [R.RemoteCommandKind] = [.pause, .play, .toggle, .other]
+    for c in kinds { for p in [true, false] {
+        check("外接麦在录时 \(c.rawValue)（暂停着=\(p)）⇒ 忽略",
+              R.externalMicRemote(command: c, talking: true, playbackPaused: p) == .ignore)
+    } }
+    check("⭐ 摘一只（pause）⇒ 只暂停播放", R.externalMicRemote(command: .pause, talking: false, playbackPaused: false) == .pause)
+    check("⭐ 戴回去（play）⇒ 只继续播放", R.externalMicRemote(command: .play, talking: false, playbackPaused: true) == .resume)
+    check("已经暂停时又来 pause ⇒ 不翻转", R.externalMicRemote(command: .pause, talking: false, playbackPaused: true) == .ignore)
+    check("没暂停时 play ⇒ 不重播", R.externalMicRemote(command: .play, talking: false, playbackPaused: false) == .ignore)
+    check("toggle ⇒ 播放开关", R.externalMicRemote(command: .toggle, talking: false, playbackPaused: false) == .toggle)
+}
+
 print("通过 \(passed) 条，失败 \(failed) 条")
 exit(failed == 0 ? 0 : 1)

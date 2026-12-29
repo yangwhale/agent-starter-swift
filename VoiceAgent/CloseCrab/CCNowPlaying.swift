@@ -429,6 +429,7 @@
                     default: .other
                     }
                 }()
+                if CCExternalMic.shared.active { return externalMicRemote(cmd, via: name, talking: talking) }
                 let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
                 let outBT = outputs.contains {
                     $0.portType == .bluetoothHFP || $0.portType == .bluetoothA2DP || $0.portType == .bluetoothLE
@@ -486,6 +487,23 @@
                 return route("\(name)→重播", .replay)
             case .skip:
                 return route("\(name)→跳过本段", .skip)
+            }
+        }
+
+        /// 外接麦模式：耳机命令只管播放，不碰录音（理由见 `CCVoiceNoteRules.externalMicRemote`）。
+        private func externalMicRemote(_ cmd: CCVoiceNoteRules.RemoteCommandKind, via name: String,
+                                       talking: Bool) -> MPRemoteCommandHandlerStatus {
+            let paused: Bool = {
+                if let slot, let st = CCPlaySyncDriver.shared.effective(slot.name)?.st { return st == .paused }
+                return target.map { $0.isActive && $0.isPaused } ?? false
+            }()
+            let action = CCVoiceNoteRules.externalMicRemote(command: cmd, talking: talking, playbackPaused: paused)
+            CCPTTTrace.mark("遥控命令 \(name)：外接麦模式，不开麦 → 播放 \(action)（在录=\(talking ? "是" : "否") 暂停着=\(paused ? "是" : "否")）")
+            switch action {
+            case .ignore: return .success
+            case .pause: return route(name, .pause)
+            case .resume: return route(name, .resume)
+            case .toggle: return toggle(via: name)
             }
         }
 

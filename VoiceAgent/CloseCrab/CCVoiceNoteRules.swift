@@ -219,6 +219,27 @@ public nonisolated enum CCVoiceNoteRules {
         return .allow
     }
 
+    // MARK: - 外接麦模式：耳机命令只管播放
+
+    public enum ExternalMicRemote: Equatable, Sendable { case ignore, pause, resume, toggle }
+
+    /// 外接麦模式下，耳机 / 锁屏来的 `pause` / `play` / `toggle` 一律不开始、也不结束录音 —— 开麦只认外接麦自己的键。
+    ///
+    /// 只摘一只 AirPod 时另一只还在出声，音频路由一点不变，`earDetectionFilter` 看不出来；而 iOS 照样自动发 `pause`、
+    /// 戴回去发 `play`，跟捏一下发的命令一模一样，没法区分（12-29 15:40 两段空录音就是这么来的）。
+    /// - `pause` 只暂停、`play` 只在暂停着时继续，不照「捏一下 ＝ 开关」翻转，也不重播已经播完的。
+    /// - 正在录音时全部忽略：摘戴耳机不能截断这一段，也不能让 bot 的声音在录音中途响起来。
+    public static func externalMicRemote(command: RemoteCommandKind, talking: Bool,
+                                         playbackPaused: Bool) -> ExternalMicRemote {
+        guard !talking else { return .ignore }
+        switch command {
+        case .pause: return playbackPaused ? .ignore : .pause
+        case .play: return playbackPaused ? .resume : .ignore
+        case .toggle: return .toggle
+        case .other: return .ignore
+        }
+    }
+
     /// bot 本体在房间里的 identity。跟 `CCPlaybackRemote` 同一条：`f"{bot_name}-speaker"`。
     public static func speakerIdentity(room: String) -> String { "\(room)-speaker" }
 
