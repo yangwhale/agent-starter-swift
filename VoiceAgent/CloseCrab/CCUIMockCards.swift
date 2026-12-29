@@ -1,345 +1,69 @@
 import Foundation
 
-/// Mac 端联调与演示用的本地 A2UI v1.0 假数据（严格只使用官方 Basic Catalog 组件，无自定义组件）。
-/// 覆盖 Chris 12-29 11:17 定下的第一批两个场景：
-/// 1) 升级版选项卡（多选 ChoicePicker + 单选 ChoicePicker + 补充输入 TextField + 滑杆 Slider + 日期时间 DateTimeInput）；
-/// 2) 操作确认卡（锁形图标 + 操作/影响/可撤回说明 + 确认/取消按钮，回传带 ticket）。
+/// 直接取自服务端 `docs/a2ui-app-handoff.md` §8 的真实模板产出（六份：多选 open + 多选 answered + 单选带补充 + 滑杆 + 日期时间 + 确认卡）。
+/// 全部严格使用官方 A2UI v1.0 Basic Catalog 组件，无自定义组件。
 enum CCUIMockCards {
     struct Entry {
+        let lineID: String
         let surfaceID: String
+        let kind: String
+        let state: String
+        let place: String
         let fallbackText: String
         let payload: String
     }
 
-    static let choiceSurfaceID = "demo-choice-1"
-    static let confirmSurfaceID = "demo-confirm-1"
+    static let multiSurfaceID = "ccui_demo_multi"
+    static let singleNoteSurfaceID = "ccui_demo_single_note"
+    static let sliderSurfaceID = "ccui_demo_slider"
+    static let datetimeSurfaceID = "ccui_demo_datetime"
+    static let confirmSurfaceID = "ccui_demo_confirm"
+
+    /// 供截图对照使用的两张核心卡（与早期常量名保持一致）
+    static let choiceSurfaceID = multiSurfaceID
 
     static var entries: [Entry] {
         [
-            Entry(surfaceID: choiceSurfaceID, fallbackText: "[A2UI 选项卡] 这周先做哪几个？", payload: choiceCardJSON),
-            Entry(surfaceID: confirmSurfaceID, fallbackText: "[A2UI 确认卡] 需要你确认 · 重启 bot", payload: confirmCardJSON),
+            Entry(lineID: "cck-demo-multi", surfaceID: multiSurfaceID, kind: "ask_form", state: "open", place: "inline",
+                  fallbackText: "[A2UI 多选] 这周先做哪几个？", payload: multiOpenJSON),
+            Entry(lineID: "cck-demo-single-note", surfaceID: singleNoteSurfaceID, kind: "ask_form", state: "open", place: "inline",
+                  fallbackText: "[A2UI 单选+补充] 先修哪个？", payload: singleNoteJSON),
+            Entry(lineID: "cck-demo-slider", surfaceID: sliderSurfaceID, kind: "ask_form", state: "open", place: "inline",
+                  fallbackText: "[A2UI 滑杆] 压到多高？", payload: sliderJSON),
+            Entry(lineID: "cck-demo-datetime", surfaceID: datetimeSurfaceID, kind: "ask_form", state: "open", place: "inline",
+                  fallbackText: "[A2UI 日期时间] 什么时候提醒你？", payload: datetimeJSON),
+            Entry(lineID: "cck-demo-confirm", surfaceID: confirmSurfaceID, kind: "confirm", state: "pending", place: "sheet",
+                  fallbackText: "[A2UI 确认卡] 重启 bot（jarvis）", payload: confirmJSON),
         ]
     }
 
-    static var allPayloads: [String] {
-        entries.map(\.payload)
-    }
-
-    static let choiceCardJSON: String = #"""
-    [
-      {
-        "version": "1.0",
-        "createSurface": {
-          "surfaceId": "demo-choice-1",
-          "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
-          "sendDataModel": true
-        }
-      },
-      {
-        "version": "1.0",
-        "updateComponents": {
-          "surfaceId": "demo-choice-1",
-          "components": [
-            {
-              "id": "root",
-              "component": "Card",
-              "child": "main_col"
-            },
-            {
-              "id": "main_col",
-              "component": "Column",
-              "children": [
-                "title",
-                "subtitle",
-                "multi_picker",
-                "single_picker",
-                "note_field",
-                "effort_slider",
-                "remind_dt",
-                "sep",
-                "actions"
-              ],
-              "align": "stretch"
-            },
-            {
-              "id": "title",
-              "component": "Text",
-              "text": "### 这周先做哪几个？",
-              "variant": "body"
-            },
-            {
-              "id": "subtitle",
-              "component": "Text",
-              "text": "官方 Basic 组件：多选、单选、补充输入、滑杆、日期时间",
-              "variant": "caption"
-            },
-            {
-              "id": "multi_picker",
-              "component": "ChoicePicker",
-              "label": "第一批范围（多选）",
-              "variant": "multipleSelection",
-              "displayStyle": "checkbox",
-              "options": [
-                { "label": "升级版选项卡", "value": "choice" },
-                { "label": "操作确认卡", "value": "confirm" },
-                { "label": "后台助手看板", "value": "board" }
-              ],
-              "value": { "@path": "/selected" }
-            },
-            {
-              "id": "single_picker",
-              "component": "ChoicePicker",
-              "label": "排期优先级（单选）",
-              "variant": "mutuallyExclusive",
-              "displayStyle": "chips",
-              "options": [
-                { "label": "本周优先", "value": "p0" },
-                { "label": "常规排期", "value": "p1" },
-                { "label": "下周再看", "value": "p2" }
-              ],
-              "value": { "@path": "/priority" }
-            },
-            {
-              "id": "note_field",
-              "component": "TextField",
-              "label": "补充说明（可选）",
-              "placeholder": "例如：先别动锁屏那块",
-              "value": { "@path": "/note" }
-            },
-            {
-              "id": "effort_slider",
-              "component": "Slider",
-              "label": "优先投入比例 (%)",
-              "min": 0,
-              "max": 100,
-              "steps": 20,
-              "value": { "@path": "/effort" }
-            },
-            {
-              "id": "remind_dt",
-              "component": "DateTimeInput",
-              "label": "希望验收提醒时间",
-              "enableDate": true,
-              "enableTime": true,
-              "value": { "@path": "/remindAt" }
-            },
-            {
-              "id": "sep",
-              "component": "Divider"
-            },
-            {
-              "id": "actions",
-              "component": "Row",
-              "children": ["cancel_btn", "submit_btn"],
-              "justify": "end"
-            },
-            {
-              "id": "cancel_btn_text",
-              "component": "Text",
-              "text": "都先不做"
-            },
-            {
-              "id": "cancel_btn",
-              "component": "Button",
-              "child": "cancel_btn_text",
-              "variant": "borderless",
-              "action": {
-                "event": {
-                  "name": "ask.cancel",
-                  "context": {}
-                }
-              }
-            },
-            {
-              "id": "submit_btn_text",
-              "component": "Text",
-              "text": "提交"
-            },
-            {
-              "id": "submit_btn",
-              "component": "Button",
-              "child": "submit_btn_text",
-              "variant": "primary",
-              "action": {
-                "event": {
-                  "name": "ask.submit",
-                  "context": {
-                    "selected": { "@path": "/selected" },
-                    "priority": { "@path": "/priority" },
-                    "note": { "@path": "/note" },
-                    "effort": { "@path": "/effort" },
-                    "remindAt": { "@path": "/remindAt" }
-                  }
-                }
-              }
-            }
-          ]
-        }
-      },
-      {
-        "version": "1.0",
-        "updateDataModel": {
-          "surfaceId": "demo-choice-1",
-          "value": {
-            "selected": ["choice", "confirm"],
-            "priority": ["p0"],
-            "note": "先在 Mac 上跑通，再移植 iPhone / iPad",
-            "effort": 45,
-            "remindAt": "2026-12-30T10:00:00+08:00"
-          }
-        }
-      }
-    ]
+    // 1. 多选 ＋ 补充 ＋ 跳过（open）
+    static let multiOpenJSON: String = #"""
+    [{"version": "1.0", "deleteSurface": {"surfaceId": "ccui_demo_multi"}}, {"version": "1.0", "createSurface": {"surfaceId": "ccui_demo_multi", "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json", "components": [{"component": "Text", "id": "q", "text": "这周先做哪几个？"}, {"component": "ChoicePicker", "id": "pick", "variant": "multipleSelection", "options": [{"label": "选项卡 — 先做升级版选项卡", "value": "o1"}, {"label": "确认卡 — 先做操作确认卡", "value": "o2"}, {"label": "看板 — 先做后台助手看板", "value": "o3"}], "value": {"@path": "/choice"}}, {"component": "TextField", "id": "note", "label": "补充（可不填）", "value": {"@path": "/note"}}, {"component": "Text", "id": "submit_t", "text": "提交"}, {"component": "Button", "id": "submit", "child": "submit_t", "variant": "primary", "action": {"event": {"name": "ask_submit", "context": {"choice": {"@path": "/choice"}, "note": {"@path": "/note"}}}}, "@checks": [{"condition": {"@call": "length", "args": {"value": {"@path": "/choice"}, "min": 1, "max": 2}}, "message": "选 1–2 个"}]}, {"component": "Text", "id": "skip_t", "text": "都先不做"}, {"component": "Button", "id": "skip", "child": "skip_t", "variant": "borderless", "action": {"event": {"name": "ask_skip"}}}, {"component": "Row", "id": "btns", "children": ["submit", "skip"], "justify": "end"}, {"component": "Column", "id": "col", "children": ["q", "pick", "note", "btns"]}, {"component": "Card", "id": "root", "child": "col"}], "dataModel": {"choice": ["o1"], "note": ""}}}]
     """#
 
-    static let confirmCardJSON: String = #"""
-    [
-      {
-        "version": "1.0",
-        "createSurface": {
-          "surfaceId": "demo-confirm-1",
-          "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
-          "sendDataModel": true
-        }
-      },
-      {
-        "version": "1.0",
-        "updateComponents": {
-          "surfaceId": "demo-confirm-1",
-          "components": [
-            {
-              "id": "root",
-              "component": "Card",
-              "child": "confirm_col"
-            },
-            {
-              "id": "confirm_col",
-              "component": "Column",
-              "children": [
-                "header_row",
-                "sep_top",
-                "what_text",
-                "impact_text",
-                "rev_text",
-                "meta_text",
-                "sep_bottom",
-                "actions"
-              ],
-              "align": "stretch"
-            },
-            {
-              "id": "header_row",
-              "component": "Row",
-              "children": ["lock_icon", "header_title"],
-              "align": "center"
-            },
-            {
-              "id": "lock_icon",
-              "component": "Icon",
-              "name": "lock"
-            },
-            {
-              "id": "header_title",
-              "component": "Text",
-              "text": { "@path": "/title" },
-              "variant": "body"
-            },
-            {
-              "id": "sep_top",
-              "component": "Divider"
-            },
-            {
-              "id": "what_text",
-              "component": "Text",
-              "text": { "@path": "/what" },
-              "variant": "body"
-            },
-            {
-              "id": "impact_text",
-              "component": "Text",
-              "text": { "@path": "/impact" },
-              "variant": "body"
-            },
-            {
-              "id": "rev_text",
-              "component": "Text",
-              "text": { "@path": "/reversible" },
-              "variant": "body"
-            },
-            {
-              "id": "meta_text",
-              "component": "Text",
-              "text": { "@path": "/meta" },
-              "variant": "caption"
-            },
-            {
-              "id": "sep_bottom",
-              "component": "Divider"
-            },
-            {
-              "id": "actions",
-              "component": "Row",
-              "children": ["cancel_btn", "confirm_btn"],
-              "justify": "end"
-            },
-            {
-              "id": "cancel_text",
-              "component": "Text",
-              "text": "取消"
-            },
-            {
-              "id": "cancel_btn",
-              "component": "Button",
-              "child": "cancel_text",
-              "variant": "borderless",
-              "action": {
-                "event": {
-                  "name": "confirm.cancel",
-                  "context": {
-                    "ticket": { "@path": "/ticket" },
-                    "kind": { "@path": "/kind" }
-                  }
-                }
-              }
-            },
-            {
-              "id": "confirm_text",
-              "component": "Text",
-              "text": "确认重启"
-            },
-            {
-              "id": "confirm_btn",
-              "component": "Button",
-              "child": "confirm_text",
-              "variant": "primary",
-              "action": {
-                "event": {
-                  "name": "confirm.approve",
-                  "context": {
-                    "ticket": { "@path": "/ticket" },
-                    "kind": { "@path": "/kind" }
-                  }
-                }
-              }
-            }
-          ]
-        }
-      },
-      {
-        "version": "1.0",
-        "updateDataModel": {
-          "surfaceId": "demo-confirm-1",
-          "value": {
-            "title": "### 需要你确认 · 重启 bot",
-            "what": "做什么：重启 bot 进程以加载最新代码",
-            "impact": "影响：Mac 上的 tommy；当前 2 个后台任务会被打断",
-            "reversible": "能撤回吗：不能（打断的任务需要重新派）",
-            "meta": "有效期：5 分钟 · 票据 tkt_demo_restart_001（服务端校验）",
-            "ticket": "tkt_demo_restart_001",
-            "kind": "restart_bot"
-          }
-        }
-      }
-    ]
+    // 2. 多选答完之后的只读快照（answered）
+    static let multiAnsweredJSON: String = #"""
+    [{"version": "1.0", "deleteSurface": {"surfaceId": "ccui_demo_multi"}}, {"version": "1.0", "createSurface": {"surfaceId": "ccui_demo_multi", "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json", "components": [{"component": "Text", "id": "q", "text": "这周先做哪几个？", "variant": "caption"}, {"component": "Text", "id": "done", "text": "✅ 已选：先做升级版选项卡；先做后台助手看板；补充：先别动锁屏那块"}, {"component": "Column", "id": "col", "children": ["q", "done"]}, {"component": "Card", "id": "root", "child": "col"}], "dataModel": {}}}]
+    """#
+
+    // 3. 单选 ＋ 补充
+    static let singleNoteJSON: String = #"""
+    [{"version": "1.0", "deleteSurface": {"surfaceId": "ccui_demo_single_note"}}, {"version": "1.0", "createSurface": {"surfaceId": "ccui_demo_single_note", "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json", "components": [{"component": "Text", "id": "q", "text": "先修哪个？"}, {"component": "ChoicePicker", "id": "pick", "variant": "mutuallyExclusive", "options": [{"label": "麦克风", "value": "o1"}, {"label": "锁屏", "value": "o2"}, {"label": "通知", "value": "o3"}], "value": {"@path": "/choice"}}, {"component": "TextField", "id": "note", "label": "补充（可不填）", "value": {"@path": "/note"}}, {"component": "Text", "id": "submit_t", "text": "提交"}, {"component": "Button", "id": "submit", "child": "submit_t", "variant": "primary", "action": {"event": {"name": "ask_submit", "context": {"choice": {"@path": "/choice"}, "note": {"@path": "/note"}}}}, "@checks": [{"condition": {"@call": "length", "args": {"value": {"@path": "/choice"}, "min": 1}}, "message": "选一个"}]}, {"component": "Row", "id": "btns", "children": ["submit"], "justify": "end"}, {"component": "Column", "id": "col", "children": ["q", "pick", "note", "btns"]}, {"component": "Card", "id": "root", "child": "col"}], "dataModel": {"choice": [], "note": ""}}}]
+    """#
+
+    // 4. 滑杆
+    static let sliderJSON: String = #"""
+    [{"version": "1.0", "deleteSurface": {"surfaceId": "ccui_demo_slider"}}, {"version": "1.0", "createSurface": {"surfaceId": "ccui_demo_slider", "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json", "components": [{"component": "Text", "id": "q", "text": "压到多高？"}, {"component": "Slider", "id": "slider", "min": 0.0, "max": 100.0, "value": {"@path": "/value"}, "steps": 20}, {"component": "Text", "id": "slider_val", "text": {"@call": "formatString", "args": {"value": "当前：${/value}%"}}, "variant": "caption"}, {"component": "Text", "id": "submit_t", "text": "提交"}, {"component": "Button", "id": "submit", "child": "submit_t", "variant": "primary", "action": {"event": {"name": "ask_submit", "context": {"value": {"@path": "/value"}}}}}, {"component": "Row", "id": "btns", "children": ["submit"], "justify": "end"}, {"component": "Column", "id": "col", "children": ["q", "slider", "slider_val", "btns"]}, {"component": "Card", "id": "root", "child": "col"}], "dataModel": {"value": 45.0}}}]
+    """#
+
+    // 5. 日期时间
+    static let datetimeJSON: String = #"""
+    [{"version": "1.0", "deleteSurface": {"surfaceId": "ccui_demo_datetime"}}, {"version": "1.0", "createSurface": {"surfaceId": "ccui_demo_datetime", "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json", "components": [{"component": "Text", "id": "q", "text": "什么时候提醒你？"}, {"component": "DateTimeInput", "id": "dt", "value": {"@path": "/value"}, "enableDate": true, "enableTime": true}, {"component": "Text", "id": "submit_t", "text": "提交"}, {"component": "Button", "id": "submit", "child": "submit_t", "variant": "primary", "action": {"event": {"name": "ask_submit", "context": {"value": {"@path": "/value"}}}}, "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/value"}}}, "message": "先选时间"}]}, {"component": "Row", "id": "btns", "children": ["submit"], "justify": "end"}, {"component": "Column", "id": "col", "children": ["q", "dt", "btns"]}, {"component": "Card", "id": "root", "child": "col"}], "dataModel": {"value": "2026-12-30T09:00"}}}]
+    """#
+
+    // 6. 确认卡（kind=confirm, place=sheet, state=pending）
+    static let confirmJSON: String = #"""
+    [{"version": "1.0", "deleteSurface": {"surfaceId": "ccui_demo_confirm"}}, {"version": "1.0", "createSurface": {"surfaceId": "ccui_demo_confirm", "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json", "components": [{"component": "Icon", "id": "lock", "name": "lock"}, {"component": "Text", "id": "brand", "text": "需要你确认 · CloseCrab", "variant": "caption"}, {"component": "Row", "id": "head", "children": ["lock", "brand"], "align": "center"}, {"component": "Text", "id": "title", "text": "**重启 bot（jarvis）**"}, {"component": "Text", "id": "what", "text": "做什么：重启 bot 进程以加载新代码"}, {"component": "Text", "id": "impact", "text": "影响：后台 2 个助手会被打断"}, {"component": "Text", "id": "rev", "text": "能撤回吗：不能"}, {"component": "Text", "id": "ttl", "text": "有效期 5 分钟（到 17:25）", "variant": "caption"}, {"component": "Text", "id": "cancel_t", "text": "取消"}, {"component": "Button", "id": "cancel", "child": "cancel_t", "action": {"event": {"name": "confirm_cancel", "context": {"ticket": "t_DEMO-not-a-real-ticket"}}}}, {"component": "Text", "id": "approve_t", "text": "确认"}, {"component": "Button", "id": "approve", "child": "approve_t", "variant": "primary", "action": {"event": {"name": "confirm_approve", "context": {"ticket": "t_DEMO-not-a-real-ticket"}}}}, {"component": "Row", "id": "btns", "children": ["cancel", "approve"], "justify": "end"}, {"component": "Column", "id": "col", "children": ["head", "title", "what", "impact", "rev", "ttl", "btns"]}, {"component": "Card", "id": "root", "child": "col"}], "dataModel": {}}}]
     """#
 }

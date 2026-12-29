@@ -370,31 +370,51 @@ do {
     check("再次调用幂等返回 0", s.realignToServerOrder() == 0)
 }
 
-// ⑮ A2UI 卡片行与普通消息共用列表与 (key, id) 排序，支持历史元数据持久化与重建
+// ⑮ A2UI 卡片行与普通消息共用列表与 (key, id) 排序，匹配服务端 ui 对象格式与 trev 原地替换
 do {
     let s = CCChatStore()
     s.apply(bot("ccr-1", "第一条回复", o: 1000))
     let historyCard: [String: Any] = [
-        "id": "cck-card-1",
+        "id": "cck-19b6a1f0c2d-1a2b3c4d",
         "side": "bot",
         "text": "[卡片] 这周先做哪几个？",
         "oseq": 1500,
+        "trev": 1500,
         "ts": 1.5,
-        "ui_sid": "card-1",
-        "ui_seq": 2,
-        "ui_state": "open",
-        "ui_payload": [["version": "1.0", "createSurface": ["surfaceId": "card-1"]]],
+        "ui": [
+            "v": 1,
+            "sid": "ccui_demo_multi",
+            "kind": "ask_form",
+            "state": "open",
+            "place": "inline",
+            "msgs": [
+                ["version": "1.0", "deleteSurface": ["surfaceId": "ccui_demo_multi"]],
+                ["version": "1.0", "createSurface": ["surfaceId": "ccui_demo_multi"]],
+            ],
+        ] as [String: Any],
     ]
     let parsed = CCServerLine.parse(historyCard)
-    check("CCServerLine.parse 解析 A2UI 历史行字段", parsed?.uiSid == "card-1" && parsed?.uiSeq == 2 && parsed?.uiState == "open" && (parsed?.uiPayload?.contains("createSurface") == true))
+    check("CCServerLine.parse 解析服务端 ui 对象",
+          parsed?.uiSid == "ccui_demo_multi" && parsed?.uiKind == "ask_form" && parsed?.uiState == "open"
+              && parsed?.uiPlace == "inline" && (parsed?.uiPayload?.contains("createSurface") == true))
     if let parsed { s.apply(parsed) }
     s.apply(bot("ccr-2", "卡片之后的新回复", o: 2000))
 
-    check("卡片按 oseq 夹在两条普通消息中间，不会沉底", s.ids == ["ccr-1", "cck-card-1", "ccr-2"], "\(s.ids)")
+    check("卡片按 oseq 夹在两条普通消息中间，不会沉底", s.ids == ["ccr-1", "cck-19b6a1f0c2d-1a2b3c4d", "ccr-2"], "\(s.ids)")
 
-    // 增量更新卡片状态（seq 3 → submitted）
-    s.apply(CCServerLine(id: "cck-card-1", oseq: 1500, uiSid: "card-1", uiSeq: 3, uiState: "submitted"))
-    check("卡片状态按 ui_seq 递增更新", s.item("cck-card-1")?.uiState == "submitted" && s.item("cck-card-1")?.uiSeq == 3)
+    // 同一行答完后新快照：trev 变大、oseq 不变，原地替换状态与 payload，位置不变
+    s.apply(CCServerLine(id: "cck-19b6a1f0c2d-1a2b3c4d", oseq: 1500, trev: 2500,
+                         uiSid: "ccui_demo_multi", uiKind: "ask_form", uiState: "answered",
+                         uiPlace: "inline", uiPayload: "[{\"version\":\"1.0\"}]"))
+    check("新 trev 原地更新状态与快照且不挪位",
+          s.ids == ["ccr-1", "cck-19b6a1f0c2d-1a2b3c4d", "ccr-2"]
+              && s.item("cck-19b6a1f0c2d-1a2b3c4d")?.uiState == "answered"
+              && s.item("cck-19b6a1f0c2d-1a2b3c4d")?.trev == 2500)
+
+    // 旧 trev 迟到包被丢弃
+    s.apply(CCServerLine(id: "cck-19b6a1f0c2d-1a2b3c4d", oseq: 1500, trev: 1500,
+                         uiSid: "ccui_demo_multi", uiState: "open", uiPayload: "stale"))
+    check("旧 trev 快照被丢弃", s.item("cck-19b6a1f0c2d-1a2b3c4d")?.uiState == "answered")
 
     // 序列化快照后重启恢复，uiItems() 能完整取回供重建 Surface
     let data = try! JSONEncoder().encode(s.snapshot())
@@ -402,14 +422,22 @@ do {
     let restored = CCChatStore()
     restored.restore(snap)
     let uiRows = restored.uiItems()
-    check("重启恢复后卡片顺序和 ui 元数据完整保留", restored.ids == ["ccr-1", "cck-card-1", "ccr-2"] && uiRows.count == 1 && uiRows[0].effectiveUISid == "card-1" && uiRows[0].uiState == "submitted" && (uiRows[0].uiPayload?.contains("createSurface") == true))
+    check("重启恢复后卡片顺序和 ui 元数据完整保留",
+          restored.ids == ["ccr-1", "cck-19b6a1f0c2d-1a2b3c4d", "ccr-2"]
+              && uiRows.count == 1
+              && uiRows[0].effectiveUISid == "ccui_demo_multi"
+              && uiRows[0].uiKind == "ask_form"
+              && uiRows[0].uiState == "answered"
+              && uiRows[0].uiPlace == "inline")
 
     // 本机演示卡：同样落入已确认段按 key 排，之后新消息排到它后面；removeLocalTransient 删除后可再次加入
-    restored.appendLocalCard(id: "cck-demo-1", uiSid: "demo-1", text: "[演示]", uiPayload: "[]", now: 3.0)
+    restored.appendLocalCard(id: "cck-demo-1", uiSid: "ccui_demo_1", text: "[演示]", uiPayload: "[]", now: 3.0)
     restored.apply(bot("ccr-3", "演示卡后的新消息", o: 4000))
-    check("本机卡片与新消息共用排序键，不沉底", restored.ids == ["ccr-1", "cck-card-1", "ccr-2", "cck-demo-1", "ccr-3"], "\(restored.ids)")
+    check("本机卡片与新消息共用排序键，不沉底",
+          restored.ids == ["ccr-1", "cck-19b6a1f0c2d-1a2b3c4d", "ccr-2", "cck-demo-1", "ccr-3"], "\(restored.ids)")
     restored.removeLocalTransient("cck-demo-1")
-    check("removeLocalTransient 移出列表且不进 deletedLocal", restored.item("cck-demo-1") == nil && !restored.deletedLocal.contains("cck-demo-1"))
+    check("removeLocalTransient 移出列表且不进 deletedLocal",
+          restored.item("cck-demo-1") == nil && !restored.deletedLocal.contains("cck-demo-1"))
 }
 
 print("CCChatStoreTests: \(passed) passed, \(failed) failed")

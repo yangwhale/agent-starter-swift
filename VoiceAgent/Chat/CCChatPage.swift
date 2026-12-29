@@ -39,8 +39,53 @@ struct CCChatPage<Composer: View>: View {
         .sheet(item: $missing) { item in
             CCQuoteMissingSheet(slot: slot, quote: item.quote)
         }
+        #if os(macOS)
+            .sheet(item: Bindable(slot.uiStore).activeConfirmSheet) { item in
+                CCUIConfirmSheet(slot: slot, item: item)
+            }
+        #endif
     }
 }
+
+#if os(macOS)
+    private struct CCUIConfirmSheet: View {
+        let slot: CCRoomSlot
+        let item: CCUISurfaceStore.ConfirmSheetItem
+
+        var body: some View {
+            let store = slot.uiStore
+            let _ = store.revision
+            let submitting = store.isSubmitting(item.surfaceID)
+            VStack(alignment: .leading, spacing: 12) {
+                if let vm = store.surface(for: item.surfaceID), vm.rootNode != nil {
+                    Surface(
+                        viewModel: vm,
+                        catalogs: BasicCatalogImplementation.allCatalogs
+                    )
+                    .id(ObjectIdentifier(vm))
+                    .disabled(submitting)
+                    .opacity(submitting ? 0.65 : 1.0)
+                }
+                if let status = store.actionStatus[item.surfaceID] {
+                    HStack(spacing: 6) {
+                        if case .submitting = status {
+                            ProgressView().controlSize(.small)
+                            Text(verbatim: "正在提交…").font(.system(size: 12)).foregroundStyle(.secondary)
+                        } else if case .failed(let msg) = status {
+                            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 12)).foregroundStyle(.red)
+                            Text(verbatim: msg).font(.system(size: 12)).foregroundStyle(.red)
+                        } else if case .submitted(let msg) = status {
+                            Image(systemName: "checkmark.circle.fill").font(.system(size: 12)).foregroundStyle(.green)
+                            Text(verbatim: msg).font(.system(size: 12)).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .padding(20)
+            .frame(minWidth: 420, idealWidth: 460)
+        }
+    }
+#endif
 
 #if os(macOS)
     import A2UICore

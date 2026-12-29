@@ -30,6 +30,7 @@ struct CCUISurfaceRow: View {
                     viewModel: viewModel,
                     catalogs: BasicCatalogImplementation.allCatalogs
                 )
+                .id(ObjectIdentifier(viewModel))
                 .disabled(submitting)
                 .opacity(submitting ? 0.65 : 1.0)
 

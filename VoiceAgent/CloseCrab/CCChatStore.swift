@@ -46,11 +46,13 @@ nonisolated struct CCChatItem: Codable, Equatable, Sendable {
     var local: Int = 0
     /// 发送失败的原因（显示用）。
     var error: String? = nil
-    /// A2UI 卡片字段（方案 `docs/a2ui-proposal.md` §4.3）：与普通消息共用同一仓库与 `(key, id)` 排序。
+    /// A2UI 卡片字段（见 `docs/a2ui-app-handoff.md` / `livekit-cross-end-contract.md` §5g）：
+    /// 与普通消息共用同一仓库与 `(key, id)` 排序；更新按 `trev` 去重。
     var uiSid: String? = nil
-    var uiSeq: Int? = nil
+    var uiKind: String? = nil
     var uiState: String? = nil
-    /// 可选内联 A2UI 快照 JSON（服务端历史行带回或本机演示卡持久化时用，重启后可直接重建 Surface）。
+    var uiPlace: String? = nil
+    /// 这张卡当前的完整 A2UI 消息数组 JSON（同 `cc.ui` 正文 / `cc.history` `ui.msgs`），重启后直接重建 Surface。
     var uiPayload: String? = nil
 
     var isPending: Bool { key == nil }
@@ -91,8 +93,9 @@ nonisolated struct CCServerLine: Equatable, Sendable {
     var rrev: Int? = nil
     var ts: Double? = nil
     var uiSid: String? = nil
-    var uiSeq: Int? = nil
+    var uiKind: String? = nil
     var uiState: String? = nil
+    var uiPlace: String? = nil
     var uiPayload: String? = nil
 
     /// `cc.history` / `cc.line.get` 回包里的一行（服务端影子行）。
@@ -120,17 +123,22 @@ nonisolated struct CCServerLine: Equatable, Sendable {
         var text = d["text"] as? String
         if let t = text { text = t.trimmingCharacters(in: .whitespacesAndNewlines) }
         if side == .mine, ref != nil, let t = text, !t.hasPrefix("🎤") { text = "🎤 " + t }
-        let uiSid = (d["ui_sid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            ?? (id.hasPrefix("cck-") && id.count > 4 ? String(id.dropFirst(4)) : nil)
-        let uiState = (d["ui_state"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let uiPayload = jsonString(d["ui_payload"]) ?? jsonString(d["ui_snapshot"]) ?? jsonString(d["ui_messages"])
+
+        let ui = d["ui"] as? [String: Any]
+        let uiSid = (ui?["sid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (d["ui_sid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let uiKind = (ui?["kind"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let uiState = (ui?["state"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let uiPlace = (ui?["place"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let uiPayload = jsonString(ui?["msgs"]) ?? jsonString(d["ui_payload"])
+
         return CCServerLine(id: id, side: side, text: text, cut: d["cut"] as? Bool ?? false,
                             atts: CCAttachMeta.parseList(d["atts"]), quote: CCQuoteRef.parse(d["quote"]),
                             reactions: CCReactionRules.parse(d["reactions"]) ?? (d["reactions"] == nil && int("rrev") != nil ? [] : nil),
                             voiceRef: ref, log: d["log"] as? String, state: d["state"] as? String,
                             oseq: int("oseq"), trev: int("trev"), rrev: int("rrev"),
                             ts: (d["ts"] as? NSNumber)?.doubleValue,
-                            uiSid: uiSid, uiSeq: int("ui_seq"), uiState: uiState, uiPayload: uiPayload)
+                            uiSid: uiSid, uiKind: uiKind, uiState: uiState, uiPlace: uiPlace, uiPayload: uiPayload)
     }
 
     /// 实时 `lk.transcription` 一行：正文 ＋ 属性 `cc.oseq` / `cc.trev` / `cc.rrev` / `cc.ts` / `cc.log` / `cc.state`（S7）。
@@ -139,12 +147,9 @@ nonisolated struct CCServerLine: Equatable, Sendable {
         var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let ref = CCChatStore.clipID(lineID: id)
         if ref != nil, !t.hasPrefix("🎤") { t = "🎤 " + t }
-        let uiSid = a["cc.sid"].flatMap { $0.isEmpty ? nil : $0 }
-            ?? (id.hasPrefix("cck-") && id.count > 4 ? String(id.dropFirst(4)) : nil)
         return CCServerLine(id: id, side: CCChatItem.side(forID: id), text: t, voiceRef: ref,
                             log: a["cc.log"], state: a["cc.state"], oseq: int("cc.oseq"), trev: int("cc.trev"),
-                            rrev: int("cc.rrev"), ts: a["cc.ts"].flatMap { Double($0) },
-                            uiSid: uiSid, uiSeq: int("cc.seq"), uiState: a["cc.ui_state"])
+                            rrev: int("cc.rrev"), ts: a["cc.ts"].flatMap { Double($0) })
     }
 }
 
@@ -245,12 +250,16 @@ final class CCChatStore {
     /// 插一条本机 A2UI 卡片行（演示或离线联调）：跟普通消息共用同一列表与 `(key, id)` 排序，
     /// 落进已确认段并随仓库持久化，后续新消息自然排到它下面（不再沉底）。
     @discardableResult
-    func appendLocalCard(id: String, uiSid: String, text: String, uiPayload: String,
-                         uiState: String? = nil, now: Double = Date().timeIntervalSince1970) -> String {
+    func appendLocalCard(id: String, uiSid: String, kind: String = "ask_form", state: String = "open",
+                         place: String = "inline", text: String, uiPayload: String,
+                         now: Double = Date().timeIntervalSince1970) -> String {
         if var existing = items[id] {
             existing.uiSid = uiSid
+            existing.uiKind = kind
+            existing.uiState = state
+            existing.uiPlace = place
             existing.uiPayload = uiPayload
-            if let uiState { existing.uiState = uiState }
+            existing.trev = max(existing.trev + 1, Int((now + clockSkew) * 1000))
             if !text.isEmpty { existing.text = text }
             items[id] = existing
             emit([.update(id: id, height: true)])
@@ -261,9 +270,11 @@ final class CCChatStore {
         var it = CCChatItem(id: id, side: .bot, text: text, ts: ts)
         it.oseq = o
         it.key = max(o, maxKey + 1)
+        it.trev = o
         it.uiSid = uiSid
-        it.uiSeq = 1
-        it.uiState = uiState
+        it.uiKind = kind
+        it.uiState = state
+        it.uiPlace = place
         it.uiPayload = uiPayload
         items[id] = it
         let pos = firstPendingIndex(excluding: nil)
@@ -422,12 +433,17 @@ final class CCChatStore {
             if it.quote == nil, let q = l.quote { it.quote = q; height = true; any = true }
             if it.turnLog == nil, let g = l.log { it.turnLog = g; any = true }
             if it.voiceRef == nil, let v = l.voiceRef { it.voiceRef = v; any = true }
-            if it.uiSid == nil, let s = l.uiSid, !s.isEmpty { it.uiSid = s; height = true; any = true }
-            let uiNewer = l.uiSeq.map { $0 >= (it.uiSeq ?? 0) } ?? true
-            if uiNewer {
-                if let seq = l.uiSeq, seq != it.uiSeq { it.uiSeq = seq; any = true }
-                if let st = l.uiState, st != it.uiState { it.uiState = st; height = true; any = true }
-                if let p = l.uiPayload, p != it.uiPayload { it.uiPayload = p; height = true; any = true }
+            // A2UI 卡片组：同一行按 trev 覆盖（>= 放行，同号重放无妨，旧号丢弃；见 docs/a2ui-app-handoff.md §3）
+            if l.uiSid != nil || l.uiPayload != nil || l.uiState != nil {
+                let incomingTrev = l.trev ?? it.trev
+                if incomingTrev >= it.trev {
+                    if incomingTrev > it.trev { it.trev = incomingTrev; any = true }
+                    if let s = l.uiSid, !s.isEmpty, s != it.uiSid { it.uiSid = s; height = true; any = true }
+                    if let k = l.uiKind, !k.isEmpty, k != it.uiKind { it.uiKind = k; any = true }
+                    if let st = l.uiState, !st.isEmpty, st != it.uiState { it.uiState = st; height = true; any = true }
+                    if let pl = l.uiPlace, !pl.isEmpty, pl != it.uiPlace { it.uiPlace = pl; any = true }
+                    if let p = l.uiPayload, !p.isEmpty, p != it.uiPayload { it.uiPayload = p; height = true; any = true }
+                }
             }
             // 回执 / 第一次见到服务端版本：拿到 oseq，从待发尾段移进已确认段（§4.6 规则 4）
             var moved = false
@@ -464,20 +480,20 @@ final class CCChatStore {
             return [.update(id: l.id, height: height)]
         }
         // 新行
-        let hasUI = l.uiSid != nil
+        let hasUI = l.uiSid != nil || l.uiPayload != nil
         guard let text = l.text, !text.isEmpty || l.atts != nil || hasUI else {
             if hasUI {
-                // 允许服务端只发 ui_sid / ui_payload 而文字为空的卡片行
                 let oseq = l.oseq ?? l.ts.map { Int($0 * 1000) } ?? Int(Date().timeIntervalSince1970 * 1000)
                 var it = CCChatItem(id: l.id, side: l.side ?? CCChatItem.side(forID: l.id), text: "",
                                     ts: l.ts ?? Date().timeIntervalSince1970)
                 it.oseq = oseq
                 it.key = oseq
-                it.trev = l.trev ?? 0
+                it.trev = l.trev ?? oseq
                 it.rrev = l.rrev ?? 0
                 it.uiSid = l.uiSid
-                it.uiSeq = l.uiSeq
+                it.uiKind = l.uiKind
                 it.uiState = l.uiState
+                it.uiPlace = l.uiPlace
                 it.uiPayload = l.uiPayload
                 mergeParked(&it)
                 items[l.id] = it
@@ -503,8 +519,9 @@ final class CCChatStore {
         it.trev = l.trev ?? 0
         it.rrev = l.rrev ?? 0
         it.uiSid = l.uiSid
-        it.uiSeq = l.uiSeq
+        it.uiKind = l.uiKind
         it.uiState = l.uiState
+        it.uiPlace = l.uiPlace
         it.uiPayload = l.uiPayload
         if it.side == .mine, let s = sendState(l.state) {
             it.send = (s == .failed || s == .queued || s == .cancelled) ? s : .none

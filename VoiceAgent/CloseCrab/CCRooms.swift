@@ -153,6 +153,7 @@ final class CCRoomSlot: Identifiable {
         attach = CCAttachSender(session: session, roomName: name)
         feed = CCChatFeed(room: session.room, roomName: name)
         uiStore = CCUISurfaceStore(room: session.room, roomName: name)
+        uiStore.feed = feed
         quickReply.feed = feed
         feed.onReplyLogs = { [weak bs = botStatus] pairs in bs?.noteReplyLogs(pairs) }
         feed.onUILines = { [weak ui = uiStore] items in ui?.reconcileFromHistory(items) }
@@ -576,7 +577,6 @@ final class CCRoomSlot: Identifiable {
         #endif
         // bot 那张嘴刚进房间（连上 / 重连 / 服务端重启回来）→ 补拉断线期间的聊天记录。
         if CCChatPipeline.enabled { feed.observe() } else { chatSync.observe() }
-        uiStore.publishCapabilitiesIfNeeded()
 
         let ac = session.agent.isConnected
         if ac != agentConnected {

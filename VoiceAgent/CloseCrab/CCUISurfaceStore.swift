@@ -6,10 +6,12 @@ import LiveKit
 import Observation
 import OrderedJSON
 
-/// 每个房间一份的 A2UI Surface 状态仓库（方案见 CloseCrab `docs/a2ui-proposal.md` §4.3 / §4.4）：
-/// - 收 `cc.ui` 文本流（JSON 数组或单条 A2UI v1.0 消息），按 `cc.sid` / `cc.seq` 去重与补拉；
-/// - 接官方 `MessageProcessor` 的 `outboundListener`，把用户操作经 `cc.ui.action` RPC 发回 `<房间名>-speaker`；
-/// - 补拉走 `cc.ui.sync` RPC；在本地参与者上写 `cc.ui.caps` 属性告知支持的清单。
+/// 每个房间一份的 A2UI Surface 状态仓库（对接规范见 CloseCrab `docs/a2ui-app-handoff.md` 与 `livekit-cross-end-contract.md` §5g）：
+/// - 实时入口：收文本流 `cc.ui`（正文为完整 A2UI v1.0 快照 `[deleteSurface, createSurface]`），按 `lk.segment_id` 与 `cc.trev` 去重，
+///   同步写进 `CCChatFeed.store`（与普通消息共用 `oseq` 排序与持久化）；
+/// - 历史入口：冷启动读盘与 `cc.history` 补拉回来的带 `ui` 字段行经 `reconcileFromHistory` 走同一套 `apply` 路径重建 Surface；
+/// - 出站动作：官方 `MessageProcessor.outboundListener` 吐出的 `RendererToAgentMessage`（`.action` 与 `.error`）
+///   原样编码为 `{"message": <msg>, "gesture"?}`，经 RPC `cc.ui.action` 发回 `<房间名>-speaker`。
 @MainActor
 @Observable
 final class CCUISurfaceStore {
@@ -19,33 +21,41 @@ final class CCUISurfaceStore {
         case failed(String)
     }
 
+    struct ConfirmSheetItem: Identifiable, Equatable {
+        let id: String      // line ID (cck-...)
+        let surfaceID: String
+    }
+
     static let streamTopic = "cc.ui"
     static let actionRPCMethod = "cc.ui.action"
-    static let syncRPCMethod = "cc.ui.sync"
-    static let capsAttributeKey = "cc.ui.caps"
     static let linePrefix = "cck-"
     static let maxCachedSurfaces = 50
 
-    /// 每次 surface 变化、新消息到达或动作状态更新递增，触发 SwiftUI 视图刷新。
+    /// 每次 surface 变化、新快照到达或动作状态更新递增，触发 SwiftUI 视图刷新。
     private(set) var revision = 0
-    /// 每个 surface 的最近动作反馈（提交中 / 已提交 / 失败）。
+    /// 每个 surface 的动作反馈（提交中 / 失败原因 / 离线演示回执）。
     private(set) var actionStatus: [String: ActionStatus] = [:]
-    /// 每个 surface 最近一次序列化出的 `cc.ui.action` RPC 请求体（便于诊断与验证）。
+    /// 每个 surface 最近一次序列化出的 `cc.ui.action` RPC 请求体（便于排查）。
     private(set) var lastActionPayload: [String: String] = [:]
+    /// 当前需要以 sheet 弹出的待确认卡（`kind == "confirm"` / `place == "sheet"` 且 `state == "pending"`）。
+    var activeConfirmSheet: ConfirmSheetItem?
 
     @ObservationIgnored let roomName: String
     @ObservationIgnored let processor: MessageProcessor
+    @ObservationIgnored weak var feed: CCChatFeed?
     @ObservationIgnored private let room: Room
     @ObservationIgnored private let target: Participant.Identity
     @ObservationIgnored private let parser = MessageParser()
-    @ObservationIgnored private var seqBySurface: [String: Int] = [:]
+    /// 每张卡（按影子行 id `cck-…`）见过的最新 `trev`。
+    @ObservationIgnored private var trevByLine: [String: Int] = [:]
+    /// surfaceID -> 影子行 id（`cck-…`）反查表，用于在动作回执和离线演示更新时定位行。
+    @ObservationIgnored private var lineBySurface: [String: String] = [:]
+    @ObservationIgnored private var kindBySurface: [String: String] = [:]
+    @ObservationIgnored private var stateBySurface: [String: String] = [:]
     @ObservationIgnored private var placeBySurface: [String: String] = [:]
     @ObservationIgnored private var insertionOrder: [String] = []
     @ObservationIgnored private var mockSurfaceIDs: Set<String> = []
-    /// 冷启动从本地历史恢复时 bot 还没进房，先把缺快照的真实 sid 记下来，连上后自动 `cc.ui.sync` 补拉。
-    @ObservationIgnored private var pendingSyncSids: Set<String> = []
     @ObservationIgnored private var cancellables = Set<AnyCancellable>()
-    @ObservationIgnored private var capsPublished = false
 
     private static var registry: [String: CCUISurfaceStore] = [:]
 
@@ -103,98 +113,16 @@ final class CCUISurfaceStore {
         placeBySurface[surfaceID] ?? "inline"
     }
 
-    // MARK: - 能力声明（cc.ui.caps）
-
-    /// 连接房间后把本端支持的 A2UI 清单写进本地参与者属性 `cc.ui.caps`，并补拉历史行里尚未加载的卡片快照。
-    func publishCapabilitiesIfNeeded() {
-        guard room.connectionState == .connected else { return }
-        if !capsPublished {
-            capsPublished = true
-            let capsObject: [String: Any] = [
-                "1.0": [
-                    "supportedCatalogIds": [V10BasicCatalog.catalogURI]
-                ]
-            ]
-            if let data = try? JSONSerialization.data(withJSONObject: capsObject),
-               let raw = String(data: data, encoding: .utf8) {
-                let r = room
-                Task {
-                    do {
-                        try await r.localParticipant.set(attributes: [Self.capsAttributeKey: raw])
-                    } catch {
-                        await MainActor.run { [weak self] in self?.capsPublished = false }
-                        CCDiagLog.log("CCUISurfaceStore", "\(roomName) 写 \(Self.capsAttributeKey) 失败：\(error.localizedDescription)")
-                    }
-                }
-            }
-        }
-        flushPendingSyncIfConnected()
+    func state(for surfaceID: String) -> String {
+        stateBySurface[surfaceID] ?? ""
     }
 
-    // MARK: - 从历史行重建 Surface（冷启动恢复 + cc.history 补拉统一入口）
-
-    /// 根据聊天仓库里的历史行重建或刷新对应 Surface：
-    /// - 行自带内联 `uiPayload`（如服务端历史快照或本机演示卡）→ 直接解析重建，不发网络请求；
-    /// - 只有 `uiSid` / 远端 `uiSeq` 更新且本机没有最新快照 → 记录并在 bot 在房时走 `cc.ui.sync` 补拉；
-    /// - 行带终态 `uiState`（submitted / confirmed / cancelled / expired）→ 同步卡片底部状态。
-    func reconcileFromHistory(_ items: [CCChatItem]) {
-        var needSync: [String] = []
-        var changed = false
-
-        for item in items {
-            guard let sid = item.effectiveUISid else { continue }
-            let isMock = sid.hasPrefix("demo-")
-
-            if let state = item.uiState, !state.isEmpty {
-                if let mapped = Self.actionStatus(forServerState: state), actionStatus[sid] != mapped {
-                    actionStatus[sid] = mapped
-                    changed = true
-                }
-            }
-
-            let existing = surface(for: sid)
-            let localSeq = seqBySurface[sid] ?? 0
-            let remoteSeq = item.uiSeq ?? 0
-            let needsRebuild = existing == nil || existing?.rootNode == nil || (remoteSeq > localSeq)
-
-            guard needsRebuild else { continue }
-
-            if let payload = item.uiPayload, !payload.isEmpty {
-                let applied = ingestJSONString(payload, isMock: isMock)
-                if applied > 0 {
-                    if remoteSeq > 0 { seqBySurface[sid] = max(localSeq, remoteSeq) }
-                    pendingSyncSids.remove(sid)
-                    changed = true
-                }
-            } else if !isMock {
-                pendingSyncSids.insert(sid)
-                needSync.append(sid)
-            }
-        }
-
-        if changed { revision += 1 }
-        if !needSync.isEmpty { flushPendingSyncIfConnected() }
+    var serverSupportsA2UI: Bool {
+        guard let raw = room.remoteParticipants[target]?.attributes[CCQuoteRules.capsAttr] else { return false }
+        return raw.split(separator: ",").contains { $0.trimmingCharacters(in: .whitespaces) == "a2ui" }
     }
 
-    func flushPendingSyncIfConnected() {
-        guard !pendingSyncSids.isEmpty, room.remoteParticipants[target] != nil else { return }
-        let batch = Array(pendingSyncSids).sorted()
-        pendingSyncSids.removeAll()
-        Task { await sync(sids: batch) }
-    }
-
-    private static func actionStatus(forServerState state: String) -> ActionStatus? {
-        switch state {
-        case "submitted": return .submitted("已提交")
-        case "confirmed", "approved": return .submitted("已确认")
-        case "cancelled", "canceled": return .submitted("已取消")
-        case "expired": return .failed("已过期")
-        case "rejected": return .failed("已拒绝")
-        default: return nil
-        }
-    }
-
-    // MARK: - 入站流（cc.ui）与补拉（cc.ui.sync）
+    // MARK: - 实时入口：文本流 cc.ui
 
     nonisolated private static func makeTextStreamHandler(_ roomName: String) -> TextStreamHandler {
         { reader, _ in
@@ -206,39 +134,114 @@ final class CCUISurfaceStore {
                 return
             }
             await MainActor.run {
-                CCUISurfaceStore.registry[roomName]?.ingestStreamPayload(raw, attributes: attrs)
+                CCUISurfaceStore.registry[roomName]?.ingestLiveStream(raw, attributes: attrs)
             }
         }
     }
 
-    func ingestStreamPayload(_ raw: String, attributes: [String: String]) {
-        let sidAttr = attributes["cc.sid"]
-        let seqAttr = attributes["cc.seq"].flatMap(Int.init)
-        let placeAttr = attributes["cc.place"]
+    func ingestLiveStream(_ text: String, attributes a: [String: String]) {
+        guard let line = a["lk.segment_id"], !line.isEmpty else { return }
+        let trev = a["cc.trev"].flatMap(Int.init) ?? Int(Date().timeIntervalSince1970 * 1000)
+        let oseq = a["cc.oseq"].flatMap(Int.init) ?? trev
+        let ts = a["cc.ts"].flatMap(Double.init) ?? (Double(oseq) / 1000.0)
+        let sid = a["cc.sid"] ?? ""
+        let kind = a["cc.kind"] ?? ""
+        let state = a["cc.state"] ?? ""
+        let place = a["cc.place"] ?? "inline"
 
-        if let sid = sidAttr, let seq = seqAttr {
-            if let last = seqBySurface[sid] {
-                if seq <= last { return }
-                if seq > last + 1 {
-                    Task { await sync(sids: [sid]) }
-                }
+        let ok = applySnapshot(
+            line: line, oseq: oseq, trev: trev, ts: ts,
+            sid: sid, kind: kind, state: state, place: place,
+            msgsJSON: text, isMock: false, isLivePush: true,
+            upsertToChatStore: true
+        )
+        if ok {
+            CCDiagLog.log("CCUISurfaceStore", "\(roomName) 收到 cc.ui line=\(line) sid=\(sid) kind=\(kind) state=\(state) trev=\(trev)")
+        }
+    }
+
+    // MARK: - 历史入口：冷启动恢复 & cc.history 补拉
+
+    func reconcileFromHistory(_ items: [CCChatItem]) {
+        for item in items {
+            guard let payload = item.uiPayload, !payload.isEmpty,
+                  let sid = item.effectiveUISid else { continue }
+            let oseq = item.oseq ?? item.key ?? Int(item.ts * 1000)
+            let trev = item.trev > 0 ? item.trev : oseq
+            let isMock = sid.hasPrefix("ccui_demo_") || sid.hasPrefix("demo-")
+            _ = applySnapshot(
+                line: item.id, oseq: oseq, trev: trev, ts: item.ts,
+                sid: sid, kind: item.uiKind ?? "", state: item.uiState ?? "",
+                place: item.uiPlace ?? "inline",
+                msgsJSON: payload, isMock: isMock, isLivePush: false,
+                upsertToChatStore: false
+            )
+        }
+    }
+
+    // MARK: - 统一快照应用（[deleteSurface, createSurface]）
+
+    @discardableResult
+    private func applySnapshot(
+        line: String, oseq: Int, trev: Int, ts: Double,
+        sid: String, kind: String, state: String, place: String,
+        msgsJSON: String, isMock: Bool, isLivePush: Bool,
+        upsertToChatStore: Bool
+    ) -> Bool {
+        if let have = trevByLine[line], trev < have {
+            return false
+        }
+        // 同 trev 且已有有效 Surface 时避免重复重建
+        if let have = trevByLine[line], trev == have,
+           !sid.isEmpty, let existing = surface(for: sid), existing.rootNode != nil {
+            return false
+        }
+
+        let parsedSID = ingestMessagesJSON(msgsJSON, isMock: isMock)
+        let effectiveSID = !sid.isEmpty ? sid : (parsedSID ?? "")
+        guard !effectiveSID.isEmpty else { return false }
+
+        trevByLine[line] = trev
+        lineBySurface[effectiveSID] = line
+        if !kind.isEmpty { kindBySurface[effectiveSID] = kind }
+        if !state.isEmpty { stateBySurface[effectiveSID] = state }
+        if !place.isEmpty { placeBySurface[effectiveSID] = place }
+
+        // 状态已推进（不再是 open / pending）时清除提交态，并收起确认 sheet
+        if state != "open" && state != "pending" && !state.isEmpty {
+            actionStatus.removeValue(forKey: effectiveSID)
+            if activeConfirmSheet?.id == line || activeConfirmSheet?.surfaceID == effectiveSID {
+                activeConfirmSheet = nil
             }
-            seqBySurface[sid] = seq
-        }
-        if let sid = sidAttr, let place = placeAttr, !place.isEmpty {
-            placeBySurface[sid] = place
+        } else if isLivePush && (place == "sheet" || kind == "confirm") && state == "pending" {
+            activeConfirmSheet = ConfirmSheetItem(id: line, surfaceID: effectiveSID)
         }
 
-        let applied = ingestJSONString(raw, isMock: false)
-        if applied > 0 {
-            CCDiagLog.log("CCUISurfaceStore", "\(roomName) 收到 cc.ui：sid=\(sidAttr ?? "-") seq=\(seqAttr.map(String.init) ?? "-") msgs=\(applied)")
+        if upsertToChatStore, let feed {
+            let serverLine = CCServerLine(
+                id: line,
+                side: .bot,
+                text: feed.store.item(line)?.text ?? "",
+                oseq: oseq,
+                trev: trev,
+                ts: ts,
+                uiSid: effectiveSID,
+                uiKind: kind.isEmpty ? nil : kind,
+                uiState: state.isEmpty ? nil : state,
+                uiPlace: place.isEmpty ? nil : place,
+                uiPayload: msgsJSON
+            )
+            feed.store.apply(serverLine)
         }
+
+        revision += 1
+        return true
     }
 
     @discardableResult
-    func ingestJSONString(_ raw: String, isMock: Bool) -> Int {
+    private func ingestMessagesJSON(_ raw: String, isMock: Bool) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return 0 }
+        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return nil }
 
         var messageStrings: [String] = []
         if trimmed.hasPrefix("[") {
@@ -254,63 +257,57 @@ final class CCUISurfaceStore {
             messageStrings.append(trimmed)
         }
 
-        var count = 0
+        var lastSID: String?
         for s in messageStrings {
             do {
                 let message = try parser.parse(jsonString: s)
                 processor.process(message: message)
                 if let sid = message.surfaceID, !sid.isEmpty {
+                    lastSID = sid
                     recordSurface(sid, isMock: isMock)
                 }
-                count += 1
             } catch {
                 CCDiagLog.log("CCUISurfaceStore", "\(roomName) 解析 A2UI 消息失败：\(error.localizedDescription)")
             }
         }
-        if count > 0 {
-            revision += 1
-        }
-        return count
+        return lastSID
     }
 
-    func sync(sids: [String]? = nil) async {
-        guard room.remoteParticipants[target] != nil else { return }
-        var req: [String: Any] = [:]
-        if let sids, !sids.isEmpty { req["sids"] = sids }
-        if !seqBySurface.isEmpty { req["since_seq"] = seqBySurface }
-        guard let data = try? JSONSerialization.data(withJSONObject: req),
-              let payload = String(data: data, encoding: .utf8) else { return }
-        do {
-            _ = try await room.localParticipant.performRpc(
-                destinationIdentity: target,
-                method: Self.syncRPCMethod,
-                payload: payload,
-                responseTimeout: 10
-            )
-        } catch {
-            CCDiagLog.log("CCUISurfaceStore", "\(roomName) cc.ui.sync 失败：\(error.localizedDescription)")
-        }
-    }
-
-    // MARK: - 出站动作（cc.ui.action RPC）
+    // MARK: - 出站消息：RPC cc.ui.action
 
     private func handleOutbound(_ outbound: RendererToAgentMessage) {
         switch outbound {
         case .action(let action):
-            dispatchAction(action)
+            dispatchAction(outbound, action: action, gesture: nil)
         case .error(let err):
             CCDiagLog.log("CCUISurfaceStore", "\(roomName) A2UI 渲染错误：\(err)")
+            reportErrorToServer(outbound)
         case .callAgentFunction, .rendererFunctionResponse:
             break
         }
     }
 
-    private func dispatchAction(_ action: RendererAction) {
+    private func reportErrorToServer(_ outbound: RendererToAgentMessage) {
+        guard room.remoteParticipants[target] != nil, serverSupportsA2UI,
+              let payload = encodeOutboundRPCPayload(outbound, gesture: nil) else { return }
+        let r = room
+        let dest = target
+        Task {
+            _ = try? await r.localParticipant.performRpc(
+                destinationIdentity: dest,
+                method: Self.actionRPCMethod,
+                payload: payload,
+                responseTimeout: 8
+            )
+        }
+    }
+
+    func dispatchAction(_ outbound: RendererToAgentMessage, action: RendererAction, gesture: String?) {
         let sid = action.surfaceID
         if isSubmitting(sid) { return }
 
-        guard let rpcPayload = encodeActionRPCPayload(action) else {
-            actionStatus[sid] = .failed("动作编码失败")
+        guard let rpcPayload = encodeOutboundRPCPayload(outbound, gesture: gesture) else {
+            actionStatus[sid] = .failed("没成功：动作编码失败")
             revision += 1
             return
         }
@@ -319,16 +316,15 @@ final class CCUISurfaceStore {
 
         let isMock = mockSurfaceIDs.contains(sid)
         let speakerPresent = room.remoteParticipants[target] != nil
-        let speakerSupportsA2UI = serverSupportsA2UI
 
-        if isMock && (!speakerPresent || !speakerSupportsA2UI) {
-            actionStatus[sid] = .submitted(Self.summarizeAction(action))
-            revision += 1
+        // 本机演示卡：不发往真实服务端（避免未知 surfaceId 报错），就地模拟服务端把同一行替换为只读快照
+        if isMock {
+            handleMockAction(action)
             return
         }
 
         guard speakerPresent else {
-            actionStatus[sid] = .failed("未连接到 bot，稍后再试")
+            actionStatus[sid] = .failed("没成功：未连接到 bot，稍后再试")
             revision += 1
             return
         }
@@ -349,10 +345,15 @@ final class CCUISurfaceStore {
                 guard let self else { return }
                 let resp = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
                 if resp["ok"] as? Bool == true {
-                    self.actionStatus[sid] = .submitted(Self.summarizeAction(action))
+                    self.actionStatus.removeValue(forKey: sid)
+                    if self.activeConfirmSheet?.surfaceID == sid {
+                        self.activeConfirmSheet = nil
+                    }
                 } else {
-                    let why = (resp["reason"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "服务端拒绝"
-                    self.actionStatus[sid] = .failed("没成功：\(why)")
+                    let detail = (resp["detail"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                        ?? (resp["reason"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                        ?? "服务端拒绝"
+                    self.actionStatus[sid] = .failed("没成功：\(detail)")
                 }
             } catch {
                 guard let self else { return }
@@ -362,28 +363,38 @@ final class CCUISurfaceStore {
         }
     }
 
-    private var serverSupportsA2UI: Bool {
-        guard let raw = room.remoteParticipants[target]?.attributes[CCQuoteRules.capsAttr] else { return false }
-        return raw.split(separator: ",").contains { $0.trimmingCharacters(in: .whitespaces) == "a2ui" }
+    private func handleMockAction(_ action: RendererAction) {
+        let sid = action.surfaceID
+        if sid == CCUIMockCards.multiSurfaceID, action.name == "ask_submit",
+           let line = lineBySurface[sid], let feed {
+            let now = Date().timeIntervalSince1970
+            let nextTrev = max((trevByLine[line] ?? 0) + 1, Int(now * 1000))
+            let oseq = feed.store.item(line)?.oseq ?? nextTrev
+            _ = applySnapshot(
+                line: line, oseq: oseq, trev: nextTrev, ts: feed.store.item(line)?.ts ?? now,
+                sid: sid, kind: "ask_form", state: "answered", place: "inline",
+                msgsJSON: CCUIMockCards.multiAnsweredJSON, isMock: true, isLivePush: true,
+                upsertToChatStore: true
+            )
+            return
+        }
+        if activeConfirmSheet?.surfaceID == sid {
+            activeConfirmSheet = nil
+        }
+        actionStatus[sid] = .submitted("本地演示已触发（\(action.name)）")
+        revision += 1
     }
 
-    private func encodeActionRPCPayload(_ action: RendererAction) -> String? {
+    /// 精确按契约 §4 打包：`{"message": <RendererToAgentMessage 原样编码>, "gesture"?: ...}`
+    private func encodeOutboundRPCPayload(_ outbound: RendererToAgentMessage, gesture: String?) -> String? {
         let encoder = JSONEncoder()
-        guard let actionData = try? encoder.encode(action),
-              let actionObj = try? JSONSerialization.jsonObject(with: actionData) as? [String: Any] else {
+        guard let msgData = try? encoder.encode(outbound),
+              let msgObj = try? JSONSerialization.jsonObject(with: msgData) else {
             return nil
         }
-        var envelope: [String: Any] = [
-            "version": action.version.rawValue,
-            "action": actionObj,
-        ]
-        if let dm = try? processor.getRendererDataModel(version: action.version),
-           let dmData = try? encoder.encode(dm),
-           let dmObj = try? JSONSerialization.jsonObject(with: dmData) {
-            envelope["a2uiRendererDataModel"] = dmObj
-        }
-        if let ticket = action.context["ticket"]?.stringValue, !ticket.isEmpty {
-            envelope["ticket"] = ticket
+        var envelope: [String: Any] = ["message": msgObj]
+        if let gesture, !gesture.isEmpty {
+            envelope["gesture"] = gesture
         }
         guard let data = try? JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys]),
               let raw = String(data: data, encoding: .utf8) else {
@@ -392,31 +403,18 @@ final class CCUISurfaceStore {
         return raw
     }
 
-    private static func summarizeAction(_ action: RendererAction) -> String {
-        if let ticket = action.context["ticket"]?.stringValue {
-            if action.name.contains("cancel") {
-                return "已取消（\(ticket)）"
-            }
-            return "已确认提交（\(ticket)）"
-        }
-        if action.name.contains("cancel") {
-            return "已跳过"
-        }
-        return "已提交（\(action.name)）"
-    }
-
     // MARK: - 缓存与本机演示卡
 
     private func recordSurface(_ sid: String, isMock: Bool) {
-        if isMock {
-            mockSurfaceIDs.insert(sid)
-        }
+        if isMock { mockSurfaceIDs.insert(sid) }
         insertionOrder.removeAll { $0 == sid }
         insertionOrder.append(sid)
         while insertionOrder.count > Self.maxCachedSurfaces {
             let evicted = insertionOrder.removeFirst()
             if !mockSurfaceIDs.contains(evicted) {
-                seqBySurface.removeValue(forKey: evicted)
+                lineBySurface.removeValue(forKey: evicted)
+                kindBySurface.removeValue(forKey: evicted)
+                stateBySurface.removeValue(forKey: evicted)
                 placeBySurface.removeValue(forKey: evicted)
                 actionStatus.removeValue(forKey: evicted)
             }
@@ -424,23 +422,33 @@ final class CCUISurfaceStore {
     }
 
     func hasDemoCards(in feed: CCChatFeed) -> Bool {
-        CCUIMockCards.entries.contains { feed.store.item(Self.linePrefix + $0.surfaceID) != nil }
+        CCUIMockCards.entries.contains { feed.store.item($0.lineID) != nil }
     }
 
-    /// 把本机演示卡写入与普通消息相同的聊天仓库（带 `oseq`/`key` 编号和持久化 `uiPayload`），
-    /// 后续新消息自动排在它后面，重启后也会通过 `reconcileFromHistory` 自动重建。
+    /// 把 §8 的服务端真实格式演示卡写入同一个 `CCChatStore`（带 `oseq`/`trev` 与持久化 `uiPayload`）。
     func loadDemoCards(into feed: CCChatFeed) {
         let base = Date().timeIntervalSince1970
         for (idx, entry) in CCUIMockCards.entries.enumerated() {
-            let lineID = Self.linePrefix + entry.surfaceID
+            let now = base + Double(idx) * 0.002
             feed.store.appendLocalCard(
-                id: lineID,
+                id: entry.lineID,
                 uiSid: entry.surfaceID,
+                kind: entry.kind,
+                state: entry.state,
+                place: entry.place,
                 text: entry.fallbackText,
                 uiPayload: entry.payload,
-                now: base + Double(idx) * 0.002
+                now: now
             )
-            _ = ingestJSONString(entry.payload, isMock: true)
+            let it = feed.store.item(entry.lineID)
+            let oseq = it?.oseq ?? Int(now * 1000)
+            let trev = it?.trev ?? oseq
+            _ = applySnapshot(
+                line: entry.lineID, oseq: oseq, trev: trev, ts: it?.ts ?? now,
+                sid: entry.surfaceID, kind: entry.kind, state: entry.state, place: entry.place,
+                msgsJSON: entry.payload, isMock: true, isLivePush: false,
+                upsertToChatStore: false
+            )
         }
         revision += 1
     }
@@ -448,14 +456,17 @@ final class CCUISurfaceStore {
     func clearDemoCards(from feed: CCChatFeed) {
         for entry in CCUIMockCards.entries {
             let sid = entry.surfaceID
-            feed.store.removeLocalTransient(Self.linePrefix + sid)
+            feed.store.removeLocalTransient(entry.lineID)
+            trevByLine.removeValue(forKey: entry.lineID)
+            lineBySurface.removeValue(forKey: sid)
             let del = """
             {"version":"1.0","deleteSurface":{"surfaceId":"\(sid)"}}
             """
-            _ = ingestJSONString(del, isMock: false)
+            _ = ingestMessagesJSON(del, isMock: false)
             mockSurfaceIDs.remove(sid)
             actionStatus.removeValue(forKey: sid)
             lastActionPayload.removeValue(forKey: sid)
+            if activeConfirmSheet?.id == entry.lineID { activeConfirmSheet = nil }
         }
         revision += 1
     }
