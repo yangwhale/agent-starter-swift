@@ -94,10 +94,6 @@ struct CCChatPage<Composer: View>: View {
     import AppKit
     import BasicCatalogSwiftUI
 
-    private final class CCScrollPhaseBox {
-        var userScrolling = false
-    }
-
     /// Mac 本期的列表：SwiftUI 懒列表、底部锚点，数据只读仓库（每一行一个 id、按 oseq 排）。
     /// 往上翻着时新消息会把内容往上推（SwiftUI 列表挡不住，S5–S7 本期豁免，第二期换 `NSCollectionView`）。
     struct CCChatListMac: View {
@@ -105,8 +101,8 @@ struct CCChatPage<Composer: View>: View {
         @State private var width: CGFloat = 0
         @State private var flash: String?
         @State private var scrollState = CCMacChatScrollState()
-        /// 放进非 Observable 引用框，避免每次开始/停止滚动修改 `@State` 触发整张列表 `body` 重算。
-        @State private var scrollPhase = CCScrollPhaseBox()
+        /// 引用类型、不参与观察：开始 / 停止滚动不会触发整张列表 `body` 重算。
+        @State private var scrollGuard = CCMacScrollGuard()
         @State private var lastSeenLocal = 0
         @State private var jumpToken = 0
         /// 右键浮层（含表情浮条）：跟老界面一样挂在整个聊天区上（SwiftUI 列表，坐标系连得上）。
@@ -154,6 +150,7 @@ struct CCChatPage<Composer: View>: View {
                         .padding(.top, 2 * .grid)
                         Color.clear
                             .frame(height: 2 * .grid + CCHitRules.listBottomGap)
+                            .background(CCMacScrollGuard.Probe(owner: scrollGuard))
                             .id(Self.bottomAnchorID)
                     }
                 }
@@ -169,12 +166,13 @@ struct CCChatPage<Composer: View>: View {
                         insetBottom: Double(g.contentInsets.bottom)
                     )
                 } action: { old, new in
-                    if scrollState.geometryChanged(old: old, new: new, userScrolling: scrollPhase.userScrolling) == .scrollToBottom {
+                    if scrollState.geometryChanged(old: old, new: new, userScrolling: scrollGuard.userScrolling) == .scrollToBottom {
                         proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                     }
                 }
                 .onScrollPhaseChange { _, phase in
-                    scrollPhase.userScrolling = (phase == .interacting || phase == .decelerating)
+                    scrollGuard.userScrolling = (phase == .interacting || phase == .decelerating)
+                    if phase == .idle { scrollGuard.check() }
                     if phase != .idle {
                         menuHost.dismiss()
                         CCBubbleSelection.clearActive()
@@ -187,6 +185,7 @@ struct CCChatPage<Composer: View>: View {
                     if isLocalSend { lastSeenLocal = local }
                     if scrollState.tailChanged(isLocalSend: isLocalSend) == .scrollToBottom {
                         proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                        scrollGuard.check()
                     }
                 }
                 // 卡片这一行出现 / 消失 ＝ 列表尾部换了一行，跟别人发来的新消息同一条规则：贴底就跟、读历史不拉回
@@ -208,6 +207,8 @@ struct CCChatPage<Composer: View>: View {
                     }
                 }
                 .onAppear {
+                    let state = $scrollState
+                    scrollGuard.follows = { state.wrappedValue.following }
                     lastSeenLocal = rows.map(\.item.local).max() ?? 0
                     if UserDefaults.standard.bool(forKey: "ccA2UIDemo"), demoAutoLoadedRoom != slot.name {
                         demoAutoLoadedRoom = slot.name

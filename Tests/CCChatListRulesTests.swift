@@ -350,5 +350,21 @@ do {
     check("差异化间距内容总高准确", diffLay.contentHeight == 282, "\(diffLay.contentHeight)")
 }
 
+// 手还没离开触控板时来了新消息（Chris 12-29 18:35）：内容在底下变高、位置没往上，原来贴底就还算贴底；真往上翻才解除
+do {
+    typealias G = CCMacChatScrollState.Geometry
+    var s = CCMacChatScrollState()
+    let a = G(offsetY: 1530, contentHeight: 2000, containerHeight: 470)
+    _ = s.geometryChanged(old: nil, new: a, userScrolling: false)
+    let grown = G(offsetY: 1530, contentHeight: 2300, containerHeight: 470)
+    _ = s.geometryChanged(old: a, new: grown, userScrolling: true)
+    check("惯性中来新消息仍算贴底", s.following)
+    let up = G(offsetY: 1400, contentHeight: 2300, containerHeight: 470)
+    _ = s.geometryChanged(old: grown, new: up, userScrolling: true)
+    check("接着往上翻就解除贴底", !s.following)
+    _ = s.geometryChanged(old: up, new: G(offsetY: 1400, contentHeight: 2600, containerHeight: 470), userScrolling: true)
+    check("读历史时来消息不会变回贴底", !s.following)
+}
+
 print("CCChatListRules: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

@@ -292,7 +292,9 @@ nonisolated struct CCMacChatScrollState: Equatable, Sendable {
 
         if userScrolling {
             pendingBounce = nil
-            following = newDist <= CCChatListRules.snapZone
+            // 手还没离开触控板 / 惯性没停时来了新消息：是内容变高、不是用户往上翻，原来贴底就还算贴底（松手后补到底）
+            let grewUnderneath = prev.map { new.contentHeight > $0.contentHeight + 0.5 && new.offsetY >= $0.offsetY - 0.5 } ?? false
+            following = newDist <= CCChatListRules.snapZone || (wasFollowing && grewUnderneath)
             return .none
         }
 
