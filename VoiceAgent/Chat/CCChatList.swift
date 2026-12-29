@@ -376,7 +376,7 @@
         /// 进房间：所有行的高度先同步算完，提交、贴底，再显示（§4.3「进房间 / 切回来」）。
         func loadAll() {
             workingDirty = false
-            let ids = CCChatListRules.rowIDs(messages: store.ids, working: workingShown)
+            let ids = CCChatListRules.rowIDs(messages: store.shownIDs(), working: workingShown)
             // 最后一屏多一点同步量准（定位贴底要它们），更早的有缓存用缓存、没有先估，显示后补量（§4.3「进房间」）
             let syncFrom = max(0, ids.count - Self.syncRows)
             for i in ids.indices {
@@ -417,7 +417,7 @@
 
         private func remeasureAll() {
             workingDirty = false
-            let ids = CCChatListRules.rowIDs(messages: store.ids, working: workingShown)
+            let ids = CCChatListRules.rowIDs(messages: store.shownIDs(), working: workingShown)
             for i in ids.indices { setRow(i, ids: ids) }
             committedIDs = ids
             commit(reconfigure: Set(ids), anchorFollow: following, reloadAll: true)
@@ -486,7 +486,7 @@
             if !deferring { liveHeights = [:] }
             guard !now.isEmpty || workingChanges || !grown.isEmpty else { return }
 
-            let ids = CCChatListRules.rowIDs(messages: store.ids, working: working)
+            let ids = CCChatListRules.rowIDs(messages: store.shownIDs(), working: working)
             var index: [String: Int] = [:]
             var reconfigure = Set<String>()
             func idx(_ id: String) -> Int? {

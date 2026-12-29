@@ -469,5 +469,34 @@ do {
               && restored.item("cck-scene-lesson")?.uiTemplate == "lesson")
 }
 
+// 讲课投屏：卡里已经画了的附件，聊天里那一行不再显示（仓库里还在）
+do {
+    let id = "lsb73ffb074745ef6a2f62120b"
+    let att = CCAttachMeta.parse(["id": id, "kind": "image", "name": "a.png", "mime": "image/png", "size": 10])!
+    let other = CCAttachMeta.parse(["id": "f111", "kind": "image", "name": "b.png", "mime": "image/png", "size": 10])!
+    func file(_ line: String, _ a: [CCAttachMeta], o: Int) -> CCServerLine {
+        CCServerLine(id: line, side: .bot, text: "[图片]", atts: a, oseq: o, trev: o, ts: Double(o) / 1000)
+    }
+    func card(_ template: String, slash: String) -> CCServerLine {
+        CCServerLine(id: "cck-show", side: .bot, text: "[投屏]", oseq: 2000, trev: 2000, ts: 2, uiSid: "s", uiKind: "ui_card",
+                     uiState: "open", uiTemplate: template, uiPayload: "[{\"url\":\"cc-file:\(slash)\(slash)\(id)\"}]")
+    }
+    for slash in ["/", "\\/"] {
+        for lines in [[card("show", slash: slash), file("ccf-1", [att], o: 2001)],
+                      [file("ccf-1", [att], o: 2001), card("show", slash: slash)]] {
+            let s = CCChatStore()
+            s.apply(bot("ccr-1", "讲", o: 1000))
+            for l in lines { s.apply(l) }
+            s.apply(file("ccf-2", [other], o: 2002))
+            s.apply(file("ccf-3", [att, other], o: 2003))
+            check("投屏过的附件行折叠、别的附件不动", s.shownIDs() == ["ccr-1", "cck-show", "ccf-2", "ccf-3"], "\(s.shownIDs())")
+            check("折叠的行仓库里还在", s.item("ccf-1") != nil && s.displayRows().count == 4)
+        }
+    }
+    let s = CCChatStore()
+    s.apply([card("lesson", slash: "/"), file("ccf-1", [att], o: 2001)])
+    check("不是投屏卡就不折叠", s.shownIDs() == ["cck-show", "ccf-1"], "\(s.shownIDs())")
+}
+
 print("CCChatStoreTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

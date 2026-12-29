@@ -65,15 +65,19 @@ private struct CCA2UIVideo: View {
 
 private extension View {
     /// 卡片里：撑满卡宽、最高 420。「放大看」弹窗里：定死一个尺寸 ——
-    /// Mac 的弹窗按内容定大小，不给准数会小得看不清或高出屏幕。
+    /// Mac 的弹窗按内容定大小，不给准数会小得看不清或高出屏幕。手机的弹窗本来就占满宽度，撑满就行。
     @ViewBuilder
     func ccMediaFrame(aspect: CGFloat, large: Bool) -> some View {
+        #if os(macOS)
         if large {
             let w = min(960, 620 * aspect)
             frame(width: w, height: w / aspect)
         } else {
             aspectRatio(aspect, contentMode: .fit).frame(maxWidth: .infinity, maxHeight: 420)
         }
+        #else
+        aspectRatio(aspect, contentMode: .fit).frame(maxWidth: .infinity, maxHeight: large ? nil : 420)
+        #endif
     }
 }
 
@@ -143,6 +147,9 @@ private struct CCFileImage: View {
     let large: Bool
 
     @State private var image: CGImage?
+    #if os(iOS)
+    @State private var viewer: CCAttachViewerItem?
+    #endif
 
     private var maxPixels: Int { large ? 3200 : 1600 }
     private var shown: CGImage? { image ?? CCFileImageCache.get(url, maxPixels) }
@@ -161,6 +168,12 @@ private struct CCFileImage: View {
         .accessibilityElement()
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityAddTraits(.isImage)
+        #if os(iOS)
+        // 手机上卡片和弹窗差不多宽，图里的小字要能双指放大：点图开全屏看图，跟图片附件一样
+        .contentShape(Rectangle())
+        .onTapGesture { viewer = CCAttachViewerItem(url: url, name: url.lastPathComponent, thumbOnly: false) }
+        .fullScreenCover(item: $viewer) { CCAttachViewer(item: $0) }
+        #endif
         .task(id: url) {
             guard shown == nil else { return }
             image = await CCFileImageCache.decode(url, maxPixels)

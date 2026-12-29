@@ -809,11 +809,35 @@ extension CCChatStore {
     /// 时间行规则：第一行、或者跟上一行隔了 5 分钟以上。
     static let timeGap: Double = 300
 
+    /// 列表要显示的行。讲课投屏时服务端把同一张图发两份：投屏卡（`show`）里一份，普通附件（`ccf-` 行）一份给认不出
+    /// `cc-file://` 的端兜底（`docs/a2ui-app-handoff.md` §13）。卡里已经画了，附件那一行就不再显示；仓库里照样留着。
+    func shownIDs() -> [String] {
+        var projected = Set<String>()
+        for it in items.values where it.uiTemplate == "show" {
+            if let p = it.uiPayload { projected.formUnion(Self.fileIDs(inPayload: p)) }
+        }
+        guard !projected.isEmpty else { return ids }
+        return ids.filter { id in
+            guard id.hasPrefix("ccf-"), let atts = items[id]?.atts, !atts.isEmpty else { return true }
+            return !atts.allSatisfy { projected.contains($0.id) }
+        }
+    }
+
+    /// 卡片消息里引用了哪些附件。`JSONSerialization` 会把 `/` 写成 `\/`，两种写法都认。
+    static func fileIDs(inPayload payload: String) -> Set<String> {
+        var out = Set<String>()
+        for part in payload.components(separatedBy: "cc-file:").dropFirst() {
+            let id = part.drop { $0 == "/" || $0 == "\\" }.prefix { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
+            if !id.isEmpty { out.insert(String(id)) }
+        }
+        return out
+    }
+
     func displayRows() -> [CCChatDisplayRow] {
         var out: [CCChatDisplayRow] = []
         out.reserveCapacity(ids.count)
         var prev: CCChatItem?
-        for id in ids {
+        for id in shownIDs() {
             guard let it = item(id) else { continue }
             out.append(CCChatDisplayRow(item: it, showTime: prev == nil || it.ts - (prev?.ts ?? 0) > Self.timeGap))
             prev = it
