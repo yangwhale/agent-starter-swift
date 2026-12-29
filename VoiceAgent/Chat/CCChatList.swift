@@ -553,6 +553,10 @@
                     following = true
                 }
             }
+            if following, let a = slot.uiStore.arrival, a.isFresh, arrivals.isEmpty, let t = ids.last(where: { !CCChatListRules.isWorkingRow($0) }),
+               t != a.line, !committedIDs.contains(t), store.item(t)?.side == .bot {
+                arrivals = [a]   // 讲这张卡的那段文字紧跟着到了：到底以后再看一眼，卡被顶出去就让它靠顶
+            }
             let inserted = Set(ids).subtracting(committedIDs)
             reconfigure.subtract(inserted)
             committedIDs = ids

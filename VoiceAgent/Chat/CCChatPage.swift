@@ -241,6 +241,7 @@ struct CCChatPage<Composer: View>: View {
                     if scrollState.tailChanged(isLocalSend: isLocalSend, isNotice: lastRow?.item.isNotice ?? false) == .scrollToBottom {
                         proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                         scrollGuard.check()
+                        if !isLocalSend, let a = slot.uiStore.arrival, a.isFresh, a.line != id { Task { await cardArrived(a, proxy) } }
                     }
                 }
                 // 卡片这一行出现 / 消失 ＝ 列表尾部换了一行，跟别人发来的新消息同一条规则：贴底就跟、读历史不拉回
@@ -355,16 +356,15 @@ struct CCChatPage<Composer: View>: View {
 
         private func show(_ a: CCUISurfaceStore.Arrival, _ proxy: ScrollViewProxy) {
             scrollState.pinToCard()
-            let tall = (cardFrames.frames[a.line]?.height ?? 0) > cardFrames.height
-            withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(a.line, anchor: tall ? .top : .bottom) }
+            // 卡片靠顶，讲它的那段文字接在下面
+            withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(a.line, anchor: .top) }
             slot.uiStore.highlight(a.surfaceID)
             // 离得远时那一带的行高是估的，第一下可能停偏；到了再核对两次
             Task {
                 for wait in [350, 300] {
                     try? await Task.sleep(for: .milliseconds(wait))
                     guard scrollState.pinnedToCard, slot.uiStore.highlighted == a.surfaceID, !cardFrames.shows(a.line) else { return }
-                    let tall = (cardFrames.frames[a.line]?.height ?? 0) > cardFrames.height
-                    proxy.scrollTo(a.line, anchor: tall ? .top : .bottom)
+                    proxy.scrollTo(a.line, anchor: .top)
                 }
             }
         }

@@ -46,6 +46,9 @@ final class CCUISurfaceStore {
         let surfaceID: String
         let isShow: Bool
         let token: Int
+        let at: Date
+        /// 讲课分段：卡片后面紧跟着就是讲它的那段文字（几乎同时到），这段时间里来的文字不把卡顶出屏幕。
+        var isFresh: Bool { Date().timeIntervalSince(at) < 3 }
         var hint: String { isShow ? "新图" : "新卡片" }
     }
 
@@ -184,7 +187,7 @@ final class CCUISurfaceStore {
         let arrives = place != "sheet" && (trevByLine[line].map { $0 == trev } ?? true)
         defer {
             if arrives, let sid = feed?.store.item(line)?.effectiveUISid {
-                let a = Arrival(line: line, surfaceID: sid, isShow: template == "show", token: (arrival?.token ?? 0) + 1)
+                let a = Arrival(line: line, surfaceID: sid, isShow: template == "show", token: (arrival?.token ?? 0) + 1, at: Date())
                 arrival = a
                 onArrival?(a)
             }
