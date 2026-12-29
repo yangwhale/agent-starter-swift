@@ -1,3 +1,4 @@
+import A2UICore
 import SwiftUI
 
 extension EnvironmentValues {
@@ -17,6 +18,11 @@ extension EnvironmentValues {
   /// When `true`, ``A2UIVideo`` and ``A2UIAudioPlayer`` defer `AVPlayer`/`AVPlayerView` creation
   /// until the user taps play, and ``A2UIImage`` uses an in-memory image cache to prevent scroll hitches.
   @Entry public var a2uiLazyMediaLoading: Bool = false
+
+  /// Lets the host present a ``A2UIModal``'s content itself (for example in a resizable window).
+  /// Called with the content node when the trigger fires; return `true` when handled, `false` to
+  /// fall back to the sheet. `nil` (the default) always uses the sheet.
+  @Entry public var a2uiModalPresenter: (@MainActor (Node) -> Bool)? = nil
 }
 
 extension View {

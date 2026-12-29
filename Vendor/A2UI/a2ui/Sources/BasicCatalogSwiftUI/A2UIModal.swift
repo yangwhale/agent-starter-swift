@@ -39,6 +39,7 @@ public struct A2UIModal: View {
   public let node: Node
 
   @State private var isPresented = false
+  @Environment(\.a2uiModalPresenter) private var presenter
 
   /// Whether a control in the trigger reported that it opens the sheet from its own action.
   @State private var triggerOpensSheet = false
@@ -55,11 +56,16 @@ public struct A2UIModal: View {
     node.child(for: "content")
   }
 
+  private func present() {
+    if let contentNode, let presenter, presenter(contentNode) { return }
+    isPresented = true
+  }
+
   public var body: some View {
     Group {
       if let triggerNode {
         ComponentNodeView(node: triggerNode)
-          .environment(\.a2uiModalTriggerAction, { isPresented = true })
+          .environment(\.a2uiModalTriggerAction, { present() })
           .onPreferenceChange(A2UIModalTriggerHandledKey.self) { handled in
             // SwiftUI delivers preference changes on the main thread.
             MainActor.assumeIsolated {
@@ -71,7 +77,7 @@ public struct A2UIModal: View {
           .modifier(
             ModalTriggerFallback(isEnabled: !triggerOpensSheet) {
               if triggerNode.isValid {
-                isPresented = true
+                present()
               }
             }
           )

@@ -6,8 +6,9 @@ import BasicCatalogSwiftUI
 import ImageIO
 import SwiftUI
 
-/// Basic 清单，只把 `Image` / `Video` 两个组件的画法换成「先认 `cc-file://<附件 id>`」的版本
+/// Basic 清单，把 `Image` / `Video` 两个组件的画法换成「先认 `cc-file://<附件 id>`」的版本
 /// （服务端 `docs/a2ui-app-handoff.md` §13）。组件名、属性、schema 都是官方的；别的地址原样交给官方组件。
+/// Mac 上 `Modal` 还是官方的，只是投屏卡「放大看」的内容改在独立窗口里打开（`CCProjector`）。
 enum CCA2UICatalogs {
     static let all: [Catalog<ComponentImplementation>] = BasicCatalogImplementation.allCatalogs.map { base in
         var c = base
@@ -17,6 +18,11 @@ enum CCA2UICatalogs {
         if let video = base.components["Video"] {
             c.components["Video"] = ComponentImplementation(api: video) { CCA2UIVideo(node: $0) }
         }
+        #if os(macOS)
+        if let modal = base.components["Modal"] {
+            c.components["Modal"] = ComponentImplementation(api: modal) { CCA2UIModal(node: $0) }
+        }
+        #endif
         return c
     }
 
@@ -33,6 +39,22 @@ extension EnvironmentValues {
     /// 这张卡属于哪个房间：`cc-file://` 取文件要用。
     @Entry var ccA2UISlot: CCRoomSlot?
 }
+
+#if os(macOS)
+private struct CCA2UIModal: View {
+    let node: Node
+    @Environment(\.self) private var environment
+
+    var body: some View {
+        A2UIModal(node: node)
+            .environment(\.a2uiModalPresenter) { content in
+                guard CCProjector.handles(content) else { return false }
+                CCProjector.shared.open(content, environment: environment)
+                return true
+            }
+    }
+}
+#endif
 
 private struct CCA2UIImage: View {
     let node: Node
@@ -64,26 +86,42 @@ private struct CCA2UIVideo: View {
 }
 
 private extension View {
-    /// 卡片里：撑满卡宽、最高 420。「放大看」弹窗里：定死一个尺寸 ——
-    /// Mac 的弹窗按内容定大小，不给准数会小得看不清或高出屏幕。手机的弹窗本来就占满宽度，撑满就行。
-    @ViewBuilder
     func ccMediaFrame(aspect: CGFloat, large: Bool) -> some View {
-        #if os(macOS)
-        if large {
-            let w = min(960, 620 * aspect)
-            frame(width: w, height: w / aspect)
-        } else {
-            aspectRatio(aspect, contentMode: .fit).frame(maxWidth: .infinity, maxHeight: 420)
+        CCMediaLayout(aspect: aspect, maxHeight: large ? nil : 420) { self }
+    }
+}
+
+/// 按宽高比摆一张图 / 一段视频，水平居中。卡片里：高度跟着卡宽算、最高 420，不留空白。
+/// 「放大看」里（`maxHeight` 为空）：给多大占多大（Mac 是能拖大小的窗口），没给高度就按宽度算（手机弹窗里能滚）。
+private struct CCMediaLayout: Layout {
+    let aspect: CGFloat
+    let maxHeight: CGFloat?
+
+    private func fit(_ p: ProposedViewSize) -> (box: CGSize, media: CGSize) {
+        let w = p.width.flatMap { $0.isFinite ? $0 : nil } ?? 480
+        var h = w / aspect
+        if let maxHeight {
+            h = min(h, maxHeight)
+            return (CGSize(width: w, height: h), CGSize(width: h * aspect, height: h))
         }
-        #else
-        aspectRatio(aspect, contentMode: .fit).frame(maxWidth: .infinity, maxHeight: large ? nil : 420)
-        #endif
+        guard let ph = p.height, ph.isFinite else { return (CGSize(width: w, height: h), CGSize(width: w, height: h)) }
+        h = min(h, ph)
+        return (CGSize(width: w, height: ph), CGSize(width: h * aspect, height: h))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews _: Subviews, cache _: inout ()) -> CGSize { fit(proposal).box }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        let m = fit(ProposedViewSize(bounds.size)).media
+        for v in subviews {
+            v.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: ProposedViewSize(m))
+        }
     }
 }
 
 /// 把附件 id 变成本地文件：本地有就画，没有就取。附件可能比卡片晚到，所以取不到先当「加载中」继续等，
 /// 等了一轮还没有才说没取到（点一下再试）；服务端说过期了就直说。
-private struct CCFileMediaView<Content: View>: View {
+struct CCFileMediaView<Content: View>: View {
     let id: String
     let large: Bool
     @ViewBuilder let content: (URL) -> Content
@@ -223,7 +261,7 @@ enum CCFileImageCache {
 
 /// 讲课动画：无声循环，点一下暂停 / 继续。只用 `AVPlayerLayer`，不用 `VideoPlayer` ——
 /// 后者放在会滚动的列表里会让窗口反复重排（见 `Vendor/A2UI/VENDORED.md`）。
-private struct CCLoopingVideo: View {
+struct CCLoopingVideo: View {
     let url: URL
     let large: Bool
 

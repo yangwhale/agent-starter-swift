@@ -44,13 +44,13 @@
 所有上游功能改动均通过 opt-in SwiftUI `EnvironmentValues` 控制（默认值与上游 0.14.0 行为完全一致，不影响上游组件默认语义）：
 
 - **新增辅助文件（4 个，位于 `a2ui/Sources/BasicCatalogSwiftUI/`）**：
-  - `A2UIInlineEnvironment.swift`：定义四个 opt-in 环境值：`a2uiInlineVerticalList`（默认 `false`）、`a2uiAlignRowGrid`（默认 `false`）、`a2uiCaptionItalic`（默认 `true`）、`a2uiLazyMediaLoading`（默认 `false`）。
+  - `A2UIInlineEnvironment.swift`：定义五个 opt-in 环境值：`a2uiInlineVerticalList`（默认 `false`）、`a2uiAlignRowGrid`（默认 `false`）、`a2uiCaptionItalic`（默认 `true`）、`a2uiLazyMediaLoading`（默认 `false`）、`a2uiModalPresenter`（默认 `nil`）。
   - `A2UITableGrid.swift`：把连续的等列数 `Row`（可夹 `Divider`）画成一张列对齐的表。三种列宽按顺序试，放得下就用：按 `weight` 分配 → 首列按内容、其余列均分 → 每列按内容；都放不下才横向滚动。
   - `A2UICachedImage.swift`：`NSCache` 内存图片缓存与远程图片加载视图，避免 `LazyVStack` 滚动复用时 `AsyncImage` 反复重载与高度跳动。
   - `A2UIPlayerLayerView.swift`：只用 `AVPlayerLayer` 的视频画面，外加点一下播放 / 暂停和一条细进度条（复用 `A2UIAudioPlayerModel`）。
     为什么不用系统控件：macOS 上 `VideoPlayer` 放在 `LazyVStack` 里滚动，会在布局过程中反复让窗口约束失效，主线程一次卡住几秒，
     次数超过窗口视图数时 AppKit 抛「more Update Constraints in Window passes than there are views」直接闪退；裸的 `AVPlayerView` 也会卡近 1 秒。
-- **上游文件最小补丁（7 处，位于 `a2ui/Sources/BasicCatalogSwiftUI/`）**：
+- **上游文件最小补丁（8 处，位于 `a2ui/Sources/BasicCatalogSwiftUI/`）**：
   - `A2UIList.swift`：当 `a2uiInlineVerticalList == true` 时，竖向 `List` 直接用 `VStack` 撑满自然高度，不套 `ScrollView(.vertical)`，避免聊天行内塌高与吞掉外层滚轮事件。
   - `A2UITabs.swift`：当 `a2uiInlineVerticalList == true` 时，标签栏改用 `ViewThatFits(in: .horizontal)`，放得下时不套 `ScrollView(.horizontal)`，避免表头区域拦截外层纵向滚轮。
   - `A2UIText.swift`：`caption` 变体改用 `.italic(captionItalic)`，允许在中文界面关闭伪斜体。
@@ -58,6 +58,7 @@
   - `A2UIVideo.swift`：当 `a2uiLazyMediaLoading == true` 时，先画固定 220pt 高的占位，点了才建播放器，并改用上面的 `A2UIInlineVideo`；滚出视野即释放。关着时走上游原来的 `VideoPlayer`。
   - `A2UIAudioPlayer.swift`：当 `a2uiLazyMediaLoading == true` 时，不在 `onAppear` 中提前创建 `AVPlayer` 与周期观察者，改为首次点击播放时按需加载。
   - `A2UIImage.swift`：当 `a2uiLazyMediaLoading == true` 时，改用 `A2UICachedRemoteImageView` 走内存缓存，并为 `mediumFeature` 设定 280pt 上限与连续圆角，防止滚动复用时反复闪烁和高度跳动。
+  - `A2UIModal.swift`：打开前先问 `a2uiModalPresenter`，宿主自己接了（Mac 投屏卡「放大看」开可调大小的窗口）就不弹 sheet；没设时照旧。
 - **外部桥接文件（1 个，位于 `Shims/`，不修改上游文件）**：
   - `Shims/BasicCatalogBundleShim.swift`：为脱离 SwiftPM 编译的 `BasicCatalog` 静态库 target 提供 `Bundle.module` 静态属性指向 `.main`（仅用于读取 `PluralCategories.stringsdict`）。
 
