@@ -52,6 +52,7 @@ nonisolated struct CCChatItem: Codable, Equatable, Sendable {
     var uiKind: String? = nil
     var uiState: String? = nil
     var uiPlace: String? = nil
+    var uiTemplate: String? = nil
     /// 这张卡当前的完整 A2UI 消息数组 JSON（同 `cc.ui` 正文 / `cc.history` `ui.msgs`），重启后直接重建 Surface。
     var uiPayload: String? = nil
 
@@ -96,6 +97,7 @@ nonisolated struct CCServerLine: Equatable, Sendable {
     var uiKind: String? = nil
     var uiState: String? = nil
     var uiPlace: String? = nil
+    var uiTemplate: String? = nil
     var uiPayload: String? = nil
 
     /// `cc.history` / `cc.line.get` 回包里的一行（服务端影子行）。
@@ -130,6 +132,7 @@ nonisolated struct CCServerLine: Equatable, Sendable {
         let uiKind = (ui?["kind"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let uiState = (ui?["state"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let uiPlace = (ui?["place"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let uiTemplate = (ui?["template"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let uiPayload = jsonString(ui?["msgs"]) ?? jsonString(d["ui_payload"])
 
         return CCServerLine(id: id, side: side, text: text, cut: d["cut"] as? Bool ?? false,
@@ -138,7 +141,8 @@ nonisolated struct CCServerLine: Equatable, Sendable {
                             voiceRef: ref, log: d["log"] as? String, state: d["state"] as? String,
                             oseq: int("oseq"), trev: int("trev"), rrev: int("rrev"),
                             ts: (d["ts"] as? NSNumber)?.doubleValue,
-                            uiSid: uiSid, uiKind: uiKind, uiState: uiState, uiPlace: uiPlace, uiPayload: uiPayload)
+                            uiSid: uiSid, uiKind: uiKind, uiState: uiState, uiPlace: uiPlace,
+                            uiTemplate: uiTemplate, uiPayload: uiPayload)
     }
 
     /// 实时 `lk.transcription` 一行：正文 ＋ 属性 `cc.oseq` / `cc.trev` / `cc.rrev` / `cc.ts` / `cc.log` / `cc.state`（S7）。
@@ -442,6 +446,7 @@ final class CCChatStore {
                     if let k = l.uiKind, !k.isEmpty, k != it.uiKind { it.uiKind = k; any = true }
                     if let st = l.uiState, !st.isEmpty, st != it.uiState { it.uiState = st; height = true; any = true }
                     if let pl = l.uiPlace, !pl.isEmpty, pl != it.uiPlace { it.uiPlace = pl; any = true }
+                    if let tpl = l.uiTemplate, !tpl.isEmpty, tpl != it.uiTemplate { it.uiTemplate = tpl; any = true }
                     if let p = l.uiPayload, !p.isEmpty, p != it.uiPayload { it.uiPayload = p; height = true; any = true }
                 }
             }
@@ -494,6 +499,7 @@ final class CCChatStore {
                 it.uiKind = l.uiKind
                 it.uiState = l.uiState
                 it.uiPlace = l.uiPlace
+                it.uiTemplate = l.uiTemplate
                 it.uiPayload = l.uiPayload
                 mergeParked(&it)
                 items[l.id] = it
@@ -522,6 +528,7 @@ final class CCChatStore {
         it.uiKind = l.uiKind
         it.uiState = l.uiState
         it.uiPlace = l.uiPlace
+        it.uiTemplate = l.uiTemplate
         it.uiPayload = l.uiPayload
         if it.side == .mine, let s = sendState(l.state) {
             it.send = (s == .failed || s == .queued || s == .cancelled) ? s : .none

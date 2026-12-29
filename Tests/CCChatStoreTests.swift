@@ -438,6 +438,35 @@ do {
     restored.removeLocalTransient("cck-demo-1")
     check("removeLocalTransient 移出列表且不进 deletedLocal",
           restored.item("cck-demo-1") == nil && !restored.deletedLocal.contains("cck-demo-1"))
+    // 场景卡 ui_card（带 template、advanced / submitted 状态）
+    let sceneCard: [String: Any] = [
+        "id": "cck-scene-lesson",
+        "side": "bot",
+        "text": "[讲课卡] 第 3 节",
+        "oseq": 5000,
+        "trev": 5000,
+        "ts": 5.0,
+        "ui": [
+            "v": 1,
+            "sid": "ccui_demo_lesson",
+            "kind": "ui_card",
+            "template": "lesson",
+            "state": "open",
+            "place": "inline",
+            "msgs": [["version": "1.0"]],
+        ] as [String: Any],
+    ]
+    if let p2 = CCServerLine.parse(sceneCard) {
+        check("解析 ui_card 与 template 字段", p2.uiKind == "ui_card" && p2.uiTemplate == "lesson" && p2.uiState == "open")
+        restored.apply(p2)
+    }
+    restored.apply(CCServerLine(id: "cck-scene-lesson", oseq: 5000, trev: 5100,
+                                uiSid: "ccui_demo_lesson", uiKind: "ui_card",
+                                uiState: "advanced", uiPlace: "inline", uiTemplate: "lesson",
+                                uiPayload: "[{\"version\":\"1.0\"}]"))
+    check("ui_card 状态推进至 advanced 并保留 template",
+          restored.item("cck-scene-lesson")?.uiState == "advanced"
+              && restored.item("cck-scene-lesson")?.uiTemplate == "lesson")
 }
 
 print("CCChatStoreTests: \(passed) passed, \(failed) failed")

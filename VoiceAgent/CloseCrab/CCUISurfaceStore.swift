@@ -51,6 +51,7 @@ final class CCUISurfaceStore {
     /// surfaceID -> 影子行 id（`cck-…`）反查表，用于在动作回执和离线演示更新时定位行。
     @ObservationIgnored private var lineBySurface: [String: String] = [:]
     @ObservationIgnored private var kindBySurface: [String: String] = [:]
+    @ObservationIgnored private var templateBySurface: [String: String] = [:]
     @ObservationIgnored private var stateBySurface: [String: String] = [:]
     @ObservationIgnored private var placeBySurface: [String: String] = [:]
     @ObservationIgnored private var insertionOrder: [String] = []
@@ -117,6 +118,10 @@ final class CCUISurfaceStore {
         stateBySurface[surfaceID] ?? ""
     }
 
+    func template(for surfaceID: String) -> String {
+        templateBySurface[surfaceID] ?? ""
+    }
+
     var serverSupportsA2UI: Bool {
         guard let raw = room.remoteParticipants[target]?.attributes[CCQuoteRules.capsAttr] else { return false }
         return raw.split(separator: ",").contains { $0.trimmingCharacters(in: .whitespaces) == "a2ui" }
@@ -146,17 +151,18 @@ final class CCUISurfaceStore {
         let ts = a["cc.ts"].flatMap(Double.init) ?? (Double(oseq) / 1000.0)
         let sid = a["cc.sid"] ?? ""
         let kind = a["cc.kind"] ?? ""
+        let template = a["cc.template"] ?? ""
         let state = a["cc.state"] ?? ""
         let place = a["cc.place"] ?? "inline"
 
         let ok = applySnapshot(
             line: line, oseq: oseq, trev: trev, ts: ts,
-            sid: sid, kind: kind, state: state, place: place,
+            sid: sid, kind: kind, template: template, state: state, place: place,
             msgsJSON: text, isMock: false, isLivePush: true,
             upsertToChatStore: true
         )
         if ok {
-            CCDiagLog.log("CCUISurfaceStore", "\(roomName) 收到 cc.ui line=\(line) sid=\(sid) kind=\(kind) state=\(state) trev=\(trev)")
+            CCDiagLog.log("CCUISurfaceStore", "\(roomName) 收到 cc.ui line=\(line) sid=\(sid) kind=\(kind) template=\(template) state=\(state) trev=\(trev)")
         }
     }
 
@@ -171,7 +177,7 @@ final class CCUISurfaceStore {
             let isMock = sid.hasPrefix("ccui_demo_") || sid.hasPrefix("demo-")
             _ = applySnapshot(
                 line: item.id, oseq: oseq, trev: trev, ts: item.ts,
-                sid: sid, kind: item.uiKind ?? "", state: item.uiState ?? "",
+                sid: sid, kind: item.uiKind ?? "", template: item.uiTemplate ?? "", state: item.uiState ?? "",
                 place: item.uiPlace ?? "inline",
                 msgsJSON: payload, isMock: isMock, isLivePush: false,
                 upsertToChatStore: false
@@ -184,15 +190,16 @@ final class CCUISurfaceStore {
     @discardableResult
     private func applySnapshot(
         line: String, oseq: Int, trev: Int, ts: Double,
-        sid: String, kind: String, state: String, place: String,
+        sid: String, kind: String, template: String = "", state: String, place: String,
         msgsJSON: String, isMock: Bool, isLivePush: Bool,
         upsertToChatStore: Bool
     ) -> Bool {
-        if let have = trevByLine[line], trev < have {
+        let prevTrev = trevByLine[line]
+        if let have = prevTrev, trev < have {
             return false
         }
         // 同 trev 且已有有效 Surface 时避免重复重建
-        if let have = trevByLine[line], trev == have,
+        if let have = prevTrev, trev == have,
            !sid.isEmpty, let existing = surface(for: sid), existing.rootNode != nil {
             return false
         }
@@ -204,12 +211,16 @@ final class CCUISurfaceStore {
         trevByLine[line] = trev
         lineBySurface[effectiveSID] = line
         if !kind.isEmpty { kindBySurface[effectiveSID] = kind }
+        if !template.isEmpty { templateBySurface[effectiveSID] = template }
         if !state.isEmpty { stateBySurface[effectiveSID] = state }
         if !place.isEmpty { placeBySurface[effectiveSID] = place }
 
-        // 状态已推进（不再是 open / pending）时清除提交态，并收起确认 sheet
-        if state != "open" && state != "pending" && !state.isEmpty {
+        // 新快照到达（trev 推进，包括 lesson 追问后仍为 open 的重推）或进入终态（answered / advanced / submitted / confirmed / cancelled / expired）时清掉提交态
+        let trevAdvanced = prevTrev.map { trev > $0 } ?? false
+        if trevAdvanced || (state != "open" && state != "pending" && !state.isEmpty) {
             actionStatus.removeValue(forKey: effectiveSID)
+        }
+        if state != "open" && state != "pending" && !state.isEmpty {
             if activeConfirmSheet?.id == line || activeConfirmSheet?.surfaceID == effectiveSID {
                 activeConfirmSheet = nil
             }
@@ -229,6 +240,7 @@ final class CCUISurfaceStore {
                 uiKind: kind.isEmpty ? nil : kind,
                 uiState: state.isEmpty ? nil : state,
                 uiPlace: place.isEmpty ? nil : place,
+                uiTemplate: template.isEmpty ? nil : template,
                 uiPayload: msgsJSON
             )
             feed.store.apply(serverLine)
@@ -414,6 +426,7 @@ final class CCUISurfaceStore {
             if !mockSurfaceIDs.contains(evicted) {
                 lineBySurface.removeValue(forKey: evicted)
                 kindBySurface.removeValue(forKey: evicted)
+                templateBySurface.removeValue(forKey: evicted)
                 stateBySurface.removeValue(forKey: evicted)
                 placeBySurface.removeValue(forKey: evicted)
                 actionStatus.removeValue(forKey: evicted)
