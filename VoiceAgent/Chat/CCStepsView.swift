@@ -102,6 +102,9 @@ enum CCStepsLook {
     static let blue = Color(red: 16 / 255, green: 174 / 255, blue: 255 / 255)
     /// 等你回话：跟会话列表「等你回话：」同一个橘（#FA9D3B）
     static let notice = Color(red: 250 / 255, green: 157 / 255, blue: 59 / 255)
+    /// 在等人点名：柔紫，跟在跑蓝、完成绿、中断橘、不明灰都分得开；点画成空心圈
+    static let waiting = Color.ccAdaptive(light: Color(red: 126 / 255, green: 87 / 255, blue: 194 / 255),
+                                          dark: Color(red: 179 / 255, green: 157 / 255, blue: 219 / 255))
     static let noticeBg = Color.ccAdaptive(light: Color(red: 1, green: 0.96, blue: 0.9),
                                            dark: Color(red: 0.25, green: 0.17, blue: 0.08))
     /// 点缀色：Claude 的珊瑚橘（12-15，Chris：「这个页面有点儿素，少点儿颜色」）。只用在小地方 ——
@@ -124,6 +127,7 @@ enum CCStepsLook {
     static func dotColor(_ d: CCStepsTabs.Dot) -> Color {
         switch d {
         case .running: blue
+        case .waiting: waiting
         case .done: green
         case .failed: red
         case .paused: notice
@@ -135,6 +139,7 @@ enum CCStepsLook {
     static func dotText(_ d: CCStepsTabs.Dot) -> String {
         switch d {
         case .running: "在跑"
+        case .waiting: "在等人点名"
         case .done: "完成"
         case .failed: "出错"
         case .paused: "已中断"
@@ -149,7 +154,21 @@ enum CCStepsLook {
         case "✕": ("xmark.circle.fill", red)
         case "●": ("ellipsis.circle.fill", blue)
         case "⏸": ("pause.circle.fill", notice)
+        case "◌": ("hourglass.circle.fill", waiting)
         default: ("questionmark.circle", tertiary)
+        }
+    }
+}
+
+/// 状态小圆点。在等的画空心圈：不只靠颜色区分。
+struct CCStepsDot: View {
+    let color: Color
+    var hollow = false
+    var body: some View {
+        if hollow {
+            Circle().strokeBorder(color, lineWidth: 1.5)
+        } else {
+            Circle().fill(color)
         }
     }
 }
@@ -406,7 +425,7 @@ struct CCStepsPage: View {
         let d = dot(t)
         return Button { tab = t.sub } label: {
             HStack(spacing: 5) {
-                Circle().fill(CCStepsLook.dotColor(d)).frame(width: 6, height: 6)
+                CCStepsDot(color: CCStepsLook.dotColor(d), hollow: d == .waiting).frame(width: 7, height: 7)
                 Text(verbatim: CCStepsTabs.clip(t.text))
                     .lineLimit(1)
                     .fixedSize()
@@ -934,7 +953,7 @@ private struct CCStepsTerminal: View {
         let bg = s.bg || job?.bg == true
         let badge = CCTurnSteps.taskBadge(st: job?.st, bg: bg, turnOver: !isLive)
         let n = CCStepsTabs.steps(jobN: job?.n, counted: record?.toolCount(sub: s.sub) ?? 0)
-        let done = job?.st == "completed" || job?.st == "failed"
+        let done = ["completed", "failed", "waiting"].contains(job?.st ?? "")
         let kind = (job?.kind.isEmpty == false ? job?.kind : s.kind) ?? ""
         let label = labels[s.sub] ?? ""
         let name = label.isEmpty ? "子助手" : "子助手 \(label)"
@@ -1024,6 +1043,8 @@ enum CCTermLook {
     static let success = rgb(131, 204, 149)
     static let error = rgb(240, 140, 152)
     static let warning = rgb(232, 194, 124)
+    /// 在等人点名：跟浅色页上那个紫同一家，深底上提亮
+    static let waiting = Color(red: 179 / 255, green: 157 / 255, blue: 219 / 255)
     static let claude = rgb(227, 138, 115)
     static let dim = rgb(150, 152, 157)
     /// 「↓ N 条新步骤」那颗胶囊
@@ -1083,6 +1104,7 @@ enum CCTermLook {
         case "✓": success
         case "✕": error
         case "⏸": warning
+        case "◌": waiting
         default: dim
         }
     }

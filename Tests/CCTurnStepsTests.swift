@@ -212,6 +212,16 @@ nonisolated func parseFromNonisolated() -> Int {
 }
 check("从 nonisolated 上下文能解包（编译过就算过）", parseFromNonisolated() == 1)
 
+// 在等人点名的 swarm 成员（2026-12-30，服务端 st="waiting"）
+for over in [false, true] {
+    for bg in [false, true] {
+        let b = T.taskBadge(st: "waiting", bg: bg, turnOver: over)
+        check("⭐ 在等：不管后台、那一轮结没结束都是「在等」", b.symbol == "◌" && b.text == "在等", "\(b)")
+    }
+}
+check("⭐ 在等的符号跟别的状态都不同", !["running", "completed", "failed", "stopped", "unknown"]
+    .contains { T.taskBadge(st: $0, bg: false, turnOver: true).symbol == "◌" })
+
 // 起点（2026-12-30：重连后重读旧快照，秒数倒退 10 秒）
 let rs = Date(timeIntervalSince1970: 1_000_000)
 check("没有已知起点：现在 − sec", T.roundStart(now: rs, sec: 54, known: [nil, nil]) == rs.addingTimeInterval(-54))

@@ -116,13 +116,14 @@ nonisolated enum CCStepsTabs {
     // MARK: - 状态点
 
     enum Dot: Equatable, Sendable {
-        case running, done, failed, paused, unknown
+        case running, waiting, done, failed, paused, unknown
     }
 
     /// 子 agent 的状态点：跟卡片上那个符号（`CCTurnSteps.taskBadge`）同一套规则。
     static func dot(st: String?, bg: Bool, turnOver: Bool) -> Dot {
         switch CCTurnSteps.taskBadge(st: st, bg: bg, turnOver: turnOver).symbol {
         case "●": .running
+        case "◌": .waiting
         case "✓": .done
         case "✕": .failed
         case "⏸": .paused
@@ -174,8 +175,8 @@ nonisolated enum CCStepsTabs {
     /// 两个桶都不进；它跑完了快照也不再更新，所以两个数从来不变。现在桶跟状态点同一套规则（`dot`）：
     /// 「后台继续中」算在跑，跑完算完成；出错 / 中断 / 不明各自一桶，为 0 的不写。
     struct Tally: Equatable, Sendable {
-        var running = 0, done = 0, failed = 0, paused = 0, unknown = 0
-        var total: Int { running + done + failed + paused + unknown }
+        var running = 0, waiting = 0, done = 0, failed = 0, paused = 0, unknown = 0
+        var total: Int { running + waiting + done + failed + paused + unknown }
     }
 
     static func tally(_ dots: [Dot]) -> Tally {
@@ -183,6 +184,7 @@ nonisolated enum CCStepsTabs {
         for d in dots {
             switch d {
             case .running: t.running += 1
+            case .waiting: t.waiting += 1
             case .done: t.done += 1
             case .failed: t.failed += 1
             case .paused: t.paused += 1
@@ -195,7 +197,9 @@ nonisolated enum CCStepsTabs {
     /// 「3 个子助手 · 2 在跑 · 1 完成」「3 个子助手 · 1 在跑 · 1 完成 · 1 出错」。在跑和完成总写（0 也写），其余为 0 不写。
     static func tallyText(_ dots: [Dot], noun: String = "子助手") -> String {
         let t = tally(dots)
-        var parts = ["\(t.total) 个\(noun)", "\(t.running) 在跑", "\(t.done) 完成"]
+        var parts = ["\(t.total) 个\(noun)", "\(t.running) 在跑"]
+        if t.waiting > 0 { parts.append("\(t.waiting) 在等") }
+        parts.append("\(t.done) 完成")
         if t.failed > 0 { parts.append("\(t.failed) 出错") }
         if t.paused > 0 { parts.append("\(t.paused) 中断") }
         if t.unknown > 0 { parts.append("\(t.unknown) 状态不明") }

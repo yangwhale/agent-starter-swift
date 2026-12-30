@@ -585,8 +585,9 @@ struct CCSidebarTasksView: View {
         let g = CCSidebarTasks.groups(status)
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                section("子助手", g.subsRunning)
-                section("后台命令", g.bgRunning)
+                section("子助手 · \(g.subsRunning.count) 在跑", g.subsRunning)
+                section("后台命令 · \(g.bgRunning.count) 在跑", g.bgRunning)
+                section("在等人点名 · \(g.waiting.count)", g.waiting)
                 if !g.done.isEmpty, !compact {
                     Button { withAnimation(.easeOut(duration: 0.15)) { showDone.toggle() } } label: {
                         HStack(spacing: 4) {
@@ -601,7 +602,7 @@ struct CCSidebarTasksView: View {
                     .buttonStyle(.plain)
                     if showDone { rows(g.done) }
                 }
-                if g.runningCount == 0, g.done.isEmpty {
+                if g.runningCount == 0, g.waiting.isEmpty, g.done.isEmpty {
                     Text(verbatim: "这个会话现在没有后台任务。bot 派出子助手或者跑后台命令时，会列在这里。")
                         .font(.system(size: 13))
                         .foregroundStyle(CCStepsLook.tertiary)
@@ -617,7 +618,7 @@ struct CCSidebarTasksView: View {
     private func section(_ name: String, _ tus: [String]) -> some View {
         if !tus.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: "\(name) · \(tus.count) 在跑")
+                Text(verbatim: name)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(CCStepsLook.secondary)
                 rows(tus)
@@ -629,7 +630,7 @@ struct CCSidebarTasksView: View {
         VStack(spacing: 0) {
             ForEach(tus, id: \.self) { tu in
                 if let job = status.jobsByTu[tu] ?? status.snap?.tasks.first(where: { ($0.tu ?? $0.id) == tu }) {
-                    CCSidebarTaskRow(slot: slot, job: job, running: status.snap?.tasks.contains { ($0.tu ?? $0.id) == tu && $0.st == "running" } == true)
+                    CCSidebarTaskRow(slot: slot, job: job, now: status.snap?.tasks.first { ($0.tu ?? $0.id) == tu }?.st)
                     if tu != tus.last { Rectangle().fill(CCStepsLook.separator).frame(height: 0.5).padding(.leading, 26) }
                 }
             }
@@ -641,8 +642,12 @@ struct CCSidebarTasksView: View {
 private struct CCSidebarTaskRow: View {
     let slot: CCRoomSlot
     let job: CCBotStatus.Job
-    let running: Bool
+    /// 此刻快照里它的状态；快照里没有它 ⇒ nil（记着的「在跑」「在等」都不能信）
+    let now: String?
     @State private var missing = false
+
+    private var running: Bool { now == "running" }
+    private var waiting: Bool { now == "waiting" }
 
     var body: some View {
         let tu = job.tu ?? job.id
@@ -651,7 +656,7 @@ private struct CCSidebarTaskRow: View {
             if !CCSidebarTasks.open(slot, tu: tu) { missing = true }
         } label: {
             HStack(alignment: .top, spacing: 8) {
-                Circle().fill(color).frame(width: 7, height: 7).padding(.top, 5)
+                CCStepsDot(color: color, hollow: waiting).frame(width: 7, height: 7).padding(.top, 5)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(verbatim: job.what.isEmpty ? (job.kind.isEmpty ? "子助手" : job.kind) : job.what)
@@ -667,9 +672,9 @@ private struct CCSidebarTaskRow: View {
                         .font(.system(size: 11))
                         .foregroundStyle(CCStepsLook.secondary)
                         .lineLimit(1)
-                    let now = (job.last?.isEmpty == false ? job.last : nil) ?? job.act
-                    if !now.isEmpty {
-                        Text(verbatim: "⎿ " + now)
+                    let last = (job.last?.isEmpty == false ? job.last : nil) ?? job.act
+                    if !last.isEmpty {
+                        Text(verbatim: "⎿ " + last)
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(CCStepsLook.tertiary)
                             .lineLimit(1)
@@ -698,11 +703,13 @@ private struct CCSidebarTaskRow: View {
         if !job.kind.isEmpty { p.append(job.kind) }
         if let n = job.n { p.append("\(n) 步") }
         if job.bg == true { p.append("后台") }
-        if !running {
+        if waiting {
+            p.append("在等")
+        } else if !running {
             switch job.st {
             case "completed": p.append("完成")
             case "failed": p.append("出错")
-            case "running": p.append("状态不明")
+            case "running", "waiting": p.append("状态不明")
             default: p.append(job.st)
             }
         }
@@ -711,6 +718,7 @@ private struct CCSidebarTaskRow: View {
 
     private var color: Color {
         if running { return CCStepsLook.blue }
+        if waiting { return CCStepsLook.waiting }
         switch job.st {
         case "completed": return CCStepsLook.green
         case "failed": return CCStepsLook.red
@@ -769,7 +777,7 @@ private struct CCSidebarLauncher: View {
                 if showSteps { turns }
 
                 let g = CCSidebarTasks.groups(slot.botStatus)
-                if g.runningCount > 0 {
+                if g.runningCount > 0 || !g.waiting.isEmpty {
                     Rectangle().fill(CCStepsLook.separator).frame(height: 0.5).padding(.vertical, 8)
                     CCSidebarTasksView(slot: slot, compact: true)
                 }

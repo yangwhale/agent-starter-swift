@@ -152,6 +152,8 @@ struct CCBotStatusStrip: View {
         if t.st == "running" {
             return t.what.isEmpty ? (t.act.isEmpty ? t.kind : t.act) : t.what
         }
+        // 在等人点名的：先说它是谁，再说在等
+        if t.st == "waiting" { return [t.what, t.sum].filter { !$0.isEmpty }.joined(separator: " · ") }
         return t.sum.isEmpty ? (t.what.isEmpty ? t.kind : t.what) : t.sum
     }
 
@@ -236,6 +238,7 @@ struct CCBotStatusStrip: View {
     private func icon(_ st: String) -> String {
         switch st {
         case "running": "circle.dotted"
+        case "waiting": "hourglass"
         case "completed": "checkmark.circle.fill"
         case "failed": "xmark.circle.fill"
         // 收尾事件没收到。**不给绿勾** —— 我们并不知道它成没成。
@@ -246,6 +249,7 @@ struct CCBotStatusStrip: View {
     private func color(_ st: String) -> Color {
         switch st {
         case "running": .blue
+        case "waiting": CCStepsLook.waiting
         case "completed": .green
         case "failed": .red
         default: .orange

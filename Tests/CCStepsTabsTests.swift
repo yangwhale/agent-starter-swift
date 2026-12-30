@@ -326,5 +326,12 @@ nonisolated func fromNonisolated() -> Int {
 }
 check("从 nonisolated 上下文能用（编译过就算过）", fromNonisolated() == 1)
 
+// 在等人点名（2026-12-30）
+check("⭐ 在等的点", S.dot(st: "waiting", bg: true, turnOver: true) == .waiting)
+check("⭐ 在等单独一桶，不进在跑也不进完成",
+      S.tallyText([.running, .waiting, .waiting, .done]) == "4 个子助手 · 1 在跑 · 2 在等 · 1 完成")
+check("没人在等：字跟原来一样", S.tallyText([.running, .done]) == "2 个子助手 · 1 在跑 · 1 完成")
+check("⭐ 在等的不算进角标的在跑", S.runningNow([ST(tu: "w", st: "waiting"), ST(tu: "a", st: "running")]) == ["a"])
+
 print("CCStepsTabs: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

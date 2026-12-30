@@ -409,6 +409,13 @@ do {
     let stale = R.taskGroups(snapshot: [], history: [T(tu: "a", sub: true, st: "running")])
     check("本机记着 running 但快照里没有：不算在跑", stale.runningCount == 0 && stale.done == ["a"])
     check("空 tu 跳过", R.taskGroups(snapshot: [T(tu: "", sub: true, st: "running")], history: []).runningCount == 0)
+    let w = R.taskGroups(snapshot: [T(tu: "a", sub: true, st: "running"), T(tu: "w", sub: true, st: "waiting")],
+                         history: [T(tu: "w", sub: true, st: "waiting"), T(tu: "c", sub: true, st: "completed")])
+    check("⭐ 在等的单独一组、不折进已完成", w.waiting == ["w"] && w.done == ["c"], "\(w)")
+    check("⭐ 在等的不算在跑", w.runningCount == 1 && w.subsRunning == ["a"])
+    let gone = R.taskGroups(snapshot: [], history: [T(tu: "w", sub: true, st: "waiting")])
+    check("本机记着在等但快照里没有：不算在等", gone.waiting.isEmpty && gone.done == ["w"])
+    check("老服务端没有 waiting：没有这一组", g.waiting.isEmpty)
     check("标题", R.tasksTitle(running: 2) == "后台任务 2" && R.tasksTitle(running: 0) == "后台任务")
     // 步骤 tab 的标题挪到 `CCTurnTitle`（12-14 晚），测试在 CCTurnTitleTests.swift。
     let recs: [(log: String, subs: [String])] = [("L1", ["a"]), ("L2", ["b"]), ("L3", ["a", "c"])]

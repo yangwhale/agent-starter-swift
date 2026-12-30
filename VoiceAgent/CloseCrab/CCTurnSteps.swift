@@ -582,6 +582,8 @@ nonisolated enum CCTurnSteps {
         case "completed": return ("✓", "完成")
         case "failed": return ("✕", "失败")
         case "interrupted", "killed", "stopped": return ("⏸", "已中断")
+        // swarm 成员干完手上的活、留在群里等人点名（2026-12-30）：跟派它那一轮结没结束无关
+        case "waiting": return ("◌", "在等")
         case "unknown": return bg ? ("●", "后台继续中") : ("?", "状态不明")
         default: return turnOver ? ("?", "状态不明") : ("●", "在跑")
         }

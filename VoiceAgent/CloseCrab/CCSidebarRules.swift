@@ -596,6 +596,8 @@ nonisolated extension CCSidebarRules {
     struct TaskGroups: Equatable, Sendable {
         var subsRunning: [String] = []
         var bgRunning: [String] = []
+        /// 在等人点名的 swarm 成员（2026-12-30）：不折起来，也不算「在跑」
+        var waiting: [String] = []
         /// 跑完的（含出错 / 中断 / 不明），最新的在前，折起来（照 Antigravity「See all」）
         var done: [String] = []
         var runningCount: Int { subsRunning.count + bgRunning.count }
@@ -611,6 +613,10 @@ nonisolated extension CCSidebarRules {
             if t.sub { g.subsRunning.append(t.tu) } else { g.bgRunning.append(t.tu) }
         }
         var seen = running
+        for t in snapshot ?? [] where t.st == "waiting" && !t.tu.isEmpty && !seen.contains(t.tu) {
+            seen.insert(t.tu)
+            g.waiting.append(t.tu)
+        }
         for t in history.reversed() where !t.tu.isEmpty && !seen.contains(t.tu) {
             seen.insert(t.tu)
             g.done.append(t.tu)
