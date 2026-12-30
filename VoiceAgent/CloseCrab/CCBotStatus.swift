@@ -33,6 +33,8 @@ import LiveKit
 enum CCBotAttr {
     nonisolated static let state = "cc.bot.state"
     nonisolated static let stepTopic = "cc.bot.step"
+    /// 启动批次号（2026-12-30）：bot 进程启动的毫秒时刻，重启就变。老服务端没有。
+    nonisolated static let boot = "cc.boot"
     /// 每条回复的附加信息（属于哪一轮、声音还在不在排队），见 `CCReplyMeta`。
     nonisolated static let replyMetaTopic = CCReplyMeta.topic
 }
@@ -117,6 +119,17 @@ final class CCBotStatus {
     /// 界面那层只看得到当前值，在那里判边沿要另存一份旧值，而且分页时两页各判一次。
     @ObservationIgnored var onFaceEvent: ((CCFaceEvent) -> Void)?
 
+    /// bot 进程重启过（`cc.boot` 变了）—— `CCRooms` 接到补拉上。
+    @ObservationIgnored var onBoot: (() -> Void)?
+    /// 数据包到了、属性没到（规则见 `CCReconnectPolicy.stateChannelStale`）—— `CCRooms` 接到重进房上。
+    @ObservationIgnored var onStateStale: ((String) -> Void)?
+    /// 断线也不清：重连回来发现值变了，照样算重启过。
+    @ObservationIgnored private var boot: String?
+    /// 状态到过的最近几轮（日志 id），和最近一次收到状态的时刻。
+    @ObservationIgnored private var stateLogs: [String] = []
+    @ObservationIgnored private var lastStateAt: Date?
+    @ObservationIgnored private var staleCheck: Task<Void, Never>?
+
     // MARK: 步骤详情页（2026-12-14，设计稿 MVP）
     //
     // 一轮的全部步骤（不只是卡片上那 4 条）、最近几轮的缓存、回复 ↔ 哪一轮的本地账。
@@ -198,6 +211,9 @@ final class CCBotStatus {
                     self.lastAttentionRaw = raw
                     CCAttention.shared.remote(raw)
                 }
+            },
+            onBoot: { [weak self] raw in
+                Task { @MainActor in self?.noteBoot(raw) }
             })
         delegate = fwd
         room.add(delegate: fwd)
@@ -231,15 +247,17 @@ final class CCBotStatus {
         let ordered = candidates.sorted { a, _ in a.identity?.stringValue == speakerID }
         var sawStateAttr = false
         for p in ordered {
-            if let raw = p.attributes[CCBotAttr.state] {
-                sawStateAttr = true
-                if force || raw != lastRaw {
-                    ingest(raw)
-                }
-            }
+            // 排在状态前面：刚连上时这一轮的起点要靠它的 `started_at`（见 `trackRound`）
             if let raw = p.attributes[CCStatusLine.attr], force || raw != lastLineRaw {
                 ingestLine(raw)
             }
+            if let raw = p.attributes[CCBotAttr.state] {
+                sawStateAttr = true
+                if force || raw != lastRaw {
+                    ingest(raw, live: false)
+                }
+            }
+            if let raw = p.attributes[CCBotAttr.boot] { noteBoot(raw) }
             // 全局联动（`CCAttentionRules`）：用户在别的设备上最后一次操作的时刻。同一个参与者、同一次扫描。
             if let raw = p.attributes[CCAttentionRules.attr], force || raw != lastAttentionRaw {
                 lastAttentionRaw = raw
@@ -280,8 +298,33 @@ final class CCBotStatus {
 
     // MARK: - 解析
 
-    private func ingest(_ raw: String?) {
+    private func noteBoot(_ raw: String?) {
+        guard let raw, !raw.isEmpty, raw != boot else { return }
+        let changed = CCReconnectPolicy.bootChanged(from: boot, to: raw)
+        CCDiagLog.log("CCBotStatus", "\(roomName) cc.boot \(boot ?? "-") → \(raw)\(changed ? "（服务端重启过）" : "")")
+        boot = raw
+        if changed { onBoot?() }
+    }
+
+    /// 数据包说有这一轮：过几秒看它的状态到没到。同时只等一个，等完再收下一个。
+    private func expectState(log: String) {
+        guard !log.isEmpty, !stateLogs.contains(log), staleCheck == nil else { return }
+        let at = Date()
+        staleCheck = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(CCReconnectPolicy.stateGraceSeconds))
+            guard let self, !Task.isCancelled else { return }
+            staleCheck = nil
+            rescan()
+            guard CCReconnectPolicy.stateChannelStale(stateSeen: stateLogs.contains(log), packetAt: at,
+                                                      lastStateAt: lastStateAt) else { return }
+            onStateStale?(log)
+        }
+    }
+
+    /// `live`：属性推送来的。`rescan` 重读手上那份不算「刚收到」，不然断了也会被自己续上。
+    private func ingest(_ raw: String?, live: Bool = true) {
         guard let raw else { return }
+        if live || raw != lastRaw { lastStateAt = Date() }
         // LiveKit 删除参与者属性时 didUpdateAttributes diff 会送来空串 ""；
         // 以前直接丢进 JSONDecoder 报错并保留上一份 snap，会导致旧 wait 选项卡永不消失。
         if raw.isEmpty {
@@ -310,6 +353,10 @@ final class CCBotStatus {
             return
         }
         lastRaw = raw
+        if let log = s.log, !log.isEmpty, !stateLogs.contains(log) {
+            stateLogs.append(log)
+            if stateLogs.count > 50 { stateLogs.removeFirst() }
+        }
         let prev = snap
         let waitChanged = (prev?.wait ?? "") != s.wait
         let optsChanged = (prev?.opts ?? []) != (s.opts ?? [])
@@ -362,6 +409,8 @@ final class CCBotStatus {
         }
         // 详情页那份：带日志 id 的包才收（老服务端没有 ⇒ 什么都不做，卡片照旧只画最后 4 条）。
         guard let log = s.log else { return }
+        // 子 agent 的包可能属于以前某一轮，只拿主 agent 的来判
+        if s.sub.isEmpty { expectState(log: log) }
         if records[log] == nil {
             // 子 agent 的包可能是**以前某一轮**派出的后台子 agent 发的（服务端 12-14 晚起记回派它的那一轮），
             // 本地没有那一轮就不收，更不能拿它当「这一轮开始了」。一轮的头一包总是主 agent 的。
@@ -386,7 +435,7 @@ final class CCBotStatus {
                 currentLog = log
             }
             if records[log] == nil {
-                beginRecord(log, startedAt: Date().addingTimeInterval(-max(0, s.sec)))
+                beginRecord(log, startedAt: busySince ?? Date().addingTimeInterval(-max(0, s.sec)))
             }
             // 任务以「说的是这一轮」的快照为准（规则和 12-14 那次串轮的来龙去脉见 `Record.begin`）。
             records[log]?.noteState(log: log, task: s.task, title: s.title)
@@ -615,7 +664,10 @@ final class CCBotStatus {
     private func ingestReplyMeta(_ data: Data) {
         guard let p = CCReplyMeta.parse(data) else { return }
         if p.queued { queuedAt[p.fid] = Date() }
-        if let log = p.log { noteReplyLogs([(p.fid, log)]) }
+        if let log = p.log {
+            expectState(log: log)
+            noteReplyLogs([(p.fid, log)])
+        }
     }
 
     /// 记下「这条回复属于哪一轮」（实时那包，或补拉来的影子行带的 `log`）。没变就不写。
@@ -665,7 +717,10 @@ final class CCBotStatus {
                 roundSteps = 0
                 steps.removeAll()
             }
-            busySince = now.addingTimeInterval(-max(0, s.sec))
+            // 同一轮已经记着起点就不往后挪；刚连上（没有上一份）时借 `cc.status` 的开始时刻。
+            let recorded = s.log.flatMap { records[$0] }.flatMap { $0.endedAt == nil ? $0.startedAt : nil }
+            let status = prev == nil && line?.busy == true ? line?.startedAt.map { Date(timeIntervalSince1970: $0) } : nil
+            busySince = CCTurnSteps.roundStart(now: now, sec: s.sec, known: [recorded, status])
             return
         }
         // 2026-12-13 起不再写「用时 · 步数」总结行：本轮耗时改由底部状态行（`cc.status`）实时显示，
@@ -777,19 +832,22 @@ final class CCBotStatus {
         private let onLine: @Sendable (String?) -> Void
         private let onReplyMeta: @Sendable (Data) -> Void
         private let onAttention: @Sendable (String?) -> Void
+        private let onBoot: @Sendable (String?) -> Void
 
         init(speakerIdentity: String,
              onState: @escaping @Sendable (String?) -> Void,
              onStep: @escaping @Sendable (Data) -> Void,
              onLine: @escaping @Sendable (String?) -> Void,
              onReplyMeta: @escaping @Sendable (Data) -> Void,
-             onAttention: @escaping @Sendable (String?) -> Void) {
+             onAttention: @escaping @Sendable (String?) -> Void,
+             onBoot: @escaping @Sendable (String?) -> Void) {
             self.speakerIdentity = speakerIdentity
             self.onState = onState
             self.onStep = onStep
             self.onLine = onLine
             self.onReplyMeta = onReplyMeta
             self.onAttention = onAttention
+            self.onBoot = onBoot
             super.init()
         }
 
@@ -804,6 +862,7 @@ final class CCBotStatus {
             if let raw = attributes[CCBotAttr.state] { onState(raw) }
             if let raw = attributes[CCStatusLine.attr] { onLine(raw) }
             if let raw = attributes[CCAttentionRules.attr] { onAttention(raw) }
+            if let raw = attributes[CCBotAttr.boot] { onBoot(raw) }
         }
 
         nonisolated func room(_ room: Room, participant: RemoteParticipant?,

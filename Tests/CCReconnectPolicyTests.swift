@@ -201,6 +201,22 @@ check("刚启动第一次拿到网络信息：不踢",
 check("没网：不踢", P.networkKickReason(wasSatisfied: true, satisfied: false,
                                          oldSignature: "wifi-en0", newSignature: "") == nil)
 
+// 数据通、属性不通（2026-12-30）
+let t0 = Date(timeIntervalSince1970: 1_000_000)
+check("⭐ 数据包到了、从没收到过状态：断了", P.stateChannelStale(stateSeen: false, packetAt: t0, lastStateAt: nil))
+check("⭐ 数据包到了、最后一份状态在它之前：断了",
+      P.stateChannelStale(stateSeen: false, packetAt: t0, lastStateAt: t0.addingTimeInterval(-1)))
+check("⭐ 这一轮的状态到过：没断", !P.stateChannelStale(stateSeen: true, packetAt: t0, lastStateAt: t0.addingTimeInterval(-60)))
+check("数据包之后来过别的状态：没断", !P.stateChannelStale(stateSeen: false, packetAt: t0, lastStateAt: t0.addingTimeInterval(1)))
+check("没强制过：可以", P.mayForce(lastForceAt: nil, now: t0))
+check("⭐ 刚强制过：不行", !P.mayForce(lastForceAt: t0, now: t0.addingTimeInterval(P.minForceGap - 1)))
+check("过了保护时间：可以", P.mayForce(lastForceAt: t0, now: t0.addingTimeInterval(P.minForceGap)))
+check("时钟倒退不卡死", P.mayForce(lastForceAt: t0, now: t0.addingTimeInterval(-10)))
+check("⭐ cc.boot 变了：重启过", P.bootChanged(from: "1", to: "2"))
+check("cc.boot 没变", !P.bootChanged(from: "1", to: "1"))
+check("第一次看到 cc.boot 不算重启", !P.bootChanged(from: nil, to: "1"))
+check("老服务端没有 cc.boot", !P.bootChanged(from: "1", to: nil))
+
 print(failed == 0 ? "✓ \(passed) 条全过" : "✗ \(failed) 条失败 / \(passed) 条通过")
 exit(failed == 0 ? 0 : 1)
 

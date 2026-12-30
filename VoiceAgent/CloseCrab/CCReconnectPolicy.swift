@@ -200,4 +200,39 @@ public enum CCReconnectPolicy {
         if !oldSignature.isEmpty, oldSignature != newSignature { return "网络切换" }
         return nil
     }
+
+    // MARK: - 数据通、属性不通（2026-12-30）
+    //
+    // Chris 12-30 11:57：Mac 不挂断重连，jarvis 的卡片就不出来。Mac 日志：11:03:17 断过一次网，SDK 走 quick 重连；
+    // 之后 11:08–11:56 七个房间的 `cc.bot.state` 一份都没实时收到，而 RPC、数据包、文字流全都正常 ——
+    // 探活问的是 RPC，所以一直判「活着」。属性走信令（WebSocket），数据包走 WebRTC，是两条路。
+    //
+    // 判法只用数据包这一路：收到某一轮的步骤 / 回复附加信息，等几秒还没见过那一轮的状态，
+    // 期间也没有别的状态进来 ⇒ 属性这一路断了，全新进房。
+
+    /// 数据包先到、属性晚一点到是正常的，等这么久再下结论。
+    public static let stateGraceSeconds: Double = 5
+
+    /// `stateSeen`：这一轮的状态到过。`lastStateAt`：最近一次收到任何状态的时刻。
+    public static func stateChannelStale(stateSeen: Bool, packetAt: Date, lastStateAt: Date?) -> Bool {
+        if stateSeen { return false }
+        guard let lastStateAt else { return true }
+        return lastStateAt < packetAt
+    }
+
+    /// 离上次强制重进够不够久（跟探活共用 `minForceGap`；时钟倒退按够久算，不卡死）。
+    public static func mayForce(lastForceAt: Date?, now: Date) -> Bool {
+        guard let last = lastForceAt else { return true }
+        let gap = now.timeIntervalSince(last)
+        return gap < 0 || gap >= minForceGap
+    }
+
+    /// `cc.boot` 变了 ＝ 服务端重启过。第一次看到、键没了（老服务端）都不算。
+    public static func bootChanged(from old: String?, to new: String?) -> Bool {
+        guard let old, let new, !old.isEmpty, !new.isEmpty else { return false }
+        return old != new
+    }
+
+    /// 前台时当前房间隔多久补拉一次聊天记录。只看前台，不看 bot 忙不忙 —— 忙不忙正是从属性来的。
+    public static let foregroundSyncSeconds: Double = 30
 }

@@ -212,5 +212,12 @@ nonisolated func parseFromNonisolated() -> Int {
 }
 check("从 nonisolated 上下文能解包（编译过就算过）", parseFromNonisolated() == 1)
 
+// 起点（2026-12-30：重连后重读旧快照，秒数倒退 10 秒）
+let rs = Date(timeIntervalSince1970: 1_000_000)
+check("没有已知起点：现在 − sec", T.roundStart(now: rs, sec: 54, known: [nil, nil]) == rs.addingTimeInterval(-54))
+check("⭐ 旧快照重读：不往后挪", T.roundStart(now: rs, sec: 54, known: [rs.addingTimeInterval(-64), nil]) == rs.addingTimeInterval(-64))
+check("新快照比记着的早：用新的", T.roundStart(now: rs, sec: 70, known: [rs.addingTimeInterval(-64)]) == rs.addingTimeInterval(-70))
+check("负秒数当 0", T.roundStart(now: rs, sec: -5, known: []) == rs)
+
 print("CCTurnSteps: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

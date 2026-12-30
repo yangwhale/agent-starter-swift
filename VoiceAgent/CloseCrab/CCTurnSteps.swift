@@ -116,6 +116,13 @@ nonisolated enum CCTurnSteps {
         }
     }
 
+    /// 这一轮从什么时候开始的。`sec` 是服务端**发那一刻**的秒数：重连 / 切房间时把同一份旧快照再读一遍，
+    /// 拿「现在 − sec」会把起点往后挪、秒数倒退（2026-12-30：Mac 重连后慢了 10 秒）。
+    /// 旧快照只会让起点偏晚，所以取已知起点里最早的那个。
+    static func roundStart(now: Date, sec: Double, known: [Date?]) -> Date {
+        ([now.addingTimeInterval(-max(0, sec))] + known.compactMap { $0 }).min()!
+    }
+
     // MARK: - 数据包 / 回包
 
     /// 派出的一个子 agent（`cc.bot.step.spawn[]` / `cc.turn.steps.spawns[]`）。

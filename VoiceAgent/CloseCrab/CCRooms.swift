@@ -940,6 +940,10 @@ final class CCRooms {
     /// App 在不在前台 —— 决定探活间隔。`CCRootView` 跟着 scenePhase 喂进来。
     private var foreground = true
     private var livenessLoop: Task<Void, Never>?
+    /// 前台时当前房间每 30 秒补拉一次聊天记录（`CCReconnectPolicy.foregroundSyncSeconds`）。
+    private var foregroundSyncLoop: Task<Void, Never>?
+    /// 每个房间上一次因为「属性不通」强制重进的时刻。
+    private var stateForcedAt: [String: Date] = [:]
 
     init() {
         activeName = config.room
@@ -951,6 +955,7 @@ final class CCRooms {
         }
         pathMonitor.start(queue: DispatchQueue(label: "cc.reconnect.path"))
         startLivenessLoop()
+        startForegroundSyncLoop()
         // 勾选变了就增删槽位。用 `objectWillChange` 而不是盯具体字段：
         // 勾选、当前房间、服务端名单三者都会影响 onlineRooms，盯一个会漏。
         //
@@ -1005,6 +1010,14 @@ final class CCRooms {
             }
             // 活脸的「叮」：**只接这一处**。只在当前房间响 —— 隔壁房间的 bot 等你，
             // 方块上的脸会瞪大＋问号，但不该打断你正在听的这一个。
+            slot.botStatus.onBoot = { [weak slot] in
+                slot?.feed.sync(reason: "bot 重启过")
+                slot?.botStatus.rescan(force: true)
+            }
+            slot.botStatus.onStateStale = { [weak self, weak slot] log in
+                guard let self, let slot else { return }
+                self.recoverStateChannel(slot, log: log)
+            }
             slot.botStatus.onFaceEvent = { [weak self, weak slot] ev in
                 guard let self, let slot else { return }
                 CCFaceChime.shared.note(ev, room: slot.name, isActiveRoom: slot.name == self.activeName)
@@ -1319,6 +1332,31 @@ final class CCRooms {
         livenessLoop = nil
     }
 
+    /// 只拉当前房间、只在前台：别的房间切过去时会补拉。补拉走 RPC，属性那一路断了也管用。
+    private func startForegroundSyncLoop() {
+        foregroundSyncLoop?.cancel()
+        foregroundSyncLoop = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(CCReconnectPolicy.foregroundSyncSeconds))
+                guard let self, !Task.isCancelled else { return }
+                guard self.foreground, self.wantConnected, let slot = self.active, slot.session.isConnected else { continue }
+                slot.feed.sync(reason: "前台定时")
+            }
+        }
+    }
+
+    /// 数据包通、属性不通：探活探不出来（RPC 是通的），只能全新进房。
+    private func recoverStateChannel(_ slot: CCRoomSlot, log: String) {
+        guard slot.session.isConnected, !connecting.contains(slot.name) else { return }
+        let now = Date()
+        guard CCReconnectPolicy.mayForce(lastForceAt: stateForcedAt[slot.name], now: now) else {
+            CCDiagLog.log("CCReconnect", "\(slot.name) 收到 \(log) 的数据包但没收到它的状态；刚重进过，先不重进")
+            return
+        }
+        stateForcedAt[slot.name] = now
+        forceRejoin(slot, reason: "收到 \(log) 的数据包但没收到它的状态，属性这一路断了")
+    }
+
     /// 给每个「连着」的房间探一次活。各房间并发、互不等待。
     func probeAll(reason: String) {
         guard wantConnected else { return }
@@ -1386,6 +1424,7 @@ final class CCRooms {
         // 切到这个房间时顺手探一下活并强制校准 bot 状态属性，避免切回来还停在旧 wait 选项卡。
         if let slot = slots.first(where: { $0.name == name }) {
             if slot.session.isConnected { slot.botStatus.rescan(force: true) }
+            slot.feed.sync(reason: "切到这个房间")
             probe(slot, reason: "切到这个房间")
         }
         _ = previous
