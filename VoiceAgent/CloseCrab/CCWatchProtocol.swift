@@ -64,6 +64,36 @@ nonisolated enum CCWatchProtocol {
     /// 手表松手之后，最多等手机回结果这么久；过了就当失败，按钮别一直转。
     static let voiceResultTimeout: TimeInterval = 30
 
+    // MARK: 结果和状态跟着回执回来（2026-12-30）
+    //
+    // Chris 12-30 19:04：语音每条都发到了，手表却一直说没发出去；手机改了静音，手表也不跟。
+    // 两件事是同一个毛病：手机 → 手表那个方向靠手机**主动推**，推之前要手机认为手表可达、装了 App，
+    // 推丢了手表无从知道。现在手表发消息一律带 replyHandler，结果 / 状态装在回执里原路回来，不靠反方向那条。
+    // 主动推照旧发（更快），两边谁先到算谁。
+
+    /// 手表 → 手机：手表开着时每隔几秒问一次现在的状态。机器发的，不算用户操作。带 `room` ＝ 表上选的房间。
+    static let sync = "sync"
+    static let syncInterval: TimeInterval = 3
+    /// 手表 → 手机：把表上选的房间静音设成 `mutedKey` 那个值。不用「翻一下」：两边不一致时翻一下会越翻越反。
+    static let muteSet = "muteSet"
+    /// 手表 → 手机：这段录音（`clipID`）有结果了吗。手机有就回 `voiceResult`，还没有回 `voicePending`。
+    static let voiceCheck = "voiceCheck"
+    static let voicePending = "voicePending"
+    static let voiceCheckInterval: TimeInterval = 3
+    /// 手表点了静音后，这么久之内手机推来的旧值不认。
+    static let muteSettle: TimeInterval = 4
+
+    /// 手表该显示的静音状态。`want` ＝ 刚点的、手机还没确认的那个值。返回要显示的，和还要不要继续等确认。
+    static func shownMuted(phone: Bool, want: Bool?, since: TimeInterval) -> (shown: Bool, waiting: Bool) {
+        guard let want, phone != want, since >= 0, since < muteSettle else { return (phone, false) }
+        return (want, true)
+    }
+
+    /// 手机推来的状态说的是不是表上选的那个房间。刚换过人、旧状态晚到时不是。
+    static func stateIsForPicked(_ room: String, picked: String, rooms: [String]) -> Bool {
+        picked.isEmpty || room.isEmpty || room == picked || !rooms.contains(picked)
+    }
+
     static func voiceMetadata(id: String, room: String = "") -> [String: Any] {
         [Self.kind: Self.voice, Self.clipID: id, Self.room: room]
     }

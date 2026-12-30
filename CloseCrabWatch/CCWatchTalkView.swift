@@ -94,7 +94,7 @@ struct CCWatchTalkView: View {
     /// 图标画**现在的状态**：静音中是橙色斜杠喇叭，没静音是白色喇叭；点一下翻过来。
     private var muteButton: some View {
         Button {
-            model.remote(CCWatchProtocol.muteToggle)
+            model.toggleMute()
         } label: {
             Image(systemName: model.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                 .font(.system(size: 19, weight: .semibold))

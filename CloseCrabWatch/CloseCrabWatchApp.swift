@@ -33,11 +33,12 @@ struct CloseCrabWatchApp: App {
             CCWatchTalkView(model: model)
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     if phase == .active {
-                        model.hello(); model.prewarmSession()
+                        model.hello(); model.prewarmSession(); model.startSync()
                         // 放下手腕后别退回表盘（Chris 19:56）：watchOS 26 没有让普通 App 自己延长前台的接口
                         // （isFrontmostTimeoutExtended 已不存在，tommy 12-08 20:0x 编译报错）。
                         // 要一直留着，靠手表设置「通用 → 返回时钟 → CloseCrab → 返回 App」。
                     }
+                    if phase != .active { model.stopSync() }
                     // 抬腕放下 / 切走时手指可能还「按着」—— 当成松手（录了的照发）。
                     if phase != .active, model.pressing { model.release() }
                 }
@@ -88,6 +89,7 @@ final class CCWatchModel {
     @ObservationIgnored private var flashTask: Task<Void, Never>?
     /// 正在等手机回结果的那段。结果按 id 对号，晚到的 / 重复的（双发）不认。
     @ObservationIgnored private var pendingID: String?
+    @ObservationIgnored private var pendingURL: URL?
     @ObservationIgnored private var resultTimer: Task<Void, Never>?
 
     init() {
@@ -122,15 +124,69 @@ final class CCWatchModel {
     static let levelCount = 40
 
     func hello() {
-        send(CCWatchProtocol.hello)
-        if !picked.isEmpty { sendPick(picked) }
+        ask([CCWatchProtocol.kind: CCWatchProtocol.hello, CCWatchProtocol.room: picked])
     }
 
     private func sendPick(_ name: String) {
+        ask([CCWatchProtocol.kind: CCWatchProtocol.pick, CCWatchProtocol.room: name])
+    }
+
+    // MARK: - 跟手机对状态（2026-12-30）
+
+    @ObservationIgnored private var syncTask: Task<Void, Never>?
+    /// 刚点的静音，手机还没确认
+    @ObservationIgnored private var muteWant: (value: Bool, at: Date)?
+
+    /// App 在前台时每 3 秒问手机一次：手机主动推的那份可能到不了，手机那头改了静音也要跟上。
+    func startSync() {
+        guard syncTask == nil else { return }
+        syncTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(CCWatchProtocol.syncInterval))
+                guard !Task.isCancelled, let self else { return }
+                self.ask([CCWatchProtocol.kind: CCWatchProtocol.sync, CCWatchProtocol.room: self.picked])
+            }
+        }
+    }
+
+    func stopSync() {
+        syncTask?.cancel()
+        syncTask = nil
+    }
+
+    /// 发一条并要回执；回执里是状态或者录音结果，跟手机主动推来的走同一个入口。
+    private func ask(_ msg: [String: Any]) {
         let s = WCSession.default
-        guard s.activationState == .activated, s.isReachable else { return }
-        s.sendMessage([CCWatchProtocol.kind: CCWatchProtocol.pick, CCWatchProtocol.room: name],
-                      replyHandler: nil, errorHandler: Self.logSendError)
+        guard s.activationState == .activated, s.isReachable, let f = forwarder else { return }
+        s.sendMessage(msg, replyHandler: Self.onReply(f), errorHandler: Self.logSendError)
+    }
+
+    /// 回执也在系统自己的队列上来：nonisolated 构造（同 `fastFailed`）。
+    nonisolated private static func onReply(_ f: CCWatchSideForwarder) -> @Sendable ([String: Any]) -> Void {
+        { f.take($0) }
+    }
+
+    /// 点静音：先在表上翻过来，把**想要的值**发给手机；没发到就翻回去，不留一个假状态。
+    func toggleMute() {
+        let s = WCSession.default
+        guard s.activationState == .activated, s.isReachable, let f = forwarder else {
+            WKInterfaceDevice.current().play(.failure)
+            return
+        }
+        let want = !muted
+        WKInterfaceDevice.current().play(.click)
+        muted = want
+        muteWant = (want, .now)
+        s.sendMessage([CCWatchProtocol.kind: CCWatchProtocol.muteSet, CCWatchProtocol.mutedKey: want,
+                       CCWatchProtocol.room: picked],
+                      replyHandler: Self.onReply(f),
+                      errorHandler: Self.fastFailed { [weak self] why in
+                          print("[CCWatch] 静音没发到：\(why)")
+                          guard let self, self.muteWant?.value == want else { return }
+                          self.muteWant = nil
+                          self.muted = !want
+                          WKInterfaceDevice.current().play(.failure)
+                      })
     }
 
     /// 手指横着拖：换下一个 / 上一个 bot（Chris 12-09 21:15）。按下那一刻已经开始录了，换人就把这段丢掉。
@@ -176,9 +232,7 @@ final class CCWatchModel {
             return
         }
         WKInterfaceDevice.current().play(.click)
-        // 静音先在表上翻过来，不等手机回 state（手机回来的值会再校正一次）。
-        if kind == CCWatchProtocol.muteToggle { muted.toggle() }
-        send(kind)
+        ask([CCWatchProtocol.kind: kind])
     }
 
     // MARK: - 手指
@@ -408,8 +462,16 @@ final class CCWatchModel {
             print("[CCWatch] 太大，走 transferFile")
         }
         resultTimer?.cancel()
+        pendingURL = url
         resultTimer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(CCWatchProtocol.voiceResultTimeout))
+            // 结果没跟着回执 / 推送回来就自己去问（走 transferFile 的没有回执，只能靠问）。
+            let deadline = Date.now.addingTimeInterval(CCWatchProtocol.voiceResultTimeout)
+            while Date.now < deadline {
+                try? await Task.sleep(for: .seconds(CCWatchProtocol.voiceCheckInterval))
+                guard !Task.isCancelled, let self, self.pendingID == id else { return }
+                self.ask([CCWatchProtocol.kind: CCWatchProtocol.voiceCheck, CCWatchProtocol.clipID: id])
+            }
+            try? await Task.sleep(for: .seconds(1))     // 最后一问的回执还在路上
             guard !Task.isCancelled, let self, self.pendingID == id else { return }
             transfer?.cancel()
             try? FileManager.default.removeItem(at: url)
@@ -433,7 +495,8 @@ final class CCWatchModel {
                                   CCWatchProtocol.clipID: id, CCWatchProtocol.dataKey: data,
                                   CCWatchProtocol.room: room]
         print("[CCWatch] 快通道第 \(attempt) 次发 \(data.count) 字节")
-        WCSession.default.sendMessage(msg, replyHandler: nil, errorHandler: Self.fastFailed { [weak self] err in
+        guard let f = forwarder else { return }
+        WCSession.default.sendMessage(msg, replyHandler: Self.onReply(f), errorHandler: Self.fastFailed { [weak self] err in
             self?.fastFailed(id: id, data: data, url: url, attempt: attempt, why: err)
         })
     }
@@ -478,6 +541,9 @@ final class CCWatchModel {
         pendingID = nil
         resultTimer?.cancel()
         resultTimer = nil
+        retryPending = nil
+        if let url = pendingURL { try? FileManager.default.removeItem(at: url) }
+        pendingURL = nil
         if let error {
             fail(error)
         } else {
@@ -515,11 +581,16 @@ final class CCWatchModel {
             if ok { hello(); retryNowIfPending() }
         case .state(let raw, let room, let texts, let shorts, let rooms, let names, let muted):
             guard let p = CCWatchProtocol.Phase(rawValue: raw) else { return }
-            phase = p
-            self.room = room
             self.rooms = rooms
             self.names = names
-            self.muted = muted
+            // 刚左右滑换过人，手机那份还是上一个人的：等下一份
+            guard CCWatchProtocol.stateIsForPicked(room, picked: picked, rooms: rooms) else { return }
+            phase = p
+            self.room = room
+            let m = CCWatchProtocol.shownMuted(phone: muted, want: muteWant?.value,
+                                               since: muteWant.map { Date.now.timeIntervalSince($0.at) } ?? 0)
+            self.muted = m.shown
+            if !m.waiting { muteWant = nil }
             askTexts = texts
             askShorts = shorts
         case let .voiceResult(r):
@@ -529,12 +600,6 @@ final class CCWatchModel {
         case let .transferDone(url):
             try? FileManager.default.removeItem(at: url)
         }
-    }
-
-    private func send(_ kind: String) {
-        let s = WCSession.default
-        guard s.activationState == .activated, s.isReachable else { return }
-        s.sendMessage([CCWatchProtocol.kind: kind], replyHandler: nil, errorHandler: Self.logSendError)
     }
 
     /// nonisolated：系统在自己的队列上回调（见手机端 `CCWatchLink.logSendError` 的说明）。
@@ -568,7 +633,7 @@ nonisolated final class CCWatchSideForwarder: NSObject, WCSessionDelegate, @unch
         Task { await f(e) }
     }
 
-    private func take(_ msg: [String: Any]) {
+    func take(_ msg: [String: Any]) {
         if let r = CCWatchProtocol.parseVoiceResult(msg) {
             forward(.voiceResult(r))
             return

@@ -120,5 +120,19 @@ check("旧版 metadata 不带房间 ⇒ 空", W.voiceRoom([W.kind: W.voice, W.cl
 check("带房间的 metadata 仍 plist 安全且认 id",
       plistSafe(W.voiceMetadata(id: "C9", room: "tiemu")) && W.voiceClipID(fromMetadata: W.voiceMetadata(id: "C9", room: "tiemu")) == "C9")
 
+// 静音双向同步、结果跟着回执回来（2026-12-30）
+check("⭐ 手机说了算：没点过就照手机的", W.shownMuted(phone: true, want: nil, since: 0) == (true, false))
+check("⭐ 刚点了静音、手机旧值晚到：不翻回去", W.shownMuted(phone: false, want: true, since: 1) == (true, true))
+check("⭐ 手机确认了：不再等", W.shownMuted(phone: true, want: true, since: 1) == (true, false))
+check("⭐ 一直没确认：过了时间照手机的", W.shownMuted(phone: false, want: true, since: W.muteSettle) == (false, false))
+check("时钟倒退：照手机的，不卡住", W.shownMuted(phone: false, want: true, since: -5) == (false, false))
+check("⭐ 刚换过人，上一个人的状态不认", !W.stateIsForPicked("jarvis", picked: "hulk", rooms: ["jarvis", "hulk"]))
+check("选的就是它：认", W.stateIsForPicked("hulk", picked: "hulk", rooms: ["jarvis", "hulk"]))
+check("没选过：认", W.stateIsForPicked("jarvis", picked: "", rooms: ["jarvis"]))
+check("选的那个已经被删了：认手机给的", W.stateIsForPicked("jarvis", picked: "gone", rooms: ["jarvis"]))
+check("没有房间：认（按钮要变灰）", W.stateIsForPicked("", picked: "hulk", rooms: ["hulk"]))
+check("还没有结果的回执不当成结果", W.parseVoiceResult([W.kind: W.voicePending, W.clipID: "C9"]) == nil)
+check("⭐ 问结果的间隔比超时短", W.voiceCheckInterval * 3 < W.voiceResultTimeout)
+
 print("通过 \(passed) 条，失败 \(failed) 条")
 exit(failed == 0 ? 0 : 1)

@@ -79,8 +79,8 @@ final class CCWatchLink {
     func attach(rooms: CCRooms) {
         guard WCSession.isSupported() else { return }
         self.rooms = rooms
-        let f = CCWatchForwarder { [weak self] event in
-            await self?.handle(event)
+        let f = CCWatchForwarder { [weak self] event, reply in
+            await self?.handle(event, reply: reply)
         }
         forwarder = f
         WCSession.default.delegate = f
@@ -89,10 +89,33 @@ final class CCWatchLink {
 
     // MARK: - 收
 
-    private func handle(_ event: CCWatchForwarder.Event) {
+    /// `reply`：手表这条消息带了回执（12-30 起的手表都带）。**一定要回一次**，不回手表那头会当成没发到。
+    private func handle(_ event: CCWatchForwarder.Event, reply: CCWatchReply?) {
+        if case let .voiceFile(url, id, room) = event {
+            CCIdleSleep.shared.touch(.watch)
+            Task {
+                await relayVoice(url: url, id: id, room: room)
+                reply?.send(voiceAnswer(id))
+            }
+            return
+        }
+        apply(event)
+        switch event {
+        case let .voiceCheck(id), let .voiceFailed(id, _): reply?.send(voiceAnswer(id))
+        default: reply?.send(stateMessage())
+        }
+    }
+
+    /// 这段录音的结果；还没有就说还没有。
+    private func voiceAnswer(_ id: String) -> [String: Any] {
+        if let r = voiceResults[id] { return CCWatchProtocol.voiceResultMessage(id: id, error: r.error, room: r.room) }
+        return [CCWatchProtocol.kind: CCWatchProtocol.voicePending, CCWatchProtocol.clipID: id]
+    }
+
+    private func apply(_ event: CCWatchForwarder.Event) {
         // 手表上的操作 ＝ 用户在关注（闲置计时复位，`CCIdleSleep`）。心跳、可达性变化、失败回执是机器发的，不算。
         switch event {
-        case .command(CCWatchProtocol.ping), .reachable, .voiceFailed: break
+        case .command(CCWatchProtocol.ping), .reachable, .voiceFailed, .voiceCheck, .sync(_, hello: false): break
         default: CCIdleSleep.shared.touch(.watch)
         }
         switch event {
@@ -102,7 +125,19 @@ final class CCWatchLink {
         case .command(CCWatchProtocol.pttUp), .command(CCWatchProtocol.end): end(reason: "松手")
         case .command(CCWatchProtocol.pttCancel): end(reason: "取消区松手", cancel: true)
         case .command(CCWatchProtocol.ping): lastPing = .now
-        case .command(CCWatchProtocol.hello): push(force: true); startAskPoller()
+        case let .sync(room, hello):
+            if !room.isEmpty { watchRoom = room }
+            if hello {
+                CCDiagLog.shared.write("CCWatchLink", "手表打开，选的 \(room.isEmpty ? "-" : room) \(Self.linkState())")
+                push(force: true)
+            }
+            startAskPoller()
+        case let .muteSet(muted, room):
+            if !room.isEmpty { watchRoom = room }
+            if let slot = target, slot.isMuted != muted { slot.applyMute(muted) }
+            CCDiagLog.shared.write("CCWatchLink", "手表静音 \(target?.name ?? "-") → \(muted)")
+            push(force: true)
+        case .voiceCheck: break
         // 四角遥控跟气泡同一套判断（Chris 12-09）：本地有当前那段的完整音频就控本地，没有照旧 RPC。
         case .command(CCWatchProtocol.playToggle):
             playback { await CCLocalReplyPlayer.shared.perform(.toggle, slot: $0, fid: nil, refreshFirst: true) }
@@ -118,7 +153,7 @@ final class CCWatchLink {
         case let .pick(name):
             watchRoom = name
             push(force: true)
-        case let .voiceFile(url, id, room): Task { await relayVoice(url: url, id: id, room: room) }
+        case .voiceFile: break      // `handle` 里已经接走了
         case let .voiceFailed(id, why): replyVoice(id: id, error: why, room: "")
         case .reachable(let ok):
             if !ok, holding { end(reason: "手表不可达") }
@@ -218,17 +253,21 @@ final class CCWatchLink {
     /// 快通道其实送到了，手表那头却等到超时报错、又退回 transferFile 补发（tommy 12-08 18:10 实测
     /// 同一个 clip 4555BB07 转发了两次，bot 收到两条一样的话）。按 id 只认第一份。
     private var relayedIDs: [String] = []
+    /// 每段的结果，手表来问（`voiceCheck`）或者同一段又到一次时照它回。跟 `relayedIDs` 一起淘汰。
+    private var voiceResults: [String: (error: String?, room: String)] = [:]
 
     private func relayVoice(url: URL, id: String, room: String) async {
         // 发完之后挪进聊天框的原声里（跟手机按住说话同一套气泡，Chris 17:45）；挪不走才删。
         var kept = false
         defer { if !kept { try? FileManager.default.removeItem(at: url) } }
         if relayedIDs.contains(id) {
-            print("[CCWatchLink] 手表语音 \(id)：重复到达，忽略")
+            // 又到一次 ＝ 手表没收到上次的结果：不再转发，但要把结果再告诉它一遍（原来一声不吭，手表就一直等到超时）。
+            CCDiagLog.shared.write("CCWatchLink", "手表语音 \(id) 重复到达，不再转发 \(Self.linkState())")
+            if let r = voiceResults[id] { replyVoice(id: id, error: r.error, room: r.room) }
             return
         }
         relayedIDs.append(id)
-        if relayedIDs.count > 50 { relayedIDs.removeFirst(relayedIDs.count - 50) }
+        if relayedIDs.count > 50 { voiceResults[relayedIDs.removeFirst()] = nil }
         // 手表说了发给谁就发给谁（左右滑选的）；旧版手表不带，按手表选的 / 手机当前房间。
         let slot = room.isEmpty ? target : rooms?.slots.first(where: { $0.name == room })
         guard let slot else {
@@ -253,6 +292,8 @@ final class CCWatchLink {
     }
 
     private func replyVoice(id: String, error: String?, room: String) {
+        voiceResults[id] = (error, room)
+        CCDiagLog.shared.write("CCWatchLink", "手表语音 \(id) → \(room.isEmpty ? "-" : room)：\(error ?? "已发出") \(Self.linkState())")
         let msg = CCWatchProtocol.voiceResultMessage(id: id, error: error, room: room)
         let session = WCSession.default
         guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
@@ -288,10 +329,34 @@ final class CCWatchLink {
             print("[CCWatchLink] 通了 → 推 live")
         }
         lastPushed = phase
-        seq += 1
+        lastAsk = currentAsk().map(\.text)
+        let msg = stateMessage()
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else {
+            if force { CCDiagLog.shared.write("CCWatchLink", "状态推不出去 \(Self.linkState())") }
+            return
+        }
+        if session.isReachable {
+            session.sendMessage(msg, replyHandler: nil, errorHandler: Self.logSendError)
+        } else {
+            // 手表 app 没在前台：留一份最新状态，它下次打开就能读到。
+            try? session.updateApplicationContext(msg)
+        }
+    }
+
+    /// 手机眼里这条通道的样子（诊断日志用）。
+    private static func linkState() -> String {
+        let s = WCSession.default
+        return "[激活=\(s.activationState == .activated) 配对=\(s.isPaired) 装了=\(s.isWatchAppInstalled) 可达=\(s.isReachable)]"
+    }
+
+    /// 此刻的状态。主动推和回执共用这一份。
+    private func stateMessage() -> [String: Any] {
+        let (phase, room) = currentPhase()
+        let note = CCWatchProtocol.encodeNote((heldSlot ?? target)?.voiceNote.phase ?? .idle)
         let ask = currentAsk()
-        lastAsk = ask.map(\.text)
-        let msg: [String: Any] = [
+        seq += 1
+        return [
             CCWatchProtocol.kind: CCWatchProtocol.state,
             CCWatchProtocol.phase: phase.rawValue,
             CCWatchProtocol.room: room,
@@ -302,24 +367,24 @@ final class CCWatchLink {
             CCWatchProtocol.rooms: rooms?.slots.map(\.name) ?? [],
             CCWatchProtocol.names: Dictionary((rooms?.slots.map(\.name) ?? []).map { ($0, CCBotName.display($0)) },
                                               uniquingKeysWith: { a, _ in a }),
-            CCWatchProtocol.mutedKey: muted,
+            CCWatchProtocol.mutedKey: target?.isMuted ?? false,
         ]
-        let session = WCSession.default
-        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
-        if session.isReachable {
-            session.sendMessage(msg, replyHandler: nil, errorHandler: Self.logSendError)
-        } else {
-            // 手表 app 没在前台：留一份最新状态，它下次打开就能读到。
-            try? session.updateApplicationContext(msg)
-        }
     }
 
     /// **必须 nonisolated**：系统在自己的队列上回调。写成闭包字面量的话，
     /// 在默认 MainActor 隔离下它会被推断成主线程隔离，一被后台调用就撞断言
     /// （跟 2026-10-06 通知按钮那次崩溃同一类）。
     nonisolated private static func logSendError(_ error: any Error) {
-        print("[CCWatchLink] 发给手表失败：\(error.localizedDescription)")
+        let e = error as NSError
+        CCDiagLog.log("CCWatchLink", "发给手表失败：\(e.domain) \(e.code) \(e.localizedDescription)")
     }
+}
+
+/// 手表那条消息的回执。系统给的闭包不是 Sendable，包一层带回主线程用；只会用一次。
+nonisolated final class CCWatchReply: @unchecked Sendable {
+    private let handler: ([String: Any]) -> Void
+    init(_ handler: @escaping ([String: Any]) -> Void) { self.handler = handler }
+    func send(_ msg: [String: Any]) { handler(msg) }
 }
 
 /// WCSession 的 delegate。**整个类型 nonisolated**：系统在自己的后台队列上回调，
@@ -335,20 +400,24 @@ nonisolated final class CCWatchForwarder: NSObject, WCSessionDelegate, @unchecke
         case voiceFile(URL, id: String, room: String)
         /// 手表左右滑选了哪个房间。
         case pick(String)
+        /// 手表打开（`hello`）或定时（12-30）来对一次状态，带着表上选的房间
+        case sync(room: String, hello: Bool)
+        case muteSet(Bool, room: String)
+        case voiceCheck(id: String)
         /// 收到了但没能落盘 —— 也要回手表一声，别让它干等到超时。
         case voiceFailed(id: String, why: String)
     }
 
-    private let onEvent: @Sendable (Event) async -> Void
+    private let onEvent: @Sendable (Event, CCWatchReply?) async -> Void
 
-    init(onEvent: @escaping @Sendable (Event) async -> Void) {
+    init(onEvent: @escaping @Sendable (Event, CCWatchReply?) async -> Void) {
         self.onEvent = onEvent
         super.init()
     }
 
-    private func forward(_ e: Event) {
+    private func forward(_ e: Event, _ reply: CCWatchReply? = nil) {
         let f = onEvent
-        Task { await f(e) }
+        Task { await f(e, reply) }
     }
 
     func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: (any Error)?) {
@@ -368,29 +437,50 @@ nonisolated final class CCWatchForwarder: NSObject, WCSessionDelegate, @unchecke
     }
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
-        guard let k = message[CCWatchProtocol.kind] as? String else { return }
+        take(message, nil)
+    }
+
+    func session(_ session: WCSession, didReceiveMessage message: [String: Any],
+                 replyHandler: @escaping ([String: Any]) -> Void) {
+        take(message, CCWatchReply(replyHandler))
+    }
+
+    private func take(_ message: [String: Any], _ reply: CCWatchReply?) {
+        guard let k = message[CCWatchProtocol.kind] as? String else { reply?.send([:]); return }
         // 手表把整段录音装在消息里直接发来（快通道）：同步落盘，再走跟传文件同一条转发。
         if k == CCWatchProtocol.voiceData {
             guard let id = message[CCWatchProtocol.clipID] as? String,
-                  let data = message[CCWatchProtocol.dataKey] as? Data else { return }
+                  let data = message[CCWatchProtocol.dataKey] as? Data else { reply?.send([:]); return }
             let dest = FileManager.default.temporaryDirectory.appendingPathComponent("cc-watch-\(id).m4a")
             do {
                 try data.write(to: dest, options: .atomic)
-                forward(.voiceFile(dest, id: id, room: CCWatchProtocol.voiceRoom(message)))
+                forward(.voiceFile(dest, id: id, room: CCWatchProtocol.voiceRoom(message)), reply)
             } catch {
-                forward(.voiceFailed(id: id, why: "手机存不下这段录音"))
+                forward(.voiceFailed(id: id, why: "手机存不下这段录音"), reply)
             }
             return
         }
         if k == CCWatchProtocol.pick, let r = message[CCWatchProtocol.room] as? String {
-            forward(.pick(r))
+            forward(.pick(r), reply)
+            return
+        }
+        if k == CCWatchProtocol.hello || k == CCWatchProtocol.sync {
+            forward(.sync(room: CCWatchProtocol.voiceRoom(message), hello: k == CCWatchProtocol.hello), reply)
+            return
+        }
+        if k == CCWatchProtocol.muteSet, let m = message[CCWatchProtocol.mutedKey] as? Bool {
+            forward(.muteSet(m, room: CCWatchProtocol.voiceRoom(message)), reply)
+            return
+        }
+        if k == CCWatchProtocol.voiceCheck, let id = message[CCWatchProtocol.clipID] as? String {
+            forward(.voiceCheck(id: id), reply)
             return
         }
         if k == CCWatchProtocol.quickReply, let t = message[CCWatchProtocol.textKey] as? String {
-            forward(.quick(t))
+            forward(.quick(t), reply)
             return
         }
-        forward(.command(k))
+        forward(.command(k), reply)
     }
 
     /// 手表 `transferFile` 过来的录音。⚠️ **回调一返回系统就删这个文件**，
