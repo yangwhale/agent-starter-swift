@@ -78,20 +78,8 @@ enum CCChatTime {
 /// 下标会随服务端名单顺序变，今天是桃色明天变蓝）。深色模式换成同色相压暗的一档，
 /// 不然一块亮粉色在深色页面上很扎眼。
 enum CCAvatarTint {
-    private static let palette: [(light: UInt32, dark: UInt32)] = [
-        (0xFDE7D6, 0x4A3528), // 桃
-        (0xDFF0E3, 0x24402D), // 薄荷
-        (0xDCEBFA, 0x233A52), // 天蓝
-        (0xEDE3F7, 0x3A2D4D), // 薰衣草
-        (0xFBE3EC, 0x4D2A37), // 樱粉
-        (0xFBF1CF, 0x4A4126), // 奶油黄
-        (0xDDF2F1, 0x1F4442), // 青
-    ]
-
     static func color(for room: String) -> Color {
-        var hash: UInt64 = 5381
-        for byte in room.utf8 { hash = (hash &* 33) &+ UInt64(byte) }
-        let p = palette[Int(hash % UInt64(palette.count))]
+        let p = CCWatchProtocol.avatarTint(for: room)
         return Color.ccAdaptive(light: Color(hex: p.light), dark: Color(hex: p.dark))
     }
 }

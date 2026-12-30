@@ -43,13 +43,27 @@ struct CCWatchTalkView: View {
         // 角上的钮也没变大，反而把大按钮压小了）。工具栏角位的好处是时间留在正中间、四颗钮贴着屏幕四角，
         // 不占中间的地方；这次把四颗钮本身做大（44 pt、图标 19 pt），大按钮占满中间。
         NavigationStack {
-            // bot 在等你回话：大按钮左右各一根竖长条，竖着写选项，点了直接回（Chris 19:56）。
-            HStack(spacing: 6) {
-                if model.askTexts.count >= 2 { askBar(0) }
-                talkButton
-                if model.askTexts.count >= 2 { askBar(1) }
+            // 始终用安全区尺寸算固定直径，把波形和左右竖条叠在外层 ZStack，避免切房间/弹收竖条/录音时圆圈忽大忽小。
+            GeometryReader { geo in
+                let diameter = CCWatchProtocol.watchCircleDiameter(width: geo.size.width, height: geo.size.height)
+                ZStack {
+                    if recording {
+                        CCWatchWave(levels: model.levels)
+                            .frame(width: geo.size.width, height: 40)
+                            .transition(.opacity)
+                    }
+                    talkButton(diameter: diameter)
+                    if model.askTexts.count >= 2 {
+                        HStack(spacing: 0) {
+                            askBar(0)
+                            Spacer(minLength: 0)
+                            askBar(1)
+                        }
+                        .padding(.horizontal, 2)
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
             }
-                .padding(.horizontal, model.askTexts.count >= 2 ? 2 : 10)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         corner("gobackward.10", "倒退 10 秒", CCWatchProtocol.seekBack)
@@ -88,7 +102,7 @@ struct CCWatchTalkView: View {
                 }
             }
             .foregroundStyle(.white)
-            .frame(width: 30)
+            .frame(width: CCWatchProtocol.askBarWidth)
             .frame(maxHeight: .infinity)
             .background(RoundedRectangle(cornerRadius: 15).fill(i == 0 ? Color.green.opacity(0.55) : Color.white.opacity(0.18)))
         }
@@ -121,74 +135,85 @@ struct CCWatchTalkView: View {
         .accessibilityLabel(Text(verbatim: label))
     }
 
-    /// 中间的大按钮：径向渐变（上亮下暗，像一颗凸起的按钮）、顶上一圈细高光、外面一层同色光晕；
-    /// 按下时微缩、光晕收紧。房间名写在按钮里最下面一行，不再单独占一行。
+    /// 中间的大按钮：固定直径。待机时用与 iPhone/Mac `CCAvatarTint` 一致的底色（手表深色界面取 dark 档）
+    /// 并只放一个放大的 emoji / 首字；非待机时保留原来的状态色、波形与状态提示。
     private var recording: Bool { model.note == .recording }
 
-    private var talkButton: some View {
-        ZStack {
-            // 录音时按钮两侧一条往前走的红色波形（最新的在两头，往按钮里走），像系统「语音备忘录」。
-            if recording {
-                CCWatchWave(levels: model.levels)
-                    .frame(height: 40)
-                    .frame(maxWidth: .infinity)
-                    .transition(.opacity)
+    private func talkButton(diameter: CGFloat) -> some View {
+        let badge = avatar
+        // watchOS 始终深色底，取 CCAvatarTint 的 dark 档满不透明度，避免亮粉/浅黄在黑底上刺眼且不被 0.5 渐变压黑。
+        let idleTint = badge != nil ? Self.hexColor(CCWatchProtocol.avatarTint(for: model.room).dark) : nil
+        let glow = idleTint ?? color
+
+        return ZStack {
+            if let idleTint {
+                Circle().fill(idleTint)
+            } else {
+                Circle()
+                    .fill(
+                        RadialGradient(colors: [color.opacity(0.95), color.opacity(0.72), color.opacity(0.5)],
+                                       center: UnitPoint(x: 0.5, y: 0.28), startRadius: 4, endRadius: diameter * 0.58)
+                    )
             }
-            Circle()
-                .fill(
-                    RadialGradient(colors: [color.opacity(0.95), color.opacity(0.72), color.opacity(0.5)],
-                                   center: UnitPoint(x: 0.5, y: 0.28), startRadius: 4, endRadius: 75)
-                )
             Circle()
                 .strokeBorder(
-                    LinearGradient(colors: [.white.opacity(0.6), .white.opacity(0.05)],
-                                   startPoint: .top, endPoint: .bottom),
+                    LinearGradient(
+                        colors: idleTint != nil
+                            ? [.white.opacity(0.35), .white.opacity(0.10)]
+                            : [.white.opacity(0.6), .white.opacity(0.05)],
+                        startPoint: .top, endPoint: .bottom
+                    ),
                     lineWidth: 1.5
                 )
-            VStack(spacing: 2) {
-                if spinning {
-                    ProgressView().tint(.white)
-                } else if let badge = avatar {
-                    Text(verbatim: badge.glyph)
-                        .font(.system(size: badge.isCustom ? 34 : 28,
-                                      weight: badge.isCustom ? .regular : .bold,
-                                      design: .rounded))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.5)
-                        .accessibilityHidden(true)
-                } else {
-                    Image(systemName: look.icon)
-                        .font(.system(size: 24, weight: .semibold))
-                }
-                Text(look.title)
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+            if let badge {
+                Text(verbatim: badge.glyph)
+                    .font(.system(size: (diameter * (badge.isCustom ? 0.58 : 0.52)).rounded(),
+                                  weight: badge.isCustom ? .regular : .bold,
+                                  design: .rounded))
+                    .foregroundStyle(.white.opacity(0.9))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                if recording, let t0 = model.recordStartedAt {
-                    // 录音计时，跟语音备忘录一样精确到十分之一秒。
-                    TimelineView(.periodic(from: t0, by: 0.1)) { ctx in
-                        Text(verbatim: Self.clock(ctx.date.timeIntervalSince(t0)))
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
-                            .monospacedDigit()
+                    .minimumScaleFactor(0.5)
+                    .frame(width: diameter * 0.78, height: diameter * 0.78)
+                    .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                    .accessibilityLabel(Text(verbatim: "\(model.display(model.room))，按住说话"))
+            } else {
+                VStack(spacing: 2) {
+                    if spinning {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: look.icon)
+                            .font(.system(size: 24, weight: .semibold))
                     }
-                } else {
-                    // 不止一个 bot 时房间名两边加 ‹ ›，提示可以左右滑。
-                    Text(look.hint == model.display(model.room) && model.rooms.count >= 2 ? "‹ \(model.display(model.room)) ›" : look.hint)
-                        .font(.system(size: 10, design: .rounded))
-                        .opacity(0.8)
+                    Text(look.title)
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.7)
+                        .minimumScaleFactor(0.6)
+                    if recording, let t0 = model.recordStartedAt {
+                        // 录音计时，跟语音备忘录一样精确到十分之一秒。
+                        TimelineView(.periodic(from: t0, by: 0.1)) { ctx in
+                            Text(verbatim: Self.clock(ctx.date.timeIntervalSince(t0)))
+                                .font(.system(size: 12, weight: .medium, design: .rounded))
+                                .monospacedDigit()
+                        }
+                    } else {
+                        Text(look.hint)
+                            .font(.system(size: 10, design: .rounded))
+                            .opacity(0.8)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
                 }
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.25), radius: 1, y: 1)
+                .padding(.horizontal, 10)
             }
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.25), radius: 1, y: 1)
-            .padding(.horizontal, 10)
         }
-        .shadow(color: color.opacity(model.pressing ? 0.35 : 0.65), radius: model.pressing ? 6 : 14)
+        .frame(width: diameter, height: diameter)
+        .clipShape(Circle())
+        .shadow(color: glow.opacity(model.pressing ? 0.35 : (idleTint != nil ? 0.55 : 0.65)),
+                radius: model.pressing ? 6 : (idleTint != nil ? 10 : 14))
         .scaleEffect(model.pressing ? 0.94 : 1)
         .animation(.easeOut(duration: 0.12), value: model.pressing)
-        .aspectRatio(1, contentMode: .fit)
-        .frame(maxHeight: .infinity)
         .contentShape(Circle())
         .gesture(
             DragGesture(minimumDistance: 0)
@@ -202,6 +227,13 @@ struct CCWatchTalkView: View {
                 .onEnded { _ in model.release() }
         )
         .sensoryFeedback(.impact, trigger: model.pressing) { _, now in !now }
+    }
+
+    private static func hexColor(_ hex: UInt32) -> Color {
+        Color(.sRGB,
+              red: Double((hex >> 16) & 0xFF) / 255,
+              green: Double((hex >> 8) & 0xFF) / 255,
+              blue: Double(hex & 0xFF) / 255)
     }
 
     private static func clock(_ t: TimeInterval) -> String {

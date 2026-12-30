@@ -199,6 +199,32 @@ nonisolated enum CCWatchProtocol {
         return (first.uppercased(), false)
     }
 
+    /// 头像底色 7 组明暗色板（与 iPhone/Mac `CCAvatarTint` 共用，按房间名 djb2 哈希挑一档）。
+    static let avatarTintPalette: [(light: UInt32, dark: UInt32)] = [
+        (0xFDE7D6, 0x4A3528), // 桃
+        (0xDFF0E3, 0x24402D), // 薄荷
+        (0xDCEBFA, 0x233A52), // 天蓝
+        (0xEDE3F7, 0x3A2D4D), // 薰衣草
+        (0xFBE3EC, 0x4D2A37), // 樱粉
+        (0xFBF1CF, 0x4A4126), // 奶油黄
+        (0xDDF2F1, 0x1F4442), // 青
+    ]
+
+    static func avatarTint(for room: String) -> (light: UInt32, dark: UInt32) {
+        var hash: UInt64 = 5381
+        for byte in room.utf8 { hash = (hash &* 33) &+ UInt64(byte) }
+        return avatarTintPalette[Int(hash % UInt64(avatarTintPalette.count))]
+    }
+
+    /// 手表左右快捷回复竖条宽度，以及两侧（各 2pt 边距 + 30pt 条 + 6pt 间距 = 76pt）预留总宽。
+    static let askBarWidth: Double = 30
+    static let askBarReserve: Double = 76
+
+    /// 大圆点固定直径：始终预留左右竖条与上下留白，切房间、弹收竖条、切录音/发送态都不变。
+    static func watchCircleDiameter(width: Double, height: Double) -> Double {
+        max(64, floor(min(width - askBarReserve, height - 8)))
+    }
+
     // MARK: 手表当联动按钮（Chris 2026-12-07 17:53：手表不录音）
     //
     // 手表大按钮按下 = 手机说话条按下（手机用当前设备的麦录），松手 = 手机松手（多录 200 ms 后发）。

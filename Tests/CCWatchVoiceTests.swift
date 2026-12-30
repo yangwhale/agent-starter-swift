@@ -157,5 +157,20 @@ let busyNotes: [CCVoiceNotePhase] = [.starting, .recording, .sending, .sent, .to
 check("⭐ 录音 / 发送 / 结果 / 失败 ⇒ 全都让位不盖住状态图标",
       busyNotes.allSatisfy { W.watchAvatar(reachable: true, phonePhase: .idle, note: $0, avatar: "🤖", displayName: "Jarvis", room: "jarvis") == nil })
 
+// MARK: - ⑥ 头像底色（与 CCAvatarTint 同源）与固定圆圈直径（2026-12-30）
+
+check("色板保持 7 组", W.avatarTintPalette.count == 7)
+check("⭐ jarvis 底色锚点（薰衣草）", W.avatarTint(for: "jarvis") == (0xEDE3F7, 0x3A2D4D))
+check("⭐ tiemu 底色锚点（樱粉）", W.avatarTint(for: "tiemu") == (0xFBE3EC, 0x4D2A37))
+check("bunny 底色锚点（薄荷）", W.avatarTint(for: "bunny") == (0xDFF0E3, 0x24402D))
+check("hulk 底色锚点（青）", W.avatarTint(for: "hulk") == (0xDDF2F1, 0x1F4442))
+check("空房间名取色不崩且稳定", W.avatarTint(for: "") == W.avatarTint(for: ""))
+check("中文房间名取色落在色板内", W.avatarTintPalette.contains { $0 == W.avatarTint(for: "小爱") })
+check("⭐ Ultra 49mm 固定直径（预留左右竖条 76pt）", W.watchCircleDiameter(width: 205, height: 140) == 129)
+check("41mm 固定直径", W.watchCircleDiameter(width: 176, height: 118) == 100)
+check("高度更窄时按高度减 8 取整", W.watchCircleDiameter(width: 205, height: 100.7) == 92)
+check("极小尺寸保底 64pt", W.watchCircleDiameter(width: 100, height: 50) == 64)
+check("左右竖条预留宽能放下两条竖条加间距", W.askBarReserve >= W.askBarWidth * 2 + 12)
+
 print("通过 \(passed) 条，失败 \(failed) 条")
 exit(failed == 0 ? 0 : 1)
