@@ -69,7 +69,7 @@ let snap1 = run("a", "c") + [ST(tu: "b", st: "completed")]
 let g1 = A.activeTurns(records: [r1, r2, r3, r4], refs: [], liveLog: "L3", snapTasks: snap1)
 check("在跑：主助手在跑的一轮 ＋ 有子助手在跑的两轮", Set(g1.running.map(\.log)) == ["L1", "L2", "L3"], "\(g1.running.map(\.log))")
 check("最近完成：没在跑、真结束了的", g1.recent.map(\.log) == ["L4"], "\(g1.recent.map(\.log))")
-check("按钮数字＝在跑的轮次数（不是子助手数）", g1.count == 3)
+check("按钮数字＝在跑的子助手数（12-30 前是轮次数 3）", g1.badge == 2)
 check("L1 只算还在跑的 a（b 完成了）", g1.running.first { $0.log == "L1" }?.subsRunning == 1)
 check("主助手在跑那一轮 live、没子助手", g1.running.first { $0.log == "L3" }.map { $0.live && $0.subsRunning == 0 } == true)
 check("在跑的状态点都是蓝（running）", g1.running.allSatisfy { $0.dot == .running })
@@ -185,9 +185,19 @@ check("角标超过 9 写 9+", A.countText(10) == "9+" && A.countText(12) == "9+
 check("行读屏", A.rowA11y(rowToday, now: at(14, 22, 30), calendar: cal) == "t，2 个子助手在跑，21:51 开始 · 已跑 39分00秒")
 
 nonisolated func fromNonisolated() -> Int {
-    A.activeTurns(records: [], refs: [], liveLog: nil, snapTasks: nil).count + A.buttonA11y(0).count * 0
+    A.activeTurns(records: [], refs: [], liveLog: nil, snapTasks: nil).badge + A.buttonA11y(0).count * 0
 }
 check("从 nonisolated 上下文能用（编译过就算过）", fromNonisolated() == 0)
+
+// 按钮角标 ＝ 在跑的子助手数（2026-12-30：hulk 3 个 swarm 成员在跑、2 个在等，本机没有派它们的那一轮，角标不出来）
+let swarm = ["gpu", "infer", "train"].map { ST(tu: $0, st: "running") } + ["checker", "reader"].map { ST(tu: $0, st: "waiting") }
+let gSw = A.activeTurns(records: [], refs: [], liveLog: nil, snapTasks: swarm)
+check("⭐ 没有派它的那一轮的记录，角标照样是 3", gSw.badge == 3 && gSw.busy && gSw.running.isEmpty, "\(gSw.badge)")
+check("⭐ 跟右上角同一个数", gSw.badge == sidebarSubsRunning(swarm))
+let gOnlyWait = A.activeTurns(records: [], refs: [], liveLog: nil, snapTasks: [ST(tu: "w", st: "waiting")])
+check("⭐ 只有在等的：不挂角标、图标不蓝", gOnlyWait.badge == 0 && !gOnlyWait.busy)
+let gLive = A.activeTurns(records: [], refs: [], liveLog: "LX", snapTasks: [])
+check("只有主助手在跑：没有数字，图标蓝", gLive.badge == 0 && gLive.busy)
 
 print("CCActiveTurns: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

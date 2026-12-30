@@ -6,7 +6,8 @@ import SwiftUI
 /// 把它换成步骤展开那种按钮……一点就展开一个列表，列出还有几个 turn 正在工作。点其中一个，效果跟点那个 turn 里
 /// 蓝色带数字的按钮一样」）。
 ///
-/// - 有轮次在跑：图标蓝、右上角蓝底数字（**在跑的轮次数**，不是子助手数）＋外圈呼吸 —— 角标就是回复气泡步骤图标那个
+/// - 有轮次或子助手在跑：图标蓝；有子助手在跑：右上角蓝底数字（**在跑的子助手数**，跟右上角 sidebar 那颗一致，
+///   在等人点名的不算；2026-12-30 前数的是轮次）＋外圈呼吸 —— 角标就是回复气泡步骤图标那个
 ///   （`CCStepsEntryBadge`），「减少动态效果」开着不呼吸；没有在跑的：图标灰、不挂角标。
 /// - 点开：iPhone 底部 sheet（中等高度，可往上拉）；iPad、Mac 是 popover。
 /// - 点某一行：走环境里的 `ccOpenSteps`（跟点回复下面那颗步骤图标同一个函数）—— Mac / iPad 开或聚焦 sidebar 里
@@ -44,19 +45,20 @@ struct CCActiveTurnsButton: View {
     }
 
     var body: some View {
-        let n = slot.botStatus.activeTurns().count
+        let g = slot.botStatus.activeTurns()
+        let n = g.badge
         Button {
             beforeOpen()
             presented = true
         } label: {
-            icon(busy: n > 0)
+            icon(busy: g.busy)
                 .overlay(alignment: .topTrailing) {
                     CCStepsEntryBadge(badge: CCStepsTabs.EntryBadge(running: n))
                         .offset(x: style == .phone ? 6 : 7, y: -6)
                 }
         }
         .buttonStyle(.plain)
-        .help(Text(verbatim: n > 0 ? "\(n) 个任务在跑" : "在跑的任务"))
+        .help(Text(verbatim: n > 0 ? "\(n) 个子助手在跑" : "在跑的任务"))
         .accessibilityLabel(Text(verbatim: CCActiveTurns.buttonA11y(n)))
         .modifier(Presenter(usesSheet: usesSheet, presented: $presented, onDismiss: flushPending) {
             CCActiveTurnsList(slot: slot, canOpen: openSteps != nil) { open($0) }

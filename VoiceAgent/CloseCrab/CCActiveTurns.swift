@@ -60,8 +60,11 @@ nonisolated enum CCActiveTurns {
         /// 快照里在跑的子助手总数（＝ 后台任务 tab 的「子助手 · N 在跑」）
         var subsRunningTotal = 0
         var isEmpty: Bool { running.isEmpty && recent.isEmpty && unattributed == 0 }
-        /// 按钮上的角标数字：在跑的**轮次数**（不是子助手数）
-        var count: Int { running.count }
+        /// 按钮上的角标数字：在跑的**子助手数**，跟右上角 sidebar 那颗同一个数（Chris 2026-12-30）。
+        /// 原来数的是在跑的轮次：swarm 成员在跑、本机却没有派它们的那一轮的记录时（重开过 App）是 0，角标不出来。
+        var badge: Int { subsRunningTotal }
+        /// 图标变蓝：有子助手在跑，或者主助手这一轮在跑
+        var busy: Bool { badge > 0 || !running.isEmpty }
     }
 
     /// 算两组。
