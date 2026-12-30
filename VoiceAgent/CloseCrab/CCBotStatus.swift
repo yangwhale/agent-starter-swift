@@ -653,6 +653,17 @@ final class CCBotStatus {
         }
     }
 
+    /// 本机不知道这个子助手是哪一轮派的、服务端说在 `log`：拉那一轮；拉来的也没列它
+    /// （Firestore 那份不带 `spawns`、或者这一轮还在跑只留着实时那份）就按快照补上，步骤页才有它的 tab。
+    func adopt(_ job: Job, log: String) async {
+        await fetch(log: log)
+        // 步骤页自己也会拉同一轮，撞上时上面那句直接返回：等它拉完
+        while fetching.contains(log) { try? await Task.sleep(for: .milliseconds(100)) }
+        guard let tu = job.tu, !tu.isEmpty, let r = records[log], r.spawn(tu) == nil else { return }
+        records[log]?.mergeSpawns([CCTurnSteps.Spawn(sub: tu, desc: job.what, bg: job.bg == true, kind: job.kind,
+                                                     par: job.par ?? "")])
+    }
+
     /// 回复气泡 id → 它属于哪一轮：服务端明说了的（`replyBook`）按它，剩下的按先后推断（见 `CCTurnSteps.assign`）。
     func turnsForReplies(_ replies: [(id: String, date: Date)]) -> [String: CCTurnSteps.TurnRef] {
         CCTurnSteps.assign(turns: turnRefs, replies: replies,
@@ -780,8 +791,10 @@ final class CCBotStatus {
         var last: String?
         /// 父 agent 的短钥匙（孙 agent 才有）
         var par: String?
+        /// 它的步骤记在哪一轮（2026-12-30）。老服务端没有；空串＝服务端也不知道
+        var log: String?
 
-        enum CodingKeys: String, CodingKey { case id, sub, kind, what, act, st, sec, sum, tu, bg, n, last, par }
+        enum CodingKeys: String, CodingKey { case id, sub, kind, what, act, st, sec, sum, tu, bg, n, last, par, log }
     }
 
     struct Snapshot: Codable, Equatable {

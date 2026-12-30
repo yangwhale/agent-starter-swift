@@ -421,6 +421,10 @@ do {
     let recs: [(log: String, subs: [String])] = [("L1", ["a"]), ("L2", ["b"]), ("L3", ["a", "c"])]
     check("派它的那一轮：最后一个派过它的", R.spawnLog(tu: "a", records: recs) == "L3")
     check("不在本机：nil", R.spawnLog(tu: "zz", records: recs) == nil)
+    check("本机认得：用本机的", R.openLog(local: "L3", server: "S1") == "L3")
+    check("⭐ 本机不认得（重装过）：用服务端给的", R.openLog(local: nil, server: "S1") == "S1")
+    check("⭐ 服务端给空串：照旧不在本机", R.openLog(local: nil, server: "") == nil)
+    check("老服务端没有这个键：照旧不在本机", R.openLog(local: nil, server: nil) == nil)
 }
 
 // MARK: ⑦ 网页视图池

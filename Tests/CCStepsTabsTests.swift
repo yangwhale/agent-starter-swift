@@ -326,6 +326,13 @@ nonisolated func fromNonisolated() -> Int {
 }
 check("从 nonisolated 上下文能用（编译过就算过）", fromNonisolated() == 1)
 
+// 重装过 App：那一轮从服务端拉回来不带 spawns，按快照补上才有它的 tab（2026-12-30）
+var pulled = CCTurnSteps.Record(log: "S1")
+_ = pulled.ingest(.init(log: "S1", n: 0, lines: ["🔧 Bash: `ls`"]))
+check("补之前：没有它的 tab，选中退回主助手", S.resolve("gpu", in: S.tabs(pulled)) == "")
+pulled.mergeSpawns([.init(sub: "gpu", desc: "gpu", bg: true)])
+check("⭐ 补上以后能选中它", S.resolve("gpu", in: S.tabs(pulled)) == "gpu")
+
 // 在等人点名（2026-12-30）
 check("⭐ 在等的点", S.dot(st: "waiting", bg: true, turnOver: true) == .waiting)
 check("⭐ 在等单独一桶，不进在跑也不进完成",

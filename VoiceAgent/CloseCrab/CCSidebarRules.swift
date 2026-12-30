@@ -633,6 +633,12 @@ nonisolated extension CCSidebarRules {
     static func spawnLog(tu: String, records: [(log: String, subs: [String])]) -> String? {
         records.last { $0.subs.contains(tu) }?.log
     }
+
+    /// 点这个子助手该打开哪一轮：本机认得就用本机的，不认得（重装 / 重开过 App）用服务端给的 `tasks[].log`（2026-12-30）。
+    /// 两边都没有（老服务端没这个键、服务端也不知道时是空串）⇒ nil，照旧「这一轮的步骤不在本机」。
+    static func openLog(local: String?, server: String?) -> String? {
+        [local, server].compactMap { $0 }.first { !$0.isEmpty }
+    }
 }
 
 // MARK: - 网页视图池（全 App 最多 3 个活着的浏览器 WKWebView）

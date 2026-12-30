@@ -564,9 +564,17 @@ enum CCSidebarTasks {
         return CCSidebarRules.spawnLog(tu: tu, records: recs)
     }
 
-    /// 打开派它的那一轮的步骤 tab，并直接选中这个子助手。
-    static func open(_ slot: CCRoomSlot, tu: String) -> Bool {
-        guard let log = spawnLog(slot.botStatus, tu: tu) else { return false }
+    static func openLog(_ s: CCBotStatus, job: CCBotStatus.Job) -> String? {
+        CCSidebarRules.openLog(local: spawnLog(s, tu: job.tu ?? job.id), server: job.log)
+    }
+
+    /// 打开派它的那一轮的步骤 tab，并直接选中这个子助手。本机没有那一轮就边开边拉。
+    static func open(_ slot: CCRoomSlot, job: CCBotStatus.Job) -> Bool {
+        let tu = job.tu ?? job.id
+        guard let log = openLog(slot.botStatus, job: job) else { return false }
+        if spawnLog(slot.botStatus, tu: tu) == nil {
+            Task { @MainActor in await slot.botStatus.adopt(job, log: log) }
+        }
         CCSidebarStore.shared.openSteps(slot.name, CCStepsRoute(log: log, sub: tu, title: "这一轮"))
         return true
     }
@@ -650,10 +658,9 @@ private struct CCSidebarTaskRow: View {
     private var waiting: Bool { now == "waiting" }
 
     var body: some View {
-        let tu = job.tu ?? job.id
-        let canOpen = job.sub && CCSidebarTasks.spawnLog(slot.botStatus, tu: tu) != nil
+        let canOpen = job.sub && CCSidebarTasks.openLog(slot.botStatus, job: job) != nil
         Button {
-            if !CCSidebarTasks.open(slot, tu: tu) { missing = true }
+            if !canOpen || !CCSidebarTasks.open(slot, job: job) { missing = true }
         } label: {
             HStack(alignment: .top, spacing: 8) {
                 CCStepsDot(color: color, hollow: waiting).frame(width: 7, height: 7).padding(.top, 5)
