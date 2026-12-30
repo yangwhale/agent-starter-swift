@@ -241,15 +241,22 @@ final class CCRoomIcons {
         if trimmed.isEmpty { next.removeValue(forKey: room) } else { next[room] = trimmed }
         map = next
         UserDefaults.standard.set(next, forKey: Self.key)
+        #if os(iOS) && canImport(WatchConnectivity)
+            CCWatchLink.shared.notifyAvatarsChanged()
+        #endif
     }
 
     private func setLocal(_ icon: String, for room: String) {
-        var next = map
         let trimmed = icon.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { next.removeValue(forKey: room) } else { next[room] = trimmed }
         if !trimmed.isEmpty { dropFaceSkin(room) }   // 换成 emoji 了，活脸让位
+        guard (map[room] ?? "") != trimmed else { return }
+        var next = map
+        if trimmed.isEmpty { next.removeValue(forKey: room) } else { next[room] = trimmed }
         map = next
         UserDefaults.standard.set(next, forKey: Self.key)
+        #if os(iOS) && canImport(WatchConnectivity)
+            CCWatchLink.shared.notifyAvatarsChanged()
+        #endif
     }
 }
 

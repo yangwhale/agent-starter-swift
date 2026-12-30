@@ -134,5 +134,28 @@ check("没有房间：认（按钮要变灰）", W.stateIsForPicked("", picked: 
 check("还没有结果的回执不当成结果", W.parseVoiceResult([W.kind: W.voicePending, W.clipID: "C9"]) == nil)
 check("⭐ 问结果的间隔比超时短", W.voiceCheckInterval * 3 < W.voiceResultTimeout)
 
+// MARK: - ⑤ 大圆点头像 emoji（2026-12-30）
+
+let allKeys = [W.kind, W.phase, W.room, W.seq, W.dataKey, W.clipID, W.ok, W.why,
+               W.rooms, W.names, W.avatars, W.askTexts, W.askShorts, W.textKey, W.mutedKey, W.noteKey]
+check("头像键不跟任何已有键撞", Set(allKeys).count == allKeys.count)
+let avEmoji = W.watchAvatar(reachable: true, phonePhase: .idle, note: .idle, avatar: "🤖", displayName: "Jarvis", room: "jarvis")
+check("⭐ 待机有 emoji ⇒ 显示 emoji", avEmoji?.glyph == "🤖" && avEmoji?.isCustom == true)
+let avTrim = W.watchAvatar(reachable: true, phonePhase: .idle, note: .idle, avatar: " 🐰 \n", displayName: "Bunny", room: "bunny")
+check("emoji 去掉首尾空白", avTrim?.glyph == "🐰" && avTrim?.isCustom == true)
+let avZWJ = W.watchAvatar(reachable: true, phonePhase: .idle, note: .idle, avatar: "🐻‍❄️", displayName: "Bear", room: "bear")
+check("复合 emoji 完整保留", avZWJ?.glyph == "🐻‍❄️" && avZWJ?.isCustom == true)
+let avZh = W.watchAvatar(reachable: true, phonePhase: .idle, note: .idle, avatar: nil, displayName: "小爱同学", room: "xiaoaitongxue")
+check("⭐ 无头像 ⇒ 显示名首字（中文）", avZh?.glyph == "小" && avZh?.isCustom == false)
+let avEn = W.watchAvatar(reachable: true, phonePhase: .idle, note: .idle, avatar: "   ", displayName: "", room: "jarvis")
+check("⭐ 空白头像且无显示名 ⇒ 房间名首字大写", avEn?.glyph == "J" && avEn?.isCustom == false)
+check("无头像无名字无房间 ⇒ nil", W.watchAvatar(reachable: true, phonePhase: .idle, note: .idle, avatar: nil, displayName: "", room: "") == nil)
+check("未收到首包且无房间 ⇒ nil", W.watchAvatar(reachable: true, phonePhase: nil, note: .idle, avatar: nil, displayName: "", room: "") == nil)
+check("⭐ 手机没连上 ⇒ 让位给断线图标", W.watchAvatar(reachable: false, phonePhase: .idle, note: .idle, avatar: "🤖", displayName: "Jarvis", room: "jarvis") == nil)
+check("⭐ 没房间 ⇒ 让位给无房间图标", W.watchAvatar(reachable: true, phonePhase: .noRoom, note: .idle, avatar: "🤖", displayName: "Jarvis", room: "jarvis") == nil)
+let busyNotes: [CCVoiceNotePhase] = [.starting, .recording, .sending, .sent, .tooShort, .cancelled, .failed("err")]
+check("⭐ 录音 / 发送 / 结果 / 失败 ⇒ 全都让位不盖住状态图标",
+      busyNotes.allSatisfy { W.watchAvatar(reachable: true, phonePhase: .idle, note: $0, avatar: "🤖", displayName: "Jarvis", room: "jarvis") == nil })
+
 print("通过 \(passed) 条，失败 \(failed) 条")
 exit(failed == 0 ? 0 : 1)

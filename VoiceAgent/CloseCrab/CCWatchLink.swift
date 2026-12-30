@@ -53,6 +53,7 @@ final class CCWatchLink {
     private var lastNote = ""
     private var lastAsk: [String] = []
     private var lastMuted = false
+    private var lastAvatars: [String: String] = [:]
     private var askPoller: Task<Void, Never>?
 
     /// 手表 App 此刻在不在前台（手机这边看 WCSession 可达 ＝ 手表 App 开着）。
@@ -317,19 +318,38 @@ final class CCWatchLink {
 
     // MARK: - 发
 
+    func notifyAvatarsChanged() {
+        guard rooms != nil else { return }
+        push(force: false)
+    }
+
+    private func currentAvatars() -> [String: String] {
+        let iconMap = CCRoomIcons.shared.map
+        var out: [String: String] = [:]
+        for slot in rooms?.slots ?? [] {
+            if let v = iconMap[slot.name]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+                out[slot.name] = v
+            }
+        }
+        return out
+    }
+
     private func push(force: Bool) {
-        let (phase, room) = currentPhase()
+        let (phase, _) = currentPhase()
         let note = CCWatchProtocol.encodeNote((heldSlot ?? target)?.voiceNote.phase ?? .idle)
         let muted = target?.isMuted ?? false
-        guard force || phase != lastPushed || note != lastNote || currentAsk().map(\.text) != lastAsk
-                || muted != lastMuted else { return }
+        let ask = currentAsk().map(\.text)
+        let avatars = currentAvatars()
+        guard force || phase != lastPushed || note != lastNote || ask != lastAsk
+                || muted != lastMuted || avatars != lastAvatars else { return }
         lastNote = note
         lastMuted = muted
+        lastAvatars = avatars
         if phase == .live, lastPushed != .live {
             print("[CCWatchLink] 通了 → 推 live")
         }
         lastPushed = phase
-        lastAsk = currentAsk().map(\.text)
+        lastAsk = ask
         let msg = stateMessage()
         let session = WCSession.default
         guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else {
@@ -355,6 +375,7 @@ final class CCWatchLink {
         let (phase, room) = currentPhase()
         let note = CCWatchProtocol.encodeNote((heldSlot ?? target)?.voiceNote.phase ?? .idle)
         let ask = currentAsk()
+        let roomNames = rooms?.slots.map(\.name) ?? []
         seq += 1
         return [
             CCWatchProtocol.kind: CCWatchProtocol.state,
@@ -364,9 +385,10 @@ final class CCWatchLink {
             CCWatchProtocol.noteKey: note,
             CCWatchProtocol.askTexts: ask.map(\.text),
             CCWatchProtocol.askShorts: ask.map(\.short),
-            CCWatchProtocol.rooms: rooms?.slots.map(\.name) ?? [],
-            CCWatchProtocol.names: Dictionary((rooms?.slots.map(\.name) ?? []).map { ($0, CCBotName.display($0)) },
+            CCWatchProtocol.rooms: roomNames,
+            CCWatchProtocol.names: Dictionary(roomNames.map { ($0, CCBotName.display($0)) },
                                               uniquingKeysWith: { a, _ in a }),
+            CCWatchProtocol.avatars: currentAvatars(),
             CCWatchProtocol.mutedKey: target?.isMuted ?? false,
         ]
     }

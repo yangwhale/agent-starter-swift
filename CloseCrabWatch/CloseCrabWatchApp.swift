@@ -63,6 +63,8 @@ final class CCWatchModel {
     private(set) var rooms: [String] = []
     /// 房间名 → 显示名（手机推过来；旧版手机不带 ＝ 空，退回房间名）。
     private(set) var names: [String: String] = [:]
+    /// 房间名 → 头像 emoji（手机推过来；未设或旧版手机不带 ＝ 缺键，退回首字）。
+    private(set) var avatars: [String: String] = [:]
 
     /// 写在表上的名字：显示名，没有就房间名。
     func display(_ room: String) -> String {
@@ -579,10 +581,11 @@ final class CCWatchModel {
             if ok || reachable { lastReachable = .now }   // 从可达变不可达那一刻也记，宽限从这时算
             reachable = ok
             if ok { hello(); retryNowIfPending() }
-        case .state(let raw, let room, let texts, let shorts, let rooms, let names, let muted):
+        case .state(let raw, let room, let texts, let shorts, let rooms, let names, let avatars, let muted):
             guard let p = CCWatchProtocol.Phase(rawValue: raw) else { return }
             self.rooms = rooms
             self.names = names
+            self.avatars = avatars
             // 刚左右滑换过人，手机那份还是上一个人的：等下一份
             guard CCWatchProtocol.stateIsForPicked(room, picked: picked, rooms: rooms) else { return }
             phase = p
@@ -613,7 +616,7 @@ nonisolated final class CCWatchSideForwarder: NSObject, WCSessionDelegate, @unch
     enum Event: Sendable {
         case reachable(Bool)
         case state(phase: String, room: String, askTexts: [String], askShorts: [String], rooms: [String],
-                   names: [String: String], muted: Bool)
+                   names: [String: String], avatars: [String: String], muted: Bool)
         case voiceResult(CCWatchProtocol.VoiceResult)
         /// 录音没传到手机（`transferFile` 自己报的错）
         case transferFailed(id: String, why: String)
@@ -645,6 +648,7 @@ nonisolated final class CCWatchSideForwarder: NSObject, WCSessionDelegate, @unch
                        askShorts: msg[CCWatchProtocol.askShorts] as? [String] ?? [],
                        rooms: msg[CCWatchProtocol.rooms] as? [String] ?? [],
                        names: msg[CCWatchProtocol.names] as? [String: String] ?? [:],
+                       avatars: msg[CCWatchProtocol.avatars] as? [String: String] ?? [:],
                        muted: msg[CCWatchProtocol.mutedKey] as? Bool ?? false))
     }
 

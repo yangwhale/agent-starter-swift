@@ -30,6 +30,12 @@ struct CCWatchTalkView: View {
 
     private var spinning: Bool { look.tone == .warming || look.tone == .busy }
 
+    private var avatar: (glyph: String, isCustom: Bool)? {
+        CCWatchProtocol.watchAvatar(reachable: model.shownReachable, phonePhase: model.phase,
+                                    note: model.note, avatar: model.avatars[model.room],
+                                    displayName: model.display(model.room), room: model.room)
+    }
+
     @Environment(\.isLuminanceReduced) private var dimmed
 
     var body: some View {
@@ -142,6 +148,14 @@ struct CCWatchTalkView: View {
             VStack(spacing: 2) {
                 if spinning {
                     ProgressView().tint(.white)
+                } else if let badge = avatar {
+                    Text(verbatim: badge.glyph)
+                        .font(.system(size: badge.isCustom ? 34 : 28,
+                                      weight: badge.isCustom ? .regular : .bold,
+                                      design: .rounded))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .accessibilityHidden(true)
                 } else {
                     Image(systemName: look.icon)
                         .font(.system(size: 24, weight: .semibold))

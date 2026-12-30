@@ -113,6 +113,8 @@ nonisolated enum CCWatchProtocol {
     /// 房间名 → 显示名（2026-12-20，服务端注册的名片，`CCBotName.display`）。手表照着写名字；
     /// 旧版手机不带 ⇒ 手表退回房间名。房间名本身（选人、发录音）不变。
     static let names = "rn"
+    /// 房间名 → 头像 emoji（只放有值的房间；未设或旧版手机不带 ⇒ 手表退回显示名/房间名首字）。
+    static let avatars = "ra"
     static let pick = "pick"
     /// 横着拖过这么多 pt（且明显比竖着拖得多）才算换人，免得按住说话时手指一晃就换掉。
     static let swipeDistance: Double = 30
@@ -182,6 +184,19 @@ nonisolated enum CCWatchProtocol {
         }
         let title = look.label
         return (title, room, look.icon, look.tone)
+    }
+
+    /// 大圆点在可用待机时显示的头像字符（有自定义 emoji 用它，否则取显示名/房间名首字大写）。
+    /// 断线、没房间、录音中、发送中、取消或结果提示时返回 nil，让位给状态图标和转圈。
+    static func watchAvatar(reachable: Bool, phonePhase: Phase?, note: CCVoiceNotePhase,
+                            avatar: String?, displayName: String, room: String) -> (glyph: String, isCustom: Bool)? {
+        guard reachable, phonePhase != .noRoom, note == .idle else { return nil }
+        let trimmed = (avatar ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return (trimmed, true) }
+        let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = name.isEmpty ? room.trimmingCharacters(in: .whitespacesAndNewlines) : name
+        guard let first = source.first else { return nil }
+        return (first.uppercased(), false)
     }
 
     // MARK: 手表当联动按钮（Chris 2026-12-07 17:53：手表不录音）
