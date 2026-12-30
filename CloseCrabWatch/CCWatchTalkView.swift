@@ -37,6 +37,8 @@ struct CCWatchTalkView: View {
     }
 
     @Environment(\.isLuminanceReduced) private var dimmed
+    @State private var crownDetent = 0
+    @FocusState private var crownFocused: Bool
 
     var body: some View {
         // 12-08 17:17 退回系统工具栏的四个角位（Chris：自己排的那版把整个上排占了、时间被挤走，
@@ -64,6 +66,25 @@ struct CCWatchTalkView: View {
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
             }
+                .focusable()
+                .focusEffectDisabled()
+                .focused($crownFocused)
+                .digitalCrownRotation(
+                    detent: $crownDetent,
+                    from: 0,
+                    through: CCWatchProtocol.crownSpan - 1,
+                    by: 1,
+                    sensitivity: .low,
+                    isContinuous: true,
+                    isHapticFeedbackEnabled: false
+                )
+                .onChange(of: crownDetent) { old, new in
+                    model.stepRoom(by: CCWatchProtocol.crownStep(from: old, to: new))
+                }
+                .onAppear { crownFocused = true }
+                .onChange(of: dimmed) { _, isDimmed in
+                    if !isDimmed { crownFocused = true }
+                }
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         corner("gobackward.10", "倒退 10 秒", CCWatchProtocol.seekBack)

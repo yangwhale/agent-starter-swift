@@ -199,6 +199,18 @@ final class CCWatchModel {
         swiped = true
         discardRecording()
         note = .idle
+        selectRoom(next)
+    }
+
+    /// 转表冠切到上/下一个房间；录音中或发送中不响应，避免误切。
+    func stepRoom(by step: Int) {
+        guard step != 0, CCWatchProtocol.crownCanSwitch(note: note),
+              let next = CCWatchProtocol.neighbor(of: room, in: rooms, step: step),
+              next != room else { return }
+        selectRoom(next)
+    }
+
+    private func selectRoom(_ next: String) {
         room = next
         picked = next
         UserDefaults.standard.set(next, forKey: Self.pickedKey)

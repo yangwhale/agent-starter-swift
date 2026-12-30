@@ -172,5 +172,18 @@ check("高度更窄时按高度减 8 取整", W.watchCircleDiameter(width: 205, 
 check("极小尺寸保底 64pt", W.watchCircleDiameter(width: 100, height: 50) == 64)
 check("左右竖条预留宽能放下两条竖条加间距", W.askBarReserve >= W.askBarWidth * 2 + 12)
 
+// MARK: - ⑦ 表冠切房间（2026-12-30）
+
+check("表冠前转一格 ⇒ +1", W.crownStep(from: 0, to: 1, span: 100) == 1)
+check("表冠后转一格 ⇒ -1", W.crownStep(from: 1, to: 0, span: 100) == -1)
+check("⭐ 表冠跨界 99 → 0 ⇒ +1", W.crownStep(from: 99, to: 0, span: 100) == 1)
+check("⭐ 表冠跨界 0 → 99 ⇒ -1", W.crownStep(from: 0, to: 99, span: 100) == -1)
+check("表冠没动 ⇒ 0", W.crownStep(from: 5, to: 5, span: 100) == 0)
+check("表冠 span <= 0 ⇒ 0", W.crownStep(from: 0, to: 1, span: 0) == 0)
+check("⭐ 准备 / 录音 / 发送中禁止表冠切房间",
+      !W.crownCanSwitch(note: .starting) && !W.crownCanSwitch(note: .recording) && !W.crownCanSwitch(note: .sending))
+check("⭐ 待机与结果提示允许表冠切房间",
+      W.crownCanSwitch(note: .idle) && W.crownCanSwitch(note: .sent) && W.crownCanSwitch(note: .failed("x")))
+
 print("通过 \(passed) 条，失败 \(failed) 条")
 exit(failed == 0 ? 0 : 1)

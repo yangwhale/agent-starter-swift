@@ -225,6 +225,24 @@ nonisolated enum CCWatchProtocol {
         max(64, floor(min(width - askBarReserve, height - 8)))
     }
 
+    /// 表冠离散刻度环长度（固定常量，不随 rooms 数量变动，避免加载名单时触发误切）。
+    static let crownSpan = 100
+
+    /// 表冠环形刻度差值（取最短有符号步数，支持 99 ↔ 0 首尾相接）。
+    static func crownStep(from old: Int, to new: Int, span: Int = crownSpan) -> Int {
+        guard span > 0 else { return 0 }
+        let half = span / 2
+        var d = (new - old) % span
+        if d > half { d -= span }
+        if d < -half { d += span }
+        return d
+    }
+
+    /// 表冠此刻是否允许切房间：按住准备/录音中、发送中不响应，防止误切或重试发错房间。
+    static func crownCanSwitch(note: CCVoiceNotePhase) -> Bool {
+        !note.isHeld && note != .sending
+    }
+
     // MARK: 手表当联动按钮（Chris 2026-12-07 17:53：手表不录音）
     //
     // 手表大按钮按下 = 手机说话条按下（手机用当前设备的麦录），松手 = 手机松手（多录 200 ms 后发）。
