@@ -239,8 +239,44 @@ do {
     check("快甩位移太小（< 16pt）不提交", W.pageSwipeTarget(edge: .leading, offset: 10, predictedOffset: 150, pageWidth: 200) == 0)
     check("长按确认时长为 0.15 秒", W.holdToRecordDelay == 0.15)
     check("⭐ 确认期内轻微抖动不放弃", !W.holdShouldAbort(dx: 8, dy: -10))
-    check("⭐ 确认期内横向移 16pt 放弃录音", W.holdShouldAbort(dx: 16, dy: 0) && W.holdShouldAbort(dx: -20, dy: 2))
-    check("⭐ 确认期内竖向移 28pt 放弃录音", W.holdShouldAbort(dx: 0, dy: -28))
+    check("⭐ 确认期内横向移 12pt 放弃录音", W.holdShouldAbort(dx: 12, dy: 0) && W.holdShouldAbort(dx: -20, dy: 2))
+    check("⭐ 确认期内竖向移 24pt 放弃录音", W.holdShouldAbort(dx: 0, dy: -24))
+
+    check("⭐ 落点交界处（x == edgeWidth）优先归边缘不进圆点",
+          W.classifyTouch(x: 38, y: 70, pageWidth: 205, pageHeight: 140, edgeWidth: 38, circleDiameter: 129) == .edge(.leading))
+    check("⭐ 右缘落点（含交界）只归边缘",
+          W.classifyTouch(x: 167, y: 70, pageWidth: 205, pageHeight: 140, edgeWidth: 38, circleDiameter: 129) == .edge(.trailing)
+          && W.classifyTouch(x: 195, y: 70, pageWidth: 205, pageHeight: 140, edgeWidth: 38, circleDiameter: 129) == .edge(.trailing))
+    check("⭐ 居中圆点内部归 circle",
+          W.classifyTouch(x: 102.5, y: 70, pageWidth: 205, pageHeight: 140, edgeWidth: 38, circleDiameter: 129) == .circle)
+    check("⭐ 非边缘且在圆点外四角归 none（不触圆点）",
+          W.classifyTouch(x: 50, y: 2, pageWidth: 205, pageHeight: 140, edgeWidth: 38, circleDiameter: 129) == .none)
+
+    var g = W.HoldGate()
+    check("⭐ 空闲时 cancel 不触发计时器", !g.armed && g.cancel() == .none)
+    check("⭐ 确认期内按下 ⇒ schedule(0.15)", g.begin(canStart: true, isHeld: false) == .schedule(0.15) && g.armed)
+    check("⭐ 确认期内抬手 ⇒ cancelTimer（静默放弃，不走 release）", g.end() == .cancelTimer && !g.armed)
+    check("⭐ 确认期内抬手后晚到的计时器不触发录音", g.timerFired(canStart: true) == .none)
+
+    _ = g.begin(canStart: true, isHeld: false)
+    check("⭐ 确认期内横滑 ⇒ cancelTimer 并锁定本次触摸", g.move(dx: -14, dy: 0) == .cancelTimer && g.aborted)
+    check("横滑放弃后同一次触摸再按不重触发", g.begin(canStart: true, isHeld: false) == .none)
+    check("横滑放弃后晚到的计时器不触发录音", g.timerFired(canStart: true) == .none)
+    check("⭐ 横滑放弃后抬手 ⇒ none（静默，不走 release）", g.end() == .none && !g.aborted)
+
+    _ = g.begin(canStart: true, isHeld: false)
+    check("⭐ 翻页锁定调用 cancel() 取消计时器且不锁死下一次按住",
+          g.cancel() == .cancelTimer && !g.armed && !g.aborted)
+    check("翻页锁定后晚到计时器静默，下一次按住仍可正常启动",
+          g.timerFired(canStart: true) == .none && g.begin(canStart: true, isHeld: false) == .schedule(0.15))
+    _ = g.end()
+
+    _ = g.begin(canStart: true, isHeld: false)
+    check("⭐ 满 0.15 秒后计时器触发 startRecording", g.timerFired(canStart: true) == .startRecording && !g.armed)
+    check("⭐ 开录后抬手 ⇒ releaseRecording", g.end() == .releaseRecording)
+
+    _ = g.begin(canStart: true, isHeld: false)
+    check("计时器到期时已不可说 ⇒ none", g.timerFired(canStart: false) == .none && !g.armed)
 }
 
 print("通过 \(passed) 条，失败 \(failed) 条")

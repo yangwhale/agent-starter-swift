@@ -36,10 +36,13 @@ struct CCWatchTalkView: View {
                                     displayName: model.display(model.room), room: model.room)
     }
 
-    private enum EdgeDragLock {
-        case pending
-        case locked(CCWatchProtocol.WatchEdge)
-        case rejected
+    /// 单次触摸的互斥归属：由静止外层容器统一分发，边缘起滑与大圆点绝不同时激活。
+    private enum ActiveTouch: Equatable {
+        case none
+        case edgePending(CCWatchProtocol.WatchEdge)
+        case edgeLocked(CCWatchProtocol.WatchEdge)
+        case circle
+        case ignored
     }
 
     private static let pageGap: CGFloat = 16
@@ -49,7 +52,8 @@ struct CCWatchTalkView: View {
     @State private var crownDetent = 0
     @FocusState private var crownFocused: Bool
     @State private var pageOffset: CGFloat = 0
-    @State private var edgeLock: EdgeDragLock = .pending
+    @State private var activeTouch: ActiveTouch = .none
+    @GestureState private var gestureAlive = false
     @State private var isPaging = false
     @State private var isSettlingPage = false
     @State private var settleToken: UUID?
@@ -88,8 +92,24 @@ struct CCWatchTalkView: View {
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
                 .contentShape(Rectangle())
-                .simultaneousGesture(edgeSwipeGesture(pageWidth: geo.size.width, pageStep: pageStep, edgeWidth: edgeWidth))
+                .simultaneousGesture(pageTouchGesture(
+                    size: geo.size, pageStep: pageStep, edgeWidth: edgeWidth, diameter: diameter
+                ))
             }
+                .onChange(of: gestureAlive) { was, now in
+                    // 系统取消手势（通知/捂屏）不会回调 onEnded；这里补清未结束的触摸，防止残留计时器误录。
+                    guard was, !now, activeTouch != .none else { return }
+                    let mode = activeTouch
+                    activeTouch = .none
+                    switch mode {
+                    case .circle:
+                        model.touchUp()
+                    case .edgePending, .edgeLocked:
+                        resetPaging()
+                    case .none, .ignored:
+                        break
+                    }
+                }
                 .focusable()
                 .focusEffectDisabled()
                 .focused($crownFocused)
@@ -220,20 +240,44 @@ struct CCWatchTalkView: View {
         .frame(width: size.width, height: size.height)
     }
 
-    private func edgeSwipeGesture(pageWidth: CGFloat, pageStep: CGFloat, edgeWidth: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 8, coordinateSpace: .local)
+    private func pageTouchGesture(size: CGSize, pageStep: CGFloat, edgeWidth: CGFloat, diameter: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .updating($gestureAlive) { _, state, _ in
+                state = true
+            }
             .onChanged { v in
-                guard canPage, !isSettlingPage else { return }
-                switch edgeLock {
-                case .rejected:
-                    return
-                case .pending:
-                    guard let edge = CCWatchProtocol.edgeSwipeStart(
+                if activeTouch == .none {
+                    guard !isPaging, !isSettlingPage else {
+                        activeTouch = .ignored
+                        return
+                    }
+                    switch CCWatchProtocol.classifyTouch(
                         x: Double(v.startLocation.x),
-                        pageWidth: Double(pageWidth),
-                        edgeWidth: Double(edgeWidth)
-                    ) else {
-                        edgeLock = .rejected
+                        y: Double(v.startLocation.y),
+                        pageWidth: Double(size.width),
+                        pageHeight: Double(size.height),
+                        edgeWidth: Double(edgeWidth),
+                        circleDiameter: Double(diameter)
+                    ) {
+                    case let .edge(edge):
+                        model.cancelPendingHold()
+                        activeTouch = canPage ? .edgePending(edge) : .ignored
+                    case .circle:
+                        activeTouch = .circle
+                        model.touchDown()
+                    case .none:
+                        activeTouch = .ignored
+                    }
+                }
+
+                switch activeTouch {
+                case .none, .ignored:
+                    return
+                case .circle:
+                    model.touchMove(dx: Double(v.translation.width), dy: Double(v.translation.height))
+                case let .edgePending(edge):
+                    guard canPage else {
+                        activeTouch = .ignored
                         return
                     }
                     guard let locked = CCWatchProtocol.edgeSwipeShouldLock(
@@ -242,63 +286,71 @@ struct CCWatchTalkView: View {
                         dy: Double(v.translation.height)
                     ) else { return }
                     if locked {
-                        edgeLock = .locked(edge)
+                        model.cancelPendingHold()
+                        activeTouch = .edgeLocked(edge)
                         isPaging = true
                         settleToken = nil
                         pageOffset = clampedOffset(v.translation.width, edge: edge, pageStep: pageStep)
                     } else {
-                        edgeLock = .rejected
+                        activeTouch = .ignored
                     }
-                case .locked(let edge):
+                case let .edgeLocked(edge):
+                    guard canPage else {
+                        resetPaging()
+                        return
+                    }
                     pageOffset = clampedOffset(v.translation.width, edge: edge, pageStep: pageStep)
                 }
             }
             .onEnded { v in
-                let lock = edgeLock
-                edgeLock = .pending
-                guard case .locked(let edge) = lock else {
+                let mode = activeTouch
+                activeTouch = .none
+                switch mode {
+                case .circle:
+                    model.touchUp()
+                case .none, .ignored, .edgePending:
                     if !isSettlingPage { isPaging = false }
-                    return
-                }
-                guard canPage else {
-                    resetPaging()
-                    return
-                }
-                let target = CCWatchProtocol.pageSwipeTarget(
-                    edge: edge,
-                    offset: Double(pageOffset),
-                    predictedOffset: Double(v.predictedEndTranslation.width),
-                    pageWidth: Double(pageStep)
-                )
-                let token = UUID()
-                settleToken = token
-                isSettlingPage = true
-                if target != 0,
-                   let nextRoom = CCWatchProtocol.neighbor(of: model.room, in: model.rooms, step: target),
-                   nextRoom != model.room {
-                    let finalOffset: CGFloat = target == 1 ? -pageStep : pageStep
-                    withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.9),
-                                  completionCriteria: .logicallyComplete) {
-                        pageOffset = finalOffset
-                    } completion: {
-                        guard settleToken == token else { return }
-                        var tx = Transaction()
-                        tx.disablesAnimations = true
-                        withTransaction(tx) {
-                            model.switchRoom(to: nextRoom)
-                            pageOffset = 0
-                            isSettlingPage = false
-                        }
-                        Task { isPaging = false }
+                case let .edgeLocked(edge):
+                    guard canPage else {
+                        resetPaging()
+                        return
                     }
-                } else {
-                    withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.86),
-                                  completionCriteria: .logicallyComplete) {
-                        pageOffset = 0
-                    } completion: {
-                        guard settleToken == token else { return }
-                        isSettlingPage = false
-                        Task { isPaging = false }
+                    let target = CCWatchProtocol.pageSwipeTarget(
+                        edge: edge,
+                        offset: Double(pageOffset),
+                        predictedOffset: Double(v.predictedEndTranslation.width),
+                        pageWidth: Double(pageStep)
+                    )
+                    let token = UUID()
+                    settleToken = token
+                    isSettlingPage = true
+                    if target != 0,
+                       let nextRoom = CCWatchProtocol.neighbor(of: model.room, in: model.rooms, step: target),
+                       nextRoom != model.room {
+                        let finalOffset: CGFloat = target == 1 ? -pageStep : pageStep
+                        withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.9),
+                                      completionCriteria: .logicallyComplete) {
+                            pageOffset = finalOffset
+                        } completion: {
+                            guard settleToken == token else { return }
+                            var tx = Transaction()
+                            tx.disablesAnimations = true
+                            withTransaction(tx) {
+                                model.switchRoom(to: nextRoom)
+                                pageOffset = 0
+                                isSettlingPage = false
+                            }
+                            Task { isPaging = false }
+                        }
+                    } else {
+                        withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.86),
+                                      completionCriteria: .logicallyComplete) {
+                            pageOffset = 0
+                        } completion: {
+                            guard settleToken == token else { return }
+                            isSettlingPage = false
+                            Task { isPaging = false }
+                        }
                     }
                 }
             }
@@ -313,7 +365,8 @@ struct CCWatchTalkView: View {
 
     private func resetPaging() {
         settleToken = nil
-        edgeLock = .pending
+        if case .edgePending = activeTouch { activeTouch = gestureAlive ? .ignored : .none }
+        if case .edgeLocked = activeTouch { activeTouch = gestureAlive ? .ignored : .none }
         isSettlingPage = false
         isPaging = false
         var tx = Transaction()
@@ -325,16 +378,6 @@ struct CCWatchTalkView: View {
 
     private func talkButton(diameter: CGFloat) -> some View {
         circleVisual(roomName: model.room, diameter: diameter, isCurrent: true)
-            .contentShape(Circle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { v in
-                        guard !isPaging, !isSettlingPage else { return }
-                        model.touchDown()
-                        model.touchMove(dx: Double(v.translation.width), dy: Double(v.translation.height))
-                    }
-                    .onEnded { _ in model.touchUp() }
-            )
             .sensoryFeedback(.impact, trigger: model.pressing) { _, now in !now }
     }
 

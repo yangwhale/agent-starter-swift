@@ -76,9 +76,8 @@ final class CCWatchModel {
     /// 表上选的房间，记在表上（重开 App 还是它）。空 ＝ 还没选过，跟手机当前房间。
     @ObservationIgnored private var picked = UserDefaults.standard.string(forKey: CCWatchModel.pickedKey) ?? ""
     private static let pickedKey = "cc.watch.room"
-    /// 大圆点 0.15 秒按住确认期状态（防误触/横滑先震先录）。
-    @ObservationIgnored private var holdArmed = false
-    @ObservationIgnored private var holdAborted = false
+    /// 大圆点 0.15 秒按住确认期状态机（防误触/横滑先震先录）。
+    @ObservationIgnored private var holdGate = CCWatchProtocol.HoldGate()
     @ObservationIgnored private var holdTask: Task<Void, Never>?
     @ObservationIgnored private var crownPending = 0
 
@@ -215,7 +214,7 @@ final class CCWatchModel {
     }
 
     private func selectRoom(_ next: String) {
-        cancelPendingHold(abortCurrentTouch: holdArmed)
+        cancelPendingHold(abortCurrentTouch: holdGate.armed)
         crownPending = 0
         if next != room {
             // 避免旧房间的 askBar 在新房间划入后闪回，等手机推新房间状态再显示。
@@ -262,46 +261,54 @@ final class CCWatchModel {
 
     // MARK: - 手指
 
-    /// 大圆点按下：先进入 0.15 秒确认期，期间不缩、不震、不录；确认期内大幅移动则放弃。
+    /// 大圆点按下：先进入 0.15 秒确认期，期间不缩、不震、不录；确认期内大幅移动或抬手静默放弃。
     func touchDown() {
-        guard !holdArmed, !holdAborted, !note.isHeld, canTalk, note.acceptsPress else { return }
-        holdArmed = true
+        guard case let .schedule(delay) = holdGate.begin(
+            canStart: canTalk && note.acceptsPress, isHeld: note.isHeld
+        ) else { return }
         holdTask?.cancel()
         holdTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(CCWatchProtocol.holdToRecordDelay))
-            guard !Task.isCancelled, let self, self.holdArmed, !self.holdAborted else { return }
-            self.holdArmed = false
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
             self.holdTask = nil
-            self.press()
+            if self.holdGate.timerFired(canStart: self.canTalk && self.note.acceptsPress) == .startRecording {
+                self.press()
+            }
         }
     }
 
     func touchMove(dx: Double, dy: Double) {
-        if holdArmed {
-            if CCWatchProtocol.holdShouldAbort(dx: dx, dy: dy) {
-                cancelPendingHold(abortCurrentTouch: true)
+        switch holdGate.move(dx: dx, dy: dy) {
+        case .cancelTimer:
+            holdTask?.cancel()
+            holdTask = nil
+        case .none:
+            if !holdGate.armed, note.isHeld {
+                drag(dy: dy)
             }
-            return
-        }
-        if note.isHeld {
-            drag(dy: dy)
+        case .schedule, .startRecording, .releaseRecording:
+            break
         }
     }
 
     func touchUp() {
-        if holdArmed || holdAborted {
-            cancelPendingHold()
-            holdAborted = false
-            return
+        switch holdGate.end() {
+        case .cancelTimer:
+            holdTask?.cancel()
+            holdTask = nil
+        case .releaseRecording:
+            if note.isHeld { release() }
+        case .none, .schedule, .startRecording:
+            break
         }
-        release()
     }
 
-    private func cancelPendingHold(abortCurrentTouch: Bool = false) {
-        holdTask?.cancel()
-        holdTask = nil
-        holdArmed = false
-        if abortCurrentTouch { holdAborted = true }
+    /// 供翻页起滑/锁定时立刻清掉未触发的长按确认，避免残留计时器到期误录。
+    func cancelPendingHold(abortCurrentTouch: Bool = false) {
+        if holdGate.cancel(abortUntilEnd: abortCurrentTouch) == .cancelTimer {
+            holdTask?.cancel()
+            holdTask = nil
+        }
     }
 
     func press() {

@@ -271,6 +271,63 @@ nonisolated enum CCWatchProtocol {
         case leading, trailing
     }
 
+    /// 单次触摸落点分类：互斥，边缘优先于圆点，避免同一次触摸同时触发翻页和按住说话。
+    enum TouchZone: Equatable, Sendable {
+        case edge(WatchEdge)
+        case circle
+        case none
+    }
+
+    /// 大圆点 0.15 秒按住确认期状态机（纯逻辑，供单测直接验证；确认期内抬手/移动静默放弃）。
+    struct HoldGate: Equatable, Sendable {
+        enum Action: Equatable, Sendable {
+            case none
+            case schedule(TimeInterval)
+            case cancelTimer
+            case startRecording
+            case releaseRecording
+        }
+
+        private(set) var armed = false
+        private(set) var aborted = false
+
+        mutating func begin(canStart: Bool, isHeld: Bool) -> Action {
+            guard !armed, !aborted, !isHeld, canStart else { return .none }
+            armed = true
+            return .schedule(holdToRecordDelay)
+        }
+
+        mutating func move(dx: Double, dy: Double) -> Action {
+            guard armed, holdShouldAbort(dx: dx, dy: dy) else { return .none }
+            armed = false
+            aborted = true
+            return .cancelTimer
+        }
+
+        mutating func timerFired(canStart: Bool) -> Action {
+            guard armed, !aborted else { return .none }
+            armed = false
+            return canStart ? .startRecording : .none
+        }
+
+        mutating func end() -> Action {
+            let wasArmed = armed
+            let wasAborted = aborted
+            armed = false
+            aborted = false
+            if wasArmed { return .cancelTimer }
+            if wasAborted { return .none }
+            return .releaseRecording
+        }
+
+        mutating func cancel(abortUntilEnd: Bool = false) -> Action {
+            let wasArmed = armed
+            armed = false
+            if abortUntilEnd { aborted = true }
+            return wasArmed ? .cancelTimer : .none
+        }
+    }
+
     /// 左右边缘翻页热区最小宽度（pt）；实际取与圆点两侧留白的较大值，不侵入圆点。
     static let edgeSwipeMinWidth: Double = 36
     /// 边缘拖动判定为水平翻页的最小位移（pt）与水平/竖直比值。
@@ -282,8 +339,8 @@ nonisolated enum CCWatchProtocol {
     static let edgeSwipeFlickMinOffset: Double = 16
     /// 大圆点按住多久才开始录音（秒），以及确认期内放弃录音的位移上限（pt）。
     static let holdToRecordDelay: TimeInterval = 0.15
-    static let holdAbortX: Double = 16
-    static let holdAbortY: Double = 28
+    static let holdAbortX: Double = 12
+    static let holdAbortY: Double = 24
 
     /// 左右边缘翻页热区宽度：覆盖圆点两侧留白，至少 `edgeSwipeMinWidth`，不超过半屏。
     static func edgeSwipeWidth(pageWidth: Double, circleDiameter: Double) -> Double {
@@ -298,6 +355,21 @@ nonisolated enum CCWatchProtocol {
         if x <= edgeWidth { return .leading }
         if x >= pageWidth - edgeWidth { return .trailing }
         return nil
+    }
+
+    /// 按静止页面坐标系将落点互斥归类：先判左右边缘，再判居中大圆点内部，其余忽略。
+    static func classifyTouch(x: Double, y: Double, pageWidth: Double, pageHeight: Double,
+                              edgeWidth: Double, circleDiameter: Double) -> TouchZone {
+        guard pageWidth > 0, pageHeight > 0 else { return .none }
+        if let edge = edgeSwipeStart(x: x, pageWidth: pageWidth, edgeWidth: edgeWidth) {
+            return .edge(edge)
+        }
+        guard circleDiameter > 0 else { return .none }
+        let radius = circleDiameter / 2
+        if hypot(x - pageWidth / 2, y - pageHeight / 2) <= radius {
+            return .circle
+        }
+        return .none
     }
 
     /// 边缘拖动方向锁：nil 表示位移不足待定，true 表示锁为向内水平翻页，false 表示放弃。
