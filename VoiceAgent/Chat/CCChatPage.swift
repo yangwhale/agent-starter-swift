@@ -134,7 +134,6 @@ struct CCChatPage<Composer: View>: View {
     /// 往上翻着时新消息会把内容往上推（SwiftUI 列表挡不住，S5–S7 本期豁免，第二期换 `NSCollectionView`）。
     struct CCChatListMac: View {
         let slot: CCRoomSlot
-        @State private var width: CGFloat = 0
         @State private var flash: String?
         /// 滚动状态每帧都在变：放引用盒子里、不参与观察，不然每滚一帧整张列表（几百行数据）重算一遍。
         /// 界面要用的只有下面这个开关，变了才写。
@@ -173,126 +172,159 @@ struct CCChatPage<Composer: View>: View {
             let lastRow = rows.last
             // 「处理中」卡片是最后一行（12-19 22:02）：消息都排完再拼它，一轮里先到的回复自然在它上面
             let working = CCWorkingRow.shows(slot.botStatus)
-            return ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: 0) {
-                        LazyVStack(spacing: 0) {
-                            ForEach(Array(rows.enumerated()), id: \.element.id) { idx, r in
-                                let prevSender: String? = idx > 0 ? rows[idx - 1].item.side.rawValue : nil
-                                let gap = CCChatListRules.rowSpacing(
-                                    previousSender: prevSender,
-                                    currentSender: r.item.side.rawValue,
-                                    showsTime: r.showTime
-                                )
-                                CCChatRowView(item: r.item, slot: slot, chatWidth: width,
-                                              showTime: r.showTime, flash: flash == r.id)
-                                    .modifier(CCCardFrameReader(id: r.id, box: cardFrames, onVisible: cardBecameVisible))
-                                    .padding(.top, CGFloat(gap))
-                                    .id(r.id)
+            let hasRows = !rows.isEmpty || working
+            let tailRowID = working ? CCChatListRules.workingRowID : lastRow?.id
+            let tailID = tailRowID ?? Self.bottomAnchorID
+            // GeometryReader 在首帧即提供真实宽度（避免 width=0 时气泡先按 730pt 上限排再收窄导致估高骤跳）；
+            // LazyVStack 直接作为 ScrollView 子视图（不套外层 VStack），避免 macOS 27.3.1 把已物化行留在视口上方。
+            return GeometryReader { geo in
+                let width = geo.size.width
+                if width > 0 {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(spacing: 0) {
+                                ForEach(Array(rows.enumerated()), id: \.element.id) { idx, r in
+                                    let prevSender: String? = idx > 0 ? rows[idx - 1].item.side.rawValue : nil
+                                    let gap = CCChatListRules.rowSpacing(
+                                        previousSender: prevSender,
+                                        currentSender: r.item.side.rawValue,
+                                        showsTime: r.showTime
+                                    )
+                                    CCChatRowView(item: r.item, slot: slot, chatWidth: width,
+                                                  showTime: r.showTime, flash: flash == r.id)
+                                        .modifier(CCCardFrameReader(id: r.id, box: cardFrames, onVisible: cardBecameVisible))
+                                        .padding(.top, CGFloat(gap))
+                                        .id(r.id)
+                                        .onAppear { scrollGuard.rowAppeared(r.id) }
+                                        .onDisappear { scrollGuard.rowDisappeared(r.id) }
+                                }
+                                if working {
+                                    let workingGap = CCChatListRules.rowSpacing(
+                                        previousSender: rows.last?.item.side.rawValue,
+                                        currentSender: CCChatItem.Side.bot.rawValue,
+                                        showsTime: false
+                                    )
+                                    CCWorkingRow(slot: slot, chatWidth: width)
+                                        .padding(.top, CGFloat(workingGap))
+                                        .id(CCChatListRules.workingRowID)
+                                        .onAppear { scrollGuard.rowAppeared(CCChatListRules.workingRowID) }
+                                        .onDisappear { scrollGuard.rowDisappeared(CCChatListRules.workingRowID) }
+                                }
+                                Color.clear
+                                    .frame(height: 2 * .grid + CCHitRules.listBottomGap)
+                                    .id(Self.bottomAnchorID)
                             }
-                            if working {
-                                let workingGap = CCChatListRules.rowSpacing(
-                                    previousSender: rows.last?.item.side.rawValue,
-                                    currentSender: CCChatItem.Side.bot.rawValue,
-                                    showsTime: false
-                                )
-                                CCWorkingRow(slot: slot, chatWidth: width)
-                                    .padding(.top, CGFloat(workingGap))
-                                    .id(CCChatListRules.workingRowID)
-                            }
-                        }
-                        .padding(.top, 2 * .grid)
-                        Color.clear
-                            .frame(height: 2 * .grid + CCHitRules.listBottomGap)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 2 * .grid)
                             .background(CCMacScrollGuard.Probe(owner: scrollGuard))
-                            .id(Self.bottomAnchorID)
-                    }
-                }
-                .defaultScrollAnchor(.bottom)
-                // 内容 / 可视区变大变小（最后一行多出「已取消 · 重发 · 删除」、卡片这一行出现消失、输入栏变高）时也按底部对齐
-                .defaultScrollAnchor(.bottom, for: .sizeChanges)
-                .onScrollGeometryChange(for: CCMacChatScrollState.Geometry.self) { g in
-                    CCMacChatScrollState.Geometry(
-                        offsetY: Double(g.contentOffset.y),
-                        contentHeight: Double(g.contentSize.height),
-                        containerHeight: Double(g.containerSize.height),
-                        insetTop: Double(g.contentInsets.top),
-                        insetBottom: Double(g.contentInsets.bottom)
-                    )
-                } action: { old, new in
-                    cardFrames.height = CGFloat(new.containerHeight)
-                    if scrollState.geometryChanged(old: old, new: new, userScrolling: scrollGuard.userScrolling) == .scrollToBottom {
-                        proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                    }
-                }
-                .onScrollPhaseChange { _, phase in
-                    scrollGuard.userScrolling = (phase == .interacting || phase == .decelerating)
-                    if phase == .idle { scrollGuard.check() }
-                    if phase != .idle {
-                        menuHost.dismiss()
-                        CCBubbleSelection.clearActive()
-                    }
-                }
-                .onChange(of: lastRow?.id) { _, id in
-                    guard id != nil else { return }
-                    let local = lastRow?.item.local ?? 0
-                    let isLocalSend = local > lastSeenLocal
-                    if isLocalSend { lastSeenLocal = local }
-                    if scrollState.tailChanged(isLocalSend: isLocalSend, isNotice: lastRow?.item.isNotice ?? false) == .scrollToBottom {
-                        proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                        scrollGuard.check()
-                        if !isLocalSend, let a = slot.uiStore.arrival, a.isFresh, a.line != id { Task { await cardArrived(a, proxy) } }
-                    }
-                }
-                // 卡片这一行出现 / 消失 ＝ 列表尾部换了一行，跟别人发来的新消息同一条规则：贴底就跟、读历史不拉回
-                .onChange(of: working) { _, _ in
-                    if scrollState.tailChanged(isLocalSend: false, isNotice: true) == .scrollToBottom {
-                        proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                    }
-                }
-                .onChange(of: slot.uiStore.arrival) { _, a in
-                    guard let a else { return }
-                    Task { await cardArrived(a, proxy) }
-                }
-                .onChange(of: slot.name) { _, _ in
-                    newCard = nil
-                    scrollState.resetForRoomSwitch()
-                    lastSeenLocal = rows.map(\.item.local).max() ?? 0
-                    proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                }
-                .onChange(of: jumpToken) { _, _ in
-                    if scrollState.jumpToBottom() == .scrollToBottom {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                         }
-                    }
-                }
-                .onAppear {
-                    let box = scrollBox
-                    scrollGuard.follows = { box.state.following && !box.state.pinnedToCard }
-                    lastSeenLocal = rows.map(\.item.local).max() ?? 0
-                    if UserDefaults.standard.bool(forKey: "ccA2UIDemo"), demoAutoLoadedRoom != slot.name {
-                        demoAutoLoadedRoom = slot.name
-                        slot.uiStore.loadDemoCards(into: slot.feed)
-                    }
-                    proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                    captureDemoSnapshotsIfRequested()
-                }
-                .onChange(of: cardJump) { _, a in
-                    guard let a else { return }
-                    cardJump = nil
-                    newCard = nil
-                    show(a, proxy)
-                }
-                .onChange(of: feed.macJump) { _, id in
-                    guard let id else { return }
-                    feed.macJump = nil
-                    scrollState.jumpToMessage()
-                    withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
-                    flash = id
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(900))
-                        if flash == id { flash = nil }
+                        .defaultScrollAnchor(.bottom)
+                        // 内容 / 可视区变大变小（最后一行多出「已取消 · 重发 · 删除」、卡片这一行出现消失、输入栏变高）时也按底部对齐
+                        .defaultScrollAnchor(.bottom, for: .sizeChanges)
+                        .onScrollGeometryChange(for: CCMacChatScrollState.Geometry.self) { g in
+                            CCMacChatScrollState.Geometry(
+                                offsetY: Double(g.contentOffset.y),
+                                contentHeight: Double(g.contentSize.height),
+                                containerHeight: Double(g.containerSize.height),
+                                insetTop: Double(g.contentInsets.top),
+                                insetBottom: Double(g.contentInsets.bottom)
+                            )
+                        } action: { old, new in
+                            cardFrames.height = CGFloat(new.containerHeight)
+                            if scrollState.geometryChanged(old: old, new: new, userScrolling: scrollGuard.userScrolling) == .scrollToBottom {
+                                proxy.scrollTo(tailID, anchor: .bottom)
+                            }
+                        }
+                        .onScrollPhaseChange { _, phase in
+                            scrollGuard.userScrolling = (phase == .interacting || phase == .decelerating)
+                            if phase == .idle { scrollGuard.check() }
+                            if phase != .idle {
+                                menuHost.dismiss()
+                                CCBubbleSelection.clearActive()
+                            }
+                        }
+                        .onChange(of: lastRow?.id) { _, id in
+                            guard id != nil else { return }
+                            let local = lastRow?.item.local ?? 0
+                            let isLocalSend = local > lastSeenLocal
+                            if isLocalSend { lastSeenLocal = local }
+                            if scrollState.tailChanged(isLocalSend: isLocalSend, isNotice: lastRow?.item.isNotice ?? false) == .scrollToBottom {
+                                proxy.scrollTo(tailID, anchor: .bottom)
+                                scrollGuard.check()
+                                if !isLocalSend, let a = slot.uiStore.arrival, a.isFresh, a.line != id { Task { await cardArrived(a, proxy) } }
+                            }
+                        }
+                        // 卡片这一行出现 / 消失 ＝ 列表尾部换了一行，跟别人发来的新消息同一条规则：贴底就跟、读历史不拉回
+                        .onChange(of: working) { _, _ in
+                            if scrollState.tailChanged(isLocalSend: false, isNotice: true) == .scrollToBottom {
+                                proxy.scrollTo(tailID, anchor: .bottom)
+                                scrollGuard.check()
+                            }
+                        }
+                        .onChange(of: tailID) { _, _ in
+                            scrollGuard.hasRows = hasRows
+                            scrollGuard.onBlankRecover = {
+                                if let id = tailRowID { proxy.scrollTo(id, anchor: .bottom) }
+                            }
+                            if hasRows, scrollState.following, !scrollState.pinnedToCard { scrollGuard.check() }
+                        }
+                        .onChange(of: slot.uiStore.arrival) { _, a in
+                            guard let a else { return }
+                            Task { await cardArrived(a, proxy) }
+                        }
+                        .onChange(of: slot.name) { _, _ in
+                            newCard = nil
+                            scrollState.resetForRoomSwitch()
+                            scrollGuard.resetVisible()
+                            scrollGuard.hasRows = hasRows
+                            scrollGuard.onBlankRecover = {
+                                if let id = tailRowID { proxy.scrollTo(id, anchor: .bottom) }
+                            }
+                            lastSeenLocal = rows.map(\.item.local).max() ?? 0
+                            proxy.scrollTo(tailID, anchor: .bottom)
+                            scrollGuard.check()
+                        }
+                        .onChange(of: jumpToken) { _, _ in
+                            if scrollState.jumpToBottom() == .scrollToBottom {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    proxy.scrollTo(tailID, anchor: .bottom)
+                                }
+                                scrollGuard.check()
+                            }
+                        }
+                        .onAppear {
+                            let box = scrollBox
+                            scrollGuard.follows = { box.state.following && !box.state.pinnedToCard }
+                            scrollGuard.hasRows = hasRows
+                            scrollGuard.onBlankRecover = {
+                                if let id = tailRowID { proxy.scrollTo(id, anchor: .bottom) }
+                            }
+                            lastSeenLocal = rows.map(\.item.local).max() ?? 0
+                            if UserDefaults.standard.bool(forKey: "ccA2UIDemo"), demoAutoLoadedRoom != slot.name {
+                                demoAutoLoadedRoom = slot.name
+                                slot.uiStore.loadDemoCards(into: slot.feed)
+                            }
+                            proxy.scrollTo(tailID, anchor: .bottom)
+                            scrollGuard.check()
+                            captureDemoSnapshotsIfRequested()
+                        }
+                        .onChange(of: cardJump) { _, a in
+                            guard let a else { return }
+                            cardJump = nil
+                            newCard = nil
+                            show(a, proxy)
+                        }
+                        .onChange(of: feed.macJump) { _, id in
+                            guard let id else { return }
+                            feed.macJump = nil
+                            scrollState.jumpToMessage()
+                            withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
+                            flash = id
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(900))
+                                if flash == id { flash = nil }
+                            }
+                        }
                     }
                 }
             }
@@ -339,7 +371,6 @@ struct CCChatPage<Composer: View>: View {
             .environment(\.ccMessageMenuHost, menuHost)
             .coordinateSpace(.named(CCMessageMenuHost.space))
             .overlay { CCMessageMenuOverlay(host: menuHost) }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         }
 
         /// 一张卡实时到了：跟着看就让它露出来、描边闪一下；往上翻着看历史就只提示，不抢滚动。

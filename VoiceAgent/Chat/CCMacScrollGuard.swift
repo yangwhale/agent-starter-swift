@@ -12,17 +12,28 @@
     final class CCMacScrollGuard {
         /// 现在该不该贴底（`CCMacChatScrollState.following`）。
         var follows: () -> Bool = { false }
+        /// 列表里此刻是否有行（消息或「处理中」卡片）。
+        var hasRows = false
+        /// 贴底且有行但 `LazyVStack` 一个可见行都没物化时，通知外层 `ScrollViewProxy` 滚到最后一行。
+        var onBlankRecover: (() -> Void)?
         /// 用户手指还在触控板上 / 惯性还没停。
         var userScrolling = false
 
         private weak var scroll: NSScrollView?
+        private var visibleIDs: Set<String> = []
         private var lastUserScroll = -Double.infinity
         private var trigger = -Double.infinity
         private var scheduled = false
+        private var recoverBudget = 0
 
         /// 最后一次布局变化之后再盯这么久：新行真正画出来时行高还会变。
         private static let watch = 0.35
         private static let interval = 0.05
+        private static let maxRecover = 5
+
+        func rowAppeared(_ id: String) { visibleIDs.insert(id) }
+        func rowDisappeared(_ id: String) { visibleIDs.remove(id) }
+        func resetVisible() { visibleIDs.removeAll(keepingCapacity: true) }
 
         func attach(_ s: NSScrollView?) {
             guard s !== scroll else { return }
@@ -50,6 +61,7 @@
         /// 列表尾部换了 / 布局变了 / 用户松手了：接下来零点几秒内盯着，直到真的到底。同一时间最多排着一次核对。
         func check() {
             trigger = ProcessInfo.processInfo.systemUptime
+            recoverBudget = Self.maxRecover
             guard !scheduled else { return }
             schedule(after: 0)
         }
@@ -60,7 +72,9 @@
                 guard let self else { return }
                 scheduled = false
                 correct()
-                if !userScrolling, ProcessInfo.processInfo.systemUptime - trigger < Self.watch, !scheduled {
+                let watching = ProcessInfo.processInfo.systemUptime - trigger < Self.watch
+                let recovering = follows() && hasRows && visibleIDs.isEmpty && recoverBudget > 0
+                if !userScrolling, !scheduled, watching || recovering {
                     schedule(after: Self.interval)
                 }
             }
@@ -71,9 +85,20 @@
             guard let scroll, let doc = scroll.documentView, !userScrolling, lastUserScroll < trigger, follows() else { return }
             let clip = scroll.contentView
             let bottom = max(-scroll.contentInsets.top, doc.frame.maxY + scroll.contentInsets.bottom - clip.bounds.height)
-            guard abs(bottom - clip.bounds.minY) > 1 else { return }
-            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: bottom))
-            scroll.reflectScrolledClipView(clip)
+            if abs(bottom - clip.bounds.minY) > 1 {
+                clip.scroll(to: NSPoint(x: clip.bounds.minX, y: bottom))
+                scroll.reflectScrolledClipView(clip)
+            }
+            // macOS 27.3.1 LazyVStack 在底锚点 + 总高骤变时可能把已物化行留在视口上方导致白屏；
+            // 轻挪 1pt 唤醒可见性裁剪并通知 SwiftUI 滚到最后一行。
+            if hasRows, visibleIDs.isEmpty, recoverBudget > 0 {
+                recoverBudget -= 1
+                if clip.bounds.minY >= 1 {
+                    clip.scroll(to: NSPoint(x: clip.bounds.minX, y: clip.bounds.minY - 1))
+                    scroll.reflectScrolledClipView(clip)
+                }
+                onBlankRecover?()
+            }
         }
 
         /// 放在滚动内容里，用来找到外面那层 `NSScrollView`。
