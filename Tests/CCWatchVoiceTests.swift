@@ -231,6 +231,18 @@ do {
     check("⭐ 右边缘向右拖（朝外）拒绝", W.edgeSwipeShouldLock(edge: .trailing, dx: 14, dy: 0) == false)
     check("⭐ 左边缘向右水平拖锁定", W.edgeSwipeShouldLock(edge: .leading, dx: 14, dy: 3) == true)
     check("边缘竖直拖拒绝", W.edgeSwipeShouldLock(edge: .leading, dx: 4, dy: -16) == false)
+    check("边缘方向斜率阈值为 0.7", W.edgeSwipeSlope == 0.7)
+    check("⭐ 边缘 45 度斜上/斜下往里滑锁定",
+          W.edgeSwipeShouldLock(edge: .leading, dx: 10, dy: -10) == true
+          && W.edgeSwipeShouldLock(edge: .trailing, dx: -10, dy: 10) == true)
+    let rad55 = 55.0 * Double.pi / 180.0
+    check("⭐ 边缘 55 度斜滑往里锁定",
+          W.edgeSwipeShouldLock(edge: .leading, dx: 20 * cos(rad55), dy: -20 * sin(rad55)) == true
+          && W.edgeSwipeShouldLock(edge: .trailing, dx: -20 * cos(rad55), dy: 20 * sin(rad55)) == true)
+    let rad60 = 60.0 * Double.pi / 180.0
+    check("⭐ 边缘 60 度斜滑拒绝",
+          W.edgeSwipeShouldLock(edge: .leading, dx: 20 * cos(rad60), dy: -20 * sin(rad60)) == false
+          && W.edgeSwipeShouldLock(edge: .trailing, dx: -20 * cos(rad60), dy: 20 * sin(rad60)) == false)
     check("⭐ 右边缘拖过 35% 翻下一个", W.pageSwipeTarget(edge: .trailing, offset: -80, predictedOffset: -80, pageWidth: 200) == 1)
     check("⭐ 右边缘拖不够 35% 且未快甩回弹", W.pageSwipeTarget(edge: .trailing, offset: -40, predictedOffset: -50, pageWidth: 200) == 0)
     check("⭐ 右边缘快甩预测超 50% 翻下一个", W.pageSwipeTarget(edge: .trailing, offset: -20, predictedOffset: -120, pageWidth: 200) == 1)

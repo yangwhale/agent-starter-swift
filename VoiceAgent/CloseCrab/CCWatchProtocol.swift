@@ -335,7 +335,7 @@ nonisolated enum CCWatchProtocol {
     static let edgeSwipeMinWidth: Double = 36
     /// 边缘拖动判定为水平翻页的最小位移（pt）与水平/竖直比值。
     static let edgeSwipeLockDistance: Double = 10
-    static let edgeSwipeSlope: Double = 1.2
+    static let edgeSwipeSlope: Double = 0.7
     /// 松手提交翻页的位移比例，或快甩预测终点比例与最小位移（pt）。
     static let edgeSwipeCommitFraction: Double = 0.35
     static let edgeSwipePredictFraction: Double = 0.50
