@@ -58,6 +58,8 @@ nonisolated enum CCStore {
         static let headGestureDebugBubbleOff = "cc.headGesture.debugBubble.off"
         /// 运动采集模式开关（默认关，50Hz 原始运动数据采集）。
         static let motionCaptureMode = "cc.motionCapture.enabled"
+        /// 强制走 TURN 中继（默认关，设为 true 时连 LiveKit 传 `iceTransportPolicy = .relay`）。
+        static let forceRelay = "cc.rtc.forceRelay"
     }
 
     private static let keychainService = "com.higcp.closecrab.voice"
@@ -438,6 +440,12 @@ nonisolated enum CCStore {
     static var motionCaptureMode: Bool {
         get { UserDefaults.standard.bool(forKey: Key.motionCaptureMode) }
         set { UserDefaults.standard.set(newValue, forKey: Key.motionCaptureMode) }
+    }
+
+    /// 调试开关：连 LiveKit 时是否强制 `iceTransportPolicy = .relay`（默认关，切换后重连生效）。
+    static var forceRelay: Bool {
+        get { UserDefaults.standard.bool(forKey: Key.forceRelay) }
+        set { UserDefaults.standard.set(newValue, forKey: Key.forceRelay) }
     }
 
     /// 耗电对照测试的 `cc.power` 探针（`-ccPowerReport YES`）：**持久化**的那几项原值，测前测后各读一次比对。

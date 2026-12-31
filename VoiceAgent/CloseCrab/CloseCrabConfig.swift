@@ -96,6 +96,8 @@ final class CloseCrabConfig {
             #endif
         }
     }
+    /// 调试开关：强制走 TURN 中继（默认关，切换后需重连房间生效）。
+    var forceRelay: Bool { didSet { CCStore.forceRelay = forceRelay } }
 
     private init() {
         baseURL = CCStore.baseURL
@@ -112,6 +114,7 @@ final class CloseCrabConfig {
         headGestureDebugBubble = CCStore.headGestureDebugBubble
         motionCaptureMode = CCStore.motionCaptureMode
         idleSleep = CCStore.idleSleep
+        forceRelay = CCStore.forceRelay
     }
 
     /// 把内存里的勾选拉回跟磁盘一致。递归只会发生一次：

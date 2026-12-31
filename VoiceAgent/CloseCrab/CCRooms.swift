@@ -679,8 +679,11 @@ final class CCRoomSlot: Identifiable {
         CCDiagLog.shared.write("CCRooms", "\(name) 开始连接（取 token → room.connect）")
         do {
             let r = try await CloseCrabTokenSource(room: name).fetch(TokenRequestOptions())
-            CCDiagLog.shared.write("CCRooms", "\(name) 拿到 token（\(ms())ms），连 \(r.serverURL.host() ?? "?")")
-            try await session.room.connect(url: r.serverURL.absoluteString, token: r.participantToken)
+            let forceRelay = CCStore.forceRelay
+            let connectOptions = ConnectOptions(iceTransportPolicy: forceRelay ? .relay : .all)
+            CCDiagLog.shared.write("CCRooms", "\(name) 拿到 token（\(ms())ms），连 \(r.serverURL.host() ?? "?")\(forceRelay ? " [ice=relay]" : "")")
+            try await session.room.connect(url: r.serverURL.absoluteString, token: r.participantToken,
+                                           connectOptions: connectOptions)
             connectFailure = nil
             CCDiagLog.shared.write("CCRooms", "\(name) 连上（共 \(ms())ms）")
         } catch {

@@ -838,6 +838,15 @@ struct CCAdvancedSection: View {
 
     var body: some View {
         Section {
+            Toggle(isOn: $config.forceRelay) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: "强制走中继（TURN）")
+                    Text(verbatim: "不试 UDP 直连，媒体经 TURN 中继（默认关）。切换后需重连房间生效。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             // 「回声消除」三档开关 12-21 10:26 从设置页拿掉（Chris）：它只作用于 LiveKit 实时麦克风轨，
             // 只有已归档的「语音常开」用得到；按住说话走 AVAudioRecorder 不受它管，且按下即暂停播放、没有回声可消。
             // 配置值 `CloseCrabConfig.voiceProcessing` 保留（沿用已存的选择 / 默认值），哪天捡回语音常开再把开关放出来。
