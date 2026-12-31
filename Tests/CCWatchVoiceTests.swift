@@ -185,5 +185,37 @@ check("⭐ 准备 / 录音 / 发送中禁止表冠切房间",
 check("⭐ 待机与结果提示允许表冠切房间",
       W.crownCanSwitch(note: .idle) && W.crownCanSwitch(note: .sent) && W.crownCanSwitch(note: .failed("x")))
 
+do {
+    check("表冠默认每切一格阈值为 2", W.crownDetentsPerStep == 2)
+
+    var p = 0
+    check("⭐ 前转第 1 格不切，累计 +1", W.accumulateCrown(pending: &p, delta: 1) == 0 && p == 1)
+    check("⭐ 前转第 2 格产出 +1 并清零", W.accumulateCrown(pending: &p, delta: 1) == 1 && p == 0)
+    check("⭐ 后转第 1 格不切，累计 -1", W.accumulateCrown(pending: &p, delta: -1) == 0 && p == -1)
+    check("⭐ 后转第 2 格产出 -1 并清零", W.accumulateCrown(pending: &p, delta: -1) == -1 && p == 0)
+
+    p = 1
+    check("⭐ 正向累计后反向清零并记新方向", W.accumulateCrown(pending: &p, delta: -1) == 0 && p == -1)
+    check("反向再转 1 格产出 -1 并清零", W.accumulateCrown(pending: &p, delta: -1) == -1 && p == 0)
+
+    p = -1
+    check("⭐ 负向累计后反向不误切", W.accumulateCrown(pending: &p, delta: 1) == 0 && p == 1)
+
+    p = 0
+    check("单次快转 +3 只产出 +1 并清零", W.accumulateCrown(pending: &p, delta: 3) == 1 && p == 0)
+
+    p = 1
+    check("反向快转 -2 直接产出 -1 并清零", W.accumulateCrown(pending: &p, delta: -2) == -1 && p == 0)
+
+    p = 1
+    check("delta = 0 保持原累计不变", W.accumulateCrown(pending: &p, delta: 0) == 0 && p == 1)
+    check("threshold <= 0 保持原累计不变", W.accumulateCrown(pending: &p, delta: 1, threshold: 0) == 0 && p == 1)
+
+    p = 0
+    let s1 = W.accumulateCrown(pending: &p, delta: W.crownStep(from: 99, to: 0))
+    let s2 = W.accumulateCrown(pending: &p, delta: W.crownStep(from: 0, to: 1))
+    check("⭐ 跨界 99 → 0 → 1 攒满 2 格产出 +1", s1 == 0 && s2 == 1 && p == 0)
+}
+
 print("通过 \(passed) 条，失败 \(failed) 条")
 exit(failed == 0 ? 0 : 1)

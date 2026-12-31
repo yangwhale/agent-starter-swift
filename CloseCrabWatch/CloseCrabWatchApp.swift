@@ -78,6 +78,7 @@ final class CCWatchModel {
     private static let pickedKey = "cc.watch.room"
     /// 这一次按下已经滑过、换了人：这次手指的剩余动作（继续拖、松手）全部不算。
     @ObservationIgnored private var swiped = false
+    @ObservationIgnored private var crownPending = 0
 
     /// 手指现在按着没有。
     var pressing: Bool { note.isHeld }
@@ -202,15 +203,21 @@ final class CCWatchModel {
         selectRoom(next)
     }
 
-    /// 转表冠切到上/下一个房间；录音中或发送中不响应，避免误切。
-    func stepRoom(by step: Int) {
-        guard step != 0, CCWatchProtocol.crownCanSwitch(note: note),
+    /// 转表冠切到上/下一个房间（攒够 2 格才切）；录音中或发送中不响应并清零累计，避免误切。
+    func stepRoom(by delta: Int) {
+        guard CCWatchProtocol.crownCanSwitch(note: note) else {
+            crownPending = 0
+            return
+        }
+        let step = CCWatchProtocol.accumulateCrown(pending: &crownPending, delta: delta)
+        guard step != 0,
               let next = CCWatchProtocol.neighbor(of: room, in: rooms, step: step),
               next != room else { return }
         selectRoom(next)
     }
 
     private func selectRoom(_ next: String) {
+        crownPending = 0
         room = next
         picked = next
         UserDefaults.standard.set(next, forKey: Self.pickedKey)

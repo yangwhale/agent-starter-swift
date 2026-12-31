@@ -228,6 +228,9 @@ nonisolated enum CCWatchProtocol {
     /// 表冠离散刻度环长度（固定常量，不随 rooms 数量变动，避免加载名单时触发误切）。
     static let crownSpan = 100
 
+    /// 表冠切一个房间需要同向累计的离散格数。
+    static let crownDetentsPerStep = 2
+
     /// 表冠环形刻度差值（取最短有符号步数，支持 99 ↔ 0 首尾相接）。
     static func crownStep(from old: Int, to new: Int, span: Int = crownSpan) -> Int {
         guard span > 0 else { return 0 }
@@ -236,6 +239,25 @@ nonisolated enum CCWatchProtocol {
         if d > half { d -= span }
         if d < -half { d += span }
         return d
+    }
+
+    /// 累加表冠刻度差值：反向时清零旧累计再计入新方向，攒满 `threshold` 格产出 ±1 并清零。
+    static func accumulateCrown(pending: inout Int, delta: Int,
+                                threshold: Int = crownDetentsPerStep) -> Int {
+        guard delta != 0, threshold > 0 else { return 0 }
+        if pending != 0, (pending > 0) != (delta > 0) {
+            pending = 0
+        }
+        pending += delta
+        if pending >= threshold {
+            pending = 0
+            return 1
+        }
+        if pending <= -threshold {
+            pending = 0
+            return -1
+        }
+        return 0
     }
 
     /// 表冠此刻是否允许切房间：按住准备/录音中、发送中不响应，防止误切或重试发错房间。
