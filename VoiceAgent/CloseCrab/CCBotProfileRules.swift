@@ -57,12 +57,20 @@ nonisolated enum CCBotProfileRules {
         var displayName: String?
         /// `.unknown` ＝ 这一项**没有 `avatar` 键**（老签发服务），不能拿来判「服务端没设」。
         var avatar: ServerAvatar
+        /// `.unknown` ＝ 这一项**没有 `voice` 键**（老签发服务），不能拿来清本机音色缓存。
+        var voice: ServerVoice = .unknown
     }
 
     enum ServerAvatar: Equatable, Sendable {
         case unknown
         case none
         case emoji(String)
+    }
+
+    enum ServerVoice: Equatable, Sendable {
+        case unknown
+        case none
+        case name(String)
     }
 
     /// 签发服务是新版（认识名片）吗：任何一项带了 `avatar` 键就算。
@@ -159,6 +167,7 @@ nonisolated enum CCBotProfileRules {
         /// 回包里的头像（nil ＝ 服务端没设）。
         var avatar: String?
         var displayName: String?
+        var voice: String? = nil
         var error: String?
     }
 
@@ -169,9 +178,11 @@ nonisolated enum CCBotProfileRules {
         let prof = o["profile"] as? [String: Any] ?? [:]
         let av = (prof["avatar"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let dn = (prof["display_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let vo = (prof["voice"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         return Reply(ok: ok, applied: o["applied"] as? Bool ?? false,
                      avatar: (av?.isEmpty ?? true) ? nil : av,
                      displayName: (dn?.isEmpty ?? true) ? nil : dn,
+                     voice: (vo?.isEmpty ?? true) ? nil : vo,
                      error: o["error"] as? String)
     }
 
@@ -186,5 +197,62 @@ nonisolated enum CCBotProfileRules {
             return (localNorm.isEmpty ? .keep : .clear, true)
         }
         return (.keep, r.error == "bad_request")
+    }
+
+    // MARK: - 声音（TTS 音色）
+
+    static let voiceUnsupportedMessage = "这个 bot 还不支持换声音"
+
+    struct VoiceOption: Codable, Equatable, Identifiable, Sendable {
+        var name: String
+        var trait: String
+        var official: String
+        var id: String { name }
+    }
+
+    struct VoiceCatalog: Codable, Equatable, Sendable {
+        var model: String
+        var text: String
+        var female: [VoiceOption]
+        var male: [VoiceOption]
+
+        static let empty = VoiceCatalog(model: "", text: "", female: [], male: [])
+    }
+
+    enum VoiceSetResult: Equatable, Sendable {
+        case applied(String)
+        case unsupported
+    }
+
+    static func voicePayload(_ voice: String) -> String {
+        let body: [String: Any] = ["v": 1, "voice": voice.trimmingCharacters(in: .whitespacesAndNewlines)]
+        guard let d = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]),
+              let s = String(data: d, encoding: .utf8) else { return "{}" }
+        return s
+    }
+
+    /// 只有 `ok == true` 且 `applied == true` 算切换成功；老服务端忽略或报 `bad_request`（`applied` 不为 true）判 `.unsupported`。
+    static func parseVoiceSetReply(_ raw: String, requested: String) -> VoiceSetResult {
+        guard let r = parseReply(raw), r.ok, r.applied else { return .unsupported }
+        return .applied(r.voice ?? requested.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    static func mergeVoices(cached: [String: String], from rooms: [ServerRoom]) -> [String: String] {
+        var out = cached
+        for r in rooms {
+            switch r.voice {
+            case .unknown: break
+            case .none: out.removeValue(forKey: r.name)
+            case let .name(v): out[r.name] = v
+            }
+        }
+        return out
+    }
+
+    static func isSameVoice(_ a: String?, _ b: String) -> Bool {
+        guard let a else { return false }
+        let lhs = a.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rhs = b.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !lhs.isEmpty && lhs.caseInsensitiveCompare(rhs) == .orderedSame
     }
 }

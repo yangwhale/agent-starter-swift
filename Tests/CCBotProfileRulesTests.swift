@@ -105,5 +105,32 @@ check("回包 ok 且本机已是同值 → 不动、待推完成", after(ok2, "�
 check("回包：不是 JSON → nil", R.parseReply("1400 method not found") == nil, true)
 check("回包：没有 ok → nil", R.parseReply(#"{"profile":{}}"#) == nil, true)
 
+// ── 声音（TTS 音色）─────────────────────────────────────────────────────
+
+check("声音载荷", R.voicePayload("Orus"), #"{"v":1,"voice":"Orus"}"#)
+check("声音载荷去空白", R.voicePayload("  Kore  "), #"{"v":1,"voice":"Kore"}"#)
+check("回包解析 voice", R.parseReply(#"{"ok":true,"applied":true,"profile":{"voice":"Alnilam"}}"#)?.voice == "Alnilam", true)
+check("回包空串 voice 当 nil", R.parseReply(#"{"ok":true,"applied":true,"profile":{"voice":" "}}"#)?.voice == nil, true)
+check("改声音成功取回包 voice", R.parseVoiceSetReply(#"{"ok":true,"applied":true,"profile":{"voice":"Orus"}}"#, requested: "orus") == .applied("Orus"), true)
+check("改声音成功但未回显 voice → 用请求值", R.parseVoiceSetReply(#"{"ok":true,"applied":true,"profile":{}}"#, requested: "Orus") == .applied("Orus"), true)
+check("改声音 applied=false → unsupported", R.parseVoiceSetReply(#"{"ok":true,"applied":false,"profile":{"voice":"Alnilam"}}"#, requested: "Orus") == .unsupported, true)
+check("改声音缺 applied → unsupported", R.parseVoiceSetReply(#"{"ok":true,"profile":{}}"#, requested: "Orus") == .unsupported, true)
+check("改声音 bad_request（老服务端）→ unsupported", R.parseVoiceSetReply(#"{"ok":false,"error":"bad_request"}"#, requested: "Orus") == .unsupported, true)
+check("改声音非 JSON → unsupported", R.parseVoiceSetReply("1400", requested: "Orus") == .unsupported, true)
+check("不支持提示文案", R.voiceUnsupportedMessage, "这个 bot 还不支持换声音")
+
+let voiceRooms = [
+    R.ServerRoom(name: "tommy", displayName: nil, avatar: .unknown, voice: .name("Orus")),
+    R.ServerRoom(name: "hulk", displayName: nil, avatar: .unknown, voice: .unknown),
+    R.ServerRoom(name: "bunny", displayName: nil, avatar: .unknown, voice: .none),
+]
+check("合并音色：new 写入、unknown 保留、none 清除",
+      R.mergeVoices(cached: ["hulk": "Alnilam", "bunny": "Kore"], from: voiceRooms) == ["tommy": "Orus", "hulk": "Alnilam"], true)
+check("音色比较忽略大小写与空白", R.isSameVoice(" orus ", "Orus") && !R.isSameVoice(nil, "Orus") && !R.isSameVoice("", "Orus") && !R.isSameVoice("Kore", "Orus"), true)
+
+let sampleCatalog = #"{"model":"gemini-3.1-flash-tts-preview","text":"你好","female":[{"name":"Aoede","trait":"轻快","official":"Breezy"}],"male":[{"name":"Orus","trait":"坚定","official":"Firm"}]}"#
+let decodedCatalog = try? JSONDecoder().decode(R.VoiceCatalog.self, from: Data(sampleCatalog.utf8))
+check("声音目录 JSON 解码", decodedCatalog?.female.first?.name == "Aoede" && decodedCatalog?.male.first?.trait == "坚定", true)
+
 print("\n\(pass) 通过，\(fail) 失败")
 exit(fail == 0 ? 0 : 1)

@@ -225,6 +225,7 @@ struct CCMacChatList: View {
     @Environment(\.ccRendering) private var rendering
     @State private var query = ""
     @State private var iconEditing: CCRoomRef?
+    @State private var voiceEditing: CCRoomRef?
 
     private var shown: [CCRoomSlot] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -263,6 +264,10 @@ struct CCMacChatList: View {
         .sheet(item: $iconEditing) { ref in
             CCIconPickerSheet(room: ref.id)
                 .frame(minWidth: 420, minHeight: 420)
+        }
+        .sheet(item: $voiceEditing) { ref in
+            CCVoicePickerSheet(room: ref.id)
+                .frame(minWidth: 420, minHeight: 480)
         }
     }
 
@@ -321,6 +326,11 @@ struct CCMacChatList: View {
                 iconEditing = CCRoomRef(id: slot.name)
             } label: {
                 Label("换头像", systemImage: "photo")
+            }
+            Button {
+                voiceEditing = CCRoomRef(id: slot.name)
+            } label: {
+                Label("换声音", systemImage: "waveform")
             }
         }
     }

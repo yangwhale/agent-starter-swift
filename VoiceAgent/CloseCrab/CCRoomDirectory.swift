@@ -16,23 +16,27 @@ struct CCRoom: Identifiable, Equatable, Decodable {
     let displayName: String?
     /// 服务端头像 emoji。**`.unknown` ＝ 这一项没有 `avatar` 键**（老签发服务），跟「服务端说没设」（`.none`）分开。
     let avatar: CCBotProfileRules.ServerAvatar
+    /// 服务端 TTS 音色。**`.unknown` ＝ 这一项没有 `voice` 键**（老签发服务），不覆盖本机缓存。
+    let voice: CCBotProfileRules.ServerVoice
 
     var id: String { name }
 
     init(name: String, online: Bool? = nil, ready: Bool? = nil, participants: Int? = nil,
-         displayName: String? = nil, avatar: CCBotProfileRules.ServerAvatar = .unknown) {
+         displayName: String? = nil, avatar: CCBotProfileRules.ServerAvatar = .unknown,
+         voice: CCBotProfileRules.ServerVoice = .unknown) {
         self.name = name
         self.online = online
         self.ready = ready
         self.participants = participants
         self.displayName = displayName
         self.avatar = avatar
+        self.voice = voice
     }
 
     private enum CodingKeys: String, CodingKey {
         case name, online, ready, participants
         case displayName = "display_name"
-        case avatar
+        case avatar, voice
     }
 
     init(from decoder: any Decoder) throws {
@@ -50,10 +54,18 @@ struct CCRoom: Identifiable, Equatable, Decodable {
         } else {
             avatar = .none
         }
+        if !c.contains(.voice) {
+            voice = .unknown
+        } else if let s = (try? c.decodeIfPresent(String.self, forKey: .voice))?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+            voice = .name(s)
+        } else {
+            voice = .none
+        }
     }
 
     var profile: CCBotProfileRules.ServerRoom {
-        .init(name: name, displayName: displayName, avatar: avatar)
+        .init(name: name, displayName: displayName, avatar: avatar, voice: voice)
     }
 }
 
@@ -80,11 +92,24 @@ final class CCRoomDirectory {
     /// 一次都没从新签发服务拿到过时是 `CCBotProfileRules.legacySeed`（过渡期垫底，别变回拼音）。
     private(set) var displayNames: [String: String]
     private static let namesKey = "cc.botDisplayNames"
+    /// 房间名 → 当前 TTS 音色（来自 `/api/rooms` 的 `voice` 字段，或本机 `cc.profile.set` 成功回包）。
+    private(set) var voices: [String: String]
+    private static let voicesKey = "cc.botVoices"
 
     private init() {
         rooms = CCStore.rooms.map { CCRoom(name: $0) }
         displayNames = UserDefaults.standard.dictionary(forKey: Self.namesKey) as? [String: String]
             ?? CCBotProfileRules.legacySeed
+        voices = UserDefaults.standard.dictionary(forKey: Self.voicesKey) as? [String: String] ?? [:]
+    }
+
+    func applyVoice(_ voice: String, for room: String) {
+        let trimmed = voice.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (voices[room] ?? "") != trimmed else { return }
+        var next = voices
+        if trimmed.isEmpty { next.removeValue(forKey: room) } else { next[room] = trimmed }
+        voices = next
+        UserDefaults.standard.set(next, forKey: Self.voicesKey)
     }
 
     func refresh() async {
@@ -121,6 +146,11 @@ final class CCRoomDirectory {
                CCBotProfileRules.serverKnowsProfiles(profiles) {
                 displayNames = names
                 UserDefaults.standard.set(names, forKey: Self.namesKey)
+            }
+            let mergedVoices = CCBotProfileRules.mergeVoices(cached: voices, from: profiles)
+            if mergedVoices != voices {
+                voices = mergedVoices
+                UserDefaults.standard.set(mergedVoices, forKey: Self.voicesKey)
             }
             CCBotProfileSync.shared.didLoad(profiles)
 

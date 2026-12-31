@@ -136,6 +136,7 @@ private struct CCRoomListRow: View {
     @State private var hovering = false
     /// 换图标选择器开着没有。
     @State private var iconPicking = false
+    @State private var voicePicking = false
 
     private var icons: CCRoomIcons { .shared }
     private var identity: Color { CCIdentityColor.color(for: slot.name) }
@@ -224,10 +225,18 @@ private struct CCRoomListRow: View {
             } label: {
                 Text(verbatim: "换图标…")
             }
+            Button {
+                voicePicking = true
+            } label: {
+                Text(verbatim: "换声音…")
+            }
         }
         .sheet(isPresented: $iconPicking) {
             // 房间方块那套选择器，key 就是房间名。
             CCIconPickerSheet(room: slot.name)
+        }
+        .sheet(isPresented: $voicePicking) {
+            CCVoicePickerSheet(room: slot.name)
         }
         // ⚠️ **`.combine` 不能再用了。** 它把整行压成一个元素，
         //    而行里现在有一颗**能点的按钮** —— 压扁之后 VoiceOver

@@ -30,6 +30,7 @@ struct CCChatListView: View {
     @Environment(\.ccRendering) private var rendering
     /// 正在换头像的那个房间（长按 →「换头像」）。
     @State private var iconEditing: CCRoomRef?
+    @State private var voiceEditing: CCRoomRef?
     /// 手指按着的那一行 / 刚点中的那一行：画成灰底，让人看到「点中了」再进去（照微信、飞书）。
     /// Chris 2026-12-17 21:49：加了左滑手势后按下没有灰底，「像是硬的、点不动」。
     @State private var pressedRow: String?
@@ -168,6 +169,11 @@ struct CCChatListView: View {
                         } label: {
                             Label("换头像", systemImage: "photo")
                         }
+                        Button {
+                            voiceEditing = CCRoomRef(id: slot.name)
+                        } label: {
+                            Label("换声音", systemImage: "waveform")
+                        }
                     }
                     // 最后一行底下也要线（Chris 12-09 09:29：白行和灰底之间要有那条线）。
                     // plain 列表最后一行的系统分隔线不一定画，所以最后一行自己在行背景底边画一条通栏细线。
@@ -192,6 +198,10 @@ struct CCChatListView: View {
         .sheet(item: $iconEditing) { ref in
             CCIconPickerSheet(room: ref.id)
                 .presentationDetents([.medium])
+        }
+        .sheet(item: $voiceEditing) { ref in
+            CCVoicePickerSheet(room: ref.id)
+                .presentationDetents([.medium, .large])
         }
         // 整页灰底，跟顶部导航同色；行自己是白的。
         .background(CCChatLook.page)

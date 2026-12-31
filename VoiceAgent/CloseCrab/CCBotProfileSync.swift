@@ -71,6 +71,41 @@ final class CCBotProfileSync {
         flush()
     }
 
+    /// 立刻给房间 bot 发 `cc.profile.set {v:1, voice}`；返回 `nil` 表示成功，否则返回给人看的中文提示。
+    func setVoice(_ voice: String, for room: String) async -> String? {
+        let trimmed = voice.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let rooms else { return "房间没连上，连上后再试" }
+        guard let slot = rooms.slots.first(where: { $0.name == room }) else { return "找不到这个房间" }
+        let lk = slot.session.room
+        let target = Participant.Identity(from: CCVoiceNoteRules.speakerIdentity(room: room))
+        guard lk.connectionState == .connected, lk.remoteParticipants[target] != nil else {
+            return "房间没连上，连上后再试"
+        }
+        let raw: String
+        do {
+            CCPowerCount.rpc(room, CCBotProfileRules.rpc)
+            raw = try await lk.localParticipant.performRpc(
+                destinationIdentity: target,
+                method: CCBotProfileRules.rpc,
+                payload: CCBotProfileRules.voicePayload(trimmed),
+                responseTimeout: 10
+            )
+        } catch {
+            let ns = error as NSError
+            if ns.code == 1400 || "\(error)".contains("1400") {
+                return CCBotProfileRules.voiceUnsupportedMessage
+            }
+            return "换声音失败：\(error.localizedDescription)"
+        }
+        switch CCBotProfileRules.parseVoiceSetReply(raw, requested: trimmed) {
+        case let .applied(saved):
+            CCRoomDirectory.shared.applyVoice(saved, for: room)
+            return nil
+        case .unsupported:
+            return CCBotProfileRules.voiceUnsupportedMessage
+        }
+    }
+
     /// 拉到名单了（`CCRoomDirectory.refresh` 成功后调）：逐个房间对齐，再把待推的推一遍。
     func didLoad(_ profiles: [CCBotProfileRules.ServerRoom]) {
         var changed = false
