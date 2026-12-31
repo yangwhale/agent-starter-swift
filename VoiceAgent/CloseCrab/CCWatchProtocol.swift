@@ -265,6 +265,74 @@ nonisolated enum CCWatchProtocol {
         !note.isHeld && note != .sending
     }
 
+    // MARK: 边缘跟手翻页与大圆点防误触（2026-12-31）
+
+    enum WatchEdge: Equatable, Sendable {
+        case leading, trailing
+    }
+
+    /// 左右边缘翻页热区最小宽度（pt）；实际取与圆点两侧留白的较大值，不侵入圆点。
+    static let edgeSwipeMinWidth: Double = 36
+    /// 边缘拖动判定为水平翻页的最小位移（pt）与水平/竖直比值。
+    static let edgeSwipeLockDistance: Double = 10
+    static let edgeSwipeSlope: Double = 1.2
+    /// 松手提交翻页的位移比例，或快甩预测终点比例与最小位移（pt）。
+    static let edgeSwipeCommitFraction: Double = 0.35
+    static let edgeSwipePredictFraction: Double = 0.50
+    static let edgeSwipeFlickMinOffset: Double = 16
+    /// 大圆点按住多久才开始录音（秒），以及确认期内放弃录音的位移上限（pt）。
+    static let holdToRecordDelay: TimeInterval = 0.15
+    static let holdAbortX: Double = 16
+    static let holdAbortY: Double = 28
+
+    /// 左右边缘翻页热区宽度：覆盖圆点两侧留白，至少 `edgeSwipeMinWidth`，不超过半屏。
+    static func edgeSwipeWidth(pageWidth: Double, circleDiameter: Double) -> Double {
+        guard pageWidth > 0 else { return 0 }
+        let gutter = max(0, (pageWidth - circleDiameter) / 2)
+        return min(pageWidth / 2, max(edgeSwipeMinWidth, gutter))
+    }
+
+    /// 落点是否位于左右边缘翻页热区。
+    static func edgeSwipeStart(x: Double, pageWidth: Double, edgeWidth: Double) -> WatchEdge? {
+        guard pageWidth > 0, edgeWidth > 0 else { return nil }
+        if x <= edgeWidth { return .leading }
+        if x >= pageWidth - edgeWidth { return .trailing }
+        return nil
+    }
+
+    /// 边缘拖动方向锁：nil 表示位移不足待定，true 表示锁为向内水平翻页，false 表示放弃。
+    static func edgeSwipeShouldLock(edge: WatchEdge, dx: Double, dy: Double) -> Bool? {
+        guard hypot(dx, dy) >= edgeSwipeLockDistance else { return nil }
+        guard abs(dx) > abs(dy) * edgeSwipeSlope else { return false }
+        switch edge {
+        case .leading: return dx > 0
+        case .trailing: return dx < 0
+        }
+    }
+
+    /// 边缘翻页松手目标：+1 下一个（右边向左滑），-1 上一个（左边向右滑），0 回弹。
+    static func pageSwipeTarget(edge: WatchEdge, offset: Double, predictedOffset: Double,
+                                pageWidth: Double) -> Int {
+        guard pageWidth > 0 else { return 0 }
+        switch edge {
+        case .leading:
+            let farEnough = offset >= pageWidth * edgeSwipeCommitFraction
+            let fastEnough = offset >= edgeSwipeFlickMinOffset
+                && predictedOffset >= pageWidth * edgeSwipePredictFraction
+            return (farEnough || fastEnough) ? -1 : 0
+        case .trailing:
+            let farEnough = -offset >= pageWidth * edgeSwipeCommitFraction
+            let fastEnough = -offset >= edgeSwipeFlickMinOffset
+                && -predictedOffset >= pageWidth * edgeSwipePredictFraction
+            return (farEnough || fastEnough) ? 1 : 0
+        }
+    }
+
+    /// 大圆点 0.15 秒确认期内是否因移动过大（尤其横滑）视为误触、不开始录音。
+    static func holdShouldAbort(dx: Double, dy: Double) -> Bool {
+        abs(dx) >= holdAbortX || abs(dy) >= holdAbortY
+    }
+
     // MARK: 手表当联动按钮（Chris 2026-12-07 17:53：手表不录音）
     //
     // 手表大按钮按下 = 手机说话条按下（手机用当前设备的麦录），松手 = 手机松手（多录 200 ms 后发）。

@@ -39,8 +39,8 @@ struct CloseCrabWatchApp: App {
                         // 要一直留着，靠手表设置「通用 → 返回时钟 → CloseCrab → 返回 App」。
                     }
                     if phase != .active { model.stopSync() }
-                    // 抬腕放下 / 切走时手指可能还「按着」—— 当成松手（录了的照发）。
-                    if phase != .active, model.pressing { model.release() }
+                    // 抬腕放下 / 切走时取消未触发的长按，已开始录的当成松手照发。
+                    if phase != .active { model.touchUp() }
                 }
         }
     }
@@ -76,8 +76,10 @@ final class CCWatchModel {
     /// 表上选的房间，记在表上（重开 App 还是它）。空 ＝ 还没选过，跟手机当前房间。
     @ObservationIgnored private var picked = UserDefaults.standard.string(forKey: CCWatchModel.pickedKey) ?? ""
     private static let pickedKey = "cc.watch.room"
-    /// 这一次按下已经滑过、换了人：这次手指的剩余动作（继续拖、松手）全部不算。
-    @ObservationIgnored private var swiped = false
+    /// 大圆点 0.15 秒按住确认期状态（防误触/横滑先震先录）。
+    @ObservationIgnored private var holdArmed = false
+    @ObservationIgnored private var holdAborted = false
+    @ObservationIgnored private var holdTask: Task<Void, Never>?
     @ObservationIgnored private var crownPending = 0
 
     /// 手指现在按着没有。
@@ -192,15 +194,11 @@ final class CCWatchModel {
                       })
     }
 
-    /// 手指横着拖：换下一个 / 上一个 bot（Chris 12-09 21:15）。按下那一刻已经开始录了，换人就把这段丢掉。
-    func swipe(dx: Double, dy: Double) {
-        guard !swiped, note.isHeld, !cancelArmed else { return }
-        let step = CCWatchProtocol.swipeStep(dx: dx, dy: dy)
-        guard step != 0, let next = CCWatchProtocol.neighbor(of: room, in: rooms, step: step) else { return }
-        swiped = true
-        discardRecording()
-        note = .idle
-        selectRoom(next)
+    /// 边缘翻页动画结束后切到指定房间；录音中、发送中或目标不在列表时忽略。
+    func switchRoom(to target: String) {
+        guard CCWatchProtocol.crownCanSwitch(note: note),
+              target != room, rooms.contains(target) else { return }
+        selectRoom(target)
     }
 
     /// 转表冠切到上/下一个房间（攒够 2 格才切）；录音中或发送中不响应并清零累计，避免误切。
@@ -217,7 +215,13 @@ final class CCWatchModel {
     }
 
     private func selectRoom(_ next: String) {
+        cancelPendingHold(abortCurrentTouch: holdArmed)
         crownPending = 0
+        if next != room {
+            // 避免旧房间的 askBar 在新房间划入后闪回，等手机推新房间状态再显示。
+            askTexts = []
+            askShorts = []
+        }
         room = next
         picked = next
         UserDefaults.standard.set(next, forKey: Self.pickedKey)
@@ -258,13 +262,55 @@ final class CCWatchModel {
 
     // MARK: - 手指
 
+    /// 大圆点按下：先进入 0.15 秒确认期，期间不缩、不震、不录；确认期内大幅移动则放弃。
+    func touchDown() {
+        guard !holdArmed, !holdAborted, !note.isHeld, canTalk, note.acceptsPress else { return }
+        holdArmed = true
+        holdTask?.cancel()
+        holdTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(CCWatchProtocol.holdToRecordDelay))
+            guard !Task.isCancelled, let self, self.holdArmed, !self.holdAborted else { return }
+            self.holdArmed = false
+            self.holdTask = nil
+            self.press()
+        }
+    }
+
+    func touchMove(dx: Double, dy: Double) {
+        if holdArmed {
+            if CCWatchProtocol.holdShouldAbort(dx: dx, dy: dy) {
+                cancelPendingHold(abortCurrentTouch: true)
+            }
+            return
+        }
+        if note.isHeld {
+            drag(dy: dy)
+        }
+    }
+
+    func touchUp() {
+        if holdArmed || holdAborted {
+            cancelPendingHold()
+            holdAborted = false
+            return
+        }
+        release()
+    }
+
+    private func cancelPendingHold(abortCurrentTouch: Bool = false) {
+        holdTask?.cancel()
+        holdTask = nil
+        holdArmed = false
+        if abortCurrentTouch { holdAborted = true }
+    }
+
     func press() {
-        guard !swiped, canTalk, note.acceptsPress else { return }
+        guard canTalk, note.acceptsPress else { return }
         flashTask?.cancel()
         releasedEarly = false
         cancelArmed = false
         note = .starting
-        // 手指一接触：同一帧变绿 ＋ 震，跟手机一致（Chris 17:45），不等录音机起来。
+        // 确认按住后同一帧变绿 ＋ 震，不等录音机起来。
         WKInterfaceDevice.current().play(.start)
         generation += 1
         let gen = generation
@@ -277,7 +323,7 @@ final class CCWatchModel {
     }
 
     func drag(dy: Double) {
-        guard !swiped, note.isHeld else { return }
+        guard note.isHeld else { return }
         let armed = CCVoiceNoteRules.cancelArmed(current: cancelArmed, dy: dy, threshold: cancelThreshold)
         if armed != cancelArmed {
             cancelArmed = armed
@@ -285,7 +331,7 @@ final class CCWatchModel {
         }
     }
 
-    /// 正在录的这段丢掉、不发（上滑取消、横滑换人共用）。
+    /// 正在录的这段丢掉、不发。
     private func discardRecording() {
         cancelArmed = false
         maxTimer?.cancel()
@@ -300,10 +346,6 @@ final class CCWatchModel {
     }
 
     func release() {
-        if swiped {
-            swiped = false
-            return
-        }
         if cancelArmed, note.isHeld {
             // 在取消区里松手：丢掉、不发。
             discardRecording()

@@ -217,5 +217,31 @@ do {
     check("⭐ 跨界 99 → 0 → 1 攒满 2 格产出 +1", s1 == 0 && s2 == 1 && p == 0)
 }
 
+// MARK: - ⑧ 边缘跟手翻页与大圆点防误触（2026-12-31）
+
+do {
+    check("边缘热区覆盖圆点两侧留白（176 / 100 ⇒ 38）", W.edgeSwipeWidth(pageWidth: 176, circleDiameter: 100) == 38)
+    check("边缘热区保底 36pt（200 / 160 ⇒ 36）", W.edgeSwipeWidth(pageWidth: 200, circleDiameter: 160) == 36)
+    check("边缘热区不超过半屏（60 / 50 ⇒ 30）", W.edgeSwipeWidth(pageWidth: 60, circleDiameter: 50) == 30)
+    check("⭐ 落点左侧边缘 ⇒ leading", W.edgeSwipeStart(x: 20, pageWidth: 200, edgeWidth: 38) == .leading)
+    check("⭐ 落点右侧边缘 ⇒ trailing", W.edgeSwipeStart(x: 180, pageWidth: 200, edgeWidth: 38) == .trailing)
+    check("⭐ 落点中间大圆点 ⇒ nil", W.edgeSwipeStart(x: 100, pageWidth: 200, edgeWidth: 38) == nil)
+    check("位移不足 10pt 方向锁待定", W.edgeSwipeShouldLock(edge: .trailing, dx: -5, dy: 1) == nil)
+    check("⭐ 右边缘向左水平拖锁定", W.edgeSwipeShouldLock(edge: .trailing, dx: -14, dy: 3) == true)
+    check("⭐ 右边缘向右拖（朝外）拒绝", W.edgeSwipeShouldLock(edge: .trailing, dx: 14, dy: 0) == false)
+    check("⭐ 左边缘向右水平拖锁定", W.edgeSwipeShouldLock(edge: .leading, dx: 14, dy: 3) == true)
+    check("边缘竖直拖拒绝", W.edgeSwipeShouldLock(edge: .leading, dx: 4, dy: -16) == false)
+    check("⭐ 右边缘拖过 35% 翻下一个", W.pageSwipeTarget(edge: .trailing, offset: -80, predictedOffset: -80, pageWidth: 200) == 1)
+    check("⭐ 右边缘拖不够 35% 且未快甩回弹", W.pageSwipeTarget(edge: .trailing, offset: -40, predictedOffset: -50, pageWidth: 200) == 0)
+    check("⭐ 右边缘快甩预测超 50% 翻下一个", W.pageSwipeTarget(edge: .trailing, offset: -20, predictedOffset: -120, pageWidth: 200) == 1)
+    check("⭐ 左边缘拖过 35% 翻上一个", W.pageSwipeTarget(edge: .leading, offset: 80, predictedOffset: 80, pageWidth: 200) == -1)
+    check("⭐ 左边缘拖一半回弹", W.pageSwipeTarget(edge: .leading, offset: 30, predictedOffset: 40, pageWidth: 200) == 0)
+    check("快甩位移太小（< 16pt）不提交", W.pageSwipeTarget(edge: .leading, offset: 10, predictedOffset: 150, pageWidth: 200) == 0)
+    check("长按确认时长为 0.15 秒", W.holdToRecordDelay == 0.15)
+    check("⭐ 确认期内轻微抖动不放弃", !W.holdShouldAbort(dx: 8, dy: -10))
+    check("⭐ 确认期内横向移 16pt 放弃录音", W.holdShouldAbort(dx: 16, dy: 0) && W.holdShouldAbort(dx: -20, dy: 2))
+    check("⭐ 确认期内竖向移 28pt 放弃录音", W.holdShouldAbort(dx: 0, dy: -28))
+}
+
 print("通过 \(passed) 条，失败 \(failed) 条")
 exit(failed == 0 ? 0 : 1)

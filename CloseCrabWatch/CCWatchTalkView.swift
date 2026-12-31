@@ -36,9 +36,27 @@ struct CCWatchTalkView: View {
                                     displayName: model.display(model.room), room: model.room)
     }
 
+    private enum EdgeDragLock {
+        case pending
+        case locked(CCWatchProtocol.WatchEdge)
+        case rejected
+    }
+
+    private static let pageGap: CGFloat = 16
+
     @Environment(\.isLuminanceReduced) private var dimmed
+    @Environment(\.scenePhase) private var scenePhase
     @State private var crownDetent = 0
     @FocusState private var crownFocused: Bool
+    @State private var pageOffset: CGFloat = 0
+    @State private var edgeLock: EdgeDragLock = .pending
+    @State private var isPaging = false
+    @State private var isSettlingPage = false
+    @State private var settleToken: UUID?
+
+    private var canPage: Bool {
+        model.rooms.count >= 2 && CCWatchProtocol.crownCanSwitch(note: model.note)
+    }
 
     var body: some View {
         // 12-08 17:17 退回系统工具栏的四个角位（Chris：自己排的那版把整个上排占了、时间被挤走，
@@ -48,23 +66,29 @@ struct CCWatchTalkView: View {
             // 始终用安全区尺寸算固定直径，把波形和左右竖条叠在外层 ZStack，避免切房间/弹收竖条/录音时圆圈忽大忽小。
             GeometryReader { geo in
                 let diameter = CCWatchProtocol.watchCircleDiameter(width: geo.size.width, height: geo.size.height)
+                let pageStep = geo.size.width + Self.pageGap
+                let edgeWidth = CGFloat(CCWatchProtocol.edgeSwipeWidth(
+                    pageWidth: Double(geo.size.width), circleDiameter: Double(diameter)
+                ))
                 ZStack {
-                    if recording {
-                        CCWatchWave(levels: model.levels)
-                            .frame(width: geo.size.width, height: 40)
-                            .transition(.opacity)
+                    if pageOffset > 0,
+                       let prev = CCWatchProtocol.neighbor(of: model.room, in: model.rooms, step: -1) {
+                        pageContent(roomName: prev, diameter: diameter, isCurrent: false, size: geo.size)
+                            .offset(x: -pageStep + pageOffset)
+                            .allowsHitTesting(false)
                     }
-                    talkButton(diameter: diameter)
-                    if model.askTexts.count >= 2 {
-                        HStack(spacing: 0) {
-                            askBar(0)
-                            Spacer(minLength: 0)
-                            askBar(1)
-                        }
-                        .padding(.horizontal, 2)
+                    pageContent(roomName: model.room, diameter: diameter, isCurrent: true, size: geo.size)
+                        .offset(x: pageOffset)
+                    if pageOffset < 0,
+                       let next = CCWatchProtocol.neighbor(of: model.room, in: model.rooms, step: 1) {
+                        pageContent(roomName: next, diameter: diameter, isCurrent: false, size: geo.size)
+                            .offset(x: pageStep + pageOffset)
+                            .allowsHitTesting(false)
                     }
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
+                .contentShape(Rectangle())
+                .simultaneousGesture(edgeSwipeGesture(pageWidth: geo.size.width, pageStep: pageStep, edgeWidth: edgeWidth))
             }
                 .focusable()
                 .focusEffectDisabled()
@@ -79,11 +103,21 @@ struct CCWatchTalkView: View {
                     isHapticFeedbackEnabled: false
                 )
                 .onChange(of: crownDetent) { old, new in
+                    guard !isPaging, !isSettlingPage else { return }
                     model.stepRoom(by: CCWatchProtocol.crownStep(from: old, to: new))
+                }
+                .onChange(of: model.room) { _, _ in
+                    if !isSettlingPage, pageOffset != 0 { resetPaging() }
                 }
                 .onAppear { crownFocused = true }
                 .onChange(of: dimmed) { _, isDimmed in
-                    if !isDimmed { crownFocused = true }
+                    if isDimmed { resetPaging() } else { crownFocused = true }
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase != .active { resetPaging() }
+                }
+                .onChange(of: canPage) { _, allowed in
+                    if !allowed { resetPaging() }
                 }
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
@@ -114,6 +148,7 @@ struct CCWatchTalkView: View {
     private func askBar(_ i: Int) -> some View {
         let label = model.askShorts.indices.contains(i) ? model.askShorts[i] : model.askTexts[i]
         return Button {
+            guard !isPaging, !isSettlingPage else { return }
             model.answer(i)
         } label: {
             VStack(spacing: 1) {
@@ -160,11 +195,165 @@ struct CCWatchTalkView: View {
     /// 并只放一个放大的 emoji / 首字；非待机时保留原来的状态色、波形与状态提示。
     private var recording: Bool { model.note == .recording }
 
+    @ViewBuilder
+    private func pageContent(roomName: String, diameter: CGFloat, isCurrent: Bool, size: CGSize) -> some View {
+        ZStack {
+            if isCurrent, recording {
+                CCWatchWave(levels: model.levels)
+                    .frame(width: size.width, height: 40)
+                    .transition(.opacity)
+            }
+            if isCurrent {
+                talkButton(diameter: diameter)
+            } else {
+                circleVisual(roomName: roomName, diameter: diameter, isCurrent: false)
+            }
+            if isCurrent, model.askTexts.count >= 2 {
+                HStack(spacing: 0) {
+                    askBar(0)
+                    Spacer(minLength: 0)
+                    askBar(1)
+                }
+                .padding(.horizontal, 2)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+    }
+
+    private func edgeSwipeGesture(pageWidth: CGFloat, pageStep: CGFloat, edgeWidth: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .local)
+            .onChanged { v in
+                guard canPage, !isSettlingPage else { return }
+                switch edgeLock {
+                case .rejected:
+                    return
+                case .pending:
+                    guard let edge = CCWatchProtocol.edgeSwipeStart(
+                        x: Double(v.startLocation.x),
+                        pageWidth: Double(pageWidth),
+                        edgeWidth: Double(edgeWidth)
+                    ) else {
+                        edgeLock = .rejected
+                        return
+                    }
+                    guard let locked = CCWatchProtocol.edgeSwipeShouldLock(
+                        edge: edge,
+                        dx: Double(v.translation.width),
+                        dy: Double(v.translation.height)
+                    ) else { return }
+                    if locked {
+                        edgeLock = .locked(edge)
+                        isPaging = true
+                        settleToken = nil
+                        pageOffset = clampedOffset(v.translation.width, edge: edge, pageStep: pageStep)
+                    } else {
+                        edgeLock = .rejected
+                    }
+                case .locked(let edge):
+                    pageOffset = clampedOffset(v.translation.width, edge: edge, pageStep: pageStep)
+                }
+            }
+            .onEnded { v in
+                let lock = edgeLock
+                edgeLock = .pending
+                guard case .locked(let edge) = lock else {
+                    if !isSettlingPage { isPaging = false }
+                    return
+                }
+                guard canPage else {
+                    resetPaging()
+                    return
+                }
+                let target = CCWatchProtocol.pageSwipeTarget(
+                    edge: edge,
+                    offset: Double(pageOffset),
+                    predictedOffset: Double(v.predictedEndTranslation.width),
+                    pageWidth: Double(pageStep)
+                )
+                let token = UUID()
+                settleToken = token
+                isSettlingPage = true
+                if target != 0,
+                   let nextRoom = CCWatchProtocol.neighbor(of: model.room, in: model.rooms, step: target),
+                   nextRoom != model.room {
+                    let finalOffset: CGFloat = target == 1 ? -pageStep : pageStep
+                    withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.9),
+                                  completionCriteria: .logicallyComplete) {
+                        pageOffset = finalOffset
+                    } completion: {
+                        guard settleToken == token else { return }
+                        var tx = Transaction()
+                        tx.disablesAnimations = true
+                        withTransaction(tx) {
+                            model.switchRoom(to: nextRoom)
+                            pageOffset = 0
+                            isSettlingPage = false
+                        }
+                        Task { isPaging = false }
+                    }
+                } else {
+                    withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.86),
+                                  completionCriteria: .logicallyComplete) {
+                        pageOffset = 0
+                    } completion: {
+                        guard settleToken == token else { return }
+                        isSettlingPage = false
+                        Task { isPaging = false }
+                    }
+                }
+            }
+    }
+
+    private func clampedOffset(_ raw: CGFloat, edge: CCWatchProtocol.WatchEdge, pageStep: CGFloat) -> CGFloat {
+        switch edge {
+        case .leading: min(pageStep, max(0, raw))
+        case .trailing: max(-pageStep, min(0, raw))
+        }
+    }
+
+    private func resetPaging() {
+        settleToken = nil
+        edgeLock = .pending
+        isSettlingPage = false
+        isPaging = false
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            pageOffset = 0
+        }
+    }
+
     private func talkButton(diameter: CGFloat) -> some View {
-        let badge = avatar
+        circleVisual(roomName: model.room, diameter: diameter, isCurrent: true)
+            .contentShape(Circle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { v in
+                        guard !isPaging, !isSettlingPage else { return }
+                        model.touchDown()
+                        model.touchMove(dx: Double(v.translation.width), dy: Double(v.translation.height))
+                    }
+                    .onEnded { _ in model.touchUp() }
+            )
+            .sensoryFeedback(.impact, trigger: model.pressing) { _, now in !now }
+    }
+
+    private func circleVisual(roomName: String, diameter: CGFloat, isCurrent: Bool) -> some View {
+        let badge = isCurrent
+            ? avatar
+            : CCWatchProtocol.watchAvatar(reachable: model.shownReachable, phonePhase: model.phase,
+                                          note: .idle, avatar: model.avatars[roomName],
+                                          displayName: model.display(roomName), room: roomName)
+        let activeLook = isCurrent
+            ? look
+            : CCWatchProtocol.watchLook(reachable: model.shownReachable, phonePhase: model.phase,
+                                        note: .idle, room: model.display(roomName))
+        let activeColor: Color = isCurrent ? color : (model.canTalk ? .blue : .gray.opacity(0.35))
+        let activeSpinning = isCurrent && spinning
+        let isPressed = isCurrent && model.pressing
         // watchOS 始终深色底，取 CCAvatarTint 的 dark 档满不透明度，避免亮粉/浅黄在黑底上刺眼且不被 0.5 渐变压黑。
-        let idleTint = badge != nil ? Self.hexColor(CCWatchProtocol.avatarTint(for: model.room).dark) : nil
-        let glow = idleTint ?? color
+        let idleTint = badge != nil ? Self.hexColor(CCWatchProtocol.avatarTint(for: roomName).dark) : nil
+        let glow = idleTint ?? activeColor
 
         return ZStack {
             if let idleTint {
@@ -172,7 +361,7 @@ struct CCWatchTalkView: View {
             } else {
                 Circle()
                     .fill(
-                        RadialGradient(colors: [color.opacity(0.95), color.opacity(0.72), color.opacity(0.5)],
+                        RadialGradient(colors: [activeColor.opacity(0.95), activeColor.opacity(0.72), activeColor.opacity(0.5)],
                                        center: UnitPoint(x: 0.5, y: 0.28), startRadius: 4, endRadius: diameter * 0.58)
                     )
             }
@@ -196,20 +385,20 @@ struct CCWatchTalkView: View {
                     .minimumScaleFactor(0.5)
                     .frame(width: diameter * 0.78, height: diameter * 0.78)
                     .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
-                    .accessibilityLabel(Text(verbatim: "\(model.display(model.room))，按住说话"))
+                    .accessibilityLabel(Text(verbatim: "\(model.display(roomName))，按住说话"))
             } else {
                 VStack(spacing: 2) {
-                    if spinning {
+                    if activeSpinning {
                         ProgressView().tint(.white)
                     } else {
-                        Image(systemName: look.icon)
+                        Image(systemName: activeLook.icon)
                             .font(.system(size: 24, weight: .semibold))
                     }
-                    Text(look.title)
+                    Text(activeLook.title)
                         .font(.system(size: 14, weight: .semibold, design: .rounded))
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
-                    if recording, let t0 = model.recordStartedAt {
+                    if isCurrent, recording, let t0 = model.recordStartedAt {
                         // 录音计时，跟语音备忘录一样精确到十分之一秒。
                         TimelineView(.periodic(from: t0, by: 0.1)) { ctx in
                             Text(verbatim: Self.clock(ctx.date.timeIntervalSince(t0)))
@@ -217,7 +406,7 @@ struct CCWatchTalkView: View {
                                 .monospacedDigit()
                         }
                     } else {
-                        Text(look.hint)
+                        Text(activeLook.hint)
                             .font(.system(size: 10, design: .rounded))
                             .opacity(0.8)
                             .lineLimit(1)
@@ -231,23 +420,10 @@ struct CCWatchTalkView: View {
         }
         .frame(width: diameter, height: diameter)
         .clipShape(Circle())
-        .shadow(color: glow.opacity(model.pressing ? 0.35 : (idleTint != nil ? 0.55 : 0.65)),
-                radius: model.pressing ? 6 : (idleTint != nil ? 10 : 14))
-        .scaleEffect(model.pressing ? 0.94 : 1)
-        .animation(.easeOut(duration: 0.12), value: model.pressing)
-        .contentShape(Circle())
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { v in
-                    model.press()
-                    // 横着拖：换下一个 / 上一个 bot（Chris 12-09 21:15：滑到谁就是谁）。
-                    model.swipe(dx: Double(v.translation.width), dy: Double(v.translation.height))
-                    // 上滑取消：往上拖过 1/4 屏高变红「松开取消」，拖回来恢复。
-                    model.drag(dy: Double(v.translation.height))
-                }
-                .onEnded { _ in model.release() }
-        )
-        .sensoryFeedback(.impact, trigger: model.pressing) { _, now in !now }
+        .shadow(color: glow.opacity(isPressed ? 0.35 : (idleTint != nil ? 0.55 : 0.65)),
+                radius: isPressed ? 6 : (idleTint != nil ? 10 : 14))
+        .scaleEffect(isPressed ? 0.94 : 1)
+        .animation(.easeOut(duration: 0.12), value: isPressed)
     }
 
     private static func hexColor(_ hex: UInt32) -> Color {
