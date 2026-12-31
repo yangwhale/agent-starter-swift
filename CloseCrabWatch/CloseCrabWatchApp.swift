@@ -39,8 +39,8 @@ struct CloseCrabWatchApp: App {
                         // 要一直留着，靠手表设置「通用 → 返回时钟 → CloseCrab → 返回 App」。
                     }
                     if phase != .active { model.stopSync() }
-                    // 抬腕放下 / 切走时取消未触发的长按，已开始录的当成松手照发。
-                    if phase != .active { model.touchUp() }
+                    // 抬腕放下 / 切走时静默取消未触发的长按，已开始录的当成松手照发。
+                    if phase != .active { model.touchUp(silent: true) }
                 }
         }
     }
@@ -286,16 +286,21 @@ final class CCWatchModel {
             if !holdGate.armed, note.isHeld {
                 drag(dy: dy)
             }
-        case .schedule, .startRecording, .releaseRecording:
+        case .schedule, .cancelTooShort, .startRecording, .releaseRecording:
             break
         }
     }
 
-    func touchUp() {
-        switch holdGate.end() {
+    func touchUp(silent: Bool = false) {
+        switch holdGate.end(silent: silent) {
         case .cancelTimer:
             holdTask?.cancel()
             holdTask = nil
+        case .cancelTooShort:
+            holdTask?.cancel()
+            holdTask = nil
+            WKInterfaceDevice.current().play(.directionDown)
+            flash(.tooShort, for: CCVoiceNoteRules.flashFail)
         case .releaseRecording:
             if note.isHeld { release() }
         case .none, .schedule, .startRecording:

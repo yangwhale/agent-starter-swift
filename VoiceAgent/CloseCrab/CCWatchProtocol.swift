@@ -284,6 +284,7 @@ nonisolated enum CCWatchProtocol {
             case none
             case schedule(TimeInterval)
             case cancelTimer
+            case cancelTooShort
             case startRecording
             case releaseRecording
         }
@@ -310,12 +311,14 @@ nonisolated enum CCWatchProtocol {
             return canStart ? .startRecording : .none
         }
 
-        mutating func end() -> Action {
+        /// 结束本次触摸。`silent == false`（正常抬手）时，确认期内未移动抬手返回 `.cancelTooShort`；
+        /// 已因滑动放弃（`aborted`）返回 `.none`；系统取消（`silent == true`）返回 `.cancelTimer`。
+        mutating func end(silent: Bool = false) -> Action {
             let wasArmed = armed
             let wasAborted = aborted
             armed = false
             aborted = false
-            if wasArmed { return .cancelTimer }
+            if wasArmed { return silent ? .cancelTimer : .cancelTooShort }
             if wasAborted { return .none }
             return .releaseRecording
         }

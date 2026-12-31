@@ -103,7 +103,7 @@ struct CCWatchTalkView: View {
                     activeTouch = .none
                     switch mode {
                     case .circle:
-                        model.touchUp()
+                        model.touchUp(silent: true)
                     case .edgePending, .edgeLocked:
                         resetPaging()
                     case .none, .ignored:

@@ -255,14 +255,22 @@ do {
     var g = W.HoldGate()
     check("⭐ 空闲时 cancel 不触发计时器", !g.armed && g.cancel() == .none)
     check("⭐ 确认期内按下 ⇒ schedule(0.15)", g.begin(canStart: true, isHeld: false) == .schedule(0.15) && g.armed)
-    check("⭐ 确认期内抬手 ⇒ cancelTimer（静默放弃，不走 release）", g.end() == .cancelTimer && !g.armed)
+    check("⭐ 确认期内未移动抬手 ⇒ cancelTooShort（照常提示松得太快）", g.end() == .cancelTooShort && !g.armed)
     check("⭐ 确认期内抬手后晚到的计时器不触发录音", g.timerFired(canStart: true) == .none)
+
+    _ = g.begin(canStart: true, isHeld: false)
+    check("⭐ 确认期内系统取消（silent: true）⇒ cancelTimer（静默，不提示）", g.end(silent: true) == .cancelTimer && !g.armed)
 
     _ = g.begin(canStart: true, isHeld: false)
     check("⭐ 确认期内横滑 ⇒ cancelTimer 并锁定本次触摸", g.move(dx: -14, dy: 0) == .cancelTimer && g.aborted)
     check("横滑放弃后同一次触摸再按不重触发", g.begin(canStart: true, isHeld: false) == .none)
     check("横滑放弃后晚到的计时器不触发录音", g.timerFired(canStart: true) == .none)
     check("⭐ 横滑放弃后抬手 ⇒ none（静默，不走 release）", g.end() == .none && !g.aborted)
+
+    check("⭐ 确认期内竖滑 ⇒ cancelTimer 并抬手静默", {
+        _ = g.begin(canStart: true, isHeld: false)
+        return g.move(dx: 0, dy: -26) == .cancelTimer && g.end() == .none && !g.aborted
+    }())
 
     _ = g.begin(canStart: true, isHeld: false)
     check("⭐ 翻页锁定调用 cancel() 取消计时器且不锁死下一次按住",
