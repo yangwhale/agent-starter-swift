@@ -274,6 +274,7 @@ nonisolated struct CCMacChatScrollState: Equatable, Sendable {
         var offsetY: Double
         var contentHeight: Double
         var containerHeight: Double
+        var containerWidth: Double = 0
         var insetTop: Double = 0
         var insetBottom: Double = 0
 
@@ -306,10 +307,21 @@ nonisolated struct CCMacChatScrollState: Equatable, Sendable {
     private(set) var pinnedToCard = false
     private(set) var distanceFromBottom: Double = 0
     private(set) var containerHeight: Double = 0
+    /// 宽度变化（侧栏开合 / 拖窗）后延迟 `offsetY` 抖动的宽限期（秒）：期间不把非用户偏移误判成上翻。
+    static let widthSettleDuration: Double = 0.6
+
     private var lastGeometry: Geometry?
     private var pendingBounce: PendingBounce?
+    private var suppressUnfollowUntil: Double = -Double.infinity
 
-    mutating func geometryChanged(old: Geometry?, new: Geometry, userScrolling: Bool) -> Action {
+    /// 宽度即将或刚刚变化：若当前贴底，在 `until` 之前保持贴底（用户主动滚轮会立刻清除）。
+    mutating func beginWidthTransition(until: Double) {
+        guard following else { return }
+        suppressUnfollowUntil = max(suppressUnfollowUntil, until)
+        pendingBounce = nil
+    }
+
+    mutating func geometryChanged(old: Geometry?, new: Geometry, userScrolling: Bool, now: Double? = nil) -> Action {
         let prev = lastGeometry ?? old
         let wasFollowing = following
         let newDist = new.distanceFromBottom
@@ -325,15 +337,31 @@ nonisolated struct CCMacChatScrollState: Equatable, Sendable {
         if userScrolling {
             pinnedToCard = false
             pendingBounce = nil
+            suppressUnfollowUntil = -Double.infinity
             // 手还没离开触控板 / 惯性没停时来了新消息：是内容变高、不是用户往上翻，原来贴底就还算贴底（松手后补到底）
             let grewUnderneath = prev.map { new.contentHeight > $0.contentHeight + 0.5 && new.offsetY >= $0.offsetY - 0.5 } ?? false
             following = newDist <= CCChatListRules.snapZone || (wasFollowing && grewUnderneath)
             return .none
         }
 
+        // 内容不满一屏时不存在「上翻读历史」：拦住首帧 defaultScrollAnchor(.bottom) 的负 offsetY 误判，
+        // 但读历史态下遇到 LazyVStack 缩窗瞬间估高塌陷不顺手翻回贴底。
+        if new.maxOffset <= -new.insetTop + 0.5 {
+            pendingBounce = nil
+            return .none
+        }
+
+        let widthChanged = prev.map {
+            $0.containerWidth > 0 && new.containerWidth > 0 && abs(new.containerWidth - $0.containerWidth) > 0.5
+        } ?? false
+        if widthChanged, wasFollowing, let now {
+            suppressUnfollowUntil = max(suppressUnfollowUntil, now + Self.widthSettleDuration)
+        }
+
         let layoutChanged: Bool
         if let prev {
-            layoutChanged = abs(new.containerHeight - prev.containerHeight) > 0.5
+            layoutChanged = widthChanged
+                || abs(new.containerHeight - prev.containerHeight) > 0.5
                 || abs(new.contentHeight - prev.contentHeight) > 0.5
                 || abs(new.insetBottom - prev.insetBottom) > 0.5
         } else {
@@ -357,6 +385,11 @@ nonisolated struct CCMacChatScrollState: Equatable, Sendable {
             }
             pendingBounce = nil
             return .none
+        }
+
+        if wasFollowing, let now, now <= suppressUnfollowUntil {
+            following = true
+            return newDist > CCChatListRules.followTolerance ? .scrollToBottom : .none
         }
 
         if newDist <= CCChatListRules.snapZone {
@@ -421,6 +454,7 @@ nonisolated struct CCMacChatScrollState: Equatable, Sendable {
         distanceFromBottom = 0
         lastGeometry = nil
         pendingBounce = nil
+        suppressUnfollowUntil = -Double.infinity
     }
 
     var showsJumpButton: Bool {

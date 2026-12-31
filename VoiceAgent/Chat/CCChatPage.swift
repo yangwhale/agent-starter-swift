@@ -147,6 +147,7 @@ struct CCChatPage<Composer: View>: View {
         @State private var newCard: CCUISurfaceStore.Arrival?
         @State private var lastSeenLocal = 0
         @State private var jumpToken = 0
+        @State private var scrollEpoch = 0
         @State private var cardJump: CCUISurfaceStore.Arrival?
         /// 右键浮层（含表情浮条）：跟老界面一样挂在整个聊天区上（SwiftUI 列表，坐标系连得上）。
         @State private var menuHost = CCMessageMenuHost()
@@ -195,6 +196,7 @@ struct CCChatPage<Composer: View>: View {
                                         .modifier(CCCardFrameReader(id: r.id, box: cardFrames, onVisible: cardBecameVisible))
                                         .padding(.top, CGFloat(gap))
                                         .id(r.id)
+                                        .background(CCMacScrollGuard.RowMarker(owner: scrollGuard))
                                         .onAppear { scrollGuard.rowAppeared(r.id) }
                                         .onDisappear { scrollGuard.rowDisappeared(r.id) }
                                 }
@@ -207,6 +209,7 @@ struct CCChatPage<Composer: View>: View {
                                     CCWorkingRow(slot: slot, chatWidth: width)
                                         .padding(.top, CGFloat(workingGap))
                                         .id(CCChatListRules.workingRowID)
+                                        .background(CCMacScrollGuard.RowMarker(owner: scrollGuard))
                                         .onAppear { scrollGuard.rowAppeared(CCChatListRules.workingRowID) }
                                         .onDisappear { scrollGuard.rowDisappeared(CCChatListRules.workingRowID) }
                                 }
@@ -226,14 +229,30 @@ struct CCChatPage<Composer: View>: View {
                                 offsetY: Double(g.contentOffset.y),
                                 contentHeight: Double(g.contentSize.height),
                                 containerHeight: Double(g.containerSize.height),
+                                containerWidth: Double(g.containerSize.width),
                                 insetTop: Double(g.contentInsets.top),
                                 insetBottom: Double(g.contentInsets.bottom)
                             )
                         } action: { old, new in
                             cardFrames.height = CGFloat(new.containerHeight)
-                            if scrollState.geometryChanged(old: old, new: new, userScrolling: scrollGuard.userScrolling) == .scrollToBottom {
+                            let now = ProcessInfo.processInfo.systemUptime
+                            if scrollState.geometryChanged(old: old, new: new, userScrolling: scrollGuard.userScrolling, now: now) == .scrollToBottom {
+                                // 离底超过底部留白时先由 SwiftUI 滚到最后一行唤醒 LazyVStack，余下几像素交由 scrollGuard 贴死底部，避免与 24pt 留白互相拉扯。
+                                if new.distanceFromBottom > CCChatListRules.snapZone {
+                                    proxy.scrollTo(tailID, anchor: .bottom)
+                                }
+                                scrollGuard.check()
+                            }
+                        }
+                        .onChange(of: width) { _, newW in
+                            guard newW > 0 else { return }
+                            let now = ProcessInfo.processInfo.systemUptime
+                            scrollState.beginWidthTransition(until: now + CCMacChatScrollState.widthSettleDuration)
+                            scrollGuard.resetHardRecover()
+                            if scrollState.following, !scrollState.pinnedToCard {
                                 proxy.scrollTo(tailID, anchor: .bottom)
                             }
+                            scrollGuard.check()
                         }
                         .onScrollPhaseChange { _, phase in
                             scrollGuard.userScrolling = (phase == .interacting || phase == .decelerating)
@@ -249,6 +268,7 @@ struct CCChatPage<Composer: View>: View {
                             let isLocalSend = local > lastSeenLocal
                             if isLocalSend { lastSeenLocal = local }
                             if scrollState.tailChanged(isLocalSend: isLocalSend, isNotice: lastRow?.item.isNotice ?? false) == .scrollToBottom {
+                                scrollState.beginWidthTransition(until: ProcessInfo.processInfo.systemUptime + CCMacChatScrollState.widthSettleDuration)
                                 proxy.scrollTo(tailID, anchor: .bottom)
                                 scrollGuard.check()
                                 if !isLocalSend, let a = slot.uiStore.arrival, a.isFresh, a.line != id { Task { await cardArrived(a, proxy) } }
@@ -257,6 +277,7 @@ struct CCChatPage<Composer: View>: View {
                         // 卡片这一行出现 / 消失 ＝ 列表尾部换了一行，跟别人发来的新消息同一条规则：贴底就跟、读历史不拉回
                         .onChange(of: working) { _, _ in
                             if scrollState.tailChanged(isLocalSend: false, isNotice: true) == .scrollToBottom {
+                                scrollState.beginWidthTransition(until: ProcessInfo.processInfo.systemUptime + CCMacChatScrollState.widthSettleDuration)
                                 proxy.scrollTo(tailID, anchor: .bottom)
                                 scrollGuard.check()
                             }
@@ -275,7 +296,9 @@ struct CCChatPage<Composer: View>: View {
                         .onChange(of: slot.name) { _, _ in
                             newCard = nil
                             scrollState.resetForRoomSwitch()
+                            scrollState.beginWidthTransition(until: ProcessInfo.processInfo.systemUptime + CCMacChatScrollState.widthSettleDuration)
                             scrollGuard.resetVisible()
+                            scrollGuard.resetHardRecover()
                             scrollGuard.hasRows = hasRows
                             scrollGuard.onBlankRecover = {
                                 if let id = tailRowID { proxy.scrollTo(id, anchor: .bottom) }
@@ -294,16 +317,23 @@ struct CCChatPage<Composer: View>: View {
                         }
                         .onAppear {
                             let box = scrollBox
+                            let roomName = slot.name
+                            scrollGuard.resetVisible()
                             scrollGuard.follows = { box.state.following && !box.state.pinnedToCard }
                             scrollGuard.hasRows = hasRows
+                            scrollGuard.diagLog = { CCDiagLog.shared.write("CCMacScroll", "\(roomName) \($0)") }
                             scrollGuard.onBlankRecover = {
                                 if let id = tailRowID { proxy.scrollTo(id, anchor: .bottom) }
+                            }
+                            scrollGuard.onHardRecover = {
+                                scrollEpoch &+= 1
                             }
                             lastSeenLocal = rows.map(\.item.local).max() ?? 0
                             if UserDefaults.standard.bool(forKey: "ccA2UIDemo"), demoAutoLoadedRoom != slot.name {
                                 demoAutoLoadedRoom = slot.name
                                 slot.uiStore.loadDemoCards(into: slot.feed)
                             }
+                            scrollState.beginWidthTransition(until: ProcessInfo.processInfo.systemUptime + CCMacChatScrollState.widthSettleDuration)
                             proxy.scrollTo(tailID, anchor: .bottom)
                             scrollGuard.check()
                             captureDemoSnapshotsIfRequested()
@@ -326,6 +356,7 @@ struct CCChatPage<Composer: View>: View {
                             }
                         }
                     }
+                    .id(scrollEpoch)
                 }
             }
             .overlay(alignment: .bottom) {

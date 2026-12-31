@@ -617,6 +617,7 @@ private struct CCShell: View {
                     if !split.single {
                         macChatList()
                             .frame(width: CGFloat(split.list))
+                            .clipped()
                             .overlay(alignment: .trailing) { macListResizeHandle(current: split.list) }
                             .transition(.move(edge: .leading).combined(with: .opacity))
                     }
@@ -728,7 +729,8 @@ private struct CCShell: View {
             .modifier(CCAttachDropTarget(sender: slot.attach, botName: CCBotName.display(slot.name)))
             // 换 bot 时整页重建：`ChatView` 的进度轮询挂号（onAppear / onDisappear）、滚动位置、输入框草稿都按房间来。
             .id(slot.name)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
             #if os(macOS)
             .background(CCMacLook.chat)
             #else

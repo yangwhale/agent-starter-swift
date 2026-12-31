@@ -393,5 +393,47 @@ do {
     check("停在卡上时用户往上翻 ⇒ 解除", !s.pinnedToCard && !s.following)
 }
 
+// ⑫ Mac 宽度变化（侧栏开合 / 拖窗）与首帧负 offsetY 不误解除贴底（2026-12-31）
+do {
+    typealias G = CCMacChatScrollState.Geometry
+    var s = CCMacChatScrollState()
+    let g0 = G(offsetY: 67874, contentHeight: 68418, containerHeight: 544, containerWidth: 992)
+    _ = s.geometryChanged(old: nil, new: g0, userScrolling: false, now: 10.0)
+    // 宽度收窄瞬间 contentHeight 未变、offsetY 被系统上推 600pt ⇒ 不误判上翻且滚底
+    let gNarrow = G(offsetY: 67272, contentHeight: 68418, containerHeight: 544, containerWidth: 404)
+    check("⭐ 侧栏收窄首帧 offsetY 偏移不误判上翻",
+          s.geometryChanged(old: g0, new: gNarrow, userScrolling: false, now: 10.1) == .scrollToBottom && s.following)
+    // 宽度停住后的宽限期内（0.6s）再次延迟偏移仍保持贴底
+    let gLate = G(offsetY: 67000, contentHeight: 68418, containerHeight: 544, containerWidth: 404)
+    check("⭐ 宽度变化宽限期内延迟偏移仍保持贴底",
+          s.geometryChanged(old: gNarrow, new: gLate, userScrolling: false, now: 10.5) == .scrollToBottom && s.following)
+    // 宽限期过后非布局偏移（拖滚动条上翻）照常解除贴底
+    let gAfter = G(offsetY: 60000, contentHeight: 68418, containerHeight: 544, containerWidth: 404)
+    check("⭐ 宽限期过后拖滚动条上翻照常解除贴底",
+          s.geometryChanged(old: gLate, new: gAfter, userScrolling: false, now: 12.0) == .none && !s.following)
+    // 读历史态下宽度变化不抢滚到底部
+    s.beginWidthTransition(until: 12.8)
+    let gHistWide = G(offsetY: 60000, contentHeight: 68418, containerHeight: 544, containerWidth: 992)
+    check("⭐ 读历史时宽度变化保持不贴底且不抢滚",
+          s.geometryChanged(old: gAfter, new: gHistWide, userScrolling: false, now: 12.2) == .none && !s.following)
+    // 宽限期内用户主动滚动立刻解除贴底
+    _ = s.jumpToBottom()
+    s.beginWidthTransition(until: 15.0)
+    let gUser = G(offsetY: 60000, contentHeight: 68418, containerHeight: 544, containerWidth: 992)
+    check("⭐ 宽度变化宽限期内用户主动上翻立刻解除贴底",
+          s.geometryChanged(old: g0, new: gUser, userScrolling: true, now: 14.5) == .none && !s.following)
+    // 首帧内容不满一屏且 defaultScrollAnchor 报负 offsetY ⇒ 保持贴底
+    var short = CCMacChatScrollState()
+    let sh0 = G(offsetY: -536, contentHeight: 40, containerHeight: 576, containerWidth: 992)
+    let sh1 = G(offsetY: -1072, contentHeight: 40, containerHeight: 576, containerWidth: 992)
+    _ = short.geometryChanged(old: nil, new: sh0, userScrolling: false, now: 1.0)
+    check("⭐ 内容不满一屏时负 offsetY 抖动不误判上翻",
+          short.geometryChanged(old: sh0, new: sh1, userScrolling: false, now: 1.1) == .none && short.following)
+    // 读历史态下缩窗瞬间 LazyVStack 估高塌陷到不满一屏 ⇒ 不顺手翻回贴底
+    short.jumpToMessage()
+    check("⭐ 读历史态下内容高瞬间塌陷不误翻回贴底",
+          short.geometryChanged(old: sh1, new: sh0, userScrolling: false, now: 1.2) == .none && !short.following)
+}
+
 print("CCChatListRules: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
