@@ -331,6 +331,51 @@ nonisolated enum CCWatchProtocol {
         }
     }
 
+    /// 翻页/回弹收尾动画的挂起状态（纯逻辑，供单测验证连续快滑打断收尾不丢页、不重复切）。
+    struct PagerSettle: Equatable, Sendable {
+        private(set) var token: UInt64 = 0
+        private(set) var targetRoom: String?
+        private(set) var isSettling = false
+
+        mutating func begin(targetRoom: String?) -> UInt64 {
+            bumpToken()
+            self.targetRoom = targetRoom
+            self.isSettling = true
+            return token
+        }
+
+        mutating func complete(token: UInt64) -> (applied: Bool, targetRoom: String?) {
+            guard isSettling, self.token == token else { return (false, nil) }
+            let room = targetRoom
+            targetRoom = nil
+            isSettling = false
+            return (true, room)
+        }
+
+        /// 新手势打断时立刻收尾：失效旧 token，返回尚未提交的目标房间（回弹返回 nil）。
+        mutating func flush() -> (flushed: Bool, targetRoom: String?) {
+            guard isSettling else { return (false, nil) }
+            bumpToken()
+            let room = targetRoom
+            targetRoom = nil
+            isSettling = false
+            return (true, room)
+        }
+
+        /// 熄屏/切后台/禁止翻页时取消收尾，不提交目标房间。
+        mutating func cancel() {
+            guard isSettling else { return }
+            bumpToken()
+            targetRoom = nil
+            isSettling = false
+        }
+
+        private mutating func bumpToken() {
+            token &+= 1
+            if token == 0 { token = 1 }
+        }
+    }
+
     /// 左右边缘翻页热区最小宽度（pt）；实际取与圆点两侧留白的较大值，不侵入圆点。
     static let edgeSwipeMinWidth: Double = 36
     /// 边缘拖动判定为水平翻页的最小位移（pt）与水平/竖直比值。

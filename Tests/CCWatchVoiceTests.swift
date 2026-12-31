@@ -297,6 +297,41 @@ do {
 
     _ = g.begin(canStart: true, isHeld: false)
     check("计时器到期时已不可说 ⇒ none", g.timerFired(canStart: false) == .none && !g.armed)
+
+    var s = W.PagerSettle()
+    check("空闲时 flush 无效", s.flush() == (false, nil))
+    let t1 = s.begin(targetRoom: "hulk")
+    check("⭐ 翻页收尾中 isSettling 为 true", s.isSettling)
+    let f1 = s.flush()
+    check("⭐ 连续快滑打断：flush 立刻产出 hulk 并结束收尾", f1.flushed && f1.targetRoom == "hulk" && !s.isSettling)
+    check("⭐ 被打断后的旧动画 completion 被忽略，不重复切房", s.complete(token: t1) == (false, nil))
+
+    let t2 = s.begin(targetRoom: "tommy")
+    let t3 = s.begin(targetRoom: "bunny")
+    check("旧 token t2 失效，t3 正常提交 bunny",
+          s.complete(token: t2) == (false, nil) && s.complete(token: t3) == (true, "bunny") && !s.isSettling)
+    check("重复 complete 同一 token 幂等忽略", s.complete(token: t3) == (false, nil))
+
+    let tb = s.begin(targetRoom: nil)
+    let fb = s.flush()
+    check("⭐ 回弹中被打断：flush 返回 nil（不切房）且旧 token 失效",
+          fb.flushed && fb.targetRoom == nil && s.complete(token: tb) == (false, nil))
+
+    let tc = s.begin(targetRoom: "hulk")
+    s.cancel()
+    check("cancel 取消收尾且不提交目标房间",
+          !s.isSettling && s.complete(token: tc) == (false, nil) && s.flush() == (false, nil))
+
+    let rooms = ["jarvis", "hulk", "tommy", "bunny"]
+    var cur = "jarvis"
+    for _ in 0..<3 {
+        if let nxt = W.neighbor(of: cur, in: rooms, step: 1) {
+            _ = s.begin(targetRoom: nxt)
+            let fl = s.flush()
+            if let r = fl.targetRoom { cur = r }
+        }
+    }
+    check("⭐ 连续快滑 3 下全部打断收尾：jarvis → bunny 不丢页", cur == "bunny" && !s.isSettling)
 }
 
 print("通过 \(passed) 条，失败 \(failed) 条")
