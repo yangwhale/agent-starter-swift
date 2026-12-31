@@ -169,10 +169,12 @@ struct CCChatListView: View {
                         } label: {
                             Label("换头像", systemImage: "photo")
                         }
-                        Button {
-                            voiceEditing = CCRoomRef(id: slot.name)
-                        } label: {
-                            Label("换声音", systemImage: "waveform")
+                        if slot.serverSupportsVoice {
+                            Button {
+                                voiceEditing = CCRoomRef(id: slot.name)
+                            } label: {
+                                Label("换声音", systemImage: "waveform")
+                            }
                         }
                     }
                     // 最后一行底下也要线（Chris 12-09 09:29：白行和灰底之间要有那条线）。

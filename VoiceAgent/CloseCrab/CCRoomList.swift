@@ -225,10 +225,12 @@ private struct CCRoomListRow: View {
             } label: {
                 Text(verbatim: "换图标…")
             }
-            Button {
-                voicePicking = true
-            } label: {
-                Text(verbatim: "换声音…")
+            if slot.serverSupportsVoice {
+                Button {
+                    voicePicking = true
+                } label: {
+                    Text(verbatim: "换声音…")
+                }
             }
         }
         .sheet(isPresented: $iconPicking) {

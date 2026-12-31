@@ -201,7 +201,15 @@ nonisolated enum CCBotProfileRules {
 
     // MARK: - 声音（TTS 音色）
 
+    static let capVoice = "voice"
     static let voiceUnsupportedMessage = "这个 bot 还不支持换声音"
+
+    /// `cc.caps` 属性原文里有没有 `voice`。没有 / 解不出来 ⇒ false（不显示「换声音」入口）。
+    static func supportsVoice(capsRaw: String?) -> Bool {
+        guard let raw = capsRaw, let d = raw.data(using: .utf8),
+              let arr = try? JSONSerialization.jsonObject(with: d) as? [Any] else { return false }
+        return arr.contains { ($0 as? String) == capVoice }
+    }
 
     struct VoiceOption: Codable, Equatable, Identifiable, Sendable {
         var name: String
@@ -249,10 +257,20 @@ nonisolated enum CCBotProfileRules {
         return out
     }
 
+    /// 声音名区分大小写（与服务端 `closecrab/voice/voices.py` 一致）。
     static func isSameVoice(_ a: String?, _ b: String) -> Bool {
         guard let a else { return false }
         let lhs = a.trimmingCharacters(in: .whitespacesAndNewlines)
         let rhs = b.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !lhs.isEmpty && lhs.caseInsensitiveCompare(rhs) == .orderedSame
+        return !lhs.isEmpty && lhs == rhs
+    }
+
+    /// 当前声音不在 18 个可选名单里（例如 `Puck`）时返回该名字，供界面展示但不可选回。
+    static func unlistedCurrentVoice(current: String?, in catalog: VoiceCatalog) -> String? {
+        guard let trimmed = current?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        let known = catalog.female.contains { $0.name == trimmed } || catalog.male.contains { $0.name == trimmed }
+        return known ? nil : trimmed
     }
 }

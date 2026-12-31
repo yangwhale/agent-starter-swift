@@ -81,6 +81,9 @@ final class CCBotProfileSync {
         guard lk.connectionState == .connected, lk.remoteParticipants[target] != nil else {
             return "房间没连上，连上后再试"
         }
+        guard slot.serverSupportsVoice else {
+            return CCBotProfileRules.voiceUnsupportedMessage
+        }
         let raw: String
         do {
             CCPowerCount.rpc(room, CCBotProfileRules.rpc)
@@ -183,5 +186,13 @@ final class CCBotProfileSync {
         if let d = try? JSONEncoder().encode(pending) {
             UserDefaults.standard.set(d, forKey: Self.pendingKey)
         }
+    }
+}
+
+extension CCRoomSlot {
+    /// bot 那张嘴的 `cc.caps` 里有没有 `voice`。没有 ⇒ 不显示「换声音」菜单。每次现读，同 `serverSupportsReact`。
+    var serverSupportsVoice: Bool {
+        let id = Participant.Identity(from: CCVoiceNoteRules.speakerIdentity(room: name))
+        return CCBotProfileRules.supportsVoice(capsRaw: session.room.remoteParticipants[id]?.attributes[CCQuoteRules.capsAttr])
     }
 }

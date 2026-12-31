@@ -126,11 +126,26 @@ let voiceRooms = [
 ]
 check("合并音色：new 写入、unknown 保留、none 清除",
       R.mergeVoices(cached: ["hulk": "Alnilam", "bunny": "Kore"], from: voiceRooms) == ["tommy": "Orus", "hulk": "Alnilam"], true)
-check("音色比较忽略大小写与空白", R.isSameVoice(" orus ", "Orus") && !R.isSameVoice(nil, "Orus") && !R.isSameVoice("", "Orus") && !R.isSameVoice("Kore", "Orus"), true)
+check("音色比较区分大小写并去空白", R.isSameVoice(" Orus ", "Orus") && !R.isSameVoice("orus", "Orus") && !R.isSameVoice(nil, "Orus") && !R.isSameVoice("", "Orus") && !R.isSameVoice("Kore", "Orus"), true)
+
+check("cc.caps 含 voice → true", R.supportsVoice(capsRaw: #"["quote","react","voice"]"#), true)
+check("cc.caps 缺 voice / 大小写错 / nil / 非法 JSON / 非数组 → false",
+      !R.supportsVoice(capsRaw: #"["quote","react"]"#)
+      && !R.supportsVoice(capsRaw: #"["Voice"]"#)
+      && !R.supportsVoice(capsRaw: nil)
+      && !R.supportsVoice(capsRaw: "not json")
+      && !R.supportsVoice(capsRaw: #"{"voice":true}"#), true)
 
 let sampleCatalog = #"{"model":"gemini-3.1-flash-tts-preview","text":"你好","female":[{"name":"Aoede","trait":"轻快","official":"Breezy"}],"male":[{"name":"Orus","trait":"坚定","official":"Firm"}]}"#
-let decodedCatalog = try? JSONDecoder().decode(R.VoiceCatalog.self, from: Data(sampleCatalog.utf8))
-check("声音目录 JSON 解码", decodedCatalog?.female.first?.name == "Aoede" && decodedCatalog?.male.first?.trait == "坚定", true)
+let decodedCatalog = try! JSONDecoder().decode(R.VoiceCatalog.self, from: Data(sampleCatalog.utf8))
+check("声音目录 JSON 解码", decodedCatalog.female.first?.name == "Aoede" && decodedCatalog.male.first?.trait == "坚定", true)
+check("名单外当前声音（如 Puck）返回原名", R.unlistedCurrentVoice(current: " Puck ", in: decodedCatalog) == "Puck", true)
+check("大小写不符视为名单外", R.unlistedCurrentVoice(current: "orus", in: decodedCatalog) == "orus", true)
+check("名单内或空返回 nil",
+      R.unlistedCurrentVoice(current: "Orus", in: decodedCatalog) == nil
+      && R.unlistedCurrentVoice(current: "Aoede", in: decodedCatalog) == nil
+      && R.unlistedCurrentVoice(current: nil, in: decodedCatalog) == nil
+      && R.unlistedCurrentVoice(current: "  ", in: decodedCatalog) == nil, true)
 
 print("\n\(pass) 通过，\(fail) 失败")
 exit(fail == 0 ? 0 : 1)

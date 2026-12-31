@@ -79,6 +79,25 @@ struct CCVoicePickerSheet: View {
                     .background(Color.orange.opacity(0.12))
                 }
                 List {
+                    if let unlisted = CCBotProfileRules.unlistedCurrentVoice(current: currentVoice, in: Self.catalog) {
+                        Section {
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(verbatim: unlisted)
+                                        .font(.system(size: 16, weight: .medium))
+                                    Text(verbatim: "不在可选名单中，切换后无法选回")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        } header: {
+                            Text(verbatim: "当前声音")
+                        }
+                    }
                     section(title: "女声 \(Self.catalog.female.count) 个", items: Self.catalog.female)
                     section(title: "男声 \(Self.catalog.male.count) 个", items: Self.catalog.male)
                 }

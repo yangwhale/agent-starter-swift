@@ -327,10 +327,12 @@ struct CCMacChatList: View {
             } label: {
                 Label("换头像", systemImage: "photo")
             }
-            Button {
-                voiceEditing = CCRoomRef(id: slot.name)
-            } label: {
-                Label("换声音", systemImage: "waveform")
+            if slot.serverSupportsVoice {
+                Button {
+                    voiceEditing = CCRoomRef(id: slot.name)
+                } label: {
+                    Label("换声音", systemImage: "waveform")
+                }
             }
         }
     }
