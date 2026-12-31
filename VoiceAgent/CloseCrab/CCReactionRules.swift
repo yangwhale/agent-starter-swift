@@ -56,8 +56,14 @@ nonisolated enum CCReactionRules {
 
     static func insertionRange(_ selection: NSRange?, in text: String) -> NSRange {
         if let selection, selection.location != NSNotFound, selection.location >= 0, selection.length >= 0,
-           selection.location <= text.utf16.count, selection.length <= text.utf16.count - selection.location,
-           Range(selection, in: text) != nil { return selection }
+           selection.location <= text.utf16.count, selection.length <= text.utf16.count - selection.location {
+            let start = String.Index(utf16Offset: selection.location, in: text)
+            let end = String.Index(utf16Offset: selection.location + selection.length, in: text)
+            // Darwin 上 `Range(NSRange, in:)` 会放行代理对和 ZWJ 序列内部的 UTF-16 偏移，须用 `samePosition(in:)` 核对字素边界。
+            if start.samePosition(in: text) != nil, end.samePosition(in: text) != nil {
+                return selection
+            }
+        }
         return NSRange(location: text.utf16.count, length: 0)
     }
 
