@@ -673,15 +673,19 @@ struct CCConnectionForm: View {
     @State private var secretInfo = false
     @State private var confirmUnpair = false
     @State private var showLegacySecret = false
-    @State private var pairLink = ""
     @State private var manualDeviceID = ""
     @State private var manualDeviceSecret = ""
     @State private var showManualPairing = false
     @State private var pairFeedback: CloseCrabConfig.PairFeedback?
+    #if os(iOS)
+        @State private var scannerPresented = false
+        @State private var pendingScanAlert: CloseCrabConfig.PairFeedback?
+        @State private var scanAlert: CloseCrabConfig.PairFeedback?
+    #endif
 
     /// 哪个输入框在编辑。变了就把那一行滚到屏幕中间 —— 不靠 Form 自己躲键盘，
     /// 那条路被外面挂的东西一挡就失效（Chris 2026-12-16 18:28：信令地址被盖住只露半行）。
-    private enum Field: Hashable { case pairLink, deviceID, deviceSecret, address, secret, signal }
+    private enum Field: Hashable { case deviceID, deviceSecret, address, secret, signal }
     @FocusState private var focus: Field?
 
     var body: some View {
@@ -696,6 +700,36 @@ struct CCConnectionForm: View {
                     }
                 }
         }
+        .onAppear {
+            #if !os(iOS)
+                if !config.isDevicePaired { showManualPairing = true }
+            #endif
+        }
+        #if os(iOS)
+            // 挂在 Form 外层，避免 Section 懒加载复用把弹层立刻收起；alert 等 dismiss 结束后再弹，避免撞 UIKit 转场。
+            .fullScreenCover(isPresented: $scannerPresented, onDismiss: {
+                if let pending = pendingScanAlert {
+                    pendingScanAlert = nil
+                    scanAlert = pending
+                }
+            }) {
+                CCPairQRScannerSheet { feedback in
+                    pairFeedback = feedback
+                    pendingScanAlert = feedback
+                }
+            }
+            .alert(
+                Text(verbatim: scanAlert?.isError == true ? "配对失败" : "配对成功"),
+                isPresented: Binding(
+                    get: { scanAlert != nil },
+                    set: { if !$0 { scanAlert = nil } }
+                )
+            ) {
+                Button {} label: { Text(verbatim: "好") }
+            } message: {
+                Text(verbatim: scanAlert?.message ?? "")
+            }
+        #endif
     }
 
     private var form: some View {
@@ -864,29 +898,17 @@ struct CCConnectionForm: View {
                 Text(verbatim: "当前设备")
             }
 
-            LabeledContent {
-                HStack(spacing: 8) {
-                    SecureField(text: $pairLink, prompt: Text(verbatim: "closecrab://pair?…")) {
-                        Text(verbatim: "配对链接")
+            #if os(iOS)
+                Button {
+                    scannerPresented = true
+                } label: {
+                    Label {
+                        Text(verbatim: config.isDevicePaired ? "重新扫码配对" : "扫码配对")
+                    } icon: {
+                        Image(systemName: "qrcode.viewfinder")
                     }
-                    .labelsHidden()
-                    .multilineTextAlignment(.trailing)
-                    .ccCodeField()
-                    .focused($focus, equals: .pairLink)
-                    Button {
-                        let res = config.applyPairLink(pairLink)
-                        pairFeedback = res
-                        if !res.isError { pairLink = "" }
-                    } label: {
-                        Text(verbatim: "配对")
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(pairLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-            } label: {
-                Text(verbatim: "配对链接")
-            }
-            .id(Field.pairLink)
+            #endif
 
             DisclosureGroup(isExpanded: $showManualPairing) {
                 LabeledContent {
@@ -949,7 +971,11 @@ struct CCConnectionForm: View {
                 Text(verbatim: feedback.message)
                     .foregroundStyle(feedback.isError ? .red : .green)
             } else {
-                Text(verbatim: "密钥仅存本机钥匙串，不经 iCloud 同步。支持粘贴链接、直接打开 closecrab://pair 链接或扫码配对。")
+                #if os(iOS)
+                    Text(verbatim: "密钥仅存本机钥匙串，不经 iCloud 同步。请使用「扫码配对」扫描终端二维码，或手动填写。")
+                #else
+                    Text(verbatim: "密钥仅存本机钥匙串，不经 iCloud 同步。请在本机运行 show-secret 后手动填写设备 ID 与密钥。")
+                #endif
             }
         }
     }

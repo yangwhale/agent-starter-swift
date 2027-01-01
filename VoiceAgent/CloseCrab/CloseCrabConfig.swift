@@ -190,18 +190,6 @@ final class CloseCrabConfig {
         return nil
     }
 
-    func applyPairLink(_ raw: String) -> PairFeedback {
-        switch CCDeviceAuthRules.parsePairURL(raw) {
-        case let .failure(err):
-            return PairFeedback(message: err.localizedDescription, isError: true)
-        case let .success(pairing):
-            if let saveErr = pairDevice(deviceID: pairing.deviceID, secret: pairing.secret) {
-                return PairFeedback(message: saveErr, isError: true)
-            }
-            return PairFeedback(message: "已配对设备 \(pairing.deviceID)", isError: false)
-        }
-    }
-
     func clearDevicePairing() {
         let prev = deviceID
         CCStore.clearDevicePairing()
@@ -213,22 +201,12 @@ final class CloseCrabConfig {
         Task { await CCRoomDirectory.shared.refresh() }
     }
 
-    /// 处理外部 `closecrab://pair?...` 链接。日志中绝不记录完整 URL 或密钥。
+    /// 拒绝外部 `closecrab://pair...` URL scheme 传入密钥（不解析 query，不记录完整 URL）。
     @discardableResult
     func handleIncomingURL(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == CCDeviceAuthRules.urlScheme else { return false }
-        switch CCDeviceAuthRules.parsePairURL(url) {
-        case let .failure(err):
-            CCDiagLog.log("CCAuth", "忽略无效配对链接：\(err.localizedDescription)")
-            pendingPairFeedback = PairFeedback(message: err.localizedDescription, isError: true)
-        case let .success(pairing):
-            if let saveErr = pairDevice(deviceID: pairing.deviceID, secret: pairing.secret) {
-                CCDiagLog.log("CCAuth", "配对链接落盘失败（device=\(pairing.deviceID)）：\(saveErr)")
-                pendingPairFeedback = PairFeedback(message: saveErr, isError: true)
-            } else {
-                pendingPairFeedback = PairFeedback(message: "已配对设备 \(pairing.deviceID)", isError: false)
-            }
-        }
+        guard CCDeviceAuthRules.isPairURL(url) else { return false }
+        CCDiagLog.log("CCAuth", "已拒绝通过 URL scheme 传入的配对链接")
+        pendingPairFeedback = PairFeedback(message: "请在 App 设置里用扫码配对", isError: true)
         return true
     }
 

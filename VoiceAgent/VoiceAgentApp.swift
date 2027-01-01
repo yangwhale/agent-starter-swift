@@ -102,8 +102,6 @@ struct VoiceAgentApp: App {
                 #if os(macOS)
                 // 红黄绿挤紧收进图标栏（`CCMacWindowControls.swift`）。
                 .ccCompactWindowControls()
-                // 打开 closecrab://pair 链接时优先复用已有主窗口，不额外弹出第二个窗口。
-                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 #endif
                 .onOpenURL { url in
                     _ = CloseCrabConfig.shared.handleIncomingURL(url)

@@ -53,7 +53,10 @@ if case let .success(p) = R.parsePairURL("  CLOSECRAB://PAIR/?secret=\(sampleSec
     check("parsePairURL 大小写与尾部斜杠", false, true)
 }
 
-check("parsePairURL URL 重载", R.parsePairURL(URL(string: pairURL)!), .success(.init(deviceID: sampleDevice, secret: sampleSecret)))
+check("isPairURL 匹配 closecrab://pair", R.isPairURL(URL(string: pairURL)!), true)
+check("isPairURL 大小写不敏感", R.isPairURL(URL(string: "CLOSECRAB://PAIR?device=a")!), true)
+check("isPairURL 非 pair host 返回 false", R.isPairURL(URL(string: "closecrab://open?x=1")!), false)
+check("isPairURL 非 closecrab scheme 返回 false", R.isPairURL(URL(string: "https://pair?device=a")!), false)
 check("parsePairURL 空串失败", R.parsePairURL("   "), .failure(.invalidURL))
 check("parsePairURL 错 scheme", R.parsePairURL("https://pair?device=a&secret=\(sampleSecret)"), .failure(.unsupportedSchemeOrHost))
 check("parsePairURL 错 host", R.parsePairURL("closecrab://open?device=a&secret=\(sampleSecret)"), .failure(.unsupportedSchemeOrHost))

@@ -26,13 +26,13 @@ nonisolated enum CCDeviceAuthRules {
         var errorDescription: String? {
             switch self {
             case .invalidURL:
-                return "配对链接格式不对"
+                return "配对二维码格式不对"
             case .unsupportedSchemeOrHost:
-                return "不是有效的 closecrab://pair 配对链接"
+                return "不是有效的 closecrab://pair 配对二维码"
             case .missingDevice:
-                return "配对链接缺少 device 参数"
+                return "配对二维码缺少 device 参数"
             case .missingSecret:
-                return "配对链接缺少 secret 参数"
+                return "配对二维码缺少 secret 参数"
             case .invalidDeviceID:
                 return "设备 ID 格式不对（只能包含字母、数字、_ 或 -，长度 1–64）"
             case .invalidSecret:
@@ -85,16 +85,14 @@ nonisolated enum CCDeviceAuthRules {
         return .success(Pairing(deviceID: id, secret: sec))
     }
 
+    /// 仅检查 scheme 与 host，不读取 query（用于拒绝外部 URL scheme 传入配对链接）。
+    static func isPairURL(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == urlScheme && url.host?.lowercased() == pairHost
+    }
+
     static func parsePairURL(_ raw: String) -> Result<Pairing, ParseError> {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let comps = URLComponents(string: trimmed) else {
-            return .failure(.invalidURL)
-        }
-        return parsePairComponents(comps)
-    }
-
-    static func parsePairURL(_ url: URL) -> Result<Pairing, ParseError> {
-        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return .failure(.invalidURL)
         }
         return parsePairComponents(comps)
