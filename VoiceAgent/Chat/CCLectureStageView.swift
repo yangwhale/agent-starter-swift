@@ -60,20 +60,14 @@ struct CCLectureStageView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 if model.layout == .split {
-                    if model.isTextPage {
-                        // 分屏布局遇到无图段落：不重复画文字页、不留空图区，由真实聊天控件占满（顶部留精简栏）。
-                        VStack(spacing: 0) {
-                            CCStageSplitTextBar(model: model, isSideBySide: sideBySide, safeInsets: safeInsets, onClose: onClose)
-                            CCStageChatPane(model: model, trailingInset: sideBySide ? safeInsets.trailing : 0)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                    } else if sideBySide {
+                    if sideBySide {
                         let chatW = min(460, max(320, (geo.size.width * 0.38).rounded()))
                         let mediaW = max(1, geo.size.width - chatW)
                         let mediaInsets = EdgeInsets(top: safeInsets.top, leading: safeInsets.leading, bottom: safeInsets.bottom, trailing: 0)
                         HStack(spacing: 0) {
                             ZStack {
-                                mediaPane
+                                stageContent(topInset: hudTopPad + mediaInsets.top,
+                                             bottomInset: hudBottomPad + mediaInsets.bottom)
                                 stageHUD(compactLandscape: compactLandscape, compactTitle: mediaW < 460,
                                          isSideBySide: true, insets: mediaInsets)
                             }
@@ -87,9 +81,11 @@ struct CCLectureStageView: View {
                     } else {
                         let mediaH = (geo.size.height * 0.40).rounded()
                         let mediaInsets = EdgeInsets(top: safeInsets.top, leading: safeInsets.leading, bottom: 0, trailing: safeInsets.trailing)
+                        let topHudBottomPad: CGFloat = model.hasAnyAudioBinding ? 96 : 48
                         VStack(spacing: 0) {
                             ZStack {
-                                mediaPane
+                                stageContent(topInset: 56 + mediaInsets.top,
+                                             bottomInset: topHudBottomPad + mediaInsets.bottom)
                                 stageHUD(compactLandscape: true, compactTitle: geo.size.width < 460,
                                          isSideBySide: false, insets: mediaInsets)
                             }
@@ -102,11 +98,7 @@ struct CCLectureStageView: View {
                         }
                     }
                 } else {
-                    if model.isTextPage {
-                        transcriptPane(topInset: hudTopPad + safeInsets.top, bottomInset: hudBottomPad + safeInsets.bottom)
-                    } else {
-                        mediaPane
-                    }
+                    stageContent(topInset: hudTopPad + safeInsets.top, bottomInset: hudBottomPad + safeInsets.bottom)
                     stageHUD(compactLandscape: compactLandscape, compactTitle: geo.size.width < 460,
                              isSideBySide: sideBySide, insets: safeInsets)
                 }
@@ -162,6 +154,15 @@ struct CCLectureStageView: View {
                 syncingScroll = false
             }
             #endif
+        }
+    }
+
+    @ViewBuilder
+    private func stageContent(topInset: CGFloat, bottomInset: CGFloat) -> some View {
+        if model.isTextPage {
+            transcriptPane(topInset: topInset, bottomInset: bottomInset)
+        } else {
+            mediaPane
         }
     }
 
