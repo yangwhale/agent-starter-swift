@@ -192,5 +192,26 @@ check("next: 活跃轮发 skipSection", CCStageHUDRules.nextAction(deckActive: t
 check("next: 历史轮发 replay 下一节", CCStageHUDRules.nextAction(deckActive: false, visibleIndex: 1, slides: deck3, playingFid: nil), .replay(fid: "f3", queue: []))
 check("next: 历史轮末节禁用", CCStageHUDRules.nextAction(deckActive: false, visibleIndex: 2, slides: deck3, playingFid: nil), .none)
 
+// ── Mac 悬停显示 HUD（shouldRevealOnHover）────────────────────────────────
+
+let hp0 = CCStageHUDRules.HoverPoint(x: 100, y: 100)
+let hEnter = CCStageHUDRules.shouldRevealOnHover(previous: nil, current: hp0, hudVisible: false, lastManualHideAt: nil, now: 10)
+check("hover: 首次进入立即显示", hEnter.reveal && hEnter.nextPrevious == hp0, true)
+
+let hJitter = CCStageHUDRules.shouldRevealOnHover(previous: hp0, current: .init(x: 101.5, y: 101), hudVisible: true, lastManualHideAt: nil, now: 11)
+check("hover: 小于 3pt 微抖不续命", !hJitter.reveal && hJitter.nextPrevious == hp0, true)
+
+let hMove = CCStageHUDRules.shouldRevealOnHover(previous: hp0, current: .init(x: 104, y: 100), hudVisible: false, lastManualHideAt: nil, now: 12)
+check("hover: 移动 >= 3pt 立即显示", hMove.reveal && hMove.nextPrevious == .init(x: 104, y: 100), true)
+
+let hCool = CCStageHUDRules.shouldRevealOnHover(previous: hp0, current: .init(x: 108, y: 100), hudVisible: false, lastManualHideAt: 10.0, now: 10.1)
+check("hover: 单击隐藏后冷却期内微抖不弹回", !hCool.reveal && hCool.nextPrevious == .init(x: 108, y: 100), true)
+
+let hAfterCool = CCStageHUDRules.shouldRevealOnHover(previous: .init(x: 108, y: 100), current: .init(x: 115, y: 100), hudVisible: false, lastManualHideAt: 10.0, now: 10.5)
+check("hover: 冷却期后移动恢复显示", hAfterCool.reveal, true)
+
+let hReenter = CCStageHUDRules.shouldRevealOnHover(previous: nil, current: hp0, hudVisible: false, lastManualHideAt: nil, now: 20)
+check("hover: 离开窗口清空后同像素再进入仍显示", hReenter.reveal, true)
+
 print("\n\(pass) 通过，\(fail) 失败")
 exit(fail == 0 ? 0 : 1)

@@ -85,7 +85,8 @@ private struct CCA2UIImage: View {
         if let id = CCA2UICatalogs.fileID(node.string(for: "url")) {
             let large = node.string(for: "variant") == "largeFeature"
             CCFileMediaView(id: id, large: large) { url in
-                CCFileImage(url: url, fileID: id, label: node.string(for: "description") ?? "", large: large)
+                CCFileImage(url: url, fileID: id, isShowPrimary: !large && node.id == "v_img",
+                            label: node.string(for: "description") ?? "", large: large)
             }
         } else {
             A2UIImage(node: node)
@@ -95,7 +96,7 @@ private struct CCA2UIImage: View {
 
 private struct CCA2UIVideo: View {
     let node: Node
-    #if os(iOS)
+    #if os(iOS) || os(macOS)
     @Environment(\.ccA2UISlot) private var slot
     @Environment(\.ccA2UISurfaceID) private var surfaceID
     @Environment(\.self) private var environment
@@ -107,7 +108,7 @@ private struct CCA2UIVideo: View {
             let large = node.id.hasPrefix("z_")
             CCFileMediaView(id: id, large: large) { url in
                 #if os(iOS)
-                let tapAction: (() -> Void)? = (!large && slot != nil && surfaceID != nil && slot?.uiStore.template(for: surfaceID!) == "show")
+                let tapAction: (() -> Void)? = (!large && ccIsShowCard(slot: slot, surfaceID: surfaceID))
                     ? {
                         if let slot, let surfaceID {
                             CCPhoneProjector.openStage(slot: slot, surfaceID: surfaceID, fallbackFileID: id, environment: environment)
@@ -115,6 +116,16 @@ private struct CCA2UIVideo: View {
                     }
                     : nil
                 CCLoopingVideo(url: url, large: large, onTap: tapAction)
+                #elseif os(macOS)
+                let tapAction: (() -> Void)? = (!large && node.id == "v_vid" && ccIsShowCard(slot: slot, surfaceID: surfaceID))
+                    ? {
+                        if let slot, let surfaceID {
+                            CCProjector.shared.openStage(slot: slot, surfaceID: surfaceID, fallbackFileID: id, fallbackKind: "video", environment: environment)
+                        }
+                    }
+                    : nil
+                CCLoopingVideo(url: url, large: large, onTap: tapAction)
+                    .help(Text(verbatim: tapAction != nil ? "放大看" : ""))
                 #else
                 CCLoopingVideo(url: url, large: large)
                 #endif
@@ -123,6 +134,13 @@ private struct CCA2UIVideo: View {
             A2UIVideo(node: node)
         }
     }
+}
+
+private func ccIsShowCard(slot: CCRoomSlot?, surfaceID: String?) -> Bool {
+    guard let slot, let surfaceID else { return false }
+    if slot.uiStore.template(for: surfaceID) == "show" { return true }
+    let lineID = slot.uiStore.lineID(for: surfaceID) ?? "\(CCUISurfaceStore.linePrefix)\(surfaceID)"
+    return slot.feed.store.item(lineID)?.uiTemplate == "show"
 }
 
 private extension View {
@@ -230,21 +248,24 @@ enum CCFileFetch {
 private struct CCFileImage: View {
     let url: URL
     var fileID: String? = nil
+    var isShowPrimary: Bool = false
     let label: String
     let large: Bool
 
     @State private var image: CGImage?
-    #if os(iOS)
+    #if os(iOS) || os(macOS)
     @Environment(\.ccA2UISlot) private var slot
     @Environment(\.ccA2UISurfaceID) private var surfaceID
     @Environment(\.self) private var environment
+    #endif
+    #if os(iOS)
     @State private var viewer: CCAttachViewerItem?
     #endif
 
     private var maxPixels: Int { large ? 3200 : 1600 }
     private var shown: CGImage? { image ?? CCFileImageCache.get(url, maxPixels) }
 
-    var body: some View {
+    private var imageBody: some View {
         Group {
             if let img = shown {
                 Image(decorative: img, scale: 2).resizable()
@@ -258,18 +279,39 @@ private struct CCFileImage: View {
         .accessibilityElement()
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityAddTraits(.isImage)
-        #if os(iOS)
-        // 手机上卡片和弹窗差不多宽，图里的小字要能双指放大：投屏 show 卡直接进动态画板，其余走全屏看图。
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if let slot, let surfaceID, slot.uiStore.template(for: surfaceID) == "show",
-               CCPhoneProjector.openStage(slot: slot, surfaceID: surfaceID, fallbackFileID: fileID, fallbackTitle: label, environment: environment) {
-                return
+    }
+
+    var body: some View {
+        Group {
+            #if os(iOS)
+            // 手机上卡片和弹窗差不多宽，图里的小字要能双指放大：投屏 show 卡直接进动态画板，其余走全屏看图。
+            imageBody
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if let slot, let surfaceID, ccIsShowCard(slot: slot, surfaceID: surfaceID),
+                       CCPhoneProjector.openStage(slot: slot, surfaceID: surfaceID, fallbackFileID: fileID, fallbackTitle: label, environment: environment) {
+                        return
+                    }
+                    viewer = CCAttachViewerItem(url: url, name: url.lastPathComponent, thumbOnly: false)
+                }
+                .fullScreenCover(item: $viewer) { CCAttachViewer(item: $0) }
+            #elseif os(macOS)
+            // Mac 上仅对 show 卡主图（v_img）绑定单击进画板，避免干扰按钮/链接等 A2UI 交互图片。
+            if isShowPrimary, let slot, let surfaceID, ccIsShowCard(slot: slot, surfaceID: surfaceID) {
+                imageBody
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        CCProjector.shared.openStage(slot: slot, surfaceID: surfaceID, fallbackFileID: fileID, fallbackTitle: label, environment: environment)
+                    }
+                    .help(Text(verbatim: "放大看"))
+                    .accessibilityAddTraits(.isButton)
+            } else {
+                imageBody
             }
-            viewer = CCAttachViewerItem(url: url, name: url.lastPathComponent, thumbOnly: false)
+            #else
+            imageBody
+            #endif
         }
-        .fullScreenCover(item: $viewer) { CCAttachViewer(item: $0) }
-        #endif
         .task(id: url) {
             guard shown == nil else { return }
             image = await CCFileImageCache.decode(url, maxPixels)

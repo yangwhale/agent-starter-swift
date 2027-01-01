@@ -379,6 +379,34 @@ nonisolated enum CCStageHUDRules {
         st == .paused || st == .idle || isPTTActive || isScrubbing || isVoiceOver
     }
 
+    static let hoverMoveThreshold: Double = 3.0
+    static let hoverCooldownAfterHide: Double = 0.18
+
+    struct HoverPoint: Equatable, Sendable {
+        var x: Double
+        var y: Double
+    }
+
+    /// Mac 端鼠标移动/进入画板时决定是否显示或续命 HUD，过滤零位移重复事件与单击隐藏后的短暂微抖。
+    static func shouldRevealOnHover(
+        previous: HoverPoint?,
+        current: HoverPoint,
+        hudVisible: Bool,
+        lastManualHideAt: Double?,
+        now: Double
+    ) -> (reveal: Bool, nextPrevious: HoverPoint) {
+        if let hidden = lastManualHideAt, !hudVisible, now - hidden >= 0, now - hidden < hoverCooldownAfterHide {
+            return (false, current)
+        }
+        guard let prev = previous else {
+            return (true, current)
+        }
+        if hypot(current.x - prev.x, current.y - prev.y) >= hoverMoveThreshold {
+            return (true, current)
+        }
+        return (false, prev)
+    }
+
     static func formatClock(_ seconds: Double) -> String {
         let total = max(0, Int(seconds.rounded(.down)))
         let h = total / 3600

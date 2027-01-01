@@ -28,6 +28,10 @@ final class CCLectureStageModel {
     @ObservationIgnored private var feedToken: UUID?
     @ObservationIgnored private var syncToken: UUID?
     @ObservationIgnored private var didOpen = false
+    #if os(macOS)
+    @ObservationIgnored var onPointerMove: ((Double, Double) -> Void)?
+    @ObservationIgnored var onPointerExit: (() -> Void)?
+    #endif
 
     init(slot: CCRoomSlot, deck: String, tappedLineID: String?, staticFallback: CCLectureSlide? = nil) {
         self.slot = slot

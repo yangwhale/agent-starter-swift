@@ -28,8 +28,19 @@
             presentWindow(root: AnyView(root), title: Self.title(content), zoom: zoom, stageModel: nil)
         }
 
-        func openStage(slot: CCRoomSlot, lineID: String, surfaceID: String?, environment: EnvironmentValues) {
-            guard let model = CCLectureStageView.makeModel(slot: slot, surfaceID: surfaceID, lineID: lineID) else { return }
+        func openStage(
+            slot: CCRoomSlot,
+            lineID: String? = nil,
+            surfaceID: String?,
+            fallbackFileID: String? = nil,
+            fallbackKind: String = "image",
+            fallbackTitle: String? = nil,
+            environment: EnvironmentValues
+        ) {
+            guard let model = CCLectureStageView.makeModel(
+                slot: slot, surfaceID: surfaceID, lineID: lineID,
+                fallbackFileID: fallbackFileID, fallbackKind: fallbackKind, fallbackTitle: fallbackTitle
+            ) else { return }
             openStage(model, fallbackNode: nil, environment: environment)
         }
 
@@ -63,13 +74,16 @@
             w.appearance = main?.effectiveAppearance
             w.title = title
             w.zoom = zoom
-            w.onPrevSlide = stageModel.map { m in { if let i = m.visibleIndex, i > 0 { m.userPaged(to: i - 1) } } }
-            w.onNextSlide = stageModel.map { m in { if let i = m.visibleIndex, i + 1 < m.slides.count { m.userPaged(to: i + 1) } } }
-            w.onTogglePlay = stageModel.map { m in { m.primaryPlayPause() } }
+            w.onPrevSlide = stageModel.map { m in { [weak m] in if let m, let i = m.visibleIndex, i > 0 { m.userPaged(to: i - 1) } } }
+            w.onNextSlide = stageModel.map { m in { [weak m] in if let m, let i = m.visibleIndex, i + 1 < m.slides.count { m.userPaged(to: i + 1) } } }
+            w.onTogglePlay = stageModel.map { m in { [weak m] in m?.primaryPlayPause() } }
+            w.onHoverMove = stageModel.map { m in { [weak m] x, y in m?.onPointerMove?(x, y) } }
+            w.onHoverExit = stageModel.map { m in { [weak m] in m?.onPointerExit?() } }
             let frame = w.frame
             let host = NSHostingView(rootView: root)
             host.sizingOptions = []
             w.contentView = host
+            w.installHoverTracking(enabled: stageModel != nil)
             w.setFrame(frame, display: true)
             if w.isMiniaturized { w.deminiaturize(nil) }
             w.makeKeyAndOrderFront(nil)
@@ -87,6 +101,43 @@
         var onPrevSlide: (() -> Void)?
         var onNextSlide: (() -> Void)?
         var onTogglePlay: (() -> Void)?
+        var onHoverMove: ((Double, Double) -> Void)?
+        var onHoverExit: (() -> Void)?
+        private var hoverTrackingArea: NSTrackingArea?
+
+        func installHoverTracking(enabled: Bool) {
+            if let old = hoverTrackingArea {
+                contentView?.removeTrackingArea(old)
+                hoverTrackingArea = nil
+            }
+            acceptsMouseMovedEvents = enabled
+            guard enabled, let view = contentView else { return }
+            let area = NSTrackingArea(
+                rect: .zero,
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            view.addTrackingArea(area)
+            hoverTrackingArea = area
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            super.mouseEntered(with: event)
+            let p = event.locationInWindow
+            onHoverMove?(Double(p.x), Double(p.y))
+        }
+
+        override func mouseMoved(with event: NSEvent) {
+            super.mouseMoved(with: event)
+            let p = event.locationInWindow
+            onHoverMove?(Double(p.x), Double(p.y))
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            super.mouseExited(with: event)
+            onHoverExit?()
+        }
 
         override func cancelOperation(_: Any?) { performClose(nil) }
 
@@ -116,11 +167,18 @@
 
         override func close() {
             super.close()
+            if let old = hoverTrackingArea {
+                contentView?.removeTrackingArea(old)
+                hoverTrackingArea = nil
+            }
+            acceptsMouseMovedEvents = false
             contentView = NSView()   // 视频停掉、图片内存放掉
             zoom = nil
             onPrevSlide = nil
             onNextSlide = nil
             onTogglePlay = nil
+            onHoverMove = nil
+            onHoverExit = nil
         }
     }
 

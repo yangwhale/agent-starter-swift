@@ -21,6 +21,9 @@ struct CCLectureStageView: View {
     #if os(iOS)
     @State private var scrolledID: String?
     @State private var syncingScroll = false
+    #elseif os(macOS)
+    @State private var lastHoverPoint: CCStageHUDRules.HoverPoint?
+    @State private var lastManualHideAt: Double?
     #endif
 
     private var hudPinned: Bool {
@@ -74,12 +77,20 @@ struct CCLectureStageView: View {
             model.start()
             #if os(iOS)
             scrolledID = model.visibleSlide?.id
+            #elseif os(macOS)
+            model.onPointerMove = { x, y in handlePointerMove(x: x, y: y) }
+            model.onPointerExit = { lastHoverPoint = nil }
             #endif
             scheduleHideIfNeeded()
         }
         .onDisappear {
             hideTask?.cancel()
             hideTask = nil
+            #if os(macOS)
+            model.onPointerMove = nil
+            model.onPointerExit = nil
+            lastHoverPoint = nil
+            #endif
             model.stop()
         }
         .onChange(of: hudPinned) { _, pinned in
@@ -340,8 +351,33 @@ struct CCLectureStageView: View {
             return
         }
         hudVisible.toggle()
-        if hudVisible { scheduleHideIfNeeded() } else { hideTask?.cancel(); hideTask = nil }
+        if hudVisible {
+            #if os(macOS)
+            lastManualHideAt = nil
+            #endif
+            scheduleHideIfNeeded()
+        } else {
+            #if os(macOS)
+            lastManualHideAt = Date().timeIntervalSince1970
+            #endif
+            hideTask?.cancel()
+            hideTask = nil
+        }
     }
+
+    #if os(macOS)
+    private func handlePointerMove(x: Double, y: Double) {
+        let res = CCStageHUDRules.shouldRevealOnHover(
+            previous: lastHoverPoint,
+            current: .init(x: x, y: y),
+            hudVisible: hudVisible || hudPinned,
+            lastManualHideAt: lastManualHideAt,
+            now: Date().timeIntervalSince1970
+        )
+        lastHoverPoint = res.nextPrevious
+        if res.reveal { noteInteraction() }
+    }
+    #endif
 
     private func noteInteraction() {
         hudVisible = true
@@ -375,6 +411,7 @@ struct CCLectureStageView: View {
         lineID: String? = nil,
         fallbackNode: Node? = nil,
         fallbackFileID: String? = nil,
+        fallbackKind: String = "image",
         fallbackTitle: String? = nil
     ) -> CCLectureStageModel? {
         let resolvedLine = lineID
@@ -393,18 +430,19 @@ struct CCLectureStageView: View {
             )
             return CCLectureStageModel(slot: slot, deck: deck, tappedLineID: item?.id ?? resolvedLine, staticFallback: fb)
         }
-        // 老服务端单卡降级
-        let children = fallbackNode?.children(for: "children") ?? []
+        // 老服务端单卡降级（未传 fallbackNode 时从 Surface 里补取 z_col，与点「放大看」一致）
+        let resolvedNode = fallbackNode ?? surfaceID.flatMap { findNode(id: "z_col", in: slot.uiStore.surface(for: $0)?.rootNode) }
+        let children = resolvedNode?.children(for: "children") ?? []
         let title = (children.first { $0.id == "z_title" }?.string(for: "text") ?? fallbackTitle ?? "")
             .replacingOccurrences(of: "**", with: "")
         let caption = children.first { $0.id == "z_cap" }?.string(for: "text")
-        var kind = "image"
+        var kind = fallbackKind
         var src = fallbackFileID.map { "\(CCA2UICatalogs.fileScheme)\($0)" }
         if let v = children.first(where: { $0.type == "Video" }), let u = v.string(for: "url") {
             kind = "video"; src = u
         } else if let im = children.first(where: { $0.type == "Image" }), let u = im.string(for: "url") {
             kind = "image"; src = u
-        } else if fallbackNode != nil && src == nil {
+        } else if resolvedNode != nil && src == nil {
             kind = "table"
         }
         guard src != nil || kind == "table" || meta != nil else { return nil }
