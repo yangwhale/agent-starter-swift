@@ -547,6 +547,50 @@ do {
     let emptyTextCard = CCServerLine(id: "cck-t3", side: .bot, text: nil, log: "log9", oseq: 102, trev: 102, ts: 1.0, uiSid: "t3", uiTemplate: "show", uiPayload: "[]")
     s.apply(emptyTextCard)
     check("无正文新卡片保留 turnLog", s.item("cck-t3")?.turnLog == "log9", "log=\(s.item("cck-t3")?.turnLog ?? "nil")")
+
+    // MARK: 画板内嵌聊天栏过滤（stageOnly / isShownInLectureStage）
+    let sf = CCChatStore()
+    let rows: [[String: Any]] = [
+        ["id": "cca-1", "side": "user", "source": "app", "text": "App 打字", "oseq": 1, "trev": 1, "ts": 1.0],
+        ["id": "ccv-1", "side": "user", "source": "voice", "text": "App 语音", "oseq": 2, "trev": 1, "ts": 2.0],
+        ["id": "ccu-v", "side": "user", "source": "voice", "text": "🎙️ 语音助手", "oseq": 3, "trev": 1, "ts": 3.0],
+        ["id": "ccu-f", "side": "user", "source": "feishu", "text": "💬 飞书：你好", "oseq": 4, "trev": 1, "ts": 4.0],
+        ["id": "ccu-i", "side": "user", "source": "inbox", "text": "📨 chris：hi", "oseq": 5, "trev": 1, "ts": 5.0],
+        ["id": "ccr-v", "side": "bot", "source": "voice", "text": "要念的回复", "oseq": 6, "trev": 1, "ts": 6.0],
+        ["id": "ccr-a", "side": "bot", "source": "app", "text": "App 回复", "oseq": 7, "trev": 1, "ts": 7.0],
+        ["id": "ccr-i", "side": "bot", "source": "inbox", "text": "不该露出的 inbox 回复", "oseq": 8, "trev": 1, "ts": 8.0],
+        ["id": "ccn-1", "side": "notice", "source": "inbox", "text": "📬 tommy 回报：✅ 任务完成", "oseq": 9, "trev": 1, "ts": 9.0],
+        ["id": "ccm-1", "side": "bot", "source": "app", "text": "讲课模式：已开启", "oseq": 10, "trev": 1, "ts": 10.0],
+        ["id": "ccf-1", "side": "bot", "source": "app", "text": "[文件] demo.pdf", "oseq": 11, "trev": 1, "ts": 11.0],
+        ["id": "cck-show", "side": "bot", "source": "app", "text": "", "oseq": 12, "trev": 1, "ts": 12.0,
+         "ui": ["sid": "s1", "kind": "ui_card", "state": "open", "template": "show", "msgs": []]],
+        ["id": "cck-ask", "side": "bot", "source": "app", "text": "", "oseq": 13, "trev": 1, "ts": 13.0,
+         "ui": ["sid": "s2", "kind": "ask_form", "state": "open", "msgs": []]],
+        ["id": "cck-tbl", "side": "bot", "source": "app", "text": "", "oseq": 14, "trev": 1, "ts": 14.0,
+         "ui": ["sid": "s3", "kind": "ui_card", "state": "open", "template": "table", "msgs": []]],
+    ]
+    for r in rows { sf.apply(CCServerLine.parse(r)!) }
+    // 老缓存 / 实时推送未带 cc.source 的兼容路径
+    sf.apply(CCServerLine.live(id: "cca-old", text: "老打字", attributes: ["cc.oseq": "15", "cc.trev": "1", "cc.ts": "15"]))
+    sf.apply(CCServerLine.live(id: "ccu-old-f", text: "💬 飞书：旧", attributes: ["cc.oseq": "16", "cc.trev": "1", "cc.ts": "16"]))
+    sf.apply(CCServerLine.live(id: "ccu-old-v", text: "🎙️ 旧语音", attributes: ["cc.oseq": "17", "cc.trev": "1", "cc.ts": "17"]))
+    sf.apply(CCServerLine.live(id: "ccr-old", text: "实时回复", attributes: ["cc.oseq": "18", "cc.trev": "1", "cc.ts": "18"]))
+    sf.apply(CCServerLine.live(id: "ccn-old", text: "📨 tommy：完成", attributes: ["cc.oseq": "19", "cc.trev": "1", "cc.ts": "19"]))
+    // 实时推送带 cc.source 透传
+    sf.apply(CCServerLine.live(id: "ccr-live-i", text: "实时 inbox", attributes: ["cc.oseq": "20", "cc.trev": "1", "cc.ts": "20", "cc.source": "inbox"]))
+
+    let wantStage = ["cca-1", "ccv-1", "ccu-v", "ccr-v", "ccr-a", "cck-show", "cck-ask", "cca-old", "ccu-old-v", "ccr-old"]
+    let gotStage = sf.shownIDs(stageOnly: true)
+    check("stageOnly 仅保留用户 app/voice、ccr、show、ask_form 并过滤 inbox/notice/feishu/ccm/ccf/table",
+          gotStage == wantStage, "got=\(gotStage)")
+    check("主聊天页 shownIDs(stageOnly: false) 保持全部 20 行不变",
+          sf.shownIDs().count == 20, "count=\(sf.shownIDs().count)")
+    check("displayRows(stageOnly: true) 与 shownIDs 一致且保留时间分隔",
+          sf.displayRows(stageOnly: true).map(\.id) == wantStage && sf.displayRows(stageOnly: true).first?.showTime == true,
+          "got=\(sf.displayRows(stageOnly: true).map(\.id))")
+    check("source 字段正确解析自 parse 与 live cc.source",
+          sf.item("cca-1")?.source == "app" && sf.item("ccr-live-i")?.source == "inbox" && sf.item("ccr-old")?.source == nil,
+          "a=\(sf.item("cca-1")?.source ?? "nil") i=\(sf.item("ccr-live-i")?.source ?? "nil")")
 }
 
 print("CCChatStoreTests: \(passed) passed, \(failed) failed")

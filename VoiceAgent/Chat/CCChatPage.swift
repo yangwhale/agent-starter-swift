@@ -196,7 +196,7 @@ struct CCChatPage<Composer: View>: View {
             let feed = slot.feed
             _ = feed.revision
             // 行的值本身进 ForEach 数据（`CCChatDisplayRow`）：只改状态的那一行也会重画（Chris 12-17 15:46）
-            let rows = feed.store.displayRows()
+            let rows = feed.store.displayRows(stageOnly: embeddedInStage)
             let lastRow = rows.last
             // 「处理中」卡片是最后一行（12-19 22:02）：消息都排完再拼它，一轮里先到的回复自然在它上面
             let working = CCWorkingRow.shows(slot.botStatus)
@@ -526,8 +526,10 @@ struct CCChatPage<Composer: View>: View {
 
         /// 一张卡实时到了：跟着看就让它露出来、描边闪一下；往上翻着看历史就只提示，不抢滚动。
         private func cardArrived(_ a: CCUISurfaceStore.Arrival, _ proxy: ScrollViewProxy) async {
-            // 画板内嵌聊天栏本身已在画板侧展示 show 卡，不再把聊天流钉到卡顶挡住正在念的文字。
-            guard !(embeddedInStage && a.isShow) else { return }
+            // 画板内嵌聊天栏已在画板侧展示 show 卡，且仅展示通过 isShownInLectureStage 的卡片（如 ask_form），其余不置顶不弹窗。
+            if embeddedInStage {
+                guard !a.isShow, slot.feed.store.item(a.line)?.isShownInLectureStage == true else { return }
+            }
             guard scrollState.following else {
                 newCard = a
                 return

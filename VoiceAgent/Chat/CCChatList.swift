@@ -386,8 +386,10 @@
             if CCChatListRules.isWorkingRow(id) { return "\(id)|\(Int(rowWidth))|\(env.wide)" }
             guard let it = store.item(id) else { return nil }
             let hasTurn = it.turnLog.map { g in !g.isEmpty && slot.botStatus.turnRefs.contains { $0.log == g } } ?? false
+            // 画板内嵌流里 show 卡画成紧凑条，与主聊天页完整卡高度不同，同宽时分开缓存。
+            let stageTag = (embeddedInStage && it.effectiveUISid != nil) ? "|st" : ""
             return "\(id)|\(Int(rowWidth))|\(env.wide)|\(showTime[id] ?? false)|\(it.trev)|\(it.text.count)|\(it.rrev)|"
-                + "\(it.reactions?.count ?? 0)|\(it.atts?.count ?? 0)|\(it.quote?.id ?? "")|\(it.turnLog ?? "")|\(hasTurn)|\(it.send.rawValue)|\(it.error ?? "")"
+                + "\(it.reactions?.count ?? 0)|\(it.atts?.count ?? 0)|\(it.quote?.id ?? "")|\(it.turnLog ?? "")|\(hasTurn)|\(it.send.rawValue)|\(it.error ?? "")\(stageTag)"
         }
 
         /// 按相邻两行的发送者与时间分隔计算每行与上一行的间距（同发送者 10pt、不同发送者 / 时间分隔 18pt）。
@@ -477,7 +479,7 @@
         /// 进房间：所有行的高度先同步算完，提交、贴底，再显示（§4.3「进房间 / 切回来」）。
         func loadAll() {
             workingDirty = false
-            let ids = CCChatListRules.rowIDs(messages: store.shownIDs(), working: workingShown)
+            let ids = CCChatListRules.rowIDs(messages: store.shownIDs(stageOnly: embeddedInStage), working: workingShown)
             // 最后一屏多一点同步量准（定位贴底要它们），更早的有缓存用缓存、没有先估，显示后补量（§4.3「进房间」）
             let syncFrom = max(0, ids.count - Self.syncRows)
             for i in ids.indices {
@@ -519,7 +521,7 @@
 
         private func remeasureAll() {
             workingDirty = false
-            let ids = CCChatListRules.rowIDs(messages: store.shownIDs(), working: workingShown)
+            let ids = CCChatListRules.rowIDs(messages: store.shownIDs(stageOnly: embeddedInStage), working: workingShown)
             for i in ids.indices { setRow(i, ids: ids) }
             committedIDs = ids
             commit(reconfigure: Set(ids), anchorFollow: following, reloadAll: true)
@@ -593,7 +595,7 @@
             if !deferring { liveHeights = [:] }
             guard !now.isEmpty || workingChanges || !grown.isEmpty else { return }
 
-            let ids = CCChatListRules.rowIDs(messages: store.shownIDs(), working: working)
+            let ids = CCChatListRules.rowIDs(messages: store.shownIDs(stageOnly: embeddedInStage), working: working)
             var index: [String: Int] = [:]
             var reconfigure = Set<String>()
             func idx(_ id: String) -> Int? {
@@ -609,8 +611,26 @@
                         if ids[k] != id { reconfigure.insert(ids[k]) }
                     }
                 case let .update(id, height):
-                    guard let i = idx(id) else { continue }
-                    if height { setRow(i, ids: ids) }
+                    guard let i = idx(id) else {
+                        if heights.removeValue(forKey: id) != nil {
+                            showTime[id] = nil
+                            if let j = committedIDs.firstIndex(of: id), j + 1 < committedIDs.count, let k = idx(committedIDs[j + 1]) {
+                                setRow(k, ids: ids)
+                                reconfigure.insert(ids[k])
+                            }
+                        }
+                        continue
+                    }
+                    let wasHidden = heights[id] == nil
+                    if height || wasHidden {
+                        if wasHidden {
+                            for k in CCChatListRules.neighborsAffectedByInsert(at: i, countAfterInsert: ids.count) where k != i {
+                                setRow(k, ids: ids)
+                                reconfigure.insert(ids[k])
+                            }
+                        }
+                        setRow(i, ids: ids)
+                    }
                     reconfigure.insert(id)
                 case let .remove(id):
                     heights[id] = nil
@@ -631,6 +651,7 @@
             }
             // 卡片这一行刚出现：量它（同一宽度只真量一次，之后走缓存）
             if working, !committedWorking, let i = idx(CCChatListRules.workingRowID) { setRow(i, ids: ids) }
+            guard ids != committedIDs || !reconfigure.isEmpty || !grown.isEmpty || workingChanges else { return }
             if pinned != nil {
                 // 停在卡上时尾部来了新消息：通知行、「处理中」卡片不打断，别的就回到底部
                 func tail(_ x: [String]) -> String? { x.last { !CCChatListRules.isWorkingRow($0) } }

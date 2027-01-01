@@ -33,6 +33,8 @@ nonisolated struct CCChatItem: Codable, Equatable, Sendable {
     var voiceRef: String? = nil
     /// 属于哪一轮（步骤入口，服务端 `log` / `cc.log`）。nil ＝ 不知道，"" ＝ 明确不属于任何一轮。
     var turnLog: String? = nil
+    /// 影子行来源（`app` / `voice` / `feishu` / `inbox`，见契约 §5）；可选以兼容老快照与未带 `cc.source` 的实时行。
+    var source: String? = nil
     var send: Send = .none
     /// 服务端不变序号；待发行为 nil。
     var oseq: Int? = nil
@@ -70,6 +72,37 @@ nonisolated struct CCChatItem: Codable, Equatable, Sendable {
         return s.isEmpty ? nil : s
     }
 
+    /// 讲课画板内嵌聊天栏是否展示这一行（主聊天页不受此影响）。
+    /// 保留用户自己的 `app`/`voice` 消息、`ccr-<fid>` 回复段、`show` 卡与 `ask_form` 卡；
+    /// 隐藏 `notice`（收件箱回执、进度播报、系统通知、本地汇总）、`inbox`/`feishu`/`notice` 来源及 `ccm-`/`ccf-` 等非发言行。
+    var isShownInLectureStage: Bool {
+        if let src = source, !src.isEmpty {
+            if src == "inbox" || src == "notice" || src == "feishu" { return false }
+        }
+        switch side {
+        case .notice:
+            return false
+        case .mine:
+            if let src = source, !src.isEmpty {
+                return src == "app" || src == "voice"
+            }
+            // source 缺失（老缓存 / 本机待发 / 实时推送未带 cc.source）：cca-/ccv- 必为 App 来源，
+            // ccu- 仅保留服务端给语音助手加的 "🎙️ " 前缀，其余（飞书 / inbox）隐藏。
+            if isPending || id.hasPrefix("cca-") || id.hasPrefix("ccv-") { return true }
+            if id.hasPrefix("ccu-") { return text.hasPrefix("🎙️ ") }
+            return false
+        case .bot:
+            if effectiveUISid != nil {
+                return uiTemplate == "show" || uiKind == "ask_form"
+            }
+            if id.hasPrefix("ccr-") {
+                guard let src = source, !src.isEmpty else { return true }
+                return src == "voice" || src == "app"
+            }
+            return false
+        }
+    }
+
     /// 段 id 前缀 → 哪一侧（服务端 `_SIDE_BY_PREFIX`）。
     static func side(forID id: String) -> Side {
         switch id.split(separator: "-", maxSplits: 1).first.map(String.init) ?? "" {
@@ -92,6 +125,7 @@ nonisolated struct CCServerLine: Equatable, Sendable {
     var reactions: [String]? = nil
     var voiceRef: String? = nil
     var log: String? = nil
+    var source: String? = nil
     var state: String? = nil
     var oseq: Int? = nil
     var trev: Int? = nil
@@ -128,6 +162,7 @@ nonisolated struct CCServerLine: Equatable, Sendable {
         default: side = nil
         }
         let ref = (d["voice_ref"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let source = (d["source"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         var text = d["text"] as? String
         if let t = text { text = t.trimmingCharacters(in: .whitespacesAndNewlines) }
         if side == .mine, ref != nil, let t = text, !t.hasPrefix("🎤") { text = "🎤 " + t }
@@ -146,7 +181,7 @@ nonisolated struct CCServerLine: Equatable, Sendable {
         return CCServerLine(id: id, side: side, text: text, cut: d["cut"] as? Bool ?? false,
                             atts: CCAttachMeta.parseList(d["atts"]), quote: CCQuoteRef.parse(d["quote"]),
                             reactions: CCReactionRules.parse(d["reactions"]) ?? (d["reactions"] == nil && int("rrev") != nil ? [] : nil),
-                            voiceRef: ref, log: d["log"] as? String, state: d["state"] as? String,
+                            voiceRef: ref, log: d["log"] as? String, source: source, state: d["state"] as? String,
                             oseq: int("oseq"), trev: int("trev"), rrev: int("rrev"),
                             ts: (d["ts"] as? NSNumber)?.doubleValue,
                             uiSid: uiSid, uiKind: uiKind, uiState: uiState, uiPlace: uiPlace,
@@ -160,8 +195,9 @@ nonisolated struct CCServerLine: Equatable, Sendable {
         var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let ref = CCChatStore.clipID(lineID: id)
         if ref != nil, !t.hasPrefix("🎤") { t = "🎤 " + t }
+        let source = a["cc.source"].flatMap { $0.isEmpty ? nil : $0 }
         return CCServerLine(id: id, side: CCChatItem.side(forID: id), text: t, voiceRef: ref,
-                            log: a["cc.log"], state: a["cc.state"], oseq: int("cc.oseq"), trev: int("cc.trev"),
+                            log: a["cc.log"], source: source, state: a["cc.state"], oseq: int("cc.oseq"), trev: int("cc.trev"),
                             rrev: int("cc.rrev"), ts: a["cc.ts"].flatMap { Double($0) })
     }
 }
@@ -447,6 +483,7 @@ final class CCChatStore {
             if it.atts == nil, let a = l.atts, !a.isEmpty { it.atts = a; height = true; any = true }
             if it.quote == nil, let q = l.quote { it.quote = q; height = true; any = true }
             if it.turnLog == nil, let g = l.log { it.turnLog = g; any = true }
+            if it.source == nil, let src = l.source, !src.isEmpty { it.source = src; any = true }
             if it.voiceRef == nil, let v = l.voiceRef { it.voiceRef = v; any = true }
             // A2UI 卡片组：同一行按 trev 覆盖（>= 放行，同号重放无妨，旧号丢弃；见 docs/a2ui-app-handoff.md §3）。
             // `ui_trimmed: true` 的降级行不得覆盖本地已有的完整 `uiPayload`；`stage` 合并保留已有完整 `table`。
@@ -516,6 +553,7 @@ final class CCChatStore {
                 var it = CCChatItem(id: l.id, side: l.side ?? CCChatItem.side(forID: l.id), text: "",
                                     ts: l.ts ?? Date().timeIntervalSince1970)
                 it.turnLog = l.log
+                it.source = l.source
                 it.oseq = oseq
                 it.key = oseq
                 it.trev = l.trev ?? oseq
@@ -547,6 +585,7 @@ final class CCChatStore {
         it.reactions = (l.reactions?.isEmpty ?? true) ? nil : l.reactions
         it.voiceRef = l.voiceRef
         it.turnLog = l.log
+        it.source = l.source
         it.oseq = oseq
         it.key = oseq
         it.trev = l.trev ?? 0
@@ -871,7 +910,7 @@ extension CCChatStore {
 
     /// 列表要显示的行。讲课投屏时服务端把同一张图发两份：投屏卡（`show`）里一份，普通附件（`ccf-` 行）一份给认不出
     /// `cc-file://` 的端兜底（`docs/a2ui-app-handoff.md` §13）。卡里已经画了，附件那一行就不再显示；仓库里照样留着。
-    func shownIDs() -> [String] {
+    func shownIDs(stageOnly: Bool = false) -> [String] {
         var projected = Set<String>()
         for it in items.values where it.uiTemplate == "show" {
             guard let p = it.uiPayload else { continue }
@@ -884,9 +923,10 @@ extension CCChatStore {
                 projected.formUnion(f)
             }
         }
-        guard !projected.isEmpty else { return ids }
+        guard stageOnly || !projected.isEmpty else { return ids }
         return ids.filter { id in
-            guard id.hasPrefix("ccf-"), let atts = items[id]?.atts, !atts.isEmpty else { return true }
+            if stageOnly, items[id]?.isShownInLectureStage != true { return false }
+            guard !projected.isEmpty, id.hasPrefix("ccf-"), let atts = items[id]?.atts, !atts.isEmpty else { return true }
             return !atts.allSatisfy { projected.contains($0.id) }
         }
     }
@@ -901,11 +941,11 @@ extension CCChatStore {
         return out
     }
 
-    func displayRows() -> [CCChatDisplayRow] {
+    func displayRows(stageOnly: Bool = false) -> [CCChatDisplayRow] {
         var out: [CCChatDisplayRow] = []
         out.reserveCapacity(ids.count)
         var prev: CCChatItem?
-        for id in shownIDs() {
+        for id in shownIDs(stageOnly: stageOnly) {
             guard let it = item(id) else { continue }
             out.append(CCChatDisplayRow(item: it, showTime: prev == nil || it.ts - (prev?.ts ?? 0) > Self.timeGap))
             prev = it
