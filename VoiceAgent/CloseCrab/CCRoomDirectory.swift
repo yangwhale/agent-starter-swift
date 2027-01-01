@@ -145,6 +145,10 @@ final class CCRoomDirectory {
         isRefreshing = true
         defer { isRefreshing = false }
 
+        #if os(macOS)
+            let localProbe = Task { await CCLocalStack.shared.probe() }
+        #endif
+
         do {
             let url = try CCEndpoint.url(path: "/api/rooms")
             var req = URLRequest(url: url)
@@ -190,9 +194,15 @@ final class CCRoomDirectory {
             // 缓存整份覆盖，并顺手校一次当前选择：上次选的 bot 可能已经下架了，
             // 不校的话选择器显示空白、点连接才报「房间不允许」。
             CloseCrabConfig.shared.applyDirectory(names: decoded.rooms.map(\.name))
+            #if os(macOS)
+                CCLocalStack.shared.recheckCollision()
+            #endif
         } catch {
             lastError = error.localizedDescription
         }
+        #if os(macOS)
+            await localProbe.value
+        #endif
     }
 
     private struct RoomsResponse: Decodable {

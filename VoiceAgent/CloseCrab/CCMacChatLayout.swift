@@ -367,6 +367,20 @@ private struct CCMacChatRow: View {
                         .font(.system(size: CCChatType.wideListName))
                         .foregroundStyle(selected ? Color.white : CCMacLook.primary)
                         .lineLimit(1)
+                    #if os(macOS)
+                        if slot.isLocal {
+                            Text(verbatim: "本机")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(selected ? Color.white.opacity(0.92) : CCMacLook.secondary)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                        .fill(selected ? Color.white.opacity(0.22) : CCMacLook.separator.opacity(0.85))
+                                )
+                                .layoutPriority(1)
+                        }
+                    #endif
                     Spacer(minLength: 0)
                     if let d = preview.date {
                         // 24 小时制「21:27」「昨天 15:46」：微信 Mac 版就这么写，比「晚上 10:33」短一截、不抢名字的位置。

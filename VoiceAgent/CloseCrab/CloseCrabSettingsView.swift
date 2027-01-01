@@ -33,7 +33,7 @@ struct CloseCrabSettingsView: View {
             TabView {
                 CCMacPane(height: 300) { CCAppearanceForm() }
                     .tabItem { Label { Text(verbatim: "外观") } icon: { Image(systemName: "paintbrush") } }
-                CCMacPane(height: 560) { CCConnectionForm() }
+                CCMacPane(height: 660) { CCConnectionForm() }
                     .tabItem { Label { Text(verbatim: "连接") } icon: { Image(systemName: "network") } }
                 CCMacPane(height: 360) { CCAdvancedForm() }
                     .tabItem { Label { Text(verbatim: "高级") } icon: { Image(systemName: "gearshape.2") } }

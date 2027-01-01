@@ -422,6 +422,9 @@ private struct CCShell: View {
             CCAttention.shared.setForeground(phase == .active)
             // 回前台拉一次房间名单：别的设备改过的头像 / 显示名在这时跟上（不做实时推送，Chris 12-20 20:30）。
             if phase == .active { CCBotProfileSync.shared.foreground() }
+            #if os(macOS)
+                if phase == .active { Task { await CCLocalStack.shared.probe() } }
+            #endif
             rooms.enforceGlobalMic(foreground: phase == .active)
             // 探活间隔跟着前后台走（前台 30 秒、后台 2 分钟，见 CCReconnectPolicy「连着但不通」）。
             rooms.setForeground(phase == .active)

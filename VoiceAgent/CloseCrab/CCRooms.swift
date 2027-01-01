@@ -12,6 +12,7 @@ import SwiftUI
 @Observable
 final class CCRoomSlot: Identifiable {
     let name: String
+    let isLocal: Bool
     let session: Session
     let localMedia: LocalMedia
     let audioOptions: AudioOptions
@@ -90,15 +91,16 @@ final class CCRoomSlot: Identifiable {
     private var reconnectingSince: Date?
     private var stuckCheck: Task<Void, Never>?
 
-    init(name: String) {
+    init(name: String, isLocal: Bool = false) {
         self.name = name
+        self.isLocal = isLocal
         // 跨重启恢复。**恢复的是状态，动作由 `enforceMute()` 在轨道出现时补上** ——
         // 这里直接调 applyMute 没用，此刻一条远端轨都还没有。
         isMuted = CCStore.mutedRooms.contains(name)
         // **token source 绑死这个房间名**，不能像单房间时代那样现读全局当前房间 ——
         // 否则 N 条连接会全部跑去连同一个房间。
         session = Session(
-            tokenSource: CloseCrabTokenSource(room: name),
+            tokenSource: CloseCrabTokenSource(room: name, isLocal: isLocal),
             options: SessionOptions(
                 room: Room(roomOptions: RoomOptions(
                     defaultScreenShareCaptureOptions: ScreenShareCaptureOptions(useBroadcastExtension: true),
@@ -710,8 +712,8 @@ final class CCRoomSlot: Identifiable {
         func ms() -> Int { Int(Date().timeIntervalSince(started) * 1000) }
         CCDiagLog.shared.write("CCRooms", "\(name) 开始连接（取 token → room.connect）")
         do {
-            let r = try await CloseCrabTokenSource(room: name).fetch(TokenRequestOptions())
-            let forceRelay = CCStore.forceRelay
+            let r = try await CloseCrabTokenSource(room: name, isLocal: isLocal).fetch(TokenRequestOptions())
+            let forceRelay = isLocal ? false : CCStore.forceRelay
             let connectOptions = ConnectOptions(iceTransportPolicy: forceRelay ? .relay : .all)
             CCDiagLog.shared.write("CCRooms", "\(name) 拿到 token（\(ms())ms），连 \(r.serverURL.host() ?? "?")\(forceRelay ? " [ice=relay]" : "")")
             try await session.room.connect(url: r.serverURL.absoluteString, token: r.participantToken,
@@ -1010,6 +1012,11 @@ final class CCRooms {
         config.onVoiceProcessingChanged = { [weak self] mode in
             self?.slots.forEach { $0.audioOptions.apply(mode) }
         }
+        #if os(macOS)
+            CCLocalStack.shared.onChanged = { [weak self] in self?.sync() }
+            CCLocalStack.shared.onSecretChanged = { [weak self] in self?.reconnectLocalIfNeeded() }
+            Task { await CCLocalStack.shared.probe() }
+        #endif
     }
 
     // MARK: - 槽位增删
@@ -1019,10 +1026,18 @@ final class CCRooms {
     func sync() {
         // 增删排的决定全在 `CCRoomSelection.planSlots` 里 —— 纯函数，已离线测过。
         // 这儿只负责按计划动手：建连接、断连接、重排。
+        var want = config.onlineRooms
+        var localName: String?
+        #if os(macOS)
+            let onlineAll = Set(CCStore.rooms + CCRoomDirectory.shared.rooms.map(\.name))
+            localName = CCLocalStack.shared.activeRoomName(excluding: onlineAll)
+            want = CCLocalStackRules.mergeWant(online: want, localRoom: localName)
+        #endif
+        let targetActive = want.contains(activeName) ? activeName : config.room
         let plan = CCRoomSelection.planSlots(
             current: slots.map(\.name),
-            want: config.onlineRooms,
-            active: activeName
+            want: want,
+            active: targetActive
         )
         guard !plan.toAdd.isEmpty || !plan.toRemove.isEmpty
             || plan.order != slots.map(\.name) || plan.active != activeName
@@ -1033,7 +1048,8 @@ final class CCRooms {
         // 点连接才生效，中间那段方块是灰的，看着像坏了。
         let shouldConnect = isAnyConnected
         for name in plan.toAdd {
-            let slot = CCRoomSlot(name: name)
+            let isLocal = (name == localName)
+            let slot = CCRoomSlot(name: name, isLocal: isLocal)
             slot.onConnectionLost = { [weak self, weak slot] in
                 guard let self, let slot else { return }
                 CCDiagLog.log("CCReconnect", "\(slot.name) 断线（SDK 已放弃自带重连）")
@@ -1058,7 +1074,7 @@ final class CCRooms {
                 CCFaceChime.shared.note(ev, room: slot.name, isActiveRoom: slot.name == self.activeName)
             }
             slots.append(slot)
-            if shouldConnect { connect(slot) }
+            if shouldConnect || (isLocal && wantConnected) { connect(slot) }
         }
 
         // 再退。断开要等它真的断干净再丢引用，直接 removeAll 的话
@@ -1231,6 +1247,15 @@ final class CCRooms {
             var attempt = 0
             while !Task.isCancelled {
                 guard let self, let slot, self.slots.contains(where: { $0 === slot }) else { break }
+                #if os(macOS)
+                    if slot.isLocal {
+                        await CCLocalStack.shared.probe()
+                        guard CCLocalStack.shared.isRunning(room: name) else {
+                            CCDiagLog.shared.write("CCReconnect", "\(name) 本机服务已停止，停止重连")
+                            break
+                        }
+                    }
+                #endif
                 if !(immediate && attempt == 0) {
                     let wait = CCReconnectPolicy.delay(attempt: attempt)
                     self.retryStatus[name] = (attempt, Date().addingTimeInterval(wait))
@@ -1291,6 +1316,9 @@ final class CCRooms {
     /// 而 12-19 bunny 那次房间一直自称连着 —— Chris 回前台两次都没把它踢醒，只能划掉 App。
     /// 现在连着的房间各探一次活，不通的按探活规则强制重进。
     func kick(reason: String) {
+        #if os(macOS)
+            Task { await CCLocalStack.shared.probe() }
+        #endif
         guard wantConnected else {
             CCDiagLog.shared.write("CCReconnect", "不踢（\(reason)）：用户没在连")
             return
@@ -1454,8 +1482,11 @@ final class CCRooms {
         guard name != activeName, slots.contains(where: { $0.name == name }) else { return }
         let previous = active
         CCDiagLog.shared.write("CCRooms", "切房间 \(activeName) → \(name)")
+        let targetSlot = slots.first(where: { $0.name == name })
         activeName = name
-        config.room = name          // 让抽屉、启动页那些读 config.room 的地方跟上
+        if targetSlot?.isLocal != true {
+            config.room = name          // 让抽屉、启动页那些读 config.room 的地方跟上
+        }
         // 切到这个房间时顺手探一下活并强制校准 bot 状态属性，避免切回来还停在旧 wait 选项卡。
         if let slot = slots.first(where: { $0.name == name }) {
             if slot.session.isConnected { slot.botStatus.rescan(force: true) }
@@ -1536,6 +1567,16 @@ final class CCRooms {
         //    `slot.isMuted` 现在是 @Observable 属性，读它的方块会自己更新，
         //    而不读它的那些不会被打扰。
     }
+
+    #if os(macOS)
+        private func reconnectLocalIfNeeded() {
+            guard wantConnected else { return }
+            for slot in slots where slot.isLocal && !slot.session.isConnected && !connecting.contains(slot.name) {
+                cancelReconnect(slot.name)
+                scheduleReconnect(slot, immediate: true)
+            }
+        }
+    #endif
 }
 
 /// `CCRoomSlot.probeLiveness` 的「谁先到算谁」：RPC 结果和硬超时两条路只放行第一条，

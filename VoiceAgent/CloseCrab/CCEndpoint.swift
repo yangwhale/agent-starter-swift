@@ -16,7 +16,10 @@ nonisolated enum CCEndpoint {
     /// 会把根地址尾部的 `/` 吃掉：`https://x/native/` + `/api/token` 拼成
     /// `//api/token` 的话，Next.js 直接 404，而设置页里多打一个斜杠太常见了。
     static func url(path: String, query: [URLQueryItem] = []) throws -> URL {
-        let base = CCStore.baseURL
+        try url(base: CCStore.baseURL, path: path, query: query)
+    }
+
+    static func url(base: String, path: String, query: [URLQueryItem] = []) throws -> URL {
         guard var comps = URLComponents(string: base) else {
             throw CCTokenError("服务器地址填得不对：\(base)")
         }
@@ -36,7 +39,10 @@ nonisolated enum CCEndpoint {
     /// `rooms`：把它签进去，抓到的一次 `?room=bunny` 请求就不能改成
     /// `?room=jarvis` 重放。时间戳服务端只收 ±300 秒。
     static func signedHeaders(scope: String) -> [String: String] {
-        let secret = CCStore.sharedSecret
+        signedHeaders(scope: scope, secret: CCStore.sharedSecret)
+    }
+
+    static func signedHeaders(scope: String, secret: String) -> [String: String] {
         guard !secret.isEmpty else { return [:] }
         let ts = String(Int(Date().timeIntervalSince1970))
         let mac = HMAC<SHA256>.authenticationCode(

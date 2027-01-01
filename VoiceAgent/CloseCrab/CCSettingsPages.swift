@@ -753,6 +753,10 @@ struct CCConnectionForm: View {
                 }
             }
 
+            #if os(macOS)
+                CCLocalStackSection()
+            #endif
+
             // 名单**不给编辑**：由服务端的 ALLOWED_ROOMS 说了算，跟换 token 用的是同一份白名单，
             // 所以不会出现「这里列得出、那里连不上」。这一段只是让人确认 app 看到的是什么。
             Section {
@@ -911,6 +915,91 @@ enum CCAppVersion {
             Form {
                 CCAppearanceSection()
                 CCSoundSection()
+            }
+        }
+    }
+
+    private struct CCLocalStackSection: View {
+        @Bindable private var local = CCLocalStack.shared
+
+        var body: some View {
+            Section {
+                LabeledContent {
+                    if let info = local.info {
+                        Text(verbatim: local.nameCollision
+                             ? "与线上同名冲突（\(info.room)）"
+                             : "\(info.displayName)（\(info.tokenBaseUrl)）")
+                            .foregroundStyle(local.nameCollision ? Color.orange : Color.primary)
+                    } else {
+                        Text(verbatim: "未检测到")
+                            .foregroundStyle(.secondary)
+                    }
+                } label: {
+                    Text(verbatim: "状态")
+                }
+
+                LabeledContent {
+                    switch local.secretSource {
+                    case .file:
+                        Text(verbatim: "已从文件读取")
+                            .foregroundStyle(.secondary)
+                    case .manual:
+                        Text(verbatim: "使用手动粘贴")
+                            .foregroundStyle(.secondary)
+                    case let .missing(reason):
+                        Text(verbatim: reason == nil ? "未读取" : "读取失败")
+                            .foregroundStyle(local.info == nil ? Color.secondary : Color.orange)
+                    }
+                } label: {
+                    Text(verbatim: "密钥来源")
+                }
+
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        SecureField(text: $local.manualSecret, prompt: Text(verbatim: "留空优先读文件")) {
+                            Text(verbatim: "兜底密钥")
+                        }
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                        if !local.manualSecret.isEmpty {
+                            Button {
+                                local.manualSecret = ""
+                            } label: {
+                                Text(verbatim: "清除")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                } label: {
+                    Text(verbatim: "兜底密钥")
+                }
+
+                Button {
+                    Task {
+                        await local.probe()
+                        local.onSecretChanged?()
+                    }
+                } label: {
+                    HStack {
+                        Text(verbatim: "重新探测")
+                        Spacer()
+                        if local.isProbing {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(local.isProbing)
+            } header: {
+                Text(verbatim: "本机服务")
+            } footer: {
+                if let saveErr = CCStore.localSecretSaveError, !local.manualSecret.isEmpty {
+                    Text(verbatim: saveErr).foregroundStyle(.red)
+                } else if let err = local.lastError {
+                    Text(verbatim: err).foregroundStyle(.orange)
+                } else {
+                    Text(verbatim: "探测 http://127.0.0.1:17880/api/local/info。默认自动读取 secretFile；若沙箱无法读取，可粘贴 scripts/local-stack.sh secret 的输出。")
+                }
             }
         }
     }

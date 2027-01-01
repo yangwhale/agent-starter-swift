@@ -38,6 +38,10 @@
 	-->
 	<key>com.apple.security.files.user-selected.read-write</key>
 	<true/>
+	<key>com.apple.security.temporary-exception.files.home-relative-path.read-only</key>
+	<array>
+		<string>/.closecrab-local/</string>
+	</array>
 	<key>com.apple.security.personal-information.location</key>
 	<true/>
 </dict>

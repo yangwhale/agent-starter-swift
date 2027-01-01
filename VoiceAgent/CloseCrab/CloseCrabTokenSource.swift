@@ -22,8 +22,12 @@ struct CloseCrabTokenSource: TokenSourceConfigurable {
     ///   会全部跑去连「当前房间」那一个。
     /// - nil：现读全局当前房间（单房间时代的行为，留着兼容）。
     var room: String?
+    var isLocal: Bool = false
 
-    init(room: String? = nil) { self.room = room }
+    init(room: String? = nil, isLocal: Bool = false) {
+        self.room = room
+        self.isLocal = isLocal
+    }
 
     func fetch(_: TokenRequestOptions) async throws -> TokenSourceResponse {
         // nil 时每次现读，不在初始化时捕获 —— 单房间那条路靠的就是这一句：
@@ -33,13 +37,38 @@ struct CloseCrabTokenSource: TokenSourceConfigurable {
             throw CCTokenError("还没选房间 —— 打开房间列表挑一个")
         }
 
-        let url = try CCEndpoint.url(path: "/api/token", query: [URLQueryItem(name: "room", value: room)])
+        let baseURL: String
+        let secret: String
+        let allowSignalOverride: Bool
+        #if os(macOS)
+            if isLocal {
+                guard let local = CCLocalStack.currentEndpoint(for: room) else {
+                    throw CCTokenError("本机 CloseCrab 服务未运行")
+                }
+                if let err = local.error {
+                    throw CCTokenError(err)
+                }
+                baseURL = local.baseURL
+                secret = local.secret
+                allowSignalOverride = false
+            } else {
+                baseURL = CCStore.baseURL
+                secret = CCStore.sharedSecret
+                allowSignalOverride = true
+            }
+        #else
+            baseURL = CCStore.baseURL
+            secret = CCStore.sharedSecret
+            allowSignalOverride = true
+        #endif
+
+        let url = try CCEndpoint.url(base: baseURL, path: "/api/token", query: [URLQueryItem(name: "room", value: room)])
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = Data("{}".utf8)
         req.timeoutInterval = 15
-        for (k, v) in CCEndpoint.signedHeaders(scope: room) {
+        for (k, v) in CCEndpoint.signedHeaders(scope: room, secret: secret) {
             req.setValue(v, forHTTPHeaderField: k)
         }
 
@@ -54,7 +83,7 @@ struct CloseCrabTokenSource: TokenSourceConfigurable {
         // `wss://.../native/lk`（不在 IAP 后面），浏览器拿到 `wss://.../lk`。
         // 所以正常情况下这个覆盖项应该是空的，它只是换域名、加代理时的逃生口。
         let serverURL: URL
-        if let override = URL(string: CCStore.signalURL), !CCStore.signalURL.isEmpty {
+        if allowSignalOverride, let override = URL(string: CCStore.signalURL), !CCStore.signalURL.isEmpty {
             serverURL = override
         } else if let fromServer = URL(string: decoded.serverUrl) {
             serverURL = fromServer

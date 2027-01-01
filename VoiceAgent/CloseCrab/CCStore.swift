@@ -576,7 +576,66 @@ nonisolated enum CCStore {
 
     /// 本服务下所有密钥条目（基础名和带后缀的）及修改时间。
     /// 只取属性不取数据 —— macOS 的文件钥匙串不支持一次取多条的数据。
-    private static func secretEntries() -> [(account: String, modified: Date)] {
+    #if os(macOS)
+        private static let localSecretFlagKey = "cc.localSecret.set"
+        private static let localSecretAccount = "localSharedSecret"
+        private nonisolated(unsafe) static var localSecretCache: String?
+        nonisolated(unsafe) static var localSecretSaveError: String?
+
+        /// 仅在用户主动粘贴过本机兜底密钥时为 true，避免正常读密钥文件时额外触发 Keychain 查询弹窗。
+        static var hasLocalSecret: Bool {
+            UserDefaults.standard.bool(forKey: localSecretFlagKey)
+        }
+
+        static var localSecret: String {
+            get {
+                if let localSecretCache { return localSecretCache }
+                guard hasLocalSecret else {
+                    localSecretCache = ""
+                    return ""
+                }
+                let value = newestSecretAccount(base: localSecretAccount).flatMap { readSecret(account: $0) } ?? ""
+                localSecretCache = value
+                return value
+            }
+            set {
+                let value = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                localSecretCache = value
+                localSecretSaveError = nil
+                guard !value.isEmpty else {
+                    for account in secretAccounts(base: localSecretAccount) {
+                        SecItemDelete(secretQuery(account: account) as CFDictionary)
+                    }
+                    UserDefaults.standard.removeObject(forKey: localSecretFlagKey)
+                    return
+                }
+                UserDefaults.standard.set(true, forKey: localSecretFlagKey)
+                let data = Data(value.utf8)
+                if let account = newestSecretAccount(base: localSecretAccount),
+                   SecItemUpdate(secretQuery(account: account) as CFDictionary,
+                                 [kSecValueData as String: data] as CFDictionary) == errSecSuccess {
+                    return
+                }
+                var account = localSecretAccount
+                if !secretAccounts(base: localSecretAccount).isEmpty {
+                    SecItemDelete(secretQuery(account: localSecretAccount) as CFDictionary)
+                    if readSecret(account: localSecretAccount) != nil {
+                        account = "\(localSecretAccount).\(Int(Date().timeIntervalSince1970))"
+                    }
+                }
+                var add = secretQuery(account: account)
+                add[kSecValueData as String] = data
+                add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+                let status = SecItemAdd(add as CFDictionary, nil)
+                if status != errSecSuccess {
+                    let reason = (SecCopyErrorMessageString(status, nil) as String?) ?? "OSStatus \(status)"
+                    localSecretSaveError = "本机密钥没存进 Keychain（\(reason)），重启 App 后会丢。"
+                }
+            }
+        }
+    #endif
+
+    private static func secretEntries(base: String = keychainAccount) -> [(account: String, modified: Date)] {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
@@ -589,16 +648,18 @@ nonisolated enum CCStore {
         else { return [] }
         return list.compactMap { attrs in
             guard let account = attrs[kSecAttrAccount as String] as? String,
-                  account == keychainAccount || account.hasPrefix(keychainAccount + ".")
+                  account == base || account.hasPrefix(base + ".")
             else { return nil }
             return (account, attrs[kSecAttrModificationDate as String] as? Date ?? .distantPast)
         }
     }
 
-    private static func secretAccounts() -> [String] { secretEntries().map(\.account) }
+    private static func secretAccounts(base: String = keychainAccount) -> [String] {
+        secretEntries(base: base).map(\.account)
+    }
 
-    private static func newestSecretAccount() -> String? {
-        secretEntries().max { $0.modified < $1.modified }?.account
+    private static func newestSecretAccount(base: String = keychainAccount) -> String? {
+        secretEntries(base: base).max { $0.modified < $1.modified }?.account
     }
 
     // MARK: -

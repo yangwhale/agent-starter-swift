@@ -14,7 +14,10 @@ import SwiftUI
 /// **所有显示 bot 名字的地方都走这里**（列表、标题、通知、锁屏卡片、手表）。
 enum CCBotName {
     static func display(_ room: String) -> String {
-        CCBotProfileRules.display(room, names: CCRoomDirectory.shared.displayNames)
+        #if os(macOS)
+            if let local = CCLocalStack.shared.displayName(for: room) { return local }
+        #endif
+        return CCBotProfileRules.display(room, names: CCRoomDirectory.shared.displayNames)
     }
 }
 

@@ -30,6 +30,21 @@ struct CCRoomListView: View {
     var body: some View {
         NavigationStack {
             List {
+                #if os(macOS)
+                    if let localRoom = CCLocalStack.shared.statusRoom, !CCLocalStack.shared.nameCollision {
+                        Section {
+                            localRow(localRoom)
+                        } header: {
+                            Text(verbatim: "本机")
+                        } footer: {
+                            if let err = CCLocalStack.shared.lastError {
+                                Text(verbatim: err).foregroundStyle(.orange)
+                            } else {
+                                Text(verbatim: "探测到本机运行中的 CloseCrab，已自动加入聊天列表，停止后自动移除。")
+                            }
+                        }
+                    }
+                #endif
                 Section {
                     ForEach(directory.rooms) { room in
                         row(room)
@@ -167,6 +182,41 @@ struct CCRoomListView: View {
         // 症状是连上了但进的是上一个房间 —— 看起来像「点错了」。
         .opacity(locked ? 0.5 : 1)
     }
+
+    #if os(macOS)
+        private func localRow(_ room: CCRoom) -> some View {
+            let isActive = room.name == rooms.activeName
+            return HStack(spacing: 12) {
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 16))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 20)
+
+                statusDot(room)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: CCBotName.display(room.name))
+                        .font(.system(size: 17, weight: isActive ? .semibold : .regular))
+                    Text(verbatim: status(room))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                if isActive {
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                rooms.activate(room.name)
+                if !rooms.wantConnected { Task { await rooms.startAll() } }
+                if let ccDone { ccDone() } else { dismiss() }
+            }
+        }
+    #endif
 
     private func statusDot(_ room: CCRoom) -> some View {
         Circle()
