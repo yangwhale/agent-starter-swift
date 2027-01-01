@@ -388,8 +388,9 @@
             let hasTurn = it.turnLog.map { g in !g.isEmpty && slot.botStatus.turnRefs.contains { $0.log == g } } ?? false
             // 画板内嵌流里 show 卡画成紧凑条，与主聊天页完整卡高度不同，同宽时分开缓存。
             let stageTag = (embeddedInStage && it.effectiveUISid != nil) ? "|st" : ""
+            let spokenTag = it.spoken.map { $0 ? 1 : 0 } ?? -1
             return "\(id)|\(Int(rowWidth))|\(env.wide)|\(showTime[id] ?? false)|\(it.trev)|\(it.text.count)|\(it.rrev)|"
-                + "\(it.reactions?.count ?? 0)|\(it.atts?.count ?? 0)|\(it.quote?.id ?? "")|\(it.turnLog ?? "")|\(hasTurn)|\(it.send.rawValue)|\(it.error ?? "")\(stageTag)"
+                + "\(it.reactions?.count ?? 0)|\(it.atts?.count ?? 0)|\(it.quote?.id ?? "")|\(it.turnLog ?? "")|\(hasTurn)|\(it.send.rawValue)|\(it.error ?? "")|\(spokenTag)\(stageTag)"
         }
 
         /// 按相邻两行的发送者与时间分隔计算每行与上一行的间距（同发送者 10pt、不同发送者 / 时间分隔 18pt）。

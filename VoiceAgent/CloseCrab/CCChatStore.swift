@@ -35,6 +35,8 @@ nonisolated struct CCChatItem: Codable, Equatable, Sendable {
     var turnLog: String? = nil
     /// 影子行来源（`app` / `voice` / `feishu` / `inbox`，见契约 §5）；可选以兼容老快照与未带 `cc.source` 的实时行。
     var source: String? = nil
+    /// 这一行有没有真的进 TTS（服务端 `spoken` / `cc.spoken`）；可选以兼容老快照与老服务端行（`nil` ＝ 未知）。
+    var spoken: Bool? = nil
     var send: Send = .none
     /// 服务端不变序号；待发行为 nil。
     var oseq: Int? = nil
@@ -126,6 +128,7 @@ nonisolated struct CCServerLine: Equatable, Sendable {
     var voiceRef: String? = nil
     var log: String? = nil
     var source: String? = nil
+    var spoken: Bool? = nil
     var state: String? = nil
     var oseq: Int? = nil
     var trev: Int? = nil
@@ -163,6 +166,7 @@ nonisolated struct CCServerLine: Equatable, Sendable {
         }
         let ref = (d["voice_ref"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let source = (d["source"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let spoken = d["spoken"] as? Bool
         var text = d["text"] as? String
         if let t = text { text = t.trimmingCharacters(in: .whitespacesAndNewlines) }
         if side == .mine, ref != nil, let t = text, !t.hasPrefix("🎤") { text = "🎤 " + t }
@@ -181,7 +185,7 @@ nonisolated struct CCServerLine: Equatable, Sendable {
         return CCServerLine(id: id, side: side, text: text, cut: d["cut"] as? Bool ?? false,
                             atts: CCAttachMeta.parseList(d["atts"]), quote: CCQuoteRef.parse(d["quote"]),
                             reactions: CCReactionRules.parse(d["reactions"]) ?? (d["reactions"] == nil && int("rrev") != nil ? [] : nil),
-                            voiceRef: ref, log: d["log"] as? String, source: source, state: d["state"] as? String,
+                            voiceRef: ref, log: d["log"] as? String, source: source, spoken: spoken, state: d["state"] as? String,
                             oseq: int("oseq"), trev: int("trev"), rrev: int("rrev"),
                             ts: (d["ts"] as? NSNumber)?.doubleValue,
                             uiSid: uiSid, uiKind: uiKind, uiState: uiState, uiPlace: uiPlace,
@@ -196,8 +200,13 @@ nonisolated struct CCServerLine: Equatable, Sendable {
         let ref = CCChatStore.clipID(lineID: id)
         if ref != nil, !t.hasPrefix("🎤") { t = "🎤 " + t }
         let source = a["cc.source"].flatMap { $0.isEmpty ? nil : $0 }
+        let spoken: Bool? = switch a["cc.spoken"] {
+        case "1": true
+        case "0": false
+        default: nil
+        }
         return CCServerLine(id: id, side: CCChatItem.side(forID: id), text: t, voiceRef: ref,
-                            log: a["cc.log"], source: source, state: a["cc.state"], oseq: int("cc.oseq"), trev: int("cc.trev"),
+                            log: a["cc.log"], source: source, spoken: spoken, state: a["cc.state"], oseq: int("cc.oseq"), trev: int("cc.trev"),
                             rrev: int("cc.rrev"), ts: a["cc.ts"].flatMap { Double($0) })
     }
 }
@@ -484,6 +493,7 @@ final class CCChatStore {
             if it.quote == nil, let q = l.quote { it.quote = q; height = true; any = true }
             if it.turnLog == nil, let g = l.log { it.turnLog = g; any = true }
             if it.source == nil, let src = l.source, !src.isEmpty { it.source = src; any = true }
+            if it.spoken == nil, let sp = l.spoken { it.spoken = sp; if !sp { height = true }; any = true }
             if it.voiceRef == nil, let v = l.voiceRef { it.voiceRef = v; any = true }
             // A2UI 卡片组：同一行按 trev 覆盖（>= 放行，同号重放无妨，旧号丢弃；见 docs/a2ui-app-handoff.md §3）。
             // `ui_trimmed: true` 的降级行不得覆盖本地已有的完整 `uiPayload`；`stage` 合并保留已有完整 `table`。
@@ -554,6 +564,7 @@ final class CCChatStore {
                                     ts: l.ts ?? Date().timeIntervalSince1970)
                 it.turnLog = l.log
                 it.source = l.source
+                it.spoken = l.spoken
                 it.oseq = oseq
                 it.key = oseq
                 it.trev = l.trev ?? oseq
@@ -586,6 +597,7 @@ final class CCChatStore {
         it.voiceRef = l.voiceRef
         it.turnLog = l.log
         it.source = l.source
+        it.spoken = l.spoken
         it.oseq = oseq
         it.key = oseq
         it.trev = l.trev ?? 0

@@ -591,6 +591,62 @@ do {
     check("source 字段正确解析自 parse 与 live cc.source",
           sf.item("cca-1")?.source == "app" && sf.item("ccr-live-i")?.source == "inbox" && sf.item("ccr-old")?.source == nil,
           "a=\(sf.item("cca-1")?.source ?? "nil") i=\(sf.item("ccr-live-i")?.source ?? "nil")")
+
+    // MARK: spoken 字段解析、合并与快照兼容（念/显示分离）
+    let spParseTrue = CCServerLine.parse(["id": "ccr-sp1", "side": "bot", "text": "念了", "spoken": true, "oseq": 1])
+    let spParseFalse = CCServerLine.parse(["id": "ccr-sp0", "side": "bot", "text": "没念", "spoken": false, "oseq": 2])
+    let spParseNil = CCServerLine.parse(["id": "ccr-spn", "side": "bot", "text": "老行", "oseq": 3])
+    let spParseBad = CCServerLine.parse(["id": "ccr-spb", "side": "bot", "text": "非布尔", "spoken": "1", "oseq": 4])
+    check("parse 正确解析 spoken Bool（缺失与非 Bool 为 nil）",
+          spParseTrue?.spoken == true && spParseFalse?.spoken == false && spParseNil?.spoken == nil && spParseBad?.spoken == nil,
+          "t=\(String(describing: spParseTrue?.spoken)) f=\(String(describing: spParseFalse?.spoken)) n=\(String(describing: spParseNil?.spoken)) b=\(String(describing: spParseBad?.spoken))")
+
+    let spLive1 = CCServerLine.live(id: "ccr-l1", text: "一", attributes: ["cc.spoken": "1", "cc.oseq": "10"])
+    let spLive0 = CCServerLine.live(id: "ccr-l0", text: "零", attributes: ["cc.spoken": "0", "cc.oseq": "11"])
+    let spLiveNil = CCServerLine.live(id: "ccr-ln", text: "无", attributes: ["cc.oseq": "12"])
+    let spLiveOther = CCServerLine.live(id: "ccr-lo", text: "杂", attributes: ["cc.spoken": "true", "cc.oseq": "13"])
+    check("live 正确解析 cc.spoken（1/0，其余 nil）",
+          spLive1.spoken == true && spLive0.spoken == false && spLiveNil.spoken == nil && spLiveOther.spoken == nil,
+          "1=\(String(describing: spLive1.spoken)) 0=\(String(describing: spLive0.spoken)) n=\(String(describing: spLiveNil.spoken)) o=\(String(describing: spLiveOther.spoken))")
+
+    let spStore = CCChatStore()
+    spStore.apply([spLive1, spLive0, spLiveNil])
+    spStore.apply(CCServerLine.live(id: "ccr-ln2", text: "待补真", attributes: ["cc.oseq": "14"]))
+    spStore.apply(CCServerLine(id: "cck-sp", side: .bot, text: nil, spoken: false, oseq: 15, trev: 15, ts: 15, uiSid: "u-sp", uiPayload: "[]"))
+    check("新行（含无正文卡片行）正确写入 spoken",
+          spStore.item("ccr-l1")?.spoken == true && spStore.item("ccr-l0")?.spoken == false
+              && spStore.item("ccr-ln")?.spoken == nil && spStore.item("cck-sp")?.spoken == false)
+
+    var spChanges: [CCChatStore.Change] = []
+    spStore.onChange = { spChanges += $0 }
+    spStore.apply(CCServerLine(id: "ccr-ln", spoken: false))
+    check("已有行 spoken nil -> false 补写并置 height = true",
+          spStore.item("ccr-ln")?.spoken == false && spChanges == [.update(id: "ccr-ln", height: true)],
+          "sp=\(String(describing: spStore.item("ccr-ln")?.spoken)) ch=\(spChanges)")
+
+    spChanges = []
+    spStore.apply(CCServerLine(id: "ccr-ln2", spoken: true))
+    check("已有行 spoken nil -> true 补写且不触发重量高",
+          spStore.item("ccr-ln2")?.spoken == true && spChanges == [.update(id: "ccr-ln2", height: false)],
+          "sp=\(String(describing: spStore.item("ccr-ln2")?.spoken)) ch=\(spChanges)")
+
+    spChanges = []
+    spStore.apply(CCServerLine(id: "ccr-ln", spoken: true))
+    spStore.apply(CCServerLine(id: "ccr-ln", spoken: nil))
+    check("已有行 spoken 写定后不被后续覆盖且无多余变更",
+          spStore.item("ccr-ln")?.spoken == false && spChanges.isEmpty,
+          "sp=\(String(describing: spStore.item("ccr-ln")?.spoken)) ch=\(spChanges)")
+
+    let spSnap = try! JSONDecoder().decode(CCChatStore.Snapshot.self, from: try! JSONEncoder().encode(spStore.snapshot()))
+    let spRestored = CCChatStore()
+    spRestored.restore(spSnap)
+    let legacyItemJSON = #"{"id":"ccr-leg","side":"bot","text":"旧","ts":1.0,"cut":false,"send":"none","trev":0,"rrev":0,"local":0}"#
+    let legacyItem = try? JSONDecoder().decode(CCChatItem.self, from: Data(legacyItemJSON.utf8))
+    let ccrUnspoken = CCChatItem(id: "ccr-u", side: .bot, text: "仅显示回复", source: "app", spoken: false, ts: 2.0)
+    let ccmInbox = CCChatItem(id: "ccm-i", side: .bot, text: "收件箱汇报", source: "inbox", spoken: false, ts: 3.0)
+    check("spoken 快照往返、老快照兼容 nil，且 isShownInLectureStage 不误藏 spoken=false 的 ccr-",
+          spRestored.item("ccr-l1")?.spoken == true && spRestored.item("ccr-l0")?.spoken == false
+              && legacyItem?.spoken == nil && ccrUnspoken.isShownInLectureStage && !ccmInbox.isShownInLectureStage)
 }
 
 print("CCChatStoreTests: \(passed) passed, \(failed) failed")

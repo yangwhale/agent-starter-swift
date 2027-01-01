@@ -1663,6 +1663,7 @@ struct CCChatRowView: View {
 
     private var agentBubble: some View {
         let fid: String? = item.id.hasPrefix("ccr-") ? String(item.id.dropFirst(4)) : nil
+        let playFid: String? = item.spoken == false ? nil : fid
         let isStagePlaying = fid.map { stageHighlight?.matches($0) == true } ?? false
         let q = quoteAction(CCQuoteRules.make(line: line, botName: CCBotName.display(slot.name)))
         let turn = self.turn
@@ -1680,10 +1681,10 @@ struct CCChatRowView: View {
                                          copyAll: CCCopyRules.text(item.text), quote: q,
                                          react: reactAction, reacted: item.reactions ?? [])
                         }
-                        // 播放控制只挂在有 fid 的回复上（G8：不再把「最后一条」当成正在播的那条）
-                        if fid != nil || turn != nil {
+                        // 播放控制只挂在有 fid 且非仅显示（spoken != false）的回复上（G8：不再把「最后一条」当成正在播的那条）
+                        if playFid != nil || turn != nil {
                             HStack(spacing: CCHitRules.Reply.tailGap(CCHitRules.current)) {
-                                if let fid { CCReplyControls(slot: slot, fid: fid, latest: false, hovering: hovering) }
+                                if let playFid { CCReplyControls(slot: slot, fid: playFid, latest: false, hovering: hovering) }
                                 if let turn { CCStepsEntry(slot: slot, turn: turn, hovering: hovering) }
                             }
                         }
