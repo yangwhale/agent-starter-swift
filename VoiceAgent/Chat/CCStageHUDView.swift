@@ -7,6 +7,7 @@ struct CCStageHUDView: View {
     let visible: Bool
     let isCompactLandscape: Bool
     var compactTitle: Bool = false
+    var isSideBySide: Bool = true
     let safeInsets: EdgeInsets
     @Binding var isScrubbing: Bool
     var zoom: CCImageZoom?
@@ -122,7 +123,7 @@ struct CCStageHUDView: View {
 
             Spacer(minLength: 8)
 
-            textModeButton
+            layoutButton
 
             #if os(macOS)
             if showsZoom, let zoom {
@@ -134,37 +135,39 @@ struct CCStageHUDView: View {
         .padding(.top, 10)
     }
 
-    private var textModeButton: some View {
-        let on = model.showText
+    private var layoutButton: some View {
+        let isSplit = model.layout == .split
+        let splitIcon = isSideBySide ? "rectangle.split.2x1" : "rectangle.split.1x2"
+        let symbol = isSplit ? "\(splitIcon).fill" : splitIcon
         return Button {
             onInteract()
-            model.toggleShowText()
+            model.toggleLayout()
         } label: {
             Group {
                 if compactTitle {
-                    Image(systemName: on ? "captions.bubble.fill" : "captions.bubble")
+                    Image(systemName: symbol)
                         .font(.system(size: 15, weight: .semibold))
                         .frame(width: 36, height: 36)
-                        .background(Circle().fill(on ? Self.accent : Self.barFill))
+                        .background(Circle().fill(isSplit ? Self.accent : Self.barFill))
                 } else {
                     HStack(spacing: 5) {
-                        Image(systemName: on ? "captions.bubble.fill" : "captions.bubble")
+                        Image(systemName: symbol)
                             .font(.system(size: 13, weight: .semibold))
-                        Text(verbatim: "带字")
+                        Text(verbatim: isSplit ? "布局：分屏" : "布局：仅图")
                             .font(.system(size: 12, weight: .semibold))
                     }
                     .padding(.horizontal, 11)
                     .frame(height: 36)
-                    .background(Capsule().fill(on ? Self.accent : Self.barFill))
+                    .background(Capsule().fill(isSplit ? Self.accent : Self.barFill))
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         #if os(macOS)
-        .help(Text(verbatim: on ? "关闭带字模式（T）" : "开启带字模式（T）"))
+        .help(Text(verbatim: isSplit ? "切换布局：仅图（T）" : "切换布局：分屏（T）"))
         #endif
-        .accessibilityLabel(Text(verbatim: on ? "关闭带字模式" : "开启带字模式"))
+        .accessibilityLabel(Text(verbatim: isSplit ? "布局：分屏，切换为仅图" : "布局：仅图，切换为分屏"))
     }
 
     #if os(macOS)

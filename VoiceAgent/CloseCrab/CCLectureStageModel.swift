@@ -20,8 +20,8 @@ final class CCLectureStageModel {
     private(set) var playDur: Double?
     private(set) var playingFid: String = ""
     private(set) var pendingTargetFid: String?
-    /// 「带字模式」：默认关，持久化到 `CCStore.stageShowText`。
-    private(set) var showText: Bool
+    /// 画板布局：默认 `.media` 仅图，`.split` 分屏图加文字，持久化到 `CCStore.stageLayout`。
+    private(set) var layout: CCStageLayout
     /// 当前页（文字页或当前幻灯片）对应的回复 `fid` 与正文（来自 `ccr-<fid>` 影子行）。
     private(set) var transcriptFid: String = ""
     private(set) var transcriptText: String = ""
@@ -43,7 +43,7 @@ final class CCLectureStageModel {
         self.slot = slot
         self.deck = deck
         self.staticFallback = staticFallback
-        self.showText = CCStore.stageShowText
+        self.layout = CCStore.stageLayout
         reloadSlides()
         let snap = readPlayback()
         applyPlaybackFields(snap)
@@ -143,9 +143,9 @@ final class CCLectureStageModel {
 
     // MARK: - 用户操作
 
-    func toggleShowText() {
-        showText.toggle()
-        CCStore.stageShowText = showText
+    func toggleLayout() {
+        layout = layout.toggled
+        CCStore.stageLayout = layout
         refreshTranscript()
     }
 
@@ -340,7 +340,7 @@ final class CCLectureStageModel {
         let text = rawText(forFid: fid)
         if transcriptFid != fid { transcriptFid = fid }
         if transcriptText != text { transcriptText = text }
-        if text.isEmpty, !fid.isEmpty, (showText || isTextPage), !fetchedTextFids.contains(fid) {
+        if text.isEmpty, !fid.isEmpty, (layout == .split || isTextPage), !fetchedTextFids.contains(fid) {
             fetchedTextFids.insert(fid)
             slot.feed.fetchLine("ccr-\(fid)")
         }

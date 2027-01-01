@@ -61,9 +61,9 @@ struct CCLectureStageView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 if model.isTextPage {
-                    // 没图的段落无论是否开启带字模式，只显示整屏文字页，不留空图区。
+                    // 没图的段落无论当前是哪种布局，只显示整屏文字页，不留空图区。
                     transcriptPane(isFullPage: true, topInset: hudTopPad + safeInsets.top, bottomInset: hudBottomPad + safeInsets.bottom)
-                } else if model.showText {
+                } else if model.layout == .split {
                     if sideBySide {
                         let panelW = min(460, max(260, (geo.size.width * 0.36).rounded()))
                         HStack(spacing: 0) {
@@ -95,6 +95,7 @@ struct CCLectureStageView: View {
                     visible: hudVisible || hudPinned,
                     isCompactLandscape: compactLandscape,
                     compactTitle: compactTitle,
+                    isSideBySide: sideBySide,
                     safeInsets: safeInsets,
                     isScrubbing: $isScrubbing,
                     zoom: zoom,
@@ -173,8 +174,6 @@ struct CCLectureStageView: View {
             totalCount: model.totalCount,
             isLive: model.isLive,
             isPlayingThisFid: isPlayingTranscript,
-            pos: model.playPos,
-            dur: model.deckActive ? model.playDur : nil,
             topInset: topInset,
             bottomInset: bottomInset,
             onTap: { toggleHUD() }

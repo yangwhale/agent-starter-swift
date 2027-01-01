@@ -552,70 +552,26 @@ nonisolated enum CCStageHUDRules {
     }
 }
 
-/// 画板正文切分与按 `pos / dur` 字符权重估算当前句（后端暂无按句时间戳时的段落级近似）。
+/// 讲课画板布局：默认仅图（`.media`），或分屏图加文字（`.split`）。
+nonisolated enum CCStageLayout: String, Equatable, Sendable {
+    case media
+    case split
+
+    var toggled: CCStageLayout { self == .media ? .split : .media }
+}
+
+/// 画板正文按段落切分（不做按句高亮，也不依赖后端按句时间戳）。
 nonisolated enum CCStageTranscriptRules {
-    struct Chunk: Identifiable, Equatable, Sendable {
+    struct Paragraph: Identifiable, Equatable, Sendable {
         var id: Int
         var text: String
-        var isParagraphBreak: Bool
     }
 
-    private static let sentenceEnders: Set<Character> = ["。", "！", "？", "!", "?", "；", ";"]
-    private static let trailingClosers: Set<Character> = ["」", "』", "”", "’", ")", "）", "]", "】", "\""]
-
-    static func split(_ raw: String) -> [Chunk] {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-        let paragraphs = trimmed
-            .components(separatedBy: CharacterSet.newlines)
+    static func paragraphs(_ raw: String) -> [Paragraph] {
+        raw.components(separatedBy: CharacterSet.newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        var out: [Chunk] = []
-        for (pIdx, para) in paragraphs.enumerated() {
-            let sentences = splitParagraph(para)
-            for (sIdx, s) in sentences.enumerated() {
-                out.append(Chunk(id: out.count, text: s, isParagraphBreak: pIdx > 0 && sIdx == 0))
-            }
-        }
-        return out
-    }
-
-    private static func splitParagraph(_ para: String) -> [String] {
-        var result: [String] = []
-        var buf = ""
-        let chars = Array(para)
-        var i = 0
-        while i < chars.count {
-            let c = chars[i]
-            buf.append(c)
-            if sentenceEnders.contains(c) {
-                while i + 1 < chars.count, trailingClosers.contains(chars[i + 1]) {
-                    i += 1
-                    buf.append(chars[i])
-                }
-                let piece = buf.trimmingCharacters(in: .whitespaces)
-                if !piece.isEmpty { result.append(piece) }
-                buf = ""
-            }
-            i += 1
-        }
-        let rest = buf.trimmingCharacters(in: .whitespaces)
-        if !rest.isEmpty { result.append(rest) }
-        return result.isEmpty ? [para] : result
-    }
-
-    /// 直播态 `dur == nil` 返回 nil（不编造进度高亮）；点播态按字符数加权映射 `pos / dur`。
-    static func estimatedIndex(chunks: [Chunk], pos: Double, dur: Double?) -> Int? {
-        guard !chunks.isEmpty, let dur, dur > 0 else { return nil }
-        let ratio = min(0.9999, max(0, pos / dur))
-        let weights = chunks.map { max(1, $0.text.count) }
-        let total = weights.reduce(0, +)
-        let target = ratio * Double(total)
-        var acc = 0.0
-        for (idx, w) in weights.enumerated() {
-            acc += Double(w)
-            if target < acc { return idx }
-        }
-        return chunks.count - 1
+            .enumerated()
+            .map { Paragraph(id: $0.offset, text: $0.element) }
     }
 }

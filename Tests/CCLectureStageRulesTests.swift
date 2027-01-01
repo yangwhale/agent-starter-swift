@@ -244,23 +244,17 @@ check("hover: 冷却期后移动恢复显示", hAfterCool.reveal, true)
 let hReenter = CCStageHUDRules.shouldRevealOnHover(previous: nil, current: hp0, hudVisible: false, lastManualHideAt: nil, now: 20)
 check("hover: 离开窗口清空后同像素再进入仍显示", hReenter.reveal, true)
 
-// ── 文字页重播 & 正文切分估算（CCStageTranscriptRules）──────────────────────
+// ── 布局切换 & 正文段落切分（CCStageLayout / CCStageTranscriptRules）─────────
 
+check("layout: media <-> split 切换", CCStageLayout.media.toggled == .split && CCStageLayout.split.toggled == .media, true)
 check("primary: idle 文字页重播 activeTextFid",
       CCStageHUDRules.primaryAction(mode: .historyIdle, st: .idle, visibleIndex: nil, activeTextFid: "ft9", slides: [], playingFid: nil),
       .replay(fid: "ft9", queue: []))
 
-let chunks = CCStageTranscriptRules.split("第一句。「第二句！」\n\n第三句？\n第四句")
-check("transcript split 保留引号与段落换行",
-      chunks.map(\.text) == ["第一句。", "「第二句！」", "第三句？", "第四句"]
-      && chunks[0].isParagraphBreak == false && chunks[2].isParagraphBreak == true && chunks[3].isParagraphBreak == true, true)
-check("transcript split 空白返回空", CCStageTranscriptRules.split("  \n ").isEmpty, true)
-check("transcript 直播态 dur==nil 不编造高亮", CCStageTranscriptRules.estimatedIndex(chunks: chunks, pos: 5, dur: nil) == nil, true)
-let weighted = CCStageTranscriptRules.split("短句。这是一段特别特别特别长的句子用来检验字符权重映射。")
-check("transcript 按字符权重映射 pos/dur",
-      CCStageTranscriptRules.estimatedIndex(chunks: weighted, pos: 0.5, dur: 100) == 0
-      && CCStageTranscriptRules.estimatedIndex(chunks: weighted, pos: 50, dur: 100) == 1
-      && CCStageTranscriptRules.estimatedIndex(chunks: weighted, pos: 120, dur: 100) == 1, true)
+let paras = CCStageTranscriptRules.paragraphs("第一段第一句。第一段第二句。\n\n  第二段！  \n第三段？")
+check("transcript paragraphs 按空行/换行整段保留",
+      paras.map(\.text) == ["第一段第一句。第一段第二句。", "第二段！", "第三段？"], true)
+check("transcript paragraphs 空白返回空", CCStageTranscriptRules.paragraphs("  \n\t ").isEmpty, true)
 
 print("\n\(pass) 通过，\(fail) 失败")
 exit(fail == 0 ? 0 : 1)

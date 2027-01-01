@@ -77,7 +77,7 @@
             w.onPrevSlide = stageModel.map { m in { [weak m] in if let m, let i = m.visibleIndex, i > 0 { m.userPaged(to: i - 1) } } }
             w.onNextSlide = stageModel.map { m in { [weak m] in if let m, let i = m.visibleIndex, i + 1 < m.slides.count { m.userPaged(to: i + 1) } } }
             w.onTogglePlay = stageModel.map { m in { [weak m] in m?.primaryPlayPause() } }
-            w.onToggleText = stageModel.map { m in { [weak m] in m?.toggleShowText() } }
+            w.onToggleLayout = stageModel.map { m in { [weak m] in m?.toggleLayout() } }
             w.onHoverMove = stageModel.map { m in { [weak m] x, y in m?.onPointerMove?(x, y) } }
             w.onHoverExit = stageModel.map { m in { [weak m] in m?.onPointerExit?() } }
             let frame = w.frame
@@ -102,7 +102,7 @@
         var onPrevSlide: (() -> Void)?
         var onNextSlide: (() -> Void)?
         var onTogglePlay: (() -> Void)?
-        var onToggleText: (() -> Void)?
+        var onToggleLayout: (() -> Void)?
         var onHoverMove: ((Double, Double) -> Void)?
         var onHoverExit: (() -> Void)?
         private var hoverTrackingArea: NSTrackingArea?
@@ -145,8 +145,8 @@
 
         override func keyDown(with event: NSEvent) {
             let noMods = event.modifierFlags.intersection([.command, .option, .control]).isEmpty
-            if noMods, event.charactersIgnoringModifiers?.lowercased() == "t", let onToggleText {
-                onToggleText()
+            if noMods, event.charactersIgnoringModifiers?.lowercased() == "t", let onToggleLayout {
+                onToggleLayout()
                 return
             }
             switch event.keyCode {
@@ -184,7 +184,7 @@
             onPrevSlide = nil
             onNextSlide = nil
             onTogglePlay = nil
-            onToggleText = nil
+            onToggleLayout = nil
             onHoverMove = nil
             onHoverExit = nil
         }
