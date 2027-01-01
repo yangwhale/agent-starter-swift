@@ -6,9 +6,9 @@ import Observation
 @Observable
 final class CCLectureStageModel {
     let slot: CCRoomSlot
-    let deck: String
+    private(set) var deck: String
     /// 老服务端无 `stage` 元数据时的单卡降级（`total == 1`）。
-    private let staticFallback: CCLectureSlide?
+    private var staticFallback: CCLectureSlide?
 
     private(set) var slides: [CCLectureSlide] = []
     private(set) var mode: CCLectureStageRules.Mode = .historyIdle
@@ -20,9 +20,15 @@ final class CCLectureStageModel {
     private(set) var playDur: Double?
     private(set) var playingFid: String = ""
     private(set) var pendingTargetFid: String?
+    /// 「带字模式」：默认关，持久化到 `CCStore.stageShowText`。
+    private(set) var showText: Bool
+    /// 当前页（文字页或当前幻灯片）对应的回复 `fid` 与正文（来自 `ccr-<fid>` 影子行）。
+    private(set) var transcriptFid: String = ""
+    private(set) var transcriptText: String = ""
 
     @ObservationIgnored private var pendingSince: Double?
     @ObservationIgnored private var alreadyPulledFid: String?
+    @ObservationIgnored private var fetchedTextFids: Set<String> = []
     @ObservationIgnored private var pendingTask: Task<Void, Never>?
     @ObservationIgnored private var progressTask: Task<Void, Never>?
     @ObservationIgnored private var feedToken: UUID?
@@ -37,6 +43,7 @@ final class CCLectureStageModel {
         self.slot = slot
         self.deck = deck
         self.staticFallback = staticFallback
+        self.showText = CCStore.stageShowText
         reloadSlides()
         let snap = readPlayback()
         applyPlaybackFields(snap)
@@ -53,6 +60,7 @@ final class CCLectureStageModel {
         display = open.display
         playingIndex = open.playingIndex
         didOpen = true
+        refreshTranscript()
         updateProgressTicker()
     }
 
@@ -100,42 +108,70 @@ final class CCLectureStageModel {
         visibleIndex.map { slides[$0] }
     }
 
-    var isPreamble: Bool {
-        if case .preamble = display { return true }
+    var isTextPage: Bool {
+        if case .text = display { return true }
         return false
     }
 
+    var isPreamble: Bool {
+        display.isPreamble
+    }
+
+    var activeTextFid: String? {
+        display.textFid
+    }
+
+    var isLive: Bool {
+        roomActive && playDur == nil
+    }
+
+    /// 房间内此刻是否有任何一段正在播或暂停（用于浏览旧轮时显示「回到当前」）。
+    var roomActive: Bool {
+        playStatus != .idle && !playingFid.isEmpty
+    }
+
     var deckActive: Bool {
-        guard playStatus != .idle, !playingFid.isEmpty else { return false }
+        guard roomActive else { return false }
         if playingIndex != nil { return true }
+        if let tf = activeTextFid, tf == playingFid { return true }
         return fidDeckRelation(playingFid).belongs
     }
 
     var hasAnyAudioBinding: Bool {
-        slides.contains { !$0.fid.isEmpty } || !playingFid.isEmpty
+        slides.contains { !$0.fid.isEmpty } || !playingFid.isEmpty || !(activeTextFid ?? "").isEmpty
     }
 
     // MARK: - 用户操作
 
+    func toggleShowText() {
+        showText.toggle()
+        CCStore.stageShowText = showText
+        refreshTranscript()
+    }
+
     func userPaged(to index: Int) {
         let snap = readPlayback()
         let (nextMode, nextDisplay) = CCLectureStageRules.manualPage(
-            to: index, slides: slides, playback: snap, deckActive: deckActive, playingIndex: playingIndex
+            to: index, slides: slides, playback: snap, deckActive: roomActive, playingIndex: playingIndex
         )
         if mode != nextMode { mode = nextMode }
         if display != nextDisplay { display = nextDisplay }
+        refreshTranscript()
     }
 
     func backToCurrent() {
-        guard let k = playingIndex, slides.indices.contains(k) else {
-            if deckActive {
-                mode = .following
-                reproject()
-            }
+        if let k = playingIndex, slides.indices.contains(k) {
+            mode = .following
+            display = .slide(k)
+            refreshTranscript()
             return
         }
-        mode = .following
-        display = .slide(k)
+        if roomActive {
+            mode = .following
+            pendingTargetFid = playingFid
+            pendingSince = Date().timeIntervalSince1970 - CCLectureStageRules.newTurnCardGrace
+            reproject()
+        }
     }
 
     func listenThisSection() {
@@ -148,7 +184,8 @@ final class CCLectureStageModel {
 
     func primaryPlayPause() {
         let act = CCStageHUDRules.primaryAction(
-            mode: mode, st: playStatus, visibleIndex: visibleIndex, slides: slides, playingFid: playingFid
+            mode: mode, st: playStatus, visibleIndex: visibleIndex,
+            activeTextFid: activeTextFid, slides: slides, playingFid: playingFid
         )
         dispatch(act)
     }
@@ -233,40 +270,103 @@ final class CCLectureStageModel {
         let snap = readPlayback()
         applyPlaybackFields(snap)
         guard didOpen else { return }
+
+        // 非手动浏览时，如果房间新起的一段已经命中另一轮的 `show` 卡，立刻切到该轮继续跟播。
+        if mode != .browsing, snap.st != .idle, !snap.fid.isEmpty,
+           CCLectureStageRules.playingIndex(for: snap.fid, in: slides) == nil,
+           let otherDeck = deckOwningSlide(fid: snap.fid), otherDeck != deck {
+            deck = otherDeck
+            staticFallback = nil
+            reloadSlides()
+        }
+
         let (belongs, beforeFirst) = fidDeckRelation(snap.fid)
+        let textCheckFid = (snap.st == .idle ? (display.textFid ?? snap.fid) : snap.fid)
+        let hasText = !rawText(forFid: textCheckFid).isEmpty
         let now = Date().timeIntervalSince1970
         let out = CCLectureStageRules.project(
             slides: slides, playback: snap, currentMode: mode, currentDisplay: display,
             pendingTargetFid: pendingTargetFid, pendingSince: pendingSince,
             alreadyPulledFid: alreadyPulledFid, fidBelongsToDeck: belongs,
-            fidBeforeFirstSlide: beforeFirst, totalHint: totalCount, now: now
+            fidBeforeFirstSlide: beforeFirst, hasTextForFid: hasText,
+            followOtherDeck: true, totalHint: totalCount, now: now
         )
+        if case let .text(tf, _, _) = out.display, !tf.isEmpty, !belongs {
+            let newDeck = logForFid(tf) ?? ""
+            if !newDeck.isEmpty, newDeck != deck {
+                deck = newDeck
+                staticFallback = nil
+                reloadSlides()
+            } else if newDeck.isEmpty, !slides.isEmpty, !deck.isEmpty {
+                deck = ""
+                staticFallback = nil
+                reloadSlides()
+            }
+        }
         if mode != out.mode { mode = out.mode }
         if display != out.display { display = out.display }
         if playingIndex != out.playingIndex { playingIndex = out.playingIndex }
         pendingTargetFid = out.pendingTargetFid
         pendingSince = out.pendingSince
-        if out.shouldPullHistory, let pf = out.pendingTargetFid {
+        if out.shouldPullHistory, let pf = out.pendingTargetFid ?? (snap.fid.isEmpty ? nil : snap.fid) {
             alreadyPulledFid = pf
             slot.feed.sync(reason: "画板等待卡片 \(pf) 兜底")
         }
-        schedulePendingCheck()
+        schedulePendingCheck(delay: out.nextCheckDelay)
+        refreshTranscript()
         updateProgressTicker()
     }
 
-    private func schedulePendingCheck() {
-        guard let pf = pendingTargetFid, let since = pendingSince, alreadyPulledFid != pf else {
+    private func schedulePendingCheck(delay: TimeInterval?) {
+        guard let delay else {
             pendingTask?.cancel()
             pendingTask = nil
             return
         }
-        let remain = max(0.05, CCLectureStageRules.pendingFallbackDelay - (Date().timeIntervalSince1970 - since))
         pendingTask?.cancel()
         pendingTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(remain))
+            try? await Task.sleep(for: .seconds(max(0.05, delay)))
             guard !Task.isCancelled else { return }
             self?.reproject()
         }
+    }
+
+    private func refreshTranscript() {
+        let fid: String = {
+            if let tf = activeTextFid { return tf }
+            if let s = visibleSlide, !s.fid.isEmpty { return s.fid }
+            return deckActive ? playingFid : ""
+        }()
+        let text = rawText(forFid: fid)
+        if transcriptFid != fid { transcriptFid = fid }
+        if transcriptText != text { transcriptText = text }
+        if text.isEmpty, !fid.isEmpty, (showText || isTextPage), !fetchedTextFids.contains(fid) {
+            fetchedTextFids.insert(fid)
+            slot.feed.fetchLine("ccr-\(fid)")
+        }
+    }
+
+    private func rawText(forFid fid: String) -> String {
+        guard !fid.isEmpty else { return "" }
+        return (slot.feed.store.item("ccr-\(fid)")?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func logForFid(_ fid: String) -> String? {
+        guard !fid.isEmpty else { return nil }
+        if let g = slot.feed.store.item("ccr-\(fid)")?.turnLog, !g.isEmpty { return g }
+        if let g = slot.botStatus.replyBook.logs[fid], !g.isEmpty { return g }
+        return nil
+    }
+
+    private func deckOwningSlide(fid: String) -> String? {
+        let store = slot.feed.store
+        for id in store.ids.reversed() {
+            guard let it = store.item(id), it.uiTemplate == "show",
+                  let meta = CCStageMeta.parse(it.uiStage), meta.fid == fid else { continue }
+            let d = meta.deck.isEmpty ? (it.turnLog ?? "") : meta.deck
+            if !d.isEmpty { return d }
+        }
+        return nil
     }
 
     private func updateProgressTicker() {

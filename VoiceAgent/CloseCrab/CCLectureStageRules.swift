@@ -112,6 +112,10 @@ nonisolated struct CCLectureSlide: Identifiable, Equatable, Sendable {
 
 nonisolated enum CCLectureStageRules {
     static let pendingFallbackDelay: TimeInterval = 1.5
+    /// 同轮有未到达卡片但 `ccr-<fid>` 仍无文本时，等待兜底补拉后再切文字页的上限（秒）。
+    static let textFallbackDelay: TimeInterval = 2.0
+    /// 跨轮新回复暂无 `show` 卡时，给首张卡 `cc.ui` 留出的短暂竞态宽限（秒），之后切文字页。
+    static let newTurnCardGrace: TimeInterval = 0.4
     static let hudHideDelay: TimeInterval = 3.0
     static let hudFadeDuration: TimeInterval = 0.25
     static let replayQueueMax = 16
@@ -129,8 +133,19 @@ nonisolated enum CCLectureStageRules {
     enum Mode: Equatable, Sendable { case following, browsing, historyIdle }
 
     enum Display: Equatable, Sendable {
-        case preamble(total: Int)
+        /// 无 `show` 卡的段落（含前言段 `fid_0`）：直接显示该 `fid` 对应的回复正文。
+        case text(fid: String, isPreamble: Bool, total: Int)
         case slide(Int)
+
+        var textFid: String? {
+            if case let .text(fid, _, _) = self { return fid }
+            return nil
+        }
+
+        var isPreamble: Bool {
+            if case let .text(_, pre, _) = self { return pre }
+            return false
+        }
     }
 
     struct OpenResult: Equatable, Sendable {
@@ -146,6 +161,8 @@ nonisolated enum CCLectureStageRules {
         var pendingTargetFid: String?
         var pendingSince: Double?
         var shouldPullHistory: Bool
+        /// 需要延迟多久后再次执行 `project`（用于 0.4s / 1.5s / 2.0s 定时切换或补拉）；nil 表示无需定时。
+        var nextCheckDelay: TimeInterval?
     }
 
     static func effectiveTotal(slides: [CCLectureSlide], hint: Int) -> Int {
@@ -159,15 +176,16 @@ nonisolated enum CCLectureStageRules {
 
     static func clamp(_ display: Display, slides: [CCLectureSlide]) -> Display {
         switch display {
-        case let .preamble(t):
-            return .preamble(total: max(t, slides.count, 1))
+        case let .text(fid, pre, t):
+            return .text(fid: fid, isPreamble: pre, total: max(t, slides.count, 1))
         case let .slide(i):
-            guard !slides.isEmpty else { return .preamble(total: 1) }
+            guard !slides.isEmpty else { return .text(fid: "", isPreamble: false, total: 1) }
             return .slide(min(max(0, i), slides.count - 1))
         }
     }
 
-    /// 打开画板时的初始态：点当前播放卡（或未指定）进 `.following`；点历史更早卡进 `.browsing`（若本轮在播）或 `.historyIdle`。
+    /// 打开画板时的初始态：点当前播放卡（或未指定）进 `.following`；
+    /// 在播期间点更早卡或他轮旧卡进 `.browsing`（不抢屏）；空闲进 `.historyIdle`。
     static func initialOpen(
         tappedLineID: String?,
         slides: [CCLectureSlide],
@@ -183,11 +201,11 @@ nonisolated enum CCLectureStageRules {
 
         if slides.isEmpty {
             return OpenResult(mode: (active && fidBelongsToDeck) ? .following : .historyIdle,
-                              display: .preamble(total: total), playingIndex: nil)
+                              display: .text(fid: active ? playback.fid : "", isPreamble: fidBeforeFirstSlide, total: total),
+                              playingIndex: nil)
         }
         guard active else {
-            let idx = tappedIdx ?? 0
-            return OpenResult(mode: .historyIdle, display: .slide(idx), playingIndex: nil)
+            return OpenResult(mode: .historyIdle, display: .slide(tappedIdx ?? 0), playingIndex: nil)
         }
         if let playIdx {
             if let tappedIdx, tappedIdx != playIdx {
@@ -195,16 +213,22 @@ nonisolated enum CCLectureStageRules {
             }
             return OpenResult(mode: .following, display: .slide(playIdx), playingIndex: playIdx)
         }
-        if fidBelongsToDeck && fidBeforeFirstSlide {
+        if fidBelongsToDeck {
             if let tappedIdx {
                 return OpenResult(mode: .browsing, display: .slide(tappedIdx), playingIndex: nil)
             }
-            return OpenResult(mode: .following, display: .preamble(total: total), playingIndex: nil)
+            return OpenResult(mode: .following,
+                              display: .text(fid: playback.fid, isPreamble: fidBeforeFirstSlide, total: total),
+                              playingIndex: nil)
         }
-        return OpenResult(mode: .historyIdle, display: .slide(tappedIdx ?? 0), playingIndex: nil)
+        // 他轮已在播时主动点开旧卡 → `.browsing`，不抢走当前画面，但允许点「回到当前」切回直播。
+        return OpenResult(mode: .browsing, display: .slide(tappedIdx ?? 0), playingIndex: nil)
     }
 
-    /// 直接把播放状态投影为画板状态；`stop=True`（`.idle`）护栏下新卡批量涌入时不翻页。
+    /// 直接把播放状态投影为画板状态；
+    /// - `stop=True`（`.idle`）护栏下新卡批量涌入时不翻页；
+    /// - 同轮无卡段（前言 / 全部期望卡片已到 / 竞态超时后）或跨轮无卡段（非 `.browsing` 且过 0.4s 宽限）切 `.text` 文字页；
+    /// - 后续 `show` 卡到达并命中 `playback.fid` 时立即切回 `.slide`。
     static func project(
         slides: [CCLectureSlide],
         playback: PlaybackSnapshot,
@@ -215,6 +239,8 @@ nonisolated enum CCLectureStageRules {
         alreadyPulledFid: String?,
         fidBelongsToDeck: Bool,
         fidBeforeFirstSlide: Bool,
+        hasTextForFid: Bool = false,
+        followOtherDeck: Bool = true,
         totalHint: Int,
         now: Double
     ) -> ProjectionOutput {
@@ -224,51 +250,93 @@ nonisolated enum CCLectureStageRules {
         // stop=True / 回合结束护栏：保持当前页不动，静默吸收后续涌入的卡片，不触发补拉。
         guard playback.st != .idle else {
             let display: Display
-            if case .preamble = clamped, !slides.isEmpty {
+            if case let .text(fid, pre, _) = clamped, pre, fid.isEmpty || !hasTextForFid, !slides.isEmpty {
                 display = .slide(0)
             } else {
                 display = clamped
             }
             return ProjectionOutput(mode: .historyIdle, display: display, playingIndex: nil,
-                                    pendingTargetFid: nil, pendingSince: nil, shouldPullHistory: false)
+                                    pendingTargetFid: nil, pendingSince: nil, shouldPullHistory: false,
+                                    nextCheckDelay: nil)
         }
 
         if let playIdx = playingIndex(for: playback.fid, in: slides) {
             if currentMode == .browsing {
                 if case let .slide(cur) = clamped, cur != playIdx {
                     return ProjectionOutput(mode: .browsing, display: clamped, playingIndex: playIdx,
-                                            pendingTargetFid: nil, pendingSince: nil, shouldPullHistory: false)
+                                            pendingTargetFid: nil, pendingSince: nil, shouldPullHistory: false,
+                                            nextCheckDelay: nil)
                 }
             }
             return ProjectionOutput(mode: .following, display: .slide(playIdx), playingIndex: playIdx,
-                                    pendingTargetFid: nil, pendingSince: nil, shouldPullHistory: false)
+                                    pendingTargetFid: nil, pendingSince: nil, shouldPullHistory: false,
+                                    nextCheckDelay: nil)
+        }
+
+        // 手动浏览旧页期间，无论无卡段或新回合都不抢屏。
+        if currentMode == .browsing, case .slide = clamped {
+            return ProjectionOutput(mode: .browsing, display: clamped, playingIndex: nil,
+                                    pendingTargetFid: nil, pendingSince: nil, shouldPullHistory: false,
+                                    nextCheckDelay: nil)
         }
 
         if !playback.fid.isEmpty && fidBelongsToDeck {
-            if fidBeforeFirstSlide || (slides.isEmpty && currentMode != .browsing) {
-                if currentMode == .browsing, case .slide = clamped {
-                    return ProjectionOutput(mode: .browsing, display: clamped, playingIndex: nil,
-                                            pendingTargetFid: nil, pendingSince: nil, shouldPullHistory: false)
-                }
-                return ProjectionOutput(mode: .following, display: .preamble(total: total), playingIndex: nil,
-                                        pendingTargetFid: nil, pendingSince: nil, shouldPullHistory: false)
+            let allCardsArrived = !slides.isEmpty && slides.count >= total
+            if fidBeforeFirstSlide || allCardsArrived || slides.isEmpty {
+                return ProjectionOutput(mode: .following,
+                                        display: .text(fid: playback.fid, isPreamble: fidBeforeFirstSlide, total: total),
+                                        playingIndex: nil, pendingTargetFid: nil, pendingSince: nil,
+                                        shouldPullHistory: false, nextCheckDelay: nil)
             }
-            // 毫秒级竞态缓冲：音频 fid 先于 cc.ui 卡片到达，停在当前页不闪白；超 1.5s 触发一次 cc.history 兜底。
+            // 同轮仍有期望卡片未到：停在当前页缓冲竞态；1.5s 触发一次 cc.history 兜底，之后转文字页。
             let since = (pendingTargetFid == playback.fid) ? (pendingSince ?? now) : now
-            let shouldPull = (alreadyPulledFid != playback.fid) && (now - since >= pendingFallbackDelay)
-            return ProjectionOutput(mode: currentMode == .browsing ? .browsing : .following,
-                                    display: clamped, playingIndex: nil,
+            let elapsed = max(0, now - since)
+            let shouldPull = (alreadyPulledFid != playback.fid) && (elapsed >= pendingFallbackDelay)
+            let readyForText = elapsed >= (hasTextForFid ? pendingFallbackDelay : textFallbackDelay)
+            if readyForText {
+                return ProjectionOutput(mode: .following,
+                                        display: .text(fid: playback.fid, isPreamble: false, total: total),
+                                        playingIndex: nil, pendingTargetFid: nil, pendingSince: nil,
+                                        shouldPullHistory: shouldPull, nextCheckDelay: nil)
+            }
+            let nextPull = (alreadyPulledFid != playback.fid && elapsed < pendingFallbackDelay) ? (pendingFallbackDelay - elapsed) : nil
+            let targetText = hasTextForFid ? pendingFallbackDelay : textFallbackDelay
+            let nextText = targetText - elapsed
+            let delay = [nextPull, nextText].compactMap { $0 }.min()
+            return ProjectionOutput(mode: .following, display: clamped, playingIndex: nil,
                                     pendingTargetFid: playback.fid, pendingSince: since,
-                                    shouldPullHistory: shouldPull)
+                                    shouldPullHistory: shouldPull, nextCheckDelay: delay.map { max(0.05, $0) })
         }
 
-        // 另一轮在播或 fid 为空：不抢屏，停在当前页。
+        // 同房间切到新一轮且暂无匹配 show 卡：留 0.4s 给新轮首卡到达，之后切文字页继续跟播。
+        if !playback.fid.isEmpty && followOtherDeck {
+            if case let .text(curFid, _, _) = clamped, curFid == playback.fid {
+                return ProjectionOutput(mode: .following, display: clamped, playingIndex: nil,
+                                        pendingTargetFid: nil, pendingSince: nil,
+                                        shouldPullHistory: false, nextCheckDelay: nil)
+            }
+            let since = (pendingTargetFid == playback.fid) ? (pendingSince ?? now) : now
+            let elapsed = max(0, now - since)
+            if elapsed >= newTurnCardGrace {
+                let shouldPull = !hasTextForFid && alreadyPulledFid != playback.fid
+                return ProjectionOutput(mode: .following,
+                                        display: .text(fid: playback.fid, isPreamble: false, total: 1),
+                                        playingIndex: nil, pendingTargetFid: nil, pendingSince: nil,
+                                        shouldPullHistory: shouldPull, nextCheckDelay: nil)
+            }
+            return ProjectionOutput(mode: .following, display: clamped, playingIndex: nil,
+                                    pendingTargetFid: playback.fid, pendingSince: since,
+                                    shouldPullHistory: false, nextCheckDelay: max(0.05, newTurnCardGrace - elapsed))
+        }
+
+        // 禁止跨轮或 fid 为空：停在当前页。
         let display: Display = {
-            if case .preamble = clamped, !slides.isEmpty { return .slide(0) }
+            if case let .text(_, pre, _) = clamped, pre, !slides.isEmpty { return .slide(0) }
             return clamped
         }()
         return ProjectionOutput(mode: .historyIdle, display: display, playingIndex: nil,
-                                pendingTargetFid: nil, pendingSince: nil, shouldPullHistory: false)
+                                pendingTargetFid: nil, pendingSince: nil, shouldPullHistory: false,
+                                nextCheckDelay: nil)
     }
 
     static func manualPage(
@@ -278,7 +346,7 @@ nonisolated enum CCLectureStageRules {
         deckActive: Bool,
         playingIndex: Int?
     ) -> (Mode, Display) {
-        guard !slides.isEmpty else { return (.historyIdle, .preamble(total: 1)) }
+        guard !slides.isEmpty else { return (.historyIdle, .text(fid: "", isPreamble: false, total: 1)) }
         let i = min(max(0, index), slides.count - 1)
         if playback.st == .idle || !deckActive { return (.historyIdle, .slide(i)) }
         return playingIndex == i ? (.following, .slide(i)) : (.browsing, .slide(i))
@@ -439,6 +507,7 @@ nonisolated enum CCStageHUDRules {
         mode: CCLectureStageRules.Mode,
         st: CCLectureStageRules.PlayStatus,
         visibleIndex: Int?,
+        activeTextFid: String? = nil,
         slides: [CCLectureSlide],
         playingFid: String?
     ) -> ControlAction {
@@ -453,6 +522,9 @@ nonisolated enum CCStageHUDRules {
         case .idle:
             if let i = visibleIndex, let rq = CCLectureStageRules.replayQueue(from: i, slides: slides) {
                 return .replay(fid: rq.fid, queue: rq.queue)
+            }
+            if let tf = activeTextFid?.trimmingCharacters(in: .whitespacesAndNewlines), !tf.isEmpty {
+                return .replay(fid: tf, queue: [])
             }
             return cur.map { .replay(fid: $0, queue: []) } ?? .none
         }
@@ -477,5 +549,73 @@ nonisolated enum CCStageHUDRules {
         guard let i = visibleIndex, i + 1 < slides.count,
               let rq = CCLectureStageRules.replayQueue(from: i + 1, slides: slides) else { return .none }
         return .replay(fid: rq.fid, queue: rq.queue)
+    }
+}
+
+/// 画板正文切分与按 `pos / dur` 字符权重估算当前句（后端暂无按句时间戳时的段落级近似）。
+nonisolated enum CCStageTranscriptRules {
+    struct Chunk: Identifiable, Equatable, Sendable {
+        var id: Int
+        var text: String
+        var isParagraphBreak: Bool
+    }
+
+    private static let sentenceEnders: Set<Character> = ["。", "！", "？", "!", "?", "；", ";"]
+    private static let trailingClosers: Set<Character> = ["」", "』", "”", "’", ")", "）", "]", "】", "\""]
+
+    static func split(_ raw: String) -> [Chunk] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let paragraphs = trimmed
+            .components(separatedBy: CharacterSet.newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        var out: [Chunk] = []
+        for (pIdx, para) in paragraphs.enumerated() {
+            let sentences = splitParagraph(para)
+            for (sIdx, s) in sentences.enumerated() {
+                out.append(Chunk(id: out.count, text: s, isParagraphBreak: pIdx > 0 && sIdx == 0))
+            }
+        }
+        return out
+    }
+
+    private static func splitParagraph(_ para: String) -> [String] {
+        var result: [String] = []
+        var buf = ""
+        let chars = Array(para)
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            buf.append(c)
+            if sentenceEnders.contains(c) {
+                while i + 1 < chars.count, trailingClosers.contains(chars[i + 1]) {
+                    i += 1
+                    buf.append(chars[i])
+                }
+                let piece = buf.trimmingCharacters(in: .whitespaces)
+                if !piece.isEmpty { result.append(piece) }
+                buf = ""
+            }
+            i += 1
+        }
+        let rest = buf.trimmingCharacters(in: .whitespaces)
+        if !rest.isEmpty { result.append(rest) }
+        return result.isEmpty ? [para] : result
+    }
+
+    /// 直播态 `dur == nil` 返回 nil（不编造进度高亮）；点播态按字符数加权映射 `pos / dur`。
+    static func estimatedIndex(chunks: [Chunk], pos: Double, dur: Double?) -> Int? {
+        guard !chunks.isEmpty, let dur, dur > 0 else { return nil }
+        let ratio = min(0.9999, max(0, pos / dur))
+        let weights = chunks.map { max(1, $0.text.count) }
+        let total = weights.reduce(0, +)
+        let target = ratio * Double(total)
+        var acc = 0.0
+        for (idx, w) in weights.enumerated() {
+            acc += Double(w)
+            if target < acc { return idx }
+        }
+        return chunks.count - 1
     }
 }

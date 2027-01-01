@@ -37,32 +37,64 @@ struct CCLectureStageView: View {
 
     private var showsZoom: Bool {
         #if os(macOS)
-        return !model.isPreamble && model.visibleSlide?.kind == "image"
+        return !model.isTextPage && model.visibleSlide?.kind == "image"
         #else
         return false
         #endif
     }
 
+    private var isPlayingTranscript: Bool {
+        model.deckActive && !model.transcriptFid.isEmpty && model.transcriptFid == model.playingFid
+    }
+
     var body: some View {
         GeometryReader { geo in
             let compactLandscape = geo.size.width > geo.size.height && geo.size.height < 480
+            let compactTitle = geo.size.width < 460
+            #if os(macOS)
+            let sideBySide = geo.size.width >= 520
+            #else
+            let sideBySide = geo.size.width > geo.size.height
+            #endif
+            let hudBottomPad: CGFloat = model.hasAnyAudioBinding ? (compactLandscape ? 110 : 156) : 64
+            let hudTopPad: CGFloat = 72
             ZStack {
                 Color.black.ignoresSafeArea()
-                if model.isPreamble {
-                    preambleView
-                        .contentShape(Rectangle())
-                        .onTapGesture { toggleHUD() }
+                if model.isTextPage {
+                    // 没图的段落无论是否开启带字模式，只显示整屏文字页，不留空图区。
+                    transcriptPane(isFullPage: true, topInset: hudTopPad + safeInsets.top, bottomInset: hudBottomPad + safeInsets.bottom)
+                } else if model.showText {
+                    if sideBySide {
+                        let panelW = min(460, max(260, (geo.size.width * 0.36).rounded()))
+                        HStack(spacing: 0) {
+                            mediaPane
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .clipped()
+                            Rectangle().fill(Color.white.opacity(0.14)).frame(width: 1)
+                            transcriptPane(isFullPage: false, topInset: hudTopPad + safeInsets.top, bottomInset: hudBottomPad + safeInsets.bottom)
+                                .frame(width: panelW)
+                                .frame(maxHeight: .infinity)
+                        }
+                    } else {
+                        let mediaH = (geo.size.height * 0.46).rounded()
+                        VStack(spacing: 0) {
+                            mediaPane
+                                .frame(maxWidth: .infinity)
+                                .frame(height: mediaH)
+                                .clipped()
+                            Rectangle().fill(Color.white.opacity(0.14)).frame(height: 1)
+                            transcriptPane(isFullPage: false, topInset: 16, bottomInset: hudBottomPad + safeInsets.bottom)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
                 } else {
-                    #if os(iOS)
-                    iosPager
-                    #else
-                    macStage
-                    #endif
+                    mediaPane
                 }
                 CCStageHUDView(
                     model: model,
                     visible: hudVisible || hudPinned,
                     isCompactLandscape: compactLandscape,
+                    compactTitle: compactTitle,
                     safeInsets: safeInsets,
                     isScrubbing: $isScrubbing,
                     zoom: zoom,
@@ -102,12 +134,17 @@ struct CCLectureStageView: View {
                 scheduleHideIfNeeded()
             }
         }
-        .onChange(of: model.visibleSlide?.id) { _, newID in
+        .onChange(of: model.display) { _, _ in
             isZoomed = false
-            let t = model.isPreamble ? "本轮导语" : (model.visibleSlide?.title.isEmpty == false ? model.visibleSlide!.title : "讲课画板")
+            let t: String
+            if model.isTextPage {
+                t = model.isPreamble ? "本轮导语" : (model.deckActive ? "文字讲解" : "文字讲稿")
+            } else {
+                t = model.visibleSlide?.title.isEmpty == false ? model.visibleSlide!.title : "讲课画板"
+            }
             onTitleChange?(t)
             #if os(iOS)
-            guard let newID, scrolledID != newID else { return }
+            guard let newID = model.visibleSlide?.id, scrolledID != newID else { return }
             syncingScroll = true
             withAnimation(.easeInOut(duration: 0.25)) { scrolledID = newID }
             Task { @MainActor in
@@ -116,6 +153,32 @@ struct CCLectureStageView: View {
             }
             #endif
         }
+    }
+
+    @ViewBuilder
+    private var mediaPane: some View {
+        #if os(iOS)
+        iosPager
+        #else
+        macStage
+        #endif
+    }
+
+    private func transcriptPane(isFullPage: Bool, topInset: CGFloat, bottomInset: CGFloat) -> some View {
+        CCStageTranscriptView(
+            fid: model.transcriptFid,
+            text: model.transcriptText,
+            isFullPage: isFullPage,
+            isPreamble: model.isPreamble,
+            totalCount: model.totalCount,
+            isLive: model.isLive,
+            isPlayingThisFid: isPlayingTranscript,
+            pos: model.playPos,
+            dur: model.deckActive ? model.playDur : nil,
+            topInset: topInset,
+            bottomInset: bottomInset,
+            onTap: { toggleHUD() }
+        )
     }
 
     // MARK: - iPhone 横向分页
@@ -136,6 +199,9 @@ struct CCLectureStageView: View {
         .scrollPosition(id: $scrolledID)
         .scrollDisabled(isZoomed || model.slides.count <= 1)
         .scrollEdgeEffectHidden(true, for: .all)
+        .onAppear {
+            if let cur = model.visibleSlide?.id, scrolledID != cur { scrolledID = cur }
+        }
         .onChange(of: scrolledID) { _, newID in
             guard !syncingScroll, let newID,
                   let idx = model.slides.firstIndex(where: { $0.id == newID }),
@@ -314,23 +380,6 @@ struct CCLectureStageView: View {
                 .padding(.vertical, 84)
         }
         .ccNoScrollEdgeEffect()
-    }
-
-    private var preambleView: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "waveform")
-                .font(.system(size: 36, weight: .light))
-                .foregroundStyle(.white.opacity(0.8))
-            Text(verbatim: "本轮导语 · 即将进入第 1/\(max(1, model.totalCount)) 节")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
-            Text(verbatim: "讲解进入第一节时将自动翻页")
-                .font(.system(size: 13))
-                .foregroundStyle(.white.opacity(0.65))
-        }
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func missingMediaView(_ title: String) -> some View {

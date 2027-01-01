@@ -73,7 +73,10 @@ let oIdle = CCLectureStageRules.initialOpen(tappedLineID: s3.id, slides: deck3, 
 check("空闲回合点第 3 张 → historyIdle", oIdle.mode == .historyIdle && oIdle.display == .slide(2) && oIdle.playingIndex == nil, true)
 
 let oPre = CCLectureStageRules.initialOpen(tappedLineID: nil, slides: [], playback: .init(fid: "f0", st: .playing, pos: 1, dur: nil), fidBelongsToDeck: true, fidBeforeFirstSlide: true, totalHint: 4)
-check("无卡且前言在播 → following + preamble(4)", oPre.mode == .following && oPre.display == .preamble(total: 4), true)
+check("无卡且前言在播 → following + text(f0, preamble, 4)", oPre.mode == .following && oPre.display == .text(fid: "f0", isPreamble: true, total: 4), true)
+
+let oOther = CCLectureStageRules.initialOpen(tappedLineID: s1.id, slides: deck3, playback: .init(fid: "other9", st: .playing, pos: 2, dur: 10), fidBelongsToDeck: false, fidBeforeFirstSlide: false, totalHint: 3)
+check("他轮在播时主动点开旧卡 → browsing 不抢屏", oOther.mode == .browsing && oOther.display == .slide(0) && oOther.playingIndex == nil, true)
 
 // ── project：跟播 / 前言 / 1.5s 竞态 / stop=True 护栏 / 自由浏览 ────────────
 
@@ -89,7 +92,7 @@ let pPreamble = CCLectureStageRules.project(
     pendingTargetFid: nil, pendingSince: nil, alreadyPulledFid: nil,
     fidBelongsToDeck: true, fidBeforeFirstSlide: true, totalHint: 3, now: 100
 )
-check("前言 fid_0 → preamble 过渡页", pPreamble.mode == .following && pPreamble.display == .preamble(total: 3) && pPreamble.pendingTargetFid == nil, true)
+check("前言 fid_0 → text(preamble) 过渡页", pPreamble.mode == .following && pPreamble.display == .text(fid: "f0", isPreamble: true, total: 3) && pPreamble.pendingTargetFid == nil, true)
 
 let pRace0 = CCLectureStageRules.project(
     slides: [s1], playback: .init(fid: "f2", st: .playing, pos: 0.1, dur: nil), currentMode: .following, currentDisplay: .slide(0),
@@ -108,16 +111,23 @@ check("竞态缓冲：1.0s 时暂不补拉", !pRace1.shouldPullHistory, true)
 let pRace2 = CCLectureStageRules.project(
     slides: [s1], playback: .init(fid: "f2", st: .playing, pos: 1.6, dur: nil), currentMode: .following, currentDisplay: .slide(0),
     pendingTargetFid: "f2", pendingSince: 100.0, alreadyPulledFid: nil,
-    fidBelongsToDeck: true, fidBeforeFirstSlide: false, totalHint: 3, now: 101.5
+    fidBelongsToDeck: true, fidBeforeFirstSlide: false, hasTextForFid: true, totalHint: 3, now: 101.5
 )
-check("竞态缓冲：1.5s 触发一次 cc.history 兜底", pRace2.shouldPullHistory, true)
+check("竞态缓冲：1.5s 触发补拉且有正文时切文字页", pRace2.shouldPullHistory && pRace2.display == .text(fid: "f2", isPreamble: false, total: 3), true)
 
-let pRaceDup = CCLectureStageRules.project(
+let pRaceNoText = CCLectureStageRules.project(
     slides: [s1], playback: .init(fid: "f2", st: .playing, pos: 2.0, dur: nil), currentMode: .following, currentDisplay: .slide(0),
     pendingTargetFid: "f2", pendingSince: 100.0, alreadyPulledFid: "f2",
-    fidBelongsToDeck: true, fidBeforeFirstSlide: false, totalHint: 3, now: 102.0
+    fidBelongsToDeck: true, fidBeforeFirstSlide: false, hasTextForFid: false, totalHint: 3, now: 102.0
 )
-check("竞态缓冲：同一 fid 不重复补拉", !pRaceDup.shouldPullHistory, true)
+check("竞态缓冲：同一 fid 不重复补拉，2.0s 后切文字页", !pRaceNoText.shouldPullHistory && pRaceNoText.display == .text(fid: "f2", isPreamble: false, total: 3), true)
+
+let pAllArrivedNoCard = CCLectureStageRules.project(
+    slides: deck3, playback: .init(fid: "f4", st: .playing, pos: 0.1, dur: 12), currentMode: .following, currentDisplay: .slide(2),
+    pendingTargetFid: nil, pendingSince: nil, alreadyPulledFid: nil,
+    fidBelongsToDeck: true, fidBeforeFirstSlide: false, hasTextForFid: true, totalHint: 3, now: 100.0
+)
+check("同轮所有卡已到、新段无卡 → 立即切文字页", pAllArrivedNoCard.display == .text(fid: "f4", isPreamble: false, total: 3) && pAllArrivedNoCard.pendingTargetFid == nil, true)
 
 let pRaceArrived = CCLectureStageRules.project(
     slides: [s1, s2], playback: .init(fid: "f2", st: .playing, pos: 0.4, dur: nil), currentMode: .following, currentDisplay: .slide(0),
@@ -133,12 +143,33 @@ let pStop = CCLectureStageRules.project(
 )
 check("stop=True 护栏：idle 时涌入新卡不翻页且清 pending", pStop.mode == .historyIdle && pStop.display == .slide(0) && pStop.pendingTargetFid == nil && !pStop.shouldPullHistory, true)
 
-let pOtherDeck = CCLectureStageRules.project(
-    slides: deck3, playback: .init(fid: "other9", st: .playing, pos: 3, dur: 15), currentMode: .historyIdle, currentDisplay: .slide(1),
+let pStopText = CCLectureStageRules.project(
+    slides: deck3, playback: idleSnap, currentMode: .following, currentDisplay: .text(fid: "f4", isPreamble: false, total: 3),
     pendingTargetFid: nil, pendingSince: nil, alreadyPulledFid: nil,
-    fidBelongsToDeck: false, fidBeforeFirstSlide: false, totalHint: 3, now: 110.0
+    fidBelongsToDeck: true, fidBeforeFirstSlide: false, hasTextForFid: true, totalHint: 3, now: 105.0
 )
-check("别轮在播不抢屏", pOtherDeck.mode == .historyIdle && pOtherDeck.display == .slide(1), true)
+check("stop=True 护栏：文字页结束保持文字页", pStopText.mode == .historyIdle && pStopText.display == .text(fid: "f4", isPreamble: false, total: 3), true)
+
+let pOtherGrace = CCLectureStageRules.project(
+    slides: deck3, playback: .init(fid: "other9", st: .playing, pos: 0.1, dur: nil), currentMode: .historyIdle, currentDisplay: .slide(2),
+    pendingTargetFid: nil, pendingSince: nil, alreadyPulledFid: nil,
+    fidBelongsToDeck: false, fidBeforeFirstSlide: false, hasTextForFid: true, totalHint: 3, now: 110.0
+)
+check("跨轮新段无卡：0.4s 宽限期内暂留旧页", pOtherGrace.display == .slide(2) && pOtherGrace.pendingTargetFid == "other9", true)
+
+let pOtherText = CCLectureStageRules.project(
+    slides: deck3, playback: .init(fid: "other9", st: .playing, pos: 0.5, dur: nil), currentMode: .following, currentDisplay: .slide(2),
+    pendingTargetFid: "other9", pendingSince: 110.0, alreadyPulledFid: nil,
+    fidBelongsToDeck: false, fidBeforeFirstSlide: false, hasTextForFid: true, totalHint: 3, now: 110.4
+)
+check("跨轮新段无卡：过 0.4s 且已有正文 → 切文字页不补拉", pOtherText.display == .text(fid: "other9", isPreamble: false, total: 1) && !pOtherText.shouldPullHistory, true)
+
+let pOtherBrowsing = CCLectureStageRules.project(
+    slides: deck3, playback: .init(fid: "other9", st: .playing, pos: 3, dur: 15), currentMode: .browsing, currentDisplay: .slide(1),
+    pendingTargetFid: nil, pendingSince: nil, alreadyPulledFid: nil,
+    fidBelongsToDeck: false, fidBeforeFirstSlide: false, hasTextForFid: true, totalHint: 3, now: 110.0
+)
+check("手动 browsing 时别轮在播不抢屏", pOtherBrowsing.mode == .browsing && pOtherBrowsing.display == .slide(1), true)
 
 let pBrowse = CCLectureStageRules.project(
     slides: deck3, playback: .init(fid: "f3", st: .playing, pos: 1, dur: 12), currentMode: .browsing, currentDisplay: .slide(0),
@@ -212,6 +243,24 @@ check("hover: 冷却期后移动恢复显示", hAfterCool.reveal, true)
 
 let hReenter = CCStageHUDRules.shouldRevealOnHover(previous: nil, current: hp0, hudVisible: false, lastManualHideAt: nil, now: 20)
 check("hover: 离开窗口清空后同像素再进入仍显示", hReenter.reveal, true)
+
+// ── 文字页重播 & 正文切分估算（CCStageTranscriptRules）──────────────────────
+
+check("primary: idle 文字页重播 activeTextFid",
+      CCStageHUDRules.primaryAction(mode: .historyIdle, st: .idle, visibleIndex: nil, activeTextFid: "ft9", slides: [], playingFid: nil),
+      .replay(fid: "ft9", queue: []))
+
+let chunks = CCStageTranscriptRules.split("第一句。「第二句！」\n\n第三句？\n第四句")
+check("transcript split 保留引号与段落换行",
+      chunks.map(\.text) == ["第一句。", "「第二句！」", "第三句？", "第四句"]
+      && chunks[0].isParagraphBreak == false && chunks[2].isParagraphBreak == true && chunks[3].isParagraphBreak == true, true)
+check("transcript split 空白返回空", CCStageTranscriptRules.split("  \n ").isEmpty, true)
+check("transcript 直播态 dur==nil 不编造高亮", CCStageTranscriptRules.estimatedIndex(chunks: chunks, pos: 5, dur: nil) == nil, true)
+let weighted = CCStageTranscriptRules.split("短句。这是一段特别特别特别长的句子用来检验字符权重映射。")
+check("transcript 按字符权重映射 pos/dur",
+      CCStageTranscriptRules.estimatedIndex(chunks: weighted, pos: 0.5, dur: 100) == 0
+      && CCStageTranscriptRules.estimatedIndex(chunks: weighted, pos: 50, dur: 100) == 1
+      && CCStageTranscriptRules.estimatedIndex(chunks: weighted, pos: 120, dur: 100) == 1, true)
 
 print("\n\(pass) 通过，\(fail) 失败")
 exit(fail == 0 ? 0 : 1)

@@ -60,6 +60,8 @@ nonisolated enum CCStore {
         static let motionCaptureMode = "cc.motionCapture.enabled"
         /// 强制走 TURN 中继（默认关，设为 true 时连 LiveKit 传 `iceTransportPolicy = .relay`）。
         static let forceRelay = "cc.rtc.forceRelay"
+        /// 讲课画板「带字模式」开关（默认关，记住本机偏好）。
+        static let stageShowText = "cc.stage.showText"
     }
 
     private static let keychainService = "com.higcp.closecrab.voice"
@@ -446,6 +448,12 @@ nonisolated enum CCStore {
     static var forceRelay: Bool {
         get { UserDefaults.standard.bool(forKey: Key.forceRelay) }
         set { UserDefaults.standard.set(newValue, forKey: Key.forceRelay) }
+    }
+
+    /// 讲课画板「带字模式」（默认关；开启后有图分屏显示正文，无图整屏显示文字页）。
+    static var stageShowText: Bool {
+        get { UserDefaults.standard.bool(forKey: Key.stageShowText) }
+        set { UserDefaults.standard.set(newValue, forKey: Key.stageShowText) }
     }
 
     /// 耗电对照测试的 `cc.power` 探针（`-ccPowerReport YES`）：**持久化**的那几项原值，测前测后各读一次比对。

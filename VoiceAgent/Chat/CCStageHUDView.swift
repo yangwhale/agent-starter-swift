@@ -6,6 +6,7 @@ struct CCStageHUDView: View {
     let model: CCLectureStageModel
     let visible: Bool
     let isCompactLandscape: Bool
+    var compactTitle: Bool = false
     let safeInsets: EdgeInsets
     @Binding var isScrubbing: Bool
     var zoom: CCImageZoom?
@@ -21,13 +22,15 @@ struct CCStageHUDView: View {
     private static let liveRed = Color(red: 0xEA / 255.0, green: 0x43 / 255.0, blue: 0x35 / 255.0)
 
     private var titleText: String {
-        if model.isPreamble { return "本轮导语" }
+        if model.isTextPage {
+            return model.isPreamble ? "本轮导语" : (model.deckActive ? "文字讲解" : "文字讲稿")
+        }
         let t = model.visibleSlide?.title ?? ""
         return t.isEmpty ? "放大看" : t
     }
 
     private var captionText: String? {
-        guard !model.isPreamble else { return nil }
+        guard !model.isTextPage else { return nil }
         let c = model.visibleSlide?.caption?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return c.isEmpty ? nil : c
     }
@@ -55,7 +58,7 @@ struct CCStageHUDView: View {
                     .opacity(visible ? 1 : 0)
                     .allowsHitTesting(visible)
                 Spacer(minLength: 0)
-                if model.mode == .browsing && model.deckActive {
+                if model.mode == .browsing && model.roomActive {
                     browsingBar
                         .padding(.bottom, visible ? 10 : 12)
                 }
@@ -119,6 +122,8 @@ struct CCStageHUDView: View {
 
             Spacer(minLength: 8)
 
+            textModeButton
+
             #if os(macOS)
             if showsZoom, let zoom {
                 macZoomBar(zoom)
@@ -127,6 +132,39 @@ struct CCStageHUDView: View {
         }
         .padding(.horizontal, 12)
         .padding(.top, 10)
+    }
+
+    private var textModeButton: some View {
+        let on = model.showText
+        return Button {
+            onInteract()
+            model.toggleShowText()
+        } label: {
+            Group {
+                if compactTitle {
+                    Image(systemName: on ? "captions.bubble.fill" : "captions.bubble")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(on ? Self.accent : Self.barFill))
+                } else {
+                    HStack(spacing: 5) {
+                        Image(systemName: on ? "captions.bubble.fill" : "captions.bubble")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(verbatim: "带字")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .padding(.horizontal, 11)
+                    .frame(height: 36)
+                    .background(Capsule().fill(on ? Self.accent : Self.barFill))
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        #if os(macOS)
+        .help(Text(verbatim: on ? "关闭带字模式（T）" : "开启带字模式（T）"))
+        #endif
+        .accessibilityLabel(Text(verbatim: on ? "关闭带字模式" : "开启带字模式"))
     }
 
     #if os(macOS)
