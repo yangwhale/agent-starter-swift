@@ -144,6 +144,13 @@
             return presentStage(model, fallbackNode: nil, environment: environment, over: top)
         }
 
+        @discardableResult
+        static func openRoomStage(slot: CCRoomSlot, environment: EnvironmentValues) -> Bool {
+            guard let top = topController() else { return false }
+            let model = CCLectureStageView.makeRoomModel(slot: slot)
+            return presentStage(model, fallbackNode: nil, environment: environment, over: top)
+        }
+
         private static weak var activeHost: UIHostingController<AnyView>?
 
         private static func presentStage(

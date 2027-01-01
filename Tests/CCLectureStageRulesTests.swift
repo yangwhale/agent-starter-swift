@@ -263,5 +263,41 @@ check("transcript 按字符权重映射 pos/dur",
       && CCStageTranscriptRules.estimatedIndex(chunks: weighted, pos: 50, dur: 100) == 1
       && CCStageTranscriptRules.estimatedIndex(chunks: weighted, pos: 120, dur: 100) == 1, true)
 
+// ── 整间房画板时间线（buildRoomTimeline / preferLatest）──────────────────────
+
+let metaA = CCStageMeta(deck: "d1", fid: "fa", idx: 1, total: 1, kind: "image", title: "图A", section: nil, caption: nil, src: "cc-file://a", table: nil, tableCut: false)
+let tlEntries: [CCLectureStageRules.TimelineEntry] = [
+    .init(id: "ccr-f0", surfaceID: "", oseq: 10, isShowCard: false, stage: nil, turnLog: "d1", text: "前言文字"),
+    .init(id: "ccr-fa", surfaceID: "", oseq: 19, isShowCard: false, stage: nil, turnLog: "d1", text: "图A讲解（早于卡到达也应去重）"),
+    .init(id: "cck-a", surfaceID: "a", oseq: 20, isShowCard: true, stage: metaA, turnLog: "d1", text: "[图]"),
+    .init(id: "ccr-empty", surfaceID: "", oseq: 25, isShowCard: false, stage: nil, turnLog: "d1", text: "  \n "),
+    .init(id: "ccr-fb", surfaceID: "", oseq: 30, isShowCard: false, stage: nil, turnLog: "d2", text: "纯文字新回合"),
+]
+let tl = CCLectureStageRules.buildRoomTimeline(entries: tlEntries, maxSlides: 80)
+check("roomTimeline 合并文字与 show 卡并按 fid 去重",
+      tl.map(\.id) == ["ccr-f0", "cck-a", "ccr-fb"]
+      && tl.map(\.kind) == ["text", "image", "text"]
+      && tl.map(\.idx) == [1, 2, 3]
+      && tl.allSatisfy { $0.total == 3 }, true)
+
+let tlCap = CCLectureStageRules.buildRoomTimeline(
+    entries: (1...10).map { .init(id: "ccr-x\($0)", surfaceID: "", oseq: $0, isShowCard: false, stage: nil, turnLog: "d", text: "第\($0)段") },
+    maxSlides: 3
+)
+check("roomTimeline 超上限保留最新并重新编号",
+      tlCap.map(\.id) == ["ccr-x8", "ccr-x9", "ccr-x10"] && tlCap.map(\.idx) == [1, 2, 3], true)
+
+let oLatest = CCLectureStageRules.initialOpen(
+    tappedLineID: nil, slides: tl, playback: .init(fid: "", st: .idle, pos: 0, dur: nil),
+    fidBelongsToDeck: true, fidBeforeFirstSlide: false, totalHint: 1, preferLatest: true
+)
+check("preferLatest 空闲打开停在最后一页", oLatest.mode == .historyIdle && oLatest.display == .slide(2), true)
+
+let oLatestActive = CCLectureStageRules.initialOpen(
+    tappedLineID: nil, slides: tl, playback: .init(fid: "fa", st: .playing, pos: 1, dur: 10),
+    fidBelongsToDeck: true, fidBeforeFirstSlide: false, totalHint: 1, preferLatest: true
+)
+check("preferLatest 在播打开跳到当前播放页", oLatestActive.mode == .following && oLatestActive.display == .slide(1), true)
+
 print("\n\(pass) 通过，\(fail) 失败")
 exit(fail == 0 ? 0 : 1)

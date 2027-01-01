@@ -1010,7 +1010,7 @@
         }
 
         static func pop(_ c: CCChatListController, for room: String) {
-            var list = (stacks[room] ?? []).filter { $0.c != nil && $0.c !== c }
+            let list = (stacks[room] ?? []).filter { $0.c != nil && $0.c !== c }
             stacks[room] = list
             controllers[room] = list.last
         }

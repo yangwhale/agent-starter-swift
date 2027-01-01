@@ -44,6 +44,11 @@
             openStage(model, fallbackNode: nil, environment: environment)
         }
 
+        func openRoomStage(slot: CCRoomSlot, environment: EnvironmentValues) {
+            let model = CCLectureStageView.makeRoomModel(slot: slot)
+            openStage(model, fallbackNode: nil, environment: environment)
+        }
+
         private func openStage(_ model: CCLectureStageModel, fallbackNode: Node?, environment: EnvironmentValues) {
             let zoom = CCImageZoom()
             let title = model.visibleSlide?.title.isEmpty == false ? model.visibleSlide!.title : "讲课画板"

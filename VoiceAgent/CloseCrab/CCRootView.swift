@@ -890,22 +890,30 @@ private struct CCShell: View {
                     // Chris 2026-12-08 10:23。
                     ToolbarItem(placement: .topBarTrailing) {
                         HStack(spacing: 12) {
-                            if slot.serverSupportsLectureMode {
-                                let on = slot.lectureMediaEnabled
-                                Button {
-                                    CCBotProfileSync.shared.toggleLectureMedia(for: slot)
-                                } label: {
-                                    Image(systemName: on ? "play.rectangle.fill" : "play.rectangle")
-                                        .font(.system(size: 16, weight: .regular))
-                                        .foregroundStyle(on ? Color.accentColor : .fg0)
-                                }
-                                .accessibilityLabel(Text(verbatim: on ? "多媒体讲课模式已开启" : "多媒体讲课模式已关闭"))
+                            if CCChatPipeline.enabled {
+                                CCOpenStageToolbarButton(slot: slot)
                             }
                             CCChatMenu(rooms: rooms, slot: slot, localMedia: slot.localMedia)
                         }
                     }
                     .sharedBackgroundVisibility(.hidden)
                 }
+        }
+
+        private struct CCOpenStageToolbarButton: View {
+            let slot: CCRoomSlot
+            @Environment(\.self) private var environment
+
+            var body: some View {
+                Button {
+                    CCPhoneProjector.openRoomStage(slot: slot, environment: environment)
+                } label: {
+                    Image(systemName: "rectangle.on.rectangle")
+                        .font(.system(size: 16, weight: .regular))
+                        .foregroundStyle(.fg0)
+                }
+                .accessibilityLabel(Text(verbatim: "打开讲课画板"))
+            }
         }
     #endif
 

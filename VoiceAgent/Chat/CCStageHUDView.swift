@@ -26,6 +26,9 @@ struct CCStageHUDView: View {
         if model.isTextPage {
             return model.isPreamble ? "本轮导语" : (model.deckActive ? "文字讲解" : "文字讲稿")
         }
+        if model.visibleSlide?.kind == "text" {
+            return model.deckActive ? "文字讲解" : "文字讲稿"
+        }
         let t = model.visibleSlide?.title ?? ""
         return t.isEmpty ? "放大看" : t
     }
@@ -241,21 +244,28 @@ struct CCStageHUDView: View {
         .padding(.bottom, isCompactLandscape ? 8 : 14)
     }
 
+    @ViewBuilder
     private var dotMatrix: some View {
         let total = max(1, model.totalCount)
-        let arrivedByIdx = Set(model.slides.map(\.idx))
-        let visibleIdx = model.visibleSlide?.idx
-        let playingIdx = model.playingIndex.flatMap { model.slides.indices.contains($0) ? model.slides[$0].idx : nil }
-        return HStack(spacing: 6) {
-            ForEach(1 ... total, id: \.self) { n in
-                let isPlaying = (n == playingIdx)
-                let isVisible = (n == visibleIdx)
-                let arrived = arrivedByIdx.contains(n)
-                Circle()
-                    .fill(isPlaying ? Self.accent : (isVisible ? Color.white : (arrived ? Color.white.opacity(0.48) : Color.clear)))
-                    .overlay(Circle().strokeBorder(isPlaying ? Self.accent : Color.white.opacity(arrived ? 0.8 : 0.35), lineWidth: 1))
-                    .frame(width: isVisible || isPlaying ? 8 : 6, height: isVisible || isPlaying ? 8 : 6)
+        let visibleIdx = model.visibleSlide?.idx ?? 1
+        if total <= 12 {
+            let arrivedByIdx = Set(model.slides.map(\.idx))
+            let playingIdx = model.playingIndex.flatMap { model.slides.indices.contains($0) ? model.slides[$0].idx : nil }
+            HStack(spacing: 6) {
+                ForEach(1 ... total, id: \.self) { n in
+                    let isPlaying = (n == playingIdx)
+                    let isVisible = (n == visibleIdx)
+                    let arrived = arrivedByIdx.contains(n)
+                    Circle()
+                        .fill(isPlaying ? Self.accent : (isVisible ? Color.white : (arrived ? Color.white.opacity(0.48) : Color.clear)))
+                        .overlay(Circle().strokeBorder(isPlaying ? Self.accent : Color.white.opacity(arrived ? 0.8 : 0.35), lineWidth: 1))
+                        .frame(width: isVisible || isPlaying ? 8 : 6, height: isVisible || isPlaying ? 8 : 6)
+                }
             }
+        } else {
+            Text(verbatim: "第 \(visibleIdx) / \(total) 页")
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.72))
         }
     }
 

@@ -32,6 +32,7 @@ final class CCStageHighlight {
 @Observable
 final class CCLectureStageModel {
     let slot: CCRoomSlot
+    let roomTimeline: Bool
     private(set) var deck: String
     /// 老服务端无 `stage` 元数据时的单卡降级（`total == 1`）。
     private var staticFallback: CCLectureSlide?
@@ -89,8 +90,10 @@ final class CCLectureStageModel {
     @ObservationIgnored var onPointerExit: (() -> Void)?
     #endif
 
-    init(slot: CCRoomSlot, deck: String, tappedLineID: String?, staticFallback: CCLectureSlide? = nil) {
+    init(slot: CCRoomSlot, deck: String, tappedLineID: String?, staticFallback: CCLectureSlide? = nil,
+         roomTimeline: Bool = false) {
         self.slot = slot
+        self.roomTimeline = roomTimeline
         self.deck = deck
         self.staticFallback = staticFallback
         self.layout = CCStore.stageLayout
@@ -98,14 +101,15 @@ final class CCLectureStageModel {
         reloadSlides()
         let snap = readPlayback()
         applyPlaybackFields(snap)
-        let (belongs, beforeFirst) = fidDeckRelation(snap.fid)
+        let (belongs, beforeFirst) = roomTimeline ? (true, false) : fidDeckRelation(snap.fid)
         let open = CCLectureStageRules.initialOpen(
             tappedLineID: tappedLineID,
             slides: slides,
             playback: snap,
             fidBelongsToDeck: belongs,
             fidBeforeFirstSlide: beforeFirst,
-            totalHint: staticFallback?.total ?? 1
+            totalHint: staticFallback?.total ?? 1,
+            preferLatest: roomTimeline
         )
         mode = open.mode
         display = open.display
@@ -185,6 +189,7 @@ final class CCLectureStageModel {
 
     var deckActive: Bool {
         guard roomActive else { return false }
+        if roomTimeline { return true }
         if playingIndex != nil { return true }
         if let tf = activeTextFid, tf == playingFid { return true }
         return fidDeckRelation(playingFid).belongs
@@ -297,8 +302,37 @@ final class CCLectureStageModel {
 
     private func reloadSlides() {
         let store = slot.feed.store
+        let prevVisibleID = didOpen ? visibleSlide?.id : nil
         var collected: [CCLectureSlide] = []
-        if !deck.isEmpty {
+        if roomTimeline {
+            var entries: [CCLectureStageRules.TimelineEntry] = []
+            entries.reserveCapacity(store.ids.count)
+            for id in store.ids {
+                guard let it = store.item(id), it.side == .bot else { continue }
+                let isShow = it.uiTemplate == "show"
+                guard isShow || it.id.hasPrefix("ccr-") else { continue }
+                var meta = isShow ? CCStageMeta.parse(it.uiStage) : nil
+                var fbKind = "image"
+                var fbTitle = ""
+                var fbSrc: String? = nil
+                if isShow, meta == nil, let payload = it.uiPayload,
+                   let sj = CCLectureStageRules.stageJSONFromLive(msgsJSON: payload, deck: it.turnLog ?? "",
+                                                                  fid: "", idx: nil, total: nil, allowEmptyAttrs: true),
+                   let parsed = CCStageMeta.parse(sj) {
+                    fbKind = parsed.kind
+                    fbTitle = parsed.title
+                    fbSrc = parsed.src
+                    meta = nil
+                }
+                entries.append(CCLectureStageRules.TimelineEntry(
+                    id: it.id, surfaceID: it.effectiveUISid ?? "",
+                    oseq: it.oseq ?? it.key ?? 0, isShowCard: isShow, stage: meta,
+                    turnLog: it.turnLog ?? "", text: it.text,
+                    fallbackKind: fbKind, fallbackTitle: fbTitle, fallbackSrc: fbSrc
+                ))
+            }
+            collected = CCLectureStageRules.buildRoomTimeline(entries: entries)
+        } else if !deck.isEmpty {
             for id in store.ids {
                 guard let it = store.item(id), it.uiTemplate == "show" else { continue }
                 let meta = CCStageMeta.parse(it.uiStage)
@@ -321,7 +355,13 @@ final class CCLectureStageModel {
             }
         }
         if collected.isEmpty, let fb = staticFallback { collected = [fb] }
-        if collected != slides { slides = collected }
+        if collected != slides {
+            slides = collected
+            if let prevVisibleID, case .slide = display,
+               let newIdx = collected.firstIndex(where: { $0.id == prevVisibleID }) {
+                display = .slide(newIdx)
+            }
+        }
         let hint = staticFallback?.total ?? 1
         let t = CCLectureStageRules.effectiveTotal(slides: collected, hint: hint)
         if t != totalCount { totalCount = t }
@@ -333,7 +373,7 @@ final class CCLectureStageModel {
         guard didOpen else { return }
 
         // 非手动浏览时，如果房间新起的一段已经命中另一轮的 `show` 卡，立刻切到该轮继续跟播。
-        if mode != .browsing, snap.st != .idle, !snap.fid.isEmpty,
+        if !roomTimeline, mode != .browsing, snap.st != .idle, !snap.fid.isEmpty,
            CCLectureStageRules.playingIndex(for: snap.fid, in: slides) == nil,
            let otherDeck = deckOwningSlide(fid: snap.fid), otherDeck != deck {
             deck = otherDeck
@@ -341,7 +381,7 @@ final class CCLectureStageModel {
             reloadSlides()
         }
 
-        let (belongs, beforeFirst) = fidDeckRelation(snap.fid)
+        let (belongs, beforeFirst) = roomTimeline ? (false, false) : fidDeckRelation(snap.fid)
         let textCheckFid = (snap.st == .idle ? (display.textFid ?? snap.fid) : snap.fid)
         let hasText = !rawText(forFid: textCheckFid).isEmpty
         let now = Date().timeIntervalSince1970
@@ -352,7 +392,7 @@ final class CCLectureStageModel {
             fidBeforeFirstSlide: beforeFirst, hasTextForFid: hasText,
             followOtherDeck: true, totalHint: totalCount, now: now
         )
-        if case let .text(tf, _, _) = out.display, !tf.isEmpty, !belongs {
+        if !roomTimeline, case let .text(tf, _, _) = out.display, !tf.isEmpty, !belongs {
             let newDeck = logForFid(tf) ?? ""
             if !newDeck.isEmpty, newDeck != deck {
                 deck = newDeck

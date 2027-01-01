@@ -147,6 +147,8 @@ struct CCLectureStageView: View {
             let t: String
             if model.isTextPage {
                 t = model.isPreamble ? "本轮导语" : (model.deckActive ? "文字讲解" : "文字讲稿")
+            } else if model.visibleSlide?.kind == "text" {
+                t = model.deckActive ? "文字讲解" : "文字讲稿"
             } else {
                 t = model.visibleSlide?.title.isEmpty == false ? model.visibleSlide!.title : "讲课画板"
             }
@@ -295,6 +297,25 @@ struct CCLectureStageView: View {
             }
         case "table":
             tableView(slide)
+        case "text":
+            let liveText = (slide.fid.isEmpty ? nil : model.slot.feed.store.item("ccr-\(slide.fid)")?.text) ?? slide.fallbackText
+            let isPlayingSlide = isActive && model.roomActive && !slide.fid.isEmpty && slide.fid == model.playingFid
+            let topPad: CGFloat = 68 + safeInsets.top
+            let botPad: CGFloat = model.hasAnyAudioBinding ? (148 + safeInsets.bottom) : (56 + safeInsets.bottom)
+            CCStageTranscriptView(
+                fid: slide.fid,
+                text: liveText,
+                isPreamble: false,
+                totalCount: model.totalCount,
+                isLive: isPlayingSlide && model.playDur == nil,
+                isPlayingThisFid: isPlayingSlide,
+                pos: isPlayingSlide ? model.playPos : 0,
+                dur: isPlayingSlide ? model.playDur : nil,
+                topInset: topPad,
+                bottomInset: botPad,
+                onTap: { toggleHUD() }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         default:
             if let fid = slide.fileID {
                 CCFileMediaView(id: fid, large: true) { url in
@@ -474,6 +495,11 @@ struct CCLectureStageView: View {
             if let hit = findNode(id: id, in: c) { return hit }
         }
         return nil
+    }
+
+    /// 顶栏「打开讲课画板」入口：加载整间房的 `show` 卡与无卡文字段，在播时跟播当前、空闲时停在最新一页可左划回看。
+    static func makeRoomModel(slot: CCRoomSlot) -> CCLectureStageModel {
+        CCLectureStageModel(slot: slot, deck: "", tappedLineID: nil, staticFallback: nil, roomTimeline: true)
     }
 
     /// 依据当前点击的 `show` 卡构造画板模型；若为无 `stage` 元数据的老卡，则优雅降级为单卡静图/表格查看。

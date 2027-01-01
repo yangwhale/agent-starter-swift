@@ -477,6 +477,7 @@ struct CCMacChatHeader: View {
     var onBack: (() -> Void)? = nil
     /// 最右边画 sidebar 开关（sidebar 关着时；开着时它在 sidebar 的 tab 栏最右，2026-12-14 sidebar 第一期）。
     var sidebarButton = false
+    @Environment(\.self) private var environment
 
     var body: some View {
         HStack(spacing: CCHitRules.Header.spacing) {
@@ -524,19 +525,22 @@ struct CCMacChatHeader: View {
                 .help(Text(verbatim: localMedia.isMicrophoneEnabled ? "挂断语音通话" : "语音通话"))
             }
 
-            if slot.serverSupportsLectureMode {
-                let on = slot.lectureMediaEnabled
+            if CCChatPipeline.enabled {
                 Button {
-                    CCBotProfileSync.shared.toggleLectureMedia(for: slot)
+                    #if os(macOS)
+                    CCProjector.shared.openRoomStage(slot: slot, environment: environment)
+                    #else
+                    CCPhoneProjector.openRoomStage(slot: slot, environment: environment)
+                    #endif
                 } label: {
-                    Image(systemName: on ? "play.rectangle.fill" : "play.rectangle")
+                    Image(systemName: "rectangle.on.rectangle")
                         .font(.system(size: 16, weight: .regular))
-                        .foregroundStyle(on ? Color.accentColor : CCMacLook.icon)
+                        .foregroundStyle(CCMacLook.icon)
                         .ccHitArea(CCHitRules.Header.layout, hover: true)
                 }
                 .buttonStyle(.plain)
-                .help(Text(verbatim: on ? "多媒体讲课模式：已开启（点击切为纯语音，下一轮生效）" : "多媒体讲课模式：已关闭（点击开启，下一轮生效）"))
-                .accessibilityLabel(Text(verbatim: on ? "多媒体讲课模式已开启" : "多媒体讲课模式已关闭"))
+                .help(Text(verbatim: "打开讲课画板"))
+                .accessibilityLabel(Text(verbatim: "打开讲课画板"))
             }
 
             // 点击区在 label 上撑（`inHeader`）：plain 风格按钮外层 frame / contentShape 管不到点击区。

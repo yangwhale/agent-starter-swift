@@ -192,7 +192,8 @@ nonisolated enum CCLectureStageRules {
         playback: PlaybackSnapshot,
         fidBelongsToDeck: Bool,
         fidBeforeFirstSlide: Bool,
-        totalHint: Int
+        totalHint: Int,
+        preferLatest: Bool = false
     ) -> OpenResult {
         let total = effectiveTotal(slides: slides, hint: totalHint)
         let active = playback.st != .idle && !playback.fid.isEmpty
@@ -205,7 +206,8 @@ nonisolated enum CCLectureStageRules {
                               playingIndex: nil)
         }
         guard active else {
-            return OpenResult(mode: .historyIdle, display: .slide(tappedIdx ?? 0), playingIndex: nil)
+            let fallbackIdx = preferLatest ? (slides.count - 1) : 0
+            return OpenResult(mode: .historyIdle, display: .slide(tappedIdx ?? fallbackIdx), playingIndex: nil)
         }
         if let playIdx {
             if let tappedIdx, tappedIdx != playIdx {
@@ -369,11 +371,81 @@ nonisolated enum CCLectureStageRules {
         return (head, q)
     }
 
+    struct TimelineEntry: Equatable, Sendable {
+        var id: String
+        var surfaceID: String
+        var oseq: Int
+        var isShowCard: Bool
+        var stage: CCStageMeta?
+        var turnLog: String
+        var text: String
+        var fallbackKind: String = "image"
+        var fallbackTitle: String = ""
+        var fallbackSrc: String? = nil
+    }
+
+    static let defaultRoomTimelineLimit = 80
+
+    /// 构造整间房按时间顺序排列的画板时间线：保留所有 `show` 卡与未被 `show` 卡覆盖的非空 `ccr-<fid>` 文字段，
+    /// 供顶栏「打开讲课画板」直接向前回翻历史段落和卡片；保留最新 `maxSlides` 页并重新编号 1...N。
+    static func buildRoomTimeline(entries: [TimelineEntry], maxSlides: Int = defaultRoomTimelineLimit) -> [CCLectureSlide] {
+        var coveredFids = Set<String>()
+        for e in entries where e.isShowCard {
+            if let f = e.stage?.fid.trimmingCharacters(in: .whitespacesAndNewlines), !f.isEmpty {
+                coveredFids.insert(f)
+            }
+        }
+        var raw: [(oseq: Int, order: Int, slide: CCLectureSlide)] = []
+        raw.reserveCapacity(entries.count)
+        for (order, e) in entries.enumerated() {
+            if e.isShowCard {
+                if let m = e.stage {
+                    raw.append((e.oseq, order, CCLectureSlide(
+                        id: e.id, surfaceID: e.surfaceID, idx: m.idx, total: m.total, fid: m.fid,
+                        kind: m.kind, title: m.title, section: m.section, caption: m.caption,
+                        src: m.src, table: m.table, tableCut: m.tableCut, oseq: e.oseq, fallbackText: e.text
+                    )))
+                } else if e.fallbackSrc != nil || e.fallbackKind == "table" {
+                    raw.append((e.oseq, order, CCLectureSlide(
+                        id: e.id, surfaceID: e.surfaceID, idx: 1, total: 1, fid: "",
+                        kind: e.fallbackKind, title: e.fallbackTitle, section: nil, caption: nil,
+                        src: e.fallbackSrc, table: nil, tableCut: false, oseq: e.oseq, fallbackText: e.text
+                    )))
+                }
+            } else if e.id.hasPrefix("ccr-") {
+                let fid = String(e.id.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmed = e.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !fid.isEmpty, !trimmed.isEmpty, !coveredFids.contains(fid) else { continue }
+                raw.append((e.oseq, order, CCLectureSlide(
+                    id: e.id, surfaceID: "", idx: 1, total: 1, fid: fid,
+                    kind: "text", title: "", section: nil, caption: nil,
+                    src: nil, table: nil, tableCut: false, oseq: e.oseq, fallbackText: trimmed
+                )))
+            }
+        }
+        raw.sort { a, b in
+            if a.oseq != b.oseq { return a.oseq < b.oseq }
+            if a.slide.idx != b.slide.idx { return a.slide.idx < b.slide.idx }
+            if a.order != b.order { return a.order < b.order }
+            return a.slide.id < b.slide.id
+        }
+        let limit = max(1, maxSlides)
+        let sliced = raw.count > limit ? Array(raw.suffix(limit)) : raw
+        let total = sliced.count
+        return sliced.enumerated().map { i, item in
+            var s = item.slide
+            s.idx = i + 1
+            s.total = total
+            return s
+        }
+    }
+
     /// 从实时 `cc.ui` 文本流正文与 attributes（`cc.log` / `cc.fid` / `cc.stage_idx` / `cc.stage_total`）拼出初始 `stage` JSON。
-    static func stageJSONFromLive(msgsJSON: String, deck: String, fid: String, idx: Int?, total: Int?) -> String? {
+    static func stageJSONFromLive(msgsJSON: String, deck: String, fid: String, idx: Int?, total: Int?,
+                                  allowEmptyAttrs: Bool = false) -> String? {
         let d = deck.trimmingCharacters(in: .whitespacesAndNewlines)
         let f = fid.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !d.isEmpty || !f.isEmpty || idx != nil || total != nil else { return nil }
+        guard allowEmptyAttrs || !d.isEmpty || !f.isEmpty || idx != nil || total != nil else { return nil }
         var kind = "image"
         var title = ""
         var section = ""
