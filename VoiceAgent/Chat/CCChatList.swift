@@ -87,7 +87,9 @@
         var openSteps: ((CCStepsRoute) -> Void)?
         var openAttachment: ((CCAttachMeta) -> Bool)?
         var openLocalPage: ((URL) -> Void)?
+        var rooms: CCRooms? = nil
         var stageHighlight: CCStageHighlight? = nil
+        var stageSelectSlide: CCStageSlideSelector? = nil
     }
 
     private struct CCChatEnvModifier: ViewModifier {
@@ -97,11 +99,13 @@
             content
                 .environment(slot)
                 .environmentObject(slot.session)
+                .environment(env.rooms)
                 .environment(\.ccWide, env.wide)
                 .environment(\.ccOpenSteps, env.openSteps)
                 .environment(\.ccOpenAttachment, env.openAttachment)
                 .environment(\.ccOpenLocalPage, env.openLocalPage)
                 .environment(\.ccStageHighlight, env.stageHighlight)
+                .environment(\.ccStageSelectSlide, env.stageSelectSlide)
         }
     }
 
@@ -133,6 +137,7 @@
         private var previousOnArrival: ((CCUISurfaceStore.Arrival) -> Void)?
         private var lastFollowID: String?
         private var pendingFollowID: String?
+        private var userPausedFollow = false
         private let sizer = UIHostingController(rootView: AnyView(EmptyView()))
         var composerView: AnyView
         private var composerHost: UIHostingController<AnyView>?
@@ -249,9 +254,13 @@
             let prevArrival = slot.uiStore.onArrival
             if embeddedInStage { previousOnArrival = prevArrival }
             slot.uiStore.onArrival = { [weak self] a in
-                if self?.embeddedInStage == true { prevArrival?(a) }
-                self?.arrivals.append(a)
-                self?.scheduleFlush()
+                guard let self else { return }
+                if self.embeddedInStage {
+                    prevArrival?(a)
+                    if a.isShow { return }
+                }
+                self.arrivals.append(a)
+                self.scheduleFlush()
             }
             NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillChange(_:)),
                                                    name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
@@ -269,20 +278,31 @@
         func setFollowPlayingLine(_ id: String?) {
             guard id != lastFollowID else { return }
             lastFollowID = id
+            guard !userPausedFollow else { pendingFollowID = nil; return }
             pendingFollowID = id
             attemptFollowScroll(animated: loaded)
         }
 
         private func attemptFollowScroll(animated: Bool) {
-            guard collectionView != nil, let id = pendingFollowID,
-                  !collectionView.isTracking, !collectionView.isDragging, !collectionView.isDecelerating,
-                  let f = layout.frame(of: id) else { return }
+            guard collectionView != nil, loaded, !userPausedFollow, let id = pendingFollowID,
+                  !userTouching, !keyboardAnimating,
+                  committedIDs.contains(id), let f = layout.frame(of: id) else { return }
             pendingFollowID = nil
-            let isTail = id == committedIDs.last
-            let target = isTail ? maxOffset()
-                : min(max(f.midY - collectionView.bounds.height / 2, -collectionView.contentInset.top), maxOffset())
-            guard abs(collectionView.contentOffset.y - target) > 4 else { return }
+            let isTail = CCChatListRules.isTailMessage(id, in: committedIDs)
             pinned = nil
+            if isTail { following = true }
+            guard let target = CCChatListRules.followLineOffset(
+                rowTop: Double(f.minY), rowHeight: Double(f.height),
+                offsetY: Double(collectionView.contentOffset.y),
+                contentHeight: Double(layout.height),
+                viewportHeight: Double(collectionView.bounds.height),
+                insetTop: Double(collectionView.contentInset.top),
+                insetBottom: Double(collectionView.contentInset.bottom),
+                isTail: isTail
+            ).map({ CGFloat($0) }) else {
+                refreshSeenAndButton()
+                return
+            }
             if !isTail { following = false }
             if animated {
                 programmaticScroll = true
@@ -290,9 +310,11 @@
                     self.collectionView.contentOffset.y = target
                 }, completion: { _ in
                     self.programmaticScroll = false
+                    self.refreshSeenAndButton()
                 })
             } else {
                 collectionView.contentOffset.y = target
+                refreshSeenAndButton()
             }
         }
 
@@ -463,6 +485,7 @@
             }
             following = true
             maxSeenOseq = store.latestOseq
+            attemptFollowScroll(animated: false)
             refreshSeenAndButton()
             collectionView.alpha = 1
             // 首屏那一帧先画出去，再开始补量
@@ -601,9 +624,14 @@
                     following = true
                 }
             }
-            if following, let a = slot.uiStore.arrival, a.isFresh, arrivals.isEmpty, let t = ids.last(where: { !CCChatListRules.isWorkingRow($0) }),
+            if following, let a = slot.uiStore.arrival, a.isFresh, !(embeddedInStage && a.isShow), arrivals.isEmpty, let t = ids.last(where: { !CCChatListRules.isWorkingRow($0) }),
                t != a.line, !committedIDs.contains(t), store.item(t)?.side == .bot {
                 arrivals = [a]   // 讲这张卡的那段文字紧跟着到了：到底以后再看一眼，卡被顶出去就让它靠顶
+            }
+            if let fid = lastFollowID, !userPausedFollow, !userTouching,
+               !CCChatListRules.isTailMessage(fid, in: ids),
+               reconfigure.contains(fid) || grown[fid] != nil {
+                pendingFollowID = fid
             }
             let inserted = Set(ids).subtracting(committedIDs)
             reconfigure.subtract(inserted)
@@ -718,7 +746,7 @@
             }
             DispatchQueue.main.async { [weak self] in
                 self?.layout.desiredOffsetY = nil
-                self?.attemptFollowScroll(animated: true)
+                self?.attemptFollowScroll(animated: !reloadAll)
             }
         }
 
@@ -816,6 +844,7 @@
             }
             pinned = nil
             following = true
+            userPausedFollow = false
             programmaticScroll = true
             UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut], animations: {
                 self.collectionView.contentOffset.y = self.maxOffset()
@@ -836,11 +865,13 @@
         func willSendMine() {
             pinned = nil
             following = true
+            userPausedFollow = false
         }
 
         func scrollToBottom(animated: Bool) {
             pinned = nil
             following = true
+            userPausedFollow = false
             if animated {
                 programmaticScroll = true
                 UIView.animate(withDuration: 0.25, animations: {
@@ -884,6 +915,8 @@
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             pinned = nil
             following = false
+            userPausedFollow = true
+            pendingFollowID = nil
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -895,7 +928,9 @@
         private func settle() {
             guard !programmaticScroll else { return }
             switch CCChatListRules.onRelease(distanceFromBottom: distanceFromBottom) {
-            case .snapToBottom: scrollToBottom(animated: true)
+            case .snapToBottom:
+                userPausedFollow = false
+                scrollToBottom(animated: true)
             case .browse: following = false
             }
             if hasPending { flush() }
@@ -947,7 +982,13 @@
                 viewportHeight: Double(collectionView.bounds.height), insetTop: Double(collectionView.contentInset.top)))
             collectionView.contentInset.bottom = newBottom
             collectionView.verticalScrollIndicatorInsets.bottom = newBottom
-            if !collectionView.isTracking { collectionView.contentOffset.y = newOffset }
+            if !collectionView.isTracking {
+                collectionView.contentOffset.y = newOffset
+                if let fid = lastFollowID, !userPausedFollow, !following, !userTouching {
+                    pendingFollowID = fid
+                    attemptFollowScroll(animated: false)
+                }
+            }
         }
     }
 
@@ -965,11 +1006,14 @@
         @Environment(\.ccOpenSteps) private var openSteps
         @Environment(\.ccOpenAttachment) private var openAttachment
         @Environment(\.ccOpenLocalPage) private var openLocalPage
+        @Environment(CCRooms.self) private var rooms: CCRooms?
         @Environment(\.ccStageHighlight) private var stageHighlight
+        @Environment(\.ccStageSelectSlide) private var stageSelectSlide
 
         func makeUIViewController(context: Context) -> CCChatListController {
             let env = CCChatEnv(wide: wide, openSteps: openSteps, openAttachment: openAttachment,
-                                openLocalPage: openLocalPage, stageHighlight: stageHighlight)
+                                openLocalPage: openLocalPage, rooms: rooms, stageHighlight: stageHighlight,
+                                stageSelectSlide: stageSelectSlide)
             let c = CCChatListController(slot: slot, env: env, composer: AnyView(composer()))
             c.embeddedInStage = embeddedInStage
             c.setInitialComposerKey(composerKey)
@@ -980,7 +1024,8 @@
 
         func updateUIViewController(_ vc: CCChatListController, context: Context) {
             vc.env = CCChatEnv(wide: wide, openSteps: openSteps, openAttachment: openAttachment,
-                               openLocalPage: openLocalPage, stageHighlight: stageHighlight)
+                               openLocalPage: openLocalPage, rooms: rooms, stageHighlight: stageHighlight,
+                               stageSelectSlide: stageSelectSlide)
             vc.setComposer(AnyView(composer()), key: composerKey)
             vc.setFollowPlayingLine(followPlayingLineID)
         }

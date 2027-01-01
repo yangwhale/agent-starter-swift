@@ -1367,6 +1367,7 @@ struct CCChatRowView: View {
 
     @Environment(\.ccWide) private var wide
     @Environment(\.ccStageHighlight) private var stageHighlight
+    @Environment(\.ccStageSelectSlide) private var stageSelectSlide
     @ScaledMetric(relativeTo: .body) private var bodySize = CCChatType.bodySize
     private var bodyLineSpacing: CGFloat { CCChatType.lineSpacing(for: bodySize) }
 
@@ -1454,7 +1455,12 @@ struct CCChatRowView: View {
     private var content: some View {
         if let sid = item.effectiveUISid {
             let _ = slot.uiStore.revision
-            if let vm = slot.uiStore.surface(for: sid), vm.rootNode != nil {
+            let isShow = item.uiTemplate == "show" || slot.uiStore.template(for: sid) == "show"
+            if let onSelect = stageSelectSlide, isShow {
+                CCStageCompactShowRow(item: item, surfaceID: sid, slot: slot, chatWidth: chatWidth) {
+                    onSelect(item.id, sid)
+                }
+            } else if let vm = slot.uiStore.surface(for: sid), vm.rootNode != nil {
                 CCUISurfaceRow(surfaceID: sid, viewModel: vm, slot: slot, chatWidth: chatWidth)
             } else if item.uiTemplate == "show", item.uiStage != nil {
                 VStack(alignment: .leading, spacing: 6) {

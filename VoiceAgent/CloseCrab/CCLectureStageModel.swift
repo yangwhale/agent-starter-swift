@@ -225,6 +225,24 @@ final class CCLectureStageModel {
         refreshTranscript()
     }
 
+    /// 在分屏聊天栏里点了某张紧凑 `show` 卡条：跳到该页（若在播则本机进 `Browsing`，不打断音频）。
+    func selectSlide(lineID: String, surfaceID: String) {
+        if let idx = slides.firstIndex(where: { $0.id == lineID || (!surfaceID.isEmpty && $0.surfaceID == surfaceID) }) {
+            userPaged(to: idx)
+            return
+        }
+        guard !roomTimeline, let it = slot.feed.store.item(lineID) else { return }
+        let meta = CCStageMeta.parse(it.uiStage)
+        let targetDeck = (meta?.deck.isEmpty == false ? meta?.deck : it.turnLog) ?? ""
+        guard !targetDeck.isEmpty, targetDeck != deck else { return }
+        deck = targetDeck
+        staticFallback = nil
+        reloadSlides()
+        if let idx = slides.firstIndex(where: { $0.id == lineID || (!surfaceID.isEmpty && $0.surfaceID == surfaceID) }) {
+            userPaged(to: idx)
+        }
+    }
+
     func backToCurrent() {
         if let k = playingIndex, slides.indices.contains(k) {
             mode = .following

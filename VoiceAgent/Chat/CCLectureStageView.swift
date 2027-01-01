@@ -567,23 +567,38 @@ private extension View {
     }
 }
 
-/// 分屏布局右侧（Mac/横屏）或底部（竖屏 iPhone）的真实聊天控件：直接复用 `CCChatPage` ＋ `ChatInputView`，
-/// 保留文字输入、按住说话、附件与回复播控，并注入 `ccStageHighlight` 高亮正在念的那一段。
+/// 分屏布局右侧（Mac/横屏）或底部（竖屏 iPhone）的真实聊天控件：直接复用 `CCChatPage` ＋ `CCQuickReplyBar` ＋ `ChatInputView`，
+/// 保留文字输入、按住说话、附件、快捷回复按钮与内联 `ask_form` 卡片；注入 `ccStageHighlight` 高亮正在念的那一段，
+/// 并注入 `ccStageSelectSlide` 将 `show` 卡收窄为紧凑标题/缩略图条（主聊天页保持原样）。
 private struct CCStageChatPane: View {
     let model: CCLectureStageModel
     let trailingInset: CGFloat
+    @Environment(CCRooms.self) private var rooms: CCRooms?
     @FocusState private var keyboardFocus: Bool
 
     var body: some View {
         let slot = model.slot
-        CCChatPage(slot: slot, composerKey: "stage",
+        let presence = rooms?.presence(for: slot) ?? CCPresenceDot.derive(
+            wantConnected: slot.presencePhase != .disconnected,
+            phase: slot.presencePhase,
+            botPresent: slot.botPresent,
+            quality: slot.presenceQuality
+        )
+        CCChatPage(slot: slot, composerKey: "stage:\(presence.rawValue)",
                    followPlayingLineID: model.followPlayingLineID,
                    embeddedInStage: true) {
-            ChatInputView(keyboardFocus: $keyboardFocus)
+            VStack(spacing: 0) {
+                CCQuickReplyBar(slot: slot, presence: presence, compact: true)
+                    .padding(.horizontal, 4 * .grid)
+                ChatInputView(keyboardFocus: $keyboardFocus)
+            }
         }
         .environment(slot)
         .environmentObject(slot.session)
         .environment(\.ccStageHighlight, model.highlight)
+        .environment(\.ccStageSelectSlide, CCStageSlideSelector(owner: ObjectIdentifier(model)) { [weak model] lineID, surfaceID in
+            model?.selectSlide(lineID: lineID, surfaceID: surfaceID)
+        })
         #if os(macOS)
         .environment(\.ccWide, true)
         .background(CCMacLook.chat)
@@ -593,6 +608,107 @@ private struct CCStageChatPane: View {
         #endif
         .padding(.trailing, trailingInset)
         .clipped()
+    }
+}
+
+/// 画板分屏聊天流里的紧凑 `show` 卡行：去掉重复大图、「放大看」按钮与独立小播放器，
+/// 只留一张小缩略图（或类型图标）与单行标题，点击在画板侧切到对应页。
+struct CCStageCompactShowRow: View {
+    let item: CCChatItem
+    let surfaceID: String
+    let slot: CCRoomSlot
+    let chatWidth: CGFloat
+    let onSelect: () -> Void
+
+    @Environment(\.ccWide) private var wide
+
+    private var resolved: (kind: String, title: String, fileID: String?) {
+        var meta = CCStageMeta.parse(item.uiStage)
+        if meta == nil, let payload = item.uiPayload,
+           let sj = CCLectureStageRules.stageJSONFromLive(msgsJSON: payload, deck: item.turnLog ?? "",
+                                                          fid: "", idx: nil, total: nil, allowEmptyAttrs: true) {
+            meta = CCStageMeta.parse(sj)
+        }
+        let kind = meta?.kind ?? "image"
+        let rawTitle = meta?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawSection = meta?.section?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let fallback = kind == "video" ? "动画" : (kind == "table" ? "表格" : "插图")
+        let title = (!rawTitle.isEmpty ? rawTitle : (!rawSection.isEmpty ? rawSection : fallback))
+            .replacingOccurrences(of: "**", with: "")
+        return (kind, title, meta?.fileID)
+    }
+
+    var body: some View {
+        let info = resolved
+        let maxW = CCChatRowView.bubbleOuterMax(chatWidth: chatWidth, wide: wide)
+        HStack(spacing: 0) {
+            Button(action: onSelect) {
+                HStack(spacing: 8) {
+                    CCStageMiniThumb(room: slot.name, kind: info.kind, fileID: info.fileID)
+                    Text(verbatim: info.title)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.85))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: maxW.isFinite && maxW > 0 ? maxW : nil, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.09), lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, CCChatRowView.avatarSide + CCChatRowView.avatarGap)
+            Spacer(minLength: CCChatRowView.trailingGap)
+        }
+        .accessibilityLabel(Text(verbatim: "画板卡片：\(info.title)"))
+        .accessibilityIdentifier("cc.row.stageCompact.\(surfaceID)")
+    }
+}
+
+private struct CCStageMiniThumb: View {
+    let room: String
+    let kind: String
+    let fileID: String?
+    @State private var image: CGImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                let icon = kind == "video" ? "film" : (kind == "table" ? "tablecells" : "photo")
+                ZStack {
+                    Color.primary.opacity(0.06)
+                    Image(systemName: icon)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(width: 34, height: 24)
+        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .task(id: "\(room)#\(fileID ?? "")") {
+            guard kind != "video", kind != "table", let id = fileID, !id.isEmpty else {
+                image = nil
+                return
+            }
+            let url = CCFileStore.shared.thumbURL(room: room, id: id)
+                ?? CCFileStore.shared.fullURL(room: room, id: id)
+            guard let url else { return }
+            if let cached = CCFileImageCache.get(url, 96) {
+                image = cached
+                return
+            }
+            image = await CCFileImageCache.decode(url, 96)
+        }
     }
 }
 

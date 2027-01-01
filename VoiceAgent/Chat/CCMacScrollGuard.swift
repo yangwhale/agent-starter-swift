@@ -22,6 +22,9 @@
         var diagLog: ((String) -> Void)?
         /// 用户手指还在触控板上 / 惯性还没停。
         var userScrolling = false
+        /// AppKit 层检测到用户开始/持续滚轮滚动时回调（兜底离散滚轮不经过 SwiftUI `.interacting` 的情形）。
+        var onUserScroll: (() -> Void)?
+        var onLiveScrollEnd: (() -> Void)?
 
         private weak var scroll: NSScrollView?
         private var visibleIDs: Set<String> = []
@@ -95,10 +98,14 @@
             attach(nil)
         }
 
-        @objc private func userScrolled() { lastUserScroll = ProcessInfo.processInfo.systemUptime }
+        @objc private func userScrolled() {
+            lastUserScroll = ProcessInfo.processInfo.systemUptime
+            onUserScroll?()
+        }
 
         @objc private func liveScrollEnded() {
             lastUserScroll = ProcessInfo.processInfo.systemUptime
+            onLiveScrollEnd?()
             if !userScrolling, follows() || isCurrentlyBlank() {
                 check()
             }

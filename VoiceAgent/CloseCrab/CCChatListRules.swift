@@ -113,6 +113,26 @@ nonisolated enum CCChatListRules {
         return abs(target - offsetY) > 1 ? target : nil
     }
 
+    /// 判断 `id` 是否为最后一条真实消息行（忽略末尾挂着的「处理中」卡片）。
+    static func isTailMessage(_ id: String, in rowIDs: [String]) -> Bool {
+        rowIDs.last(where: { !isWorkingRow($0) }) == id
+    }
+
+    /// 画板分屏跟播某一行时应停在的 `offsetY`（`nil` 表示当前已完整可见且无需移动）。
+    /// 尾部行直接贴底（`maxOffset`），保证流式增长与底部留白完整露出；
+    /// 非尾部行复用 `cardOffset`（扣除上下 inset），整段放得下就完整露出，比可视区还高就对齐顶边。
+    static func followLineOffset(rowTop: Double, rowHeight: Double, offsetY: Double, contentHeight: Double,
+                                 viewportHeight: Double, insetTop: Double, insetBottom: Double,
+                                 isTail: Bool) -> Double? {
+        if isTail {
+            let hi = maxOffset(contentHeight: contentHeight, viewportHeight: viewportHeight,
+                               insetTop: insetTop, insetBottom: insetBottom)
+            return abs(hi - offsetY) > 1 ? hi : nil
+        }
+        return cardOffset(cardTop: rowTop, cardHeight: rowHeight, offsetY: offsetY, contentHeight: contentHeight,
+                          viewportHeight: viewportHeight, insetTop: insetTop, insetBottom: insetBottom)
+    }
+
     // MARK: - 布局
 
     /// 同一发送者连续消息之间的垂直间距（pt，落在 8–12pt 合理区间）。

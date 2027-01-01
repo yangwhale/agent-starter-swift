@@ -1,8 +1,18 @@
 import SwiftUI
 
+/// 按所属画板模型身份比较的切页动作，避免闭包环境值在每次父视图更新时触发全部聊天气泡重绘。
+struct CCStageSlideSelector: Equatable {
+    let owner: ObjectIdentifier
+    let call: (String, String) -> Void
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.owner == rhs.owner }
+    func callAsFunction(_ lineID: String, _ surfaceID: String) { call(lineID, surfaceID) }
+}
+
 extension EnvironmentValues {
     /// 仅在讲课画板内嵌的聊天流中注入：驱动正在念的那条气泡按 `pos / dur` 估算高亮。
     @Entry var ccStageHighlight: CCStageHighlight? = nil
+    /// 仅在讲课画板内嵌的聊天流中注入：将 `show` 卡收窄为紧凑标题/缩略图条，点击后在画板切到该页。
+    @Entry var ccStageSelectSlide: CCStageSlideSelector? = nil
 }
 
 /// 聊天流里正在念的那条气泡正文：在 `dur` 已知时按字符权重 × `pos / dur` 高亮当前句，

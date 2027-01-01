@@ -24,7 +24,8 @@ struct CCChatPage<Composer: View>: View {
                     .ignoresSafeArea(.keyboard)
             #else
                 VStack(spacing: 0) {
-                    CCChatListMac(slot: slot, followPlayingLineID: followPlayingLineID)
+                    CCChatListMac(slot: slot, followPlayingLineID: followPlayingLineID,
+                                  embeddedInStage: embeddedInStage)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     composer()
                 }
@@ -156,8 +157,11 @@ struct CCChatPage<Composer: View>: View {
     struct CCChatListMac: View {
         let slot: CCRoomSlot
         var followPlayingLineID: String? = nil
+        var embeddedInStage: Bool = false
         @State private var flash: String?
         @State private var pendingFollowID: String?
+        @State private var userPausedFollow = false
+        @State private var followVerifyTask: Task<Void, Never>?
         /// 滚动状态每帧都在变：放引用盒子里、不参与观察，不然每滚一帧整张列表（几百行数据）重算一遍。
         /// 界面要用的只有下面这个开关，变了才写。
         @State private var scrollBox = CCScrollStateBox()
@@ -278,8 +282,17 @@ struct CCChatPage<Composer: View>: View {
                             scrollGuard.check()
                         }
                         .onScrollPhaseChange { _, phase in
+                            let wasUser = scrollGuard.userScrolling
                             scrollGuard.userScrolling = (phase == .interacting || phase == .decelerating)
-                            if phase == .idle { scrollGuard.check() }
+                            if phase == .interacting {
+                                userPausedFollow = true
+                                followVerifyTask?.cancel()
+                                followVerifyTask = nil
+                            }
+                            if phase == .idle {
+                                if wasUser, scrollState.following { userPausedFollow = false }
+                                scrollGuard.check()
+                            }
                             if phase != .idle {
                                 menuHost.dismiss()
                                 CCBubbleSelection.clearActive()
@@ -289,7 +302,10 @@ struct CCChatPage<Composer: View>: View {
                             guard id != nil else { return }
                             let local = lastRow?.item.local ?? 0
                             let isLocalSend = local > lastSeenLocal
-                            if isLocalSend { lastSeenLocal = local }
+                            if isLocalSend {
+                                lastSeenLocal = local
+                                userPausedFollow = false
+                            }
                             if scrollState.tailChanged(isLocalSend: isLocalSend, isNotice: lastRow?.item.isNotice ?? false) == .scrollToBottom {
                                 scrollState.beginWidthTransition(until: ProcessInfo.processInfo.systemUptime + CCMacChatScrollState.widthSettleDuration)
                                 proxy.scrollTo(tailID, anchor: .bottom)
@@ -311,13 +327,9 @@ struct CCChatPage<Composer: View>: View {
                                 if let id = tailRowID { proxy.scrollTo(id, anchor: .bottom) }
                             }
                             if hasRows, scrollState.following, !scrollState.pinnedToCard { scrollGuard.check() }
-                            if let pid = pendingFollowID, slot.feed.store.item(pid) != nil, !scrollGuard.userScrolling {
+                            if let pid = pendingFollowID, slot.feed.store.item(pid) != nil, !userPausedFollow, !scrollGuard.userScrolling {
                                 pendingFollowID = nil
-                                let isTail = pid == lastRow?.id
-                                if !isTail { scrollState.jumpToMessage() }
-                                withAnimation(.easeInOut(duration: 0.25)) {
-                                    proxy.scrollTo(pid, anchor: isTail ? .bottom : .center)
-                                }
+                                scrollToFollow(pid, isTail: pid == lastRow?.id, tailID: tailID, animated: true, proxy: proxy)
                             }
                         }
                         .onChange(of: slot.uiStore.arrival) { _, a in
@@ -326,6 +338,10 @@ struct CCChatPage<Composer: View>: View {
                         }
                         .onChange(of: slot.name) { _, _ in
                             newCard = nil
+                            userPausedFollow = false
+                            pendingFollowID = nil
+                            followVerifyTask?.cancel()
+                            followVerifyTask = nil
                             scrollState.resetForRoomSwitch()
                             scrollState.beginWidthTransition(until: ProcessInfo.processInfo.systemUptime + CCMacChatScrollState.widthSettleDuration)
                             scrollGuard.resetVisible()
@@ -339,6 +355,9 @@ struct CCChatPage<Composer: View>: View {
                             scrollGuard.check()
                         }
                         .onChange(of: jumpToken) { _, _ in
+                            userPausedFollow = false
+                            followVerifyTask?.cancel()
+                            followVerifyTask = nil
                             if scrollState.jumpToBottom() == .scrollToBottom {
                                 withAnimation(.easeOut(duration: 0.2)) {
                                     proxy.scrollTo(tailID, anchor: .bottom)
@@ -359,6 +378,14 @@ struct CCChatPage<Composer: View>: View {
                             scrollGuard.onHardRecover = {
                                 scrollEpoch &+= 1
                             }
+                            scrollGuard.onUserScroll = {
+                                userPausedFollow = true
+                                followVerifyTask?.cancel()
+                                followVerifyTask = nil
+                            }
+                            scrollGuard.onLiveScrollEnd = {
+                                if box.state.following { userPausedFollow = false }
+                            }
                             lastSeenLocal = rows.map(\.item.local).max() ?? 0
                             if UserDefaults.standard.bool(forKey: "ccA2UIDemo"), demoAutoLoadedRoom != slot.name {
                                 demoAutoLoadedRoom = slot.name
@@ -367,9 +394,7 @@ struct CCChatPage<Composer: View>: View {
                             scrollState.beginWidthTransition(until: ProcessInfo.processInfo.systemUptime + CCMacChatScrollState.widthSettleDuration)
                             if let fid = followPlayingLineID {
                                 if slot.feed.store.item(fid) != nil {
-                                    let isTail = fid == lastRow?.id
-                                    if !isTail { scrollState.jumpToMessage() }
-                                    proxy.scrollTo(fid, anchor: isTail ? .bottom : .center)
+                                    scrollToFollow(fid, isTail: fid == lastRow?.id, tailID: tailID, animated: false, proxy: proxy)
                                 } else {
                                     pendingFollowID = fid
                                     proxy.scrollTo(tailID, anchor: .bottom)
@@ -380,16 +405,21 @@ struct CCChatPage<Composer: View>: View {
                             scrollGuard.check()
                             captureDemoSnapshotsIfRequested()
                         }
+                        .onDisappear {
+                            followVerifyTask?.cancel()
+                            followVerifyTask = nil
+                        }
                         .onChange(of: followPlayingLineID) { _, id in
-                            guard let id else { pendingFollowID = nil; return }
-                            guard !scrollGuard.userScrolling else { pendingFollowID = nil; return }
+                            guard let id else {
+                                pendingFollowID = nil
+                                followVerifyTask?.cancel()
+                                followVerifyTask = nil
+                                return
+                            }
+                            guard !userPausedFollow, !scrollGuard.userScrolling else { pendingFollowID = nil; return }
                             guard slot.feed.store.item(id) != nil else { pendingFollowID = id; return }
                             pendingFollowID = nil
-                            let isTail = id == lastRow?.id
-                            if !isTail { scrollState.jumpToMessage() }
-                            withAnimation(.easeInOut(duration: 0.25)) {
-                                proxy.scrollTo(id, anchor: isTail ? .bottom : .center)
-                            }
+                            scrollToFollow(id, isTail: id == lastRow?.id, tailID: tailID, animated: true, proxy: proxy)
                         }
                         .onChange(of: cardJump) { _, a in
                             guard let a else { return }
@@ -457,8 +487,47 @@ struct CCChatPage<Composer: View>: View {
             .overlay { CCMessageMenuOverlay(host: menuHost) }
         }
 
+        /// 分屏跟播滚动：尾部行切回贴底跟随并触发 `scrollGuard` 盯到底，非尾部行按底边对齐确保整段完整露出，
+        /// 并在 LazyVStack 补量后二次校正；期间若用户手动滚动立刻停手。
+        private func scrollToFollow(_ id: String, isTail: Bool, tailID: String, animated: Bool, proxy: ScrollViewProxy) {
+            followVerifyTask?.cancel()
+            followVerifyTask = nil
+            if isTail {
+                _ = scrollState.jumpToBottom()
+                scrollState.beginWidthTransition(until: ProcessInfo.processInfo.systemUptime + CCMacChatScrollState.widthSettleDuration)
+                if animated {
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(tailID, anchor: .bottom) }
+                } else {
+                    proxy.scrollTo(tailID, anchor: .bottom)
+                }
+                scrollGuard.check()
+                followVerifyTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(220))
+                    guard !Task.isCancelled, !userPausedFollow, !scrollGuard.userScrolling, scrollState.following else { return }
+                    proxy.scrollTo(tailID, anchor: .bottom)
+                    scrollGuard.check()
+                }
+            } else {
+                scrollState.jumpToMessage()
+                if animated {
+                    withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .bottom) }
+                } else {
+                    proxy.scrollTo(id, anchor: .bottom)
+                }
+                followVerifyTask = Task { @MainActor in
+                    for ms in [180, 320] {
+                        try? await Task.sleep(for: .milliseconds(ms))
+                        guard !Task.isCancelled, !userPausedFollow, !scrollGuard.userScrolling, followPlayingLineID == id else { return }
+                        proxy.scrollTo(id, anchor: .bottom)
+                    }
+                }
+            }
+        }
+
         /// 一张卡实时到了：跟着看就让它露出来、描边闪一下；往上翻着看历史就只提示，不抢滚动。
         private func cardArrived(_ a: CCUISurfaceStore.Arrival, _ proxy: ScrollViewProxy) async {
+            // 画板内嵌聊天栏本身已在画板侧展示 show 卡，不再把聊天流钉到卡顶挡住正在念的文字。
+            guard !(embeddedInStage && a.isShow) else { return }
             guard scrollState.following else {
                 newCard = a
                 return

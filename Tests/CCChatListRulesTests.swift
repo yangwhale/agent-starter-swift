@@ -435,5 +435,46 @@ do {
           short.geometryChanged(old: sh1, new: sh0, userScrolling: false, now: 1.2) == .none && !short.following)
 }
 
+// MARK: - 画板分屏跟播滚动（followLineOffset / isTailMessage）
+do {
+    let w = CCChatListRules.workingRowID
+    check("isTailMessage 忽略末尾处理中卡片",
+          CCChatListRules.isTailMessage("ccr-2", in: ["ccr-1", "ccr-2", w])
+          && !CCChatListRules.isTailMessage("ccr-1", in: ["ccr-1", "ccr-2", w])
+          && CCChatListRules.isTailMessage("ccr-2", in: ["ccr-1", "ccr-2"]))
+    // 尾部行半露在底部 ⇒ 直接滚到 maxOffset（2000 + 100 - 600 = 1500）
+    let tailTarget = CCChatListRules.followLineOffset(
+        rowTop: 1850, rowHeight: 150, offsetY: 1350, contentHeight: 2000,
+        viewportHeight: 600, insetTop: 0, insetBottom: 100, isTail: true
+    )
+    check("followLineOffset 尾部行滚到 maxOffset", tailTarget == 1500)
+    // 尾部行已在 maxOffset ⇒ nil
+    check("followLineOffset 尾部行已贴底不重复滚",
+          CCChatListRules.followLineOffset(
+            rowTop: 1850, rowHeight: 150, offsetY: 1500, contentHeight: 2000,
+            viewportHeight: 600, insetTop: 0, insetBottom: 100, isTail: true
+          ) == nil)
+    // 非尾部行被底部输入栏（insetBottom=100）裁掉一半 ⇒ 滚到底边完整露出
+    let midTarget = CCChatListRules.followLineOffset(
+        rowTop: 1200, rowHeight: 160, offsetY: 800, contentHeight: 2000,
+        viewportHeight: 600, insetTop: 0, insetBottom: 100, isTail: false
+    )
+    check("followLineOffset 非尾部行扣除输入栏 inset 完整露出",
+          midTarget != nil && midTarget! >= 1200 + 160 - (600 - 100) && midTarget! <= 1500)
+    // 非尾部行已完整在可视区内 ⇒ nil
+    check("followLineOffset 非尾部行已完整可见不抖动",
+          CCChatListRules.followLineOffset(
+            rowTop: 900, rowHeight: 120, offsetY: 800, contentHeight: 2000,
+            viewportHeight: 600, insetTop: 0, insetBottom: 100, isTail: false
+          ) == nil)
+    // 非尾部行比可视区（500）还高 ⇒ 对齐顶边附近
+    let tallTarget = CCChatListRules.followLineOffset(
+        rowTop: 1100, rowHeight: 650, offsetY: 800, contentHeight: 2500,
+        viewportHeight: 600, insetTop: 0, insetBottom: 100, isTail: false
+    )
+    check("followLineOffset 超高行对齐顶边",
+          tallTarget != nil && tallTarget! <= 1100 && tallTarget! >= 1070)
+}
+
 print("CCChatListRules: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
