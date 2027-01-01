@@ -50,7 +50,6 @@ struct CCLectureStageView: View {
     var body: some View {
         GeometryReader { geo in
             let compactLandscape = geo.size.width > geo.size.height && geo.size.height < 480
-            let compactTitle = geo.size.width < 460
             #if os(macOS)
             let sideBySide = geo.size.width >= 520
             #else
@@ -60,49 +59,57 @@ struct CCLectureStageView: View {
             let hudTopPad: CGFloat = 72
             ZStack {
                 Color.black.ignoresSafeArea()
-                if model.isTextPage {
-                    // 没图的段落无论当前是哪种布局，只显示整屏文字页，不留空图区。
-                    transcriptPane(isFullPage: true, topInset: hudTopPad + safeInsets.top, bottomInset: hudBottomPad + safeInsets.bottom)
-                } else if model.layout == .split {
-                    if sideBySide {
-                        let panelW = min(460, max(260, (geo.size.width * 0.36).rounded()))
-                        HStack(spacing: 0) {
-                            mediaPane
+                if model.layout == .split {
+                    if model.isTextPage {
+                        // 分屏布局遇到无图段落：不重复画文字页、不留空图区，由真实聊天控件占满（顶部留精简栏）。
+                        VStack(spacing: 0) {
+                            CCStageSplitTextBar(model: model, isSideBySide: sideBySide, safeInsets: safeInsets, onClose: onClose)
+                            CCStageChatPane(model: model, trailingInset: sideBySide ? safeInsets.trailing : 0)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .clipped()
-                            Rectangle().fill(Color.white.opacity(0.14)).frame(width: 1)
-                            transcriptPane(isFullPage: false, topInset: hudTopPad + safeInsets.top, bottomInset: hudBottomPad + safeInsets.bottom)
-                                .frame(width: panelW)
+                        }
+                    } else if sideBySide {
+                        let chatW = min(460, max(320, (geo.size.width * 0.38).rounded()))
+                        let mediaW = max(1, geo.size.width - chatW)
+                        let mediaInsets = EdgeInsets(top: safeInsets.top, leading: safeInsets.leading, bottom: safeInsets.bottom, trailing: 0)
+                        HStack(spacing: 0) {
+                            ZStack {
+                                mediaPane
+                                stageHUD(compactLandscape: compactLandscape, compactTitle: mediaW < 460,
+                                         isSideBySide: true, insets: mediaInsets)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
+                            Rectangle().fill(Color.primary.opacity(0.16)).frame(width: 1)
+                            CCStageChatPane(model: model, trailingInset: safeInsets.trailing)
+                                .frame(width: chatW)
                                 .frame(maxHeight: .infinity)
                         }
                     } else {
-                        let mediaH = (geo.size.height * 0.46).rounded()
+                        let mediaH = (geo.size.height * 0.40).rounded()
+                        let mediaInsets = EdgeInsets(top: safeInsets.top, leading: safeInsets.leading, bottom: 0, trailing: safeInsets.trailing)
                         VStack(spacing: 0) {
-                            mediaPane
-                                .frame(maxWidth: .infinity)
-                                .frame(height: mediaH)
-                                .clipped()
-                            Rectangle().fill(Color.white.opacity(0.14)).frame(height: 1)
-                            transcriptPane(isFullPage: false, topInset: 16, bottomInset: hudBottomPad + safeInsets.bottom)
+                            ZStack {
+                                mediaPane
+                                stageHUD(compactLandscape: true, compactTitle: geo.size.width < 460,
+                                         isSideBySide: false, insets: mediaInsets)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .frame(height: mediaH)
+                            .clipped()
+                            Rectangle().fill(Color.primary.opacity(0.16)).frame(height: 1)
+                            CCStageChatPane(model: model, trailingInset: 0)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     }
                 } else {
-                    mediaPane
+                    if model.isTextPage {
+                        transcriptPane(topInset: hudTopPad + safeInsets.top, bottomInset: hudBottomPad + safeInsets.bottom)
+                    } else {
+                        mediaPane
+                    }
+                    stageHUD(compactLandscape: compactLandscape, compactTitle: geo.size.width < 460,
+                             isSideBySide: sideBySide, insets: safeInsets)
                 }
-                CCStageHUDView(
-                    model: model,
-                    visible: hudVisible || hudPinned,
-                    isCompactLandscape: compactLandscape,
-                    compactTitle: compactTitle,
-                    isSideBySide: sideBySide,
-                    safeInsets: safeInsets,
-                    isScrubbing: $isScrubbing,
-                    zoom: zoom,
-                    showsZoom: showsZoom,
-                    onInteract: { noteInteraction() },
-                    onClose: onClose
-                )
             }
         }
         .environment(\.ccA2UISlot, model.slot)
@@ -165,15 +172,32 @@ struct CCLectureStageView: View {
         #endif
     }
 
-    private func transcriptPane(isFullPage: Bool, topInset: CGFloat, bottomInset: CGFloat) -> some View {
+    private func stageHUD(compactLandscape: Bool, compactTitle: Bool, isSideBySide: Bool, insets: EdgeInsets) -> some View {
+        CCStageHUDView(
+            model: model,
+            visible: hudVisible || hudPinned,
+            isCompactLandscape: compactLandscape,
+            compactTitle: compactTitle,
+            isSideBySide: isSideBySide,
+            safeInsets: insets,
+            isScrubbing: $isScrubbing,
+            zoom: zoom,
+            showsZoom: showsZoom,
+            onInteract: { noteInteraction() },
+            onClose: onClose
+        )
+    }
+
+    private func transcriptPane(topInset: CGFloat, bottomInset: CGFloat) -> some View {
         CCStageTranscriptView(
             fid: model.transcriptFid,
             text: model.transcriptText,
-            isFullPage: isFullPage,
             isPreamble: model.isPreamble,
             totalCount: model.totalCount,
             isLive: model.isLive,
             isPlayingThisFid: isPlayingTranscript,
+            pos: model.playPos,
+            dur: model.deckActive ? model.playDur : nil,
             topInset: topInset,
             bottomInset: bottomInset,
             onTap: { toggleHUD() }
@@ -514,6 +538,35 @@ private extension View {
         #else
         self
         #endif
+    }
+}
+
+/// 分屏布局右侧（Mac/横屏）或底部（竖屏 iPhone）的真实聊天控件：直接复用 `CCChatPage` ＋ `ChatInputView`，
+/// 保留文字输入、按住说话、附件与回复播控，并注入 `ccStageHighlight` 高亮正在念的那一段。
+private struct CCStageChatPane: View {
+    let model: CCLectureStageModel
+    let trailingInset: CGFloat
+    @FocusState private var keyboardFocus: Bool
+
+    var body: some View {
+        let slot = model.slot
+        CCChatPage(slot: slot, composerKey: "stage",
+                   followPlayingLineID: model.followPlayingLineID,
+                   embeddedInStage: true) {
+            ChatInputView(keyboardFocus: $keyboardFocus)
+        }
+        .environment(slot)
+        .environmentObject(slot.session)
+        .environment(\.ccStageHighlight, model.highlight)
+        #if os(macOS)
+        .environment(\.ccWide, true)
+        .background(CCMacLook.chat)
+        #else
+        .environment(\.ccWide, false)
+        .background(CCChatLook.background)
+        #endif
+        .padding(.trailing, trailingInset)
+        .clipped()
     }
 }
 

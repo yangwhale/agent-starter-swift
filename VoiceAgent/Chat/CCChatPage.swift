@@ -7,17 +7,24 @@ struct CCChatPage<Composer: View>: View {
     let slot: CCRoomSlot
     /// 输入栏那块要整个换掉的时机（见 `CCChatTimelineView.composerKey`）。
     var composerKey: AnyHashable = 0
+    /// 讲课画板分屏时自动滚向当前正在播放的行 id（`ccr-<fid>`）；普通聊天页为 nil。
+    var followPlayingLineID: String? = nil
+    /// 作为讲课画板内嵌副实例时置 true（iOS 上卸载时恢复主聊天列表的 `onArrival`）。
+    var embeddedInStage: Bool = false
     @ViewBuilder let composer: () -> Composer
     @State private var missing: CCQuoteSheetItem?
 
     var body: some View {
         Group {
             #if os(iOS)
-                CCChatTimelineView(slot: slot, composerKey: composerKey, composer: composer)
+                CCChatTimelineView(slot: slot, composerKey: composerKey,
+                                   followPlayingLineID: followPlayingLineID,
+                                   embeddedInStage: embeddedInStage,
+                                   composer: composer)
                     .ignoresSafeArea(.keyboard)
             #else
                 VStack(spacing: 0) {
-                    CCChatListMac(slot: slot)
+                    CCChatListMac(slot: slot, followPlayingLineID: followPlayingLineID)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     composer()
                 }
@@ -148,7 +155,9 @@ struct CCChatPage<Composer: View>: View {
     /// 往上翻着时新消息会把内容往上推（SwiftUI 列表挡不住，S5–S7 本期豁免，第二期换 `NSCollectionView`）。
     struct CCChatListMac: View {
         let slot: CCRoomSlot
+        var followPlayingLineID: String? = nil
         @State private var flash: String?
+        @State private var pendingFollowID: String?
         /// 滚动状态每帧都在变：放引用盒子里、不参与观察，不然每滚一帧整张列表（几百行数据）重算一遍。
         /// 界面要用的只有下面这个开关，变了才写。
         @State private var scrollBox = CCScrollStateBox()
@@ -302,6 +311,14 @@ struct CCChatPage<Composer: View>: View {
                                 if let id = tailRowID { proxy.scrollTo(id, anchor: .bottom) }
                             }
                             if hasRows, scrollState.following, !scrollState.pinnedToCard { scrollGuard.check() }
+                            if let pid = pendingFollowID, slot.feed.store.item(pid) != nil, !scrollGuard.userScrolling {
+                                pendingFollowID = nil
+                                let isTail = pid == lastRow?.id
+                                if !isTail { scrollState.jumpToMessage() }
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    proxy.scrollTo(pid, anchor: isTail ? .bottom : .center)
+                                }
+                            }
                         }
                         .onChange(of: slot.uiStore.arrival) { _, a in
                             guard let a else { return }
@@ -348,9 +365,31 @@ struct CCChatPage<Composer: View>: View {
                                 slot.uiStore.loadDemoCards(into: slot.feed)
                             }
                             scrollState.beginWidthTransition(until: ProcessInfo.processInfo.systemUptime + CCMacChatScrollState.widthSettleDuration)
-                            proxy.scrollTo(tailID, anchor: .bottom)
+                            if let fid = followPlayingLineID {
+                                if slot.feed.store.item(fid) != nil {
+                                    let isTail = fid == lastRow?.id
+                                    if !isTail { scrollState.jumpToMessage() }
+                                    proxy.scrollTo(fid, anchor: isTail ? .bottom : .center)
+                                } else {
+                                    pendingFollowID = fid
+                                    proxy.scrollTo(tailID, anchor: .bottom)
+                                }
+                            } else {
+                                proxy.scrollTo(tailID, anchor: .bottom)
+                            }
                             scrollGuard.check()
                             captureDemoSnapshotsIfRequested()
+                        }
+                        .onChange(of: followPlayingLineID) { _, id in
+                            guard let id else { pendingFollowID = nil; return }
+                            guard !scrollGuard.userScrolling else { pendingFollowID = nil; return }
+                            guard slot.feed.store.item(id) != nil else { pendingFollowID = id; return }
+                            pendingFollowID = nil
+                            let isTail = id == lastRow?.id
+                            if !isTail { scrollState.jumpToMessage() }
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                proxy.scrollTo(id, anchor: isTail ? .bottom : .center)
+                            }
                         }
                         .onChange(of: cardJump) { _, a in
                             guard let a else { return }

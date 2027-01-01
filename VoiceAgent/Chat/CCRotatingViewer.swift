@@ -144,27 +144,50 @@
             return presentStage(model, fallbackNode: nil, environment: environment, over: top)
         }
 
+        private static weak var activeHost: UIHostingController<AnyView>?
+
         private static func presentStage(
             _ model: CCLectureStageModel,
             fallbackNode: Node?,
             environment: EnvironmentValues,
             over top: UIViewController
         ) -> Bool {
-            let box = Box()
-            let view = CCRotating { insets in
-                CCLectureStageView(model: model, fallbackNode: fallbackNode, safeInsets: insets) {
-                    box.vc?.dismiss(animated: true)
+            if let existing = activeHost, !existing.isBeingDismissed, existing.presentingViewController != nil {
+                existing.rootView = makeStageRoot(model, fallbackNode: fallbackNode, environment: environment) {
+                    existing.dismiss(animated: true)
+                    if activeHost === existing { activeHost = nil }
                 }
-                .environment(\.self, environment)
+                return true
             }
-            .ignoresSafeArea()
-            .background(Color.black.ignoresSafeArea())
-            let host = UIHostingController(rootView: view)
+            let box = Box()
+            let root = makeStageRoot(model, fallbackNode: fallbackNode, environment: environment) {
+                box.vc?.dismiss(animated: true)
+                if activeHost === box.vc { activeHost = nil }
+            }
+            let host = UIHostingController(rootView: root)
             box.vc = host
+            activeHost = host
             host.modalPresentationStyle = .fullScreen
             host.view.backgroundColor = .black
             top.present(host, animated: true)
             return true
+        }
+
+        private static func makeStageRoot(
+            _ model: CCLectureStageModel,
+            fallbackNode: Node?,
+            environment: EnvironmentValues,
+            onClose: @escaping () -> Void
+        ) -> AnyView {
+            AnyView(
+                CCRotating { insets in
+                    CCLectureStageView(model: model, fallbackNode: fallbackNode, safeInsets: insets, onClose: onClose)
+                        .id(ObjectIdentifier(model))
+                        .environment(\.self, environment)
+                }
+                .ignoresSafeArea()
+                .background(Color.black.ignoresSafeArea())
+            )
         }
 
         private final class Box { weak var vc: UIViewController? }

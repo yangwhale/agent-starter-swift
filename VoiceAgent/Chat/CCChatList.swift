@@ -87,6 +87,7 @@
         var openSteps: ((CCStepsRoute) -> Void)?
         var openAttachment: ((CCAttachMeta) -> Bool)?
         var openLocalPage: ((URL) -> Void)?
+        var stageHighlight: CCStageHighlight? = nil
     }
 
     private struct CCChatEnvModifier: ViewModifier {
@@ -100,6 +101,7 @@
                 .environment(\.ccOpenSteps, env.openSteps)
                 .environment(\.ccOpenAttachment, env.openAttachment)
                 .environment(\.ccOpenLocalPage, env.openLocalPage)
+                .environment(\.ccStageHighlight, env.stageHighlight)
         }
     }
 
@@ -127,6 +129,10 @@
         private var loaded = false
         private var rowWidth: CGFloat = 0
         private var listenID: UUID?
+        var embeddedInStage = false
+        private var previousOnArrival: ((CCUISurfaceStore.Arrival) -> Void)?
+        private var lastFollowID: String?
+        private var pendingFollowID: String?
         private let sizer = UIHostingController(rootView: AnyView(EmptyView()))
         var composerView: AnyView
         private var composerHost: UIHostingController<AnyView>?
@@ -240,12 +246,54 @@
             setupCardHint()
             listenID = slot.feed.listen { [weak self] changes in self?.enqueue(changes) }
             observeWorking()
+            let prevArrival = slot.uiStore.onArrival
+            if embeddedInStage { previousOnArrival = prevArrival }
             slot.uiStore.onArrival = { [weak self] a in
+                if self?.embeddedInStage == true { prevArrival?(a) }
                 self?.arrivals.append(a)
                 self?.scheduleFlush()
             }
             NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillChange(_:)),
                                                    name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        }
+
+        func cleanup() {
+            if let id = listenID { slot.feed.unlisten(id); listenID = nil }
+            NotificationCenter.default.removeObserver(self)
+            if embeddedInStage {
+                slot.uiStore.onArrival = previousOnArrival
+                previousOnArrival = nil
+            }
+        }
+
+        func setFollowPlayingLine(_ id: String?) {
+            guard id != lastFollowID else { return }
+            lastFollowID = id
+            pendingFollowID = id
+            attemptFollowScroll(animated: loaded)
+        }
+
+        private func attemptFollowScroll(animated: Bool) {
+            guard collectionView != nil, let id = pendingFollowID,
+                  !collectionView.isTracking, !collectionView.isDragging, !collectionView.isDecelerating,
+                  let f = layout.frame(of: id) else { return }
+            pendingFollowID = nil
+            let isTail = id == committedIDs.last
+            let target = isTail ? maxOffset()
+                : min(max(f.midY - collectionView.bounds.height / 2, -collectionView.contentInset.top), maxOffset())
+            guard abs(collectionView.contentOffset.y - target) > 4 else { return }
+            pinned = nil
+            if !isTail { following = false }
+            if animated {
+                programmaticScroll = true
+                UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut], animations: {
+                    self.collectionView.contentOffset.y = target
+                }, completion: { _ in
+                    self.programmaticScroll = false
+                })
+            } else {
+                collectionView.contentOffset.y = target
+            }
         }
 
         /// 输入栏那块的内容换了（快捷回复条出现 / 消失）：同一个托管控制器换根视图（类型不变，里面的状态保留）。
@@ -668,7 +716,10 @@
                 if let t = target { collectionView.contentOffset.y = t }
                 collectionView.layoutIfNeeded()
             }
-            DispatchQueue.main.async { [weak self] in self?.layout.desiredOffsetY = nil }
+            DispatchQueue.main.async { [weak self] in
+                self?.layout.desiredOffsetY = nil
+                self?.attemptFollowScroll(animated: true)
+            }
         }
 
         private func maxOffset() -> CGFloat {
@@ -907,23 +958,36 @@
         let slot: CCRoomSlot
         /// 输入栏那块什么时候需要换（快捷回复条有没有）。别的变化输入栏自己观察，不换根视图。
         var composerKey: AnyHashable = 0
+        var followPlayingLineID: String? = nil
+        var embeddedInStage: Bool = false
         @ViewBuilder let composer: () -> Composer
         @Environment(\.ccWide) private var wide
         @Environment(\.ccOpenSteps) private var openSteps
         @Environment(\.ccOpenAttachment) private var openAttachment
         @Environment(\.ccOpenLocalPage) private var openLocalPage
+        @Environment(\.ccStageHighlight) private var stageHighlight
 
         func makeUIViewController(context: Context) -> CCChatListController {
-            let env = CCChatEnv(wide: wide, openSteps: openSteps, openAttachment: openAttachment, openLocalPage: openLocalPage)
+            let env = CCChatEnv(wide: wide, openSteps: openSteps, openAttachment: openAttachment,
+                                openLocalPage: openLocalPage, stageHighlight: stageHighlight)
             let c = CCChatListController(slot: slot, env: env, composer: AnyView(composer()))
+            c.embeddedInStage = embeddedInStage
             c.setInitialComposerKey(composerKey)
-            CCChatListRegistry.controllers[slot.name] = WeakController(c)
+            c.setFollowPlayingLine(followPlayingLineID)
+            CCChatListRegistry.push(c, for: slot.name)
             return c
         }
 
         func updateUIViewController(_ vc: CCChatListController, context: Context) {
-            vc.env = CCChatEnv(wide: wide, openSteps: openSteps, openAttachment: openAttachment, openLocalPage: openLocalPage)
+            vc.env = CCChatEnv(wide: wide, openSteps: openSteps, openAttachment: openAttachment,
+                               openLocalPage: openLocalPage, stageHighlight: stageHighlight)
             vc.setComposer(AnyView(composer()), key: composerKey)
+            vc.setFollowPlayingLine(followPlayingLineID)
+        }
+
+        static func dismantleUIViewController(_ vc: CCChatListController, coordinator: ()) {
+            CCChatListRegistry.pop(vc, for: vc.slot.name)
+            vc.cleanup()
         }
     }
 
@@ -932,10 +996,28 @@
         init(_ c: CCChatListController) { self.c = c }
     }
 
-    /// 发送、跳回原消息要找到这个房间正在显示的列表。
+    /// 发送、跳回原消息要找到这个房间正在显示的列表（栈式登记：画板分屏副实例关闭后自动退回主列表）。
     @MainActor
     enum CCChatListRegistry {
+        private static var stacks: [String: [WeakController]] = [:]
         static var controllers: [String: WeakController] = [:]
-        static func controller(_ room: String) -> CCChatListController? { controllers[room]?.c }
+
+        static func push(_ c: CCChatListController, for room: String) {
+            var list = (stacks[room] ?? []).filter { $0.c != nil && $0.c !== c }
+            list.append(WeakController(c))
+            stacks[room] = list
+            controllers[room] = WeakController(c)
+        }
+
+        static func pop(_ c: CCChatListController, for room: String) {
+            var list = (stacks[room] ?? []).filter { $0.c != nil && $0.c !== c }
+            stacks[room] = list
+            controllers[room] = list.last
+        }
+
+        static func controller(_ room: String) -> CCChatListController? {
+            if let last = stacks[room]?.reversed().first(where: { $0.c != nil })?.c { return last }
+            return controllers[room]?.c
+        }
     }
 #endif

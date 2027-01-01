@@ -360,3 +360,69 @@ struct CCStageHUDView: View {
         .accessibilityLabel(Text(verbatim: label))
     }
 }
+
+/// 分屏布局下遇到无 `show` 卡的段落时：不重复画文字页、不留空图区，由聊天控件占满整窗，顶部仅留这条精简栏。
+struct CCStageSplitTextBar: View {
+    let model: CCLectureStageModel
+    let isSideBySide: Bool
+    let safeInsets: EdgeInsets
+    let onClose: () -> Void
+
+    private static let barBG = Color(red: 0x20 / 255.0, green: 0x21 / 255.0, blue: 0x24 / 255.0)
+    private static let accent = Color(red: 0x4C / 255.0, green: 0x8B / 255.0, blue: 0xF5 / 255.0)
+
+    var body: some View {
+        let isPlaying = model.playStatus == .playing && model.deckActive
+        let title = model.isPreamble ? "本轮导语" : (model.deckActive ? "文字讲解 · 等待下一张图" : "文字讲稿")
+        let splitIcon = isSideBySide ? "rectangle.split.2x1.fill" : "rectangle.split.1x2.fill"
+        HStack(spacing: 10) {
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: "关闭"))
+
+            Text(verbatim: title)
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+
+            Spacer(minLength: 8)
+
+            if model.hasAnyAudioBinding {
+                Button { model.primaryPlayPause() } label: {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(Color.white.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: isPlaying ? "暂停" : "播放"))
+            }
+
+            Button { model.toggleLayout() } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: splitIcon).font(.system(size: 12, weight: .semibold))
+                    Text(verbatim: "布局：分屏").font(.system(size: 12, weight: .semibold))
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(Capsule().fill(Self.accent))
+            }
+            .buttonStyle(.plain)
+            #if os(macOS)
+            .help(Text(verbatim: "切换布局：仅图（T）"))
+            #endif
+            .accessibilityLabel(Text(verbatim: "布局：分屏，切换为仅图"))
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .padding(.top, safeInsets.top)
+        .padding(.leading, safeInsets.leading)
+        .padding(.trailing, safeInsets.trailing)
+        .background(Self.barBG)
+    }
+}

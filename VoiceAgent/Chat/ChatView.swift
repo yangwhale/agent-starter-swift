@@ -1366,6 +1366,7 @@ struct CCChatRowView: View {
     var flash = false
 
     @Environment(\.ccWide) private var wide
+    @Environment(\.ccStageHighlight) private var stageHighlight
     @ScaledMetric(relativeTo: .body) private var bodySize = CCChatType.bodySize
     private var bodyLineSpacing: CGFloat { CCChatType.lineSpacing(for: bodySize) }
 
@@ -1656,6 +1657,7 @@ struct CCChatRowView: View {
 
     private var agentBubble: some View {
         let fid: String? = item.id.hasPrefix("ccr-") ? String(item.id.dropFirst(4)) : nil
+        let isStagePlaying = fid.map { stageHighlight?.matches($0) == true } ?? false
         let q = quoteAction(CCQuoteRules.make(line: line, botName: CCBotName.display(slot.name)))
         let turn = self.turn
         return CCHoverReader { hovering in
@@ -1663,10 +1665,15 @@ struct CCChatRowView: View {
                 botAvatar
                 CCMaxWidth(max: bubbleLimit) {
                     VStack(alignment: .leading, spacing: 2 * .grid) {
-                        CCBubbleText(text: item.text,
-                                     style: .init(size: bodySize, lineSpacing: bodyLineSpacing, color: bodyColor, markdown: true),
-                                     copyAll: CCCopyRules.text(item.text), quote: q,
-                                     react: reactAction, reacted: item.reactions ?? [])
+                        if isStagePlaying, let stageHighlight, !item.text.contains("```") {
+                            CCStageHighlightedBubbleText(highlight: stageHighlight, text: item.text,
+                                                         size: bodySize, lineSpacing: bodyLineSpacing, color: bodyColor)
+                        } else {
+                            CCBubbleText(text: item.text,
+                                         style: .init(size: bodySize, lineSpacing: bodyLineSpacing, color: bodyColor, markdown: true),
+                                         copyAll: CCCopyRules.text(item.text), quote: q,
+                                         react: reactAction, reacted: item.reactions ?? [])
+                        }
                         // 播放控制只挂在有 fid 的回复上（G8：不再把「最后一条」当成正在播的那条）
                         if fid != nil || turn != nil {
                             HStack(spacing: CCHitRules.Reply.tailGap(CCHitRules.current)) {
@@ -1683,6 +1690,13 @@ struct CCChatRowView: View {
                 .padding(.horizontal, CCChatType.bubblePadH)
                 .padding(.vertical, CCChatType.bubblePadV)
                 .ccBubble(theirs, tailLeft: true)
+                .overlay {
+                    if isStagePlaying {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Color.accentColor.opacity(0.65), lineWidth: 1.5)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .ccSelectableBubble(copy: CCCopyRules.text(item.text), quote: q)
                 Spacer(minLength: Self.trailingGap)
             }

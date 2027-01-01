@@ -1,6 +1,32 @@
 import Foundation
 import Observation
 
+/// 驱动聊天流内「正在念的那一条」的按进度估算高亮；单独作为 `@Observable` 对象，
+/// 使非当前行的聊天消息只在 `fid`/`active` 切换时失效，不随 250ms `pos` 重绘。
+@MainActor
+@Observable
+final class CCStageHighlight {
+    var fid: String = ""
+    var pos: Double = 0
+    var dur: Double?
+    var active: Bool = false
+
+    func matches(_ candidateFid: String) -> Bool {
+        active && !fid.isEmpty && fid == candidateFid
+    }
+
+    func update(fid: String, pos: Double, dur: Double?, active: Bool) {
+        if self.fid != fid { self.fid = fid }
+        if self.active != active { self.active = active }
+        if self.dur != dur { self.dur = dur }
+        if abs(self.pos - pos) >= 0.05 || pos == 0 { self.pos = pos }
+    }
+
+    func clear() {
+        update(fid: "", pos: 0, dur: nil, active: false)
+    }
+}
+
 /// 动态讲课画板状态模型：直接投影 `CCPlaySyncDriver` 的 `STATE.fid`，实现多端零漂移锁步跟播。
 @MainActor
 @Observable
@@ -25,10 +51,34 @@ final class CCLectureStageModel {
     /// 当前页（文字页或当前幻灯片）对应的回复 `fid` 与正文（来自 `ccr-<fid>` 影子行）。
     private(set) var transcriptFid: String = ""
     private(set) var transcriptText: String = ""
+    @ObservationIgnored let highlight = CCStageHighlight()
 
     @ObservationIgnored private var pendingSince: Double?
     @ObservationIgnored private var alreadyPulledFid: String?
     @ObservationIgnored private var fetchedTextFids: Set<String> = []
+    @ObservationIgnored private var holdsSplitDraft = false
+    private static var splitDraftCount: [String: Int] = [:]
+    private static var savedMainDraft: [String: CCDraftBridge] = [:]
+
+    private func acquireSplitDraft() {
+        guard !holdsSplitDraft else { return }
+        holdsSplitDraft = true
+        let n = Self.splitDraftCount[slot.name, default: 0]
+        if n == 0, let d = slot.draft { Self.savedMainDraft[slot.name] = d }
+        Self.splitDraftCount[slot.name] = n + 1
+    }
+
+    private func releaseSplitDraft() {
+        guard holdsSplitDraft else { return }
+        holdsSplitDraft = false
+        let n = max(0, Self.splitDraftCount[slot.name, default: 0] - 1)
+        Self.splitDraftCount[slot.name] = n
+        if n == 0 {
+            if let prev = Self.savedMainDraft.removeValue(forKey: slot.name) {
+                slot.draft = prev
+            }
+        }
+    }
     @ObservationIgnored private var pendingTask: Task<Void, Never>?
     @ObservationIgnored private var progressTask: Task<Void, Never>?
     @ObservationIgnored private var feedToken: UUID?
@@ -44,6 +94,7 @@ final class CCLectureStageModel {
         self.deck = deck
         self.staticFallback = staticFallback
         self.layout = CCStore.stageLayout
+        if self.layout == .split { acquireSplitDraft() }
         reloadSlides()
         let snap = readPlayback()
         applyPlaybackFields(snap)
@@ -97,6 +148,8 @@ final class CCLectureStageModel {
         pendingTask = nil
         progressTask?.cancel()
         progressTask = nil
+        highlight.clear()
+        releaseSplitDraft()
     }
 
     var visibleIndex: Int? {
@@ -141,10 +194,18 @@ final class CCLectureStageModel {
         slides.contains { !$0.fid.isEmpty } || !playingFid.isEmpty || !(activeTextFid ?? "").isEmpty
     }
 
+    /// 分屏聊天流自动滚向的当前行 id（仅在 `following` 且房间在播/暂停时跟随）。
+    var followPlayingLineID: String? {
+        guard mode == .following, roomActive else { return nil }
+        return "ccr-\(playingFid)"
+    }
+
     // MARK: - 用户操作
 
     func toggleLayout() {
-        layout = layout.toggled
+        let next = layout.toggled
+        if next == .split { acquireSplitDraft() } else { releaseSplitDraft() }
+        layout = next
         CCStore.stageLayout = layout
         refreshTranscript()
     }
@@ -407,6 +468,8 @@ final class CCLectureStageModel {
         if playingFid != s.fid { playingFid = s.fid }
         if playDur != s.dur { playDur = s.dur }
         if abs(playPos - s.pos) >= 0.05 || s.pos == 0 { playPos = s.pos }
+        let active = s.st != .idle && !s.fid.isEmpty
+        highlight.update(fid: active ? s.fid : "", pos: s.pos, dur: s.dur, active: active)
     }
 
     private func fidDeckRelation(_ fid: String) -> (belongs: Bool, beforeFirst: Bool) {

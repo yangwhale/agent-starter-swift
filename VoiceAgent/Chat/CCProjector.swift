@@ -144,6 +144,10 @@
         override func cancelOperation(_: Any?) { performClose(nil) }
 
         override func keyDown(with event: NSEvent) {
+            if firstResponder is NSTextView {
+                super.keyDown(with: event)
+                return
+            }
             let noMods = event.modifierFlags.intersection([.command, .option, .control]).isEmpty
             if noMods, event.charactersIgnoringModifiers?.lowercased() == "t", let onToggleLayout {
                 onToggleLayout()
