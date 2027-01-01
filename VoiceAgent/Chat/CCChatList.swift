@@ -245,6 +245,21 @@
                 h.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
                 h.view.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
             ])
+            if embeddedInStage {
+                // 画板通过 CCRotating 全屏展示并清除了 safeAreaRegions，collectionView 会延到底部安全区；
+                // 在输入栏下方与底部安全区之间补一块不透明底条（位于列表之上、输入栏之下，不遮挡向下错开的 CCPhoneStatusFootnote）。
+                let backdrop = UIView()
+                backdrop.backgroundColor = UIColor(CCChatLook.inputBar)
+                backdrop.isUserInteractionEnabled = false
+                backdrop.translatesAutoresizingMaskIntoConstraints = false
+                view.insertSubview(backdrop, belowSubview: h.view)
+                NSLayoutConstraint.activate([
+                    backdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                    backdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                    backdrop.topAnchor.constraint(equalTo: h.view.bottomAnchor),
+                    backdrop.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                ])
+            }
             h.didMove(toParent: self)
             composerHost = h
             setupJumpButton()
