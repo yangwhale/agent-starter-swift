@@ -1193,7 +1193,10 @@ private struct CCShell: View {
                         reconnectingPill(retry)
                     }
                 } else if let error = active.connectionError, !active.isConnected {
-                    ErrorView(error: error, room: active.name) { active.session.dismissError() }
+                    ErrorView(error: error, room: active.name) {
+                        active.clearConnectFailure()
+                        active.session.dismissError()
+                    }
                 }
 
                 if let agentError = active.agentError, !active.isConnected {

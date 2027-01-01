@@ -38,7 +38,7 @@ struct CloseCrabTokenSource: TokenSourceConfigurable {
         }
 
         let baseURL: String
-        let secret: String
+        let localSecret: String?
         let allowSignalOverride: Bool
         #if os(macOS)
             if isLocal {
@@ -49,16 +49,16 @@ struct CloseCrabTokenSource: TokenSourceConfigurable {
                     throw CCTokenError(err)
                 }
                 baseURL = local.baseURL
-                secret = local.secret
+                localSecret = local.secret
                 allowSignalOverride = false
             } else {
                 baseURL = CCStore.baseURL
-                secret = CCStore.sharedSecret
+                localSecret = nil
                 allowSignalOverride = true
             }
         #else
             baseURL = CCStore.baseURL
-            secret = CCStore.sharedSecret
+            localSecret = nil
             allowSignalOverride = true
         #endif
 
@@ -68,12 +68,20 @@ struct CloseCrabTokenSource: TokenSourceConfigurable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = Data("{}".utf8)
         req.timeoutInterval = 15
-        for (k, v) in CCEndpoint.signedHeaders(scope: room, secret: secret) {
-            req.setValue(v, forHTTPHeaderField: k)
-        }
 
-        let (data, response) = try await URLSession.shared.data(for: req)
-        try CCEndpoint.checkStatus(response, body: data, what: "token 服务")
+        let data: Data
+        if let localSecret {
+            // 本机一键版不启用设备表，固定走旧签法、不发 X-CC-Device。
+            for (k, v) in CCEndpoint.signedHeaders(scope: room, secret: localSecret) {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+            let (raw, response) = try await URLSession.shared.data(for: req)
+            try CCEndpoint.checkStatus(response, body: raw, what: "token 服务")
+            data = raw
+        } else {
+            let (raw, _) = try await CCEndpoint.sendOnlineSigned(req, scope: room, what: "token 服务")
+            data = raw
+        }
 
         let decoded = try JSONDecoder().decode(CamelCaseResponse.self, from: data)
 
@@ -107,8 +115,26 @@ struct CloseCrabTokenSource: TokenSourceConfigurable {
     }
 }
 
-struct CCTokenError: LocalizedError {
+nonisolated struct CCTokenError: LocalizedError, Sendable {
     let message: String
-    init(_ message: String) { self.message = message }
+    let statusCode: Int?
+    let kind: CCDeviceAuthRules.ErrorKind
+    let shouldRetry: Bool
+    let requiresRepairing: Bool
+
+    init(
+        _ message: String,
+        statusCode: Int? = nil,
+        kind: CCDeviceAuthRules.ErrorKind = .other,
+        shouldRetry: Bool = true,
+        requiresRepairing: Bool = false
+    ) {
+        self.message = message
+        self.statusCode = statusCode
+        self.kind = kind
+        self.shouldRetry = shouldRetry
+        self.requiresRepairing = requiresRepairing
+    }
+
     var errorDescription: String? { message }
 }

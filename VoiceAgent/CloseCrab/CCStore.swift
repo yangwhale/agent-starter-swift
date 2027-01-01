@@ -62,10 +62,13 @@ nonisolated enum CCStore {
         static let forceRelay = "cc.rtc.forceRelay"
         /// 讲课画板布局（默认 `"media"` 仅图，`"split"` 分屏图加文字）。
         static let stageLayout = "cc.stage.layout"
+        /// 按设备签发取票的设备 ID（非密钥，见 `docs/livekit-cross-end-contract.md` §5i）。
+        static let deviceID = "cc.deviceID"
     }
 
     private static let keychainService = "com.higcp.closecrab.voice"
     private static let keychainAccount = "sharedSecret"
+    private static let deviceSecretAccount = "deviceSecret"
 
     // MARK: - 普通设置
 
@@ -464,6 +467,106 @@ nonisolated enum CCStore {
         return "online=\(v(Key.onlineRooms));room=\(v(Key.room));idle=\(v(Key.idleSleepMinutes));muted=\(v(Key.mutedRooms));voiceMode=\(v(Key.voiceMode));gestures=\(v(Key.headGestureNod)),\(v(Key.headGestureShake)),\(v(Key.headGestureWobble)),\(v(Key.headGestureCircle))"
     }
 
+    // MARK: - 按设备密钥（Keychain，ThisDeviceOnly，不同步）
+
+    private static let deviceSecretLock = NSLock()
+    private nonisolated(unsafe) static var deviceSecretCache: String?
+    private nonisolated(unsafe) static var deviceSecretSaveErrorStorage: String?
+
+    static var deviceSecretSaveError: String? {
+        deviceSecretLock.withLock { deviceSecretSaveErrorStorage }
+    }
+
+    /// 当前已配对的设备 ID（空串表示未配对，走旧共享密钥过渡路径）。
+    static var deviceID: String {
+        nonEmpty(UserDefaults.standard.string(forKey: Key.deviceID)) ?? ""
+    }
+
+    /// 只有 `deviceID` 非空时才读 Keychain，避免未配对设备触发额外钥匙串弹窗。
+    static var deviceSecret: String {
+        guard !deviceID.isEmpty else { return "" }
+        return deviceSecretLock.withLock {
+            if let cached = deviceSecretCache { return cached }
+            let value = newestSecretAccount(base: deviceSecretAccount, nonSynchronizable: true)
+                .flatMap { readSecret(account: $0, nonSynchronizable: true) } ?? ""
+            deviceSecretCache = value
+            return value
+        }
+    }
+
+    static var deviceCredentials: (deviceID: String, secret: String)? {
+        let id = deviceID
+        guard !id.isEmpty else { return nil }
+        let secret = deviceSecret
+        guard !secret.isEmpty else { return nil }
+        return (id, secret)
+    }
+
+    static var isDevicePaired: Bool {
+        deviceCredentials != nil
+    }
+
+    /// 校验并保存设备配对信息。密钥落盘失败时不更新 `deviceID`，返回错误文案；成功返回 `nil`。
+    @discardableResult
+    static func saveDevicePairing(deviceID rawID: String, secret rawSecret: String) -> String? {
+        switch CCDeviceAuthRules.validateManual(deviceID: rawID, secret: rawSecret) {
+        case let .failure(err):
+            return err.localizedDescription
+        case let .success(pairing):
+            return deviceSecretLock.withLock {
+                deviceSecretSaveErrorStorage = nil
+                let data = Data(pairing.secret.utf8)
+
+                if let account = newestSecretAccount(base: deviceSecretAccount, nonSynchronizable: true) {
+                    let status = SecItemUpdate(
+                        secretQuery(account: account, nonSynchronizable: true) as CFDictionary,
+                        [
+                            kSecValueData as String: data,
+                            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+                        ] as CFDictionary
+                    )
+                    if status == errSecSuccess {
+                        deviceSecretCache = pairing.secret
+                        UserDefaults.standard.set(pairing.deviceID, forKey: Key.deviceID)
+                        return nil
+                    }
+                }
+
+                var account = deviceSecretAccount
+                if !secretAccounts(base: deviceSecretAccount, nonSynchronizable: true).isEmpty {
+                    SecItemDelete(secretQuery(account: deviceSecretAccount, nonSynchronizable: true) as CFDictionary)
+                    if readSecret(account: deviceSecretAccount, nonSynchronizable: true) != nil {
+                        account = "\(deviceSecretAccount).\(Int(Date().timeIntervalSince1970))"
+                    }
+                }
+                var add = secretQuery(account: account, nonSynchronizable: true)
+                add[kSecValueData as String] = data
+                add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                let status = SecItemAdd(add as CFDictionary, nil)
+                if status != errSecSuccess {
+                    let reason = (SecCopyErrorMessageString(status, nil) as String?) ?? "OSStatus \(status)"
+                    let msg = "设备密钥没存进 Keychain（\(reason)）。"
+                    deviceSecretSaveErrorStorage = msg
+                    return msg
+                }
+                deviceSecretCache = pairing.secret
+                UserDefaults.standard.set(pairing.deviceID, forKey: Key.deviceID)
+                return nil
+            }
+        }
+    }
+
+    static func clearDevicePairing() {
+        deviceSecretLock.withLock {
+            deviceSecretCache = ""
+            deviceSecretSaveErrorStorage = nil
+            UserDefaults.standard.removeObject(forKey: Key.deviceID)
+            for account in secretAccounts(base: deviceSecretAccount, nonSynchronizable: true) {
+                SecItemDelete(secretQuery(account: account, nonSynchronizable: true) as CFDictionary)
+            }
+        }
+    }
+
     // MARK: - 共享密钥（Keychain）
 
     /// 这把密钥能换到任意白名单房间的 token，等于一把进所有助理房间的钥匙，
@@ -555,16 +658,20 @@ nonisolated enum CCStore {
         }
     }
 
-    private static func secretQuery(account: String) -> [String: Any] {
-        [
+    private static func secretQuery(account: String, nonSynchronizable: Bool = false) -> [String: Any] {
+        var q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
             kSecAttrAccount as String: account,
         ]
+        if nonSynchronizable {
+            q[kSecAttrSynchronizable as String] = kCFBooleanFalse as Any
+        }
+        return q
     }
 
-    private static func readSecret(account: String) -> String? {
-        var query = secretQuery(account: account)
+    private static func readSecret(account: String, nonSynchronizable: Bool = false) -> String? {
+        var query = secretQuery(account: account, nonSynchronizable: nonSynchronizable)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
@@ -635,13 +742,16 @@ nonisolated enum CCStore {
         }
     #endif
 
-    private static func secretEntries(base: String = keychainAccount) -> [(account: String, modified: Date)] {
-        let query: [String: Any] = [
+    private static func secretEntries(base: String = keychainAccount, nonSynchronizable: Bool = false) -> [(account: String, modified: Date)] {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
             kSecReturnAttributes as String: true,
             kSecMatchLimit as String: kSecMatchLimitAll,
         ]
+        if nonSynchronizable {
+            query[kSecAttrSynchronizable as String] = kCFBooleanFalse as Any
+        }
         var items: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &items) == errSecSuccess,
               let list = items as? [[String: Any]]
@@ -654,12 +764,12 @@ nonisolated enum CCStore {
         }
     }
 
-    private static func secretAccounts(base: String = keychainAccount) -> [String] {
-        secretEntries(base: base).map(\.account)
+    private static func secretAccounts(base: String = keychainAccount, nonSynchronizable: Bool = false) -> [String] {
+        secretEntries(base: base, nonSynchronizable: nonSynchronizable).map(\.account)
     }
 
-    private static func newestSecretAccount(base: String = keychainAccount) -> String? {
-        secretEntries(base: base).max { $0.modified < $1.modified }?.account
+    private static func newestSecretAccount(base: String = keychainAccount, nonSynchronizable: Bool = false) -> String? {
+        secretEntries(base: base, nonSynchronizable: nonSynchronizable).max { $0.modified < $1.modified }?.account
     }
 
     // MARK: -

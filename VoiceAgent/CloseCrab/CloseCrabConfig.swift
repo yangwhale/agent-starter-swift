@@ -9,9 +9,27 @@ import SwiftUI
 final class CloseCrabConfig {
     static let shared = CloseCrabConfig()
 
+    struct PairFeedback: Equatable {
+        let message: String
+        let isError: Bool
+    }
+
     var baseURL: String { didSet { CCStore.baseURL = baseURL } }
     var signalURL: String { didSet { CCStore.signalURL = signalURL } }
-    var sharedSecret: String { didSet { CCStore.sharedSecret = sharedSecret } }
+    var sharedSecret: String {
+        didSet {
+            guard !isLoadingSharedSecret else { return }
+            CCStore.sharedSecret = sharedSecret
+        }
+    }
+    @ObservationIgnored private var sharedSecretLoaded = false
+    @ObservationIgnored private var isLoadingSharedSecret = false
+
+    private(set) var deviceID: String
+    private(set) var isDevicePaired: Bool
+    var pendingPairFeedback: PairFeedback?
+    /// 设备配对或解绑后通知 `CCRooms` 重置鉴权阻塞并重连线上房间（单订阅者，同 `onSelectionChanged`）。
+    var onAuthChanged: (() -> Void)?
     /// 「勾了哪几个」或者「当前是谁」变了就叫一声。
     ///
     /// ⚠️ **这是替掉 `CCRooms` 原来那条 `config.objectWillChange` 订阅的。**
@@ -102,7 +120,18 @@ final class CloseCrabConfig {
     private init() {
         baseURL = CCStore.baseURL
         signalURL = CCStore.signalURL
-        sharedSecret = CCStore.sharedSecret
+        let savedDeviceID = CCStore.deviceID
+        let paired = !savedDeviceID.isEmpty && CCStore.isDevicePaired
+        deviceID = savedDeviceID
+        isDevicePaired = paired
+        if paired {
+            // 已配对时不在启动阶段读取旧共享密钥，避免 macOS ad-hoc 构建额外触发一次钥匙串授权。
+            sharedSecret = ""
+            sharedSecretLoaded = false
+        } else {
+            sharedSecret = CCStore.sharedSecret
+            sharedSecretLoaded = true
+        }
         room = CCStore.room
         onlineRooms = CCStore.onlineRooms
         voiceProcessing = CCStore.voiceProcessing
@@ -137,6 +166,70 @@ final class CloseCrabConfig {
         if r != room { room = r }
         syncOnline()
         return changed
+    }
+
+    func loadSharedSecretIfNeeded() {
+        guard !sharedSecretLoaded else { return }
+        sharedSecretLoaded = true
+        isLoadingSharedSecret = true
+        sharedSecret = CCStore.sharedSecret
+        isLoadingSharedSecret = false
+    }
+
+    /// 校验并落盘设备配对信息。成功返回 `nil` 并刷新名单与线上连接；失败返回错误文案。
+    @discardableResult
+    func pairDevice(deviceID rawID: String, secret rawSecret: String) -> String? {
+        if let err = CCStore.saveDevicePairing(deviceID: rawID, secret: rawSecret) {
+            return err
+        }
+        deviceID = CCStore.deviceID
+        isDevicePaired = CCStore.isDevicePaired
+        CCDiagLog.log("CCAuth", "已配对设备：device=\(deviceID)")
+        onAuthChanged?()
+        Task { await CCRoomDirectory.shared.refresh() }
+        return nil
+    }
+
+    func applyPairLink(_ raw: String) -> PairFeedback {
+        switch CCDeviceAuthRules.parsePairURL(raw) {
+        case let .failure(err):
+            return PairFeedback(message: err.localizedDescription, isError: true)
+        case let .success(pairing):
+            if let saveErr = pairDevice(deviceID: pairing.deviceID, secret: pairing.secret) {
+                return PairFeedback(message: saveErr, isError: true)
+            }
+            return PairFeedback(message: "已配对设备 \(pairing.deviceID)", isError: false)
+        }
+    }
+
+    func clearDevicePairing() {
+        let prev = deviceID
+        CCStore.clearDevicePairing()
+        deviceID = ""
+        isDevicePaired = false
+        loadSharedSecretIfNeeded()
+        CCDiagLog.log("CCAuth", "已取消设备配对（原 device=\(prev.isEmpty ? "-" : prev)）")
+        onAuthChanged?()
+        Task { await CCRoomDirectory.shared.refresh() }
+    }
+
+    /// 处理外部 `closecrab://pair?...` 链接。日志中绝不记录完整 URL 或密钥。
+    @discardableResult
+    func handleIncomingURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == CCDeviceAuthRules.urlScheme else { return false }
+        switch CCDeviceAuthRules.parsePairURL(url) {
+        case let .failure(err):
+            CCDiagLog.log("CCAuth", "忽略无效配对链接：\(err.localizedDescription)")
+            pendingPairFeedback = PairFeedback(message: err.localizedDescription, isError: true)
+        case let .success(pairing):
+            if let saveErr = pairDevice(deviceID: pairing.deviceID, secret: pairing.secret) {
+                CCDiagLog.log("CCAuth", "配对链接落盘失败（device=\(pairing.deviceID)）：\(saveErr)")
+                pendingPairFeedback = PairFeedback(message: saveErr, isError: true)
+            } else {
+                pendingPairFeedback = PairFeedback(message: "已配对设备 \(pairing.deviceID)", isError: false)
+            }
+        }
+        return true
     }
 
     /// 拉到新名单之后更新本地缓存，顺带校一次当前选择。

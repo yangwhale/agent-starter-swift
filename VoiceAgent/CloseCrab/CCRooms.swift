@@ -353,6 +353,14 @@ final class CCRoomSlot: Identifiable {
     /// 自己连（`connectWithoutMic`）失败的原因。不走 `session.start()` 之后
     /// `session.error` 不再被写，错误条改读这一份。
     private var connectFailure: Error?
+    /// 403 等鉴权被拒后禁止自动重连，避免反复重试触发限流；用户重新配对或手动点「开始」时解除。
+    private(set) var authRetryBlocked = false
+
+    func clearConnectFailure(unblockAuth: Bool = false) {
+        connectFailure = nil
+        if unblockAuth { authRetryBlocked = false }
+        scheduleRefresh()
+    }
     /// `<room>-speaker` 参与者属性镜像（变了才写，供 `@Observable` 精确追踪 `cc.caps` / `cc.lecture_media`）。
     private(set) var serverCapsRaw: String = ""
     private(set) var serverLectureMediaAttr: String = ""
@@ -719,9 +727,11 @@ final class CCRoomSlot: Identifiable {
             try await session.room.connect(url: r.serverURL.absoluteString, token: r.participantToken,
                                            connectOptions: connectOptions)
             connectFailure = nil
+            authRetryBlocked = false
             CCDiagLog.shared.write("CCRooms", "\(name) 连上（共 \(ms())ms）")
         } catch {
             connectFailure = error
+            authRetryBlocked = !isLocal && (error as? CCTokenError)?.shouldRetry == false
             CCDiagLog.log("CCRooms", "\(name) 连接失败：\(error.localizedDescription)（\(CCDiagLog.describe(error))，\(ms())ms）")
         }
         scheduleRefresh()
@@ -1006,6 +1016,7 @@ final class CCRooms {
         //    「即将改变」）；`didSet` 回调触发时值已经是新的，**不用跳**。
         //    而且范围收窄了：改背景图、拨震动开关不会再来跑一遍 sync()。
         config.onSelectionChanged = { [weak self] in self?.sync() }
+        config.onAuthChanged = { [weak self] in self?.handleAuthChanged() }
         // 语音处理是全局设置，但每个房间有自己的麦克风轨 —— 这里一处订阅、
         // 扇给全部槽位。比「每个 AudioOptions 各订一份」少 N-1 个订阅者，
         // 而且新建的槽位不会漏（它的初值本来就从 CCStore 读）。
@@ -1127,6 +1138,9 @@ final class CCRooms {
         #endif
         wantConnected = true
         sync()
+        for slot in slots where !slot.isLocal && slot.authRetryBlocked {
+            slot.clearConnectFailure(unblockAuth: true)
+        }
         // 并发连，不要一个个排队 —— 六个房间串行连，最后一个要等到天荒地老。
         await withTaskGroup(of: Void.self) { group in
             for slot in slots where !slot.session.isConnected {
@@ -1217,11 +1231,10 @@ final class CCRooms {
         //    总闸是幂等的，多跑一次不花什么。
         enforceGlobalMic(foreground: true)
         connecting.remove(slot.name)
-        CCDiagLog.shared.write("CCRooms", "\(slot.name) 连接流程结束：\(slot.session.isConnected ? "连着" : "没连上 → 交给重连循环")"
+        CCDiagLog.shared.write("CCRooms", "\(slot.name) 连接流程结束：\(slot.session.isConnected ? "连着" : (slot.authRetryBlocked ? "鉴权被拒，停止自动重试" : "没连上 → 交给重连循环"))"
             + " \(CCDiagLog.roomState(slot.session.room, bot: CCVoiceNoteRules.speakerIdentity(room: slot.name)))")
-        // 没连上（网络不通、取 token 失败）：交给重连循环。
-        // 如果本来就是重连循环调进来的，那条循环还在，这里的调用会被它挡掉。
-        if !slot.session.isConnected { scheduleReconnect(slot) }
+        // 没连上（网络不通、取 token 失败）：交给重连循环；403 等鉴权被拒不自动重试。
+        if !slot.session.isConnected, !slot.authRetryBlocked { scheduleReconnect(slot) }
     }
 
     // MARK: - 断线重连
@@ -1234,10 +1247,11 @@ final class CCRooms {
         let name = slot.name
         // 必须还在名单里：退掉一个房间时 `sync()` 会异步 `end()` 它，
         // 那一下同样触发「断线」回调 —— 不挡的话，刚退掉的房间会被自己连回来。
-        guard wantConnected, reconnectTasks[name] == nil,
+        guard wantConnected, reconnectTasks[name] == nil, !slot.authRetryBlocked,
               slots.contains(where: { $0 === slot }) else {
             // 「决定不重连」的原因（诊断日志，12-21）
             let why = !wantConnected ? "用户没在连（挂断 / 闲置休眠）"
+                : slot.authRetryBlocked ? "鉴权被拒，等待重新配对"
                 : reconnectTasks[name] != nil ? "已有重连循环在跑" : "房间已不在名单"
             CCDiagLog.shared.write("CCReconnect", "\(name) 不起新的重连循环：\(why)")
             return
@@ -1277,6 +1291,10 @@ final class CCRooms {
                 await self.connectAwait(slot)
                 if slot.session.isConnected {
                     CCDiagLog.log("CCReconnect", "\(name) 第 \(attempt + 1) 次重连成功")
+                    break
+                }
+                if slot.authRetryBlocked {
+                    CCDiagLog.log("CCReconnect", "\(name) 第 \(attempt + 1) 次重连遭鉴权拒绝，停止自动重试")
                     break
                 }
                 CCDiagLog.shared.write("CCReconnect", "\(name) 第 \(attempt + 1) 次重连没连上")
@@ -1325,7 +1343,7 @@ final class CCRooms {
         }
         CCDiagLog.shared.write("CCReconnect", "踢一下（\(reason)）："
             + slots.map { "\($0.name)=\($0.session.room.connectionState)\(connecting.contains($0.name) ? "/连接中" : "")" }.joined(separator: " "))
-        for slot in slots where !slot.session.isConnected && !connecting.contains(slot.name) {
+        for slot in slots where !slot.session.isConnected && !connecting.contains(slot.name) && !slot.authRetryBlocked {
             CCDiagLog.log("CCReconnect", "\(slot.name) 立刻重连（\(reason)）")
             cancelReconnect(slot.name)
             scheduleReconnect(slot, immediate: true)
@@ -1566,6 +1584,21 @@ final class CCRooms {
         // ⛔ 这里原来还有一句 objectWillChange.send()。不需要了 ——
         //    `slot.isMuted` 现在是 @Observable 属性，读它的方块会自己更新，
         //    而不读它的那些不会被打扰。
+    }
+
+    private func handleAuthChanged() {
+        for slot in slots where !slot.isLocal {
+            slot.clearConnectFailure(unblockAuth: true)
+        }
+        guard wantConnected else { return }
+        for slot in slots where !slot.isLocal {
+            if slot.session.isConnected {
+                forceRejoin(slot, reason: "设备配对已更新")
+            } else if !connecting.contains(slot.name) {
+                cancelReconnect(slot.name)
+                scheduleReconnect(slot, immediate: true)
+            }
+        }
     }
 
     #if os(macOS)

@@ -652,8 +652,10 @@ struct CCConnectionStatus: View {
     private var directory: CCRoomDirectory { .shared }
 
     var body: some View {
-        if config.sharedSecret.isEmpty {
-            Text(verbatim: "未填密钥").foregroundStyle(.red)
+        if !config.isDevicePaired, config.sharedSecret.isEmpty {
+            Text(verbatim: "未配对").foregroundStyle(.red)
+        } else if directory.lastErrorRequiresRepairing {
+            Text(verbatim: "请重新配对").foregroundStyle(.red)
         } else if directory.lastError != nil {
             Text(verbatim: "用的缓存").foregroundStyle(.orange)
         } else if directory.rooms.isEmpty {
@@ -669,10 +671,17 @@ struct CCConnectionForm: View {
     @Bindable private var config = CloseCrabConfig.shared
     private var directory: CCRoomDirectory { .shared }
     @State private var secretInfo = false
+    @State private var confirmUnpair = false
+    @State private var showLegacySecret = false
+    @State private var pairLink = ""
+    @State private var manualDeviceID = ""
+    @State private var manualDeviceSecret = ""
+    @State private var showManualPairing = false
+    @State private var pairFeedback: CloseCrabConfig.PairFeedback?
 
     /// 哪个输入框在编辑。变了就把那一行滚到屏幕中间 —— 不靠 Form 自己躲键盘，
     /// 那条路被外面挂的东西一挡就失效（Chris 2026-12-16 18:28：信令地址被盖住只露半行）。
-    private enum Field: Hashable { case address, secret, signal }
+    private enum Field: Hashable { case pairLink, deviceID, deviceSecret, address, secret, signal }
     @FocusState private var focus: Field?
 
     var body: some View {
@@ -691,6 +700,8 @@ struct CCConnectionForm: View {
 
     private var form: some View {
         Form {
+            pairingSection
+
             // 地址：会去请求 <地址>/api/token 和 /api/rooms。原生 app 没有浏览器的登录 cookie，
             // 所以必须是 /native 那条不走 IAP 的入口。
             //
@@ -711,24 +722,18 @@ struct CCConnectionForm: View {
                 }
                 .id(Field.address)
 
-                LabeledContent {
-                    HStack(spacing: 8) {
-                        SecureField(text: $config.sharedSecret, prompt: Text(verbatim: "必填")) {
-                            Text(verbatim: "密钥")
-                        }
-                        .labelsHidden()
-                        .multilineTextAlignment(.trailing)
-                        .focused($focus, equals: .secret)
-                        Button { secretInfo = true } label: {
-                            Image(systemName: "info.circle")
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel(Text(verbatim: "密钥说明"))
+                if config.isDevicePaired {
+                    DisclosureGroup(isExpanded: $showLegacySecret) {
+                        legacySecretRow
+                    } label: {
+                        Text(verbatim: "旧共享密钥（过渡期）")
                     }
-                } label: {
-                    Text(verbatim: "密钥")
+                    .onChange(of: showLegacySecret) { _, expanded in
+                        if expanded { config.loadSharedSecretIfNeeded() }
+                    }
+                } else {
+                    legacySecretRow
                 }
-                .id(Field.secret)
 
                 LabeledContent {
                     TextField(text: $config.signalURL, prompt: Text(verbatim: "一般不用填")) {
@@ -806,7 +811,146 @@ struct CCConnectionForm: View {
         .alert(Text(verbatim: "密钥"), isPresented: $secretInfo) {
             Button {} label: { Text(verbatim: "好") }
         } message: {
-            Text(verbatim: "对应后端的 CC_NATIVE_SECRET，不上网：每次请求只发 HMAC 签名和时间戳。服务端只收 ±300 秒内的签名，所以设备时钟要准。不填会被拒（401）。")
+            Text(verbatim: "优先使用上方「配对设备」的按设备密钥。此处对应后端旧的 CC_NATIVE_SECRET，仅作过渡期保留；每次请求只发 HMAC 签名和时间戳（±300 秒内，请保持设备时钟准确）。")
+        }
+        .alert(Text(verbatim: "取消设备配对？"), isPresented: $confirmUnpair) {
+            Button(role: .destructive) {
+                config.clearDevicePairing()
+                pairFeedback = CloseCrabConfig.PairFeedback(message: "已取消配对", isError: false)
+            } label: {
+                Text(verbatim: "取消配对")
+            }
+            Button(role: .cancel) {} label: { Text(verbatim: "保留") }
+        } message: {
+            Text(verbatim: "将从本机钥匙串移除设备密钥。过渡期内若保留了旧共享密钥会自动退回，否则无法取票。")
+        }
+    }
+
+    private var legacySecretRow: some View {
+        LabeledContent {
+            HStack(spacing: 8) {
+                SecureField(
+                    text: $config.sharedSecret,
+                    prompt: Text(verbatim: config.isDevicePaired ? "过渡期保留" : "必填")
+                ) {
+                    Text(verbatim: "共享密钥")
+                }
+                .labelsHidden()
+                .multilineTextAlignment(.trailing)
+                .focused($focus, equals: .secret)
+                Button { secretInfo = true } label: {
+                    Image(systemName: "info.circle")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(Text(verbatim: "密钥说明"))
+            }
+        } label: {
+            Text(verbatim: config.isDevicePaired ? "共享密钥" : "共享密钥（旧）")
+        }
+        .id(Field.secret)
+    }
+
+    private var pairingSection: some View {
+        Section {
+            LabeledContent {
+                if config.isDevicePaired {
+                    Text(verbatim: config.deviceID)
+                        .foregroundStyle(.green)
+                } else {
+                    Text(verbatim: "未配对")
+                        .foregroundStyle(.secondary)
+                }
+            } label: {
+                Text(verbatim: "当前设备")
+            }
+
+            LabeledContent {
+                HStack(spacing: 8) {
+                    SecureField(text: $pairLink, prompt: Text(verbatim: "closecrab://pair?…")) {
+                        Text(verbatim: "配对链接")
+                    }
+                    .labelsHidden()
+                    .multilineTextAlignment(.trailing)
+                    .ccCodeField()
+                    .focused($focus, equals: .pairLink)
+                    Button {
+                        let res = config.applyPairLink(pairLink)
+                        pairFeedback = res
+                        if !res.isError { pairLink = "" }
+                    } label: {
+                        Text(verbatim: "配对")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(pairLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            } label: {
+                Text(verbatim: "配对链接")
+            }
+            .id(Field.pairLink)
+
+            DisclosureGroup(isExpanded: $showManualPairing) {
+                LabeledContent {
+                    TextField(text: $manualDeviceID, prompt: Text(verbatim: "1–64 位字母数字 _ -")) {
+                        Text(verbatim: "设备 ID")
+                    }
+                    .labelsHidden()
+                    .multilineTextAlignment(.trailing)
+                    .ccCodeField()
+                    .focused($focus, equals: .deviceID)
+                } label: {
+                    Text(verbatim: "设备 ID")
+                }
+                .id(Field.deviceID)
+
+                LabeledContent {
+                    SecureField(text: $manualDeviceSecret, prompt: Text(verbatim: "64 位小写 hex")) {
+                        Text(verbatim: "设备密钥")
+                    }
+                    .labelsHidden()
+                    .multilineTextAlignment(.trailing)
+                    .ccCodeField()
+                    .focused($focus, equals: .deviceSecret)
+                } label: {
+                    Text(verbatim: "设备密钥")
+                }
+                .id(Field.deviceSecret)
+
+                Button {
+                    if let err = config.pairDevice(deviceID: manualDeviceID, secret: manualDeviceSecret) {
+                        pairFeedback = CloseCrabConfig.PairFeedback(message: err, isError: true)
+                    } else {
+                        pairFeedback = CloseCrabConfig.PairFeedback(message: "已配对设备 \(config.deviceID)", isError: false)
+                        manualDeviceID = ""
+                        manualDeviceSecret = ""
+                        showManualPairing = false
+                    }
+                } label: {
+                    Text(verbatim: "保存设备凭据")
+                }
+                .disabled(
+                    manualDeviceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || manualDeviceSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
+            } label: {
+                Text(verbatim: "手动填写设备 ID 与密钥")
+            }
+
+            if config.isDevicePaired {
+                Button(role: .destructive) {
+                    confirmUnpair = true
+                } label: {
+                    Text(verbatim: "取消配对")
+                }
+            }
+        } header: {
+            Text(verbatim: "配对设备")
+        } footer: {
+            if let feedback = pairFeedback {
+                Text(verbatim: feedback.message)
+                    .foregroundStyle(feedback.isError ? .red : .green)
+            } else {
+                Text(verbatim: "密钥仅存本机钥匙串，不经 iCloud 同步。支持粘贴链接、直接打开 closecrab://pair 链接或扫码配对。")
+            }
         }
     }
 }
@@ -819,6 +963,16 @@ private extension View {
             self
                 .textContentType(.URL)
                 .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+        #else
+            self.autocorrectionDisabled()
+        #endif
+    }
+
+    func ccCodeField() -> some View {
+        #if os(iOS) || os(visionOS)
+            self
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
         #else

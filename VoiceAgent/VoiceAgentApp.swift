@@ -102,7 +102,23 @@ struct VoiceAgentApp: App {
                 #if os(macOS)
                 // 红黄绿挤紧收进图标栏（`CCMacWindowControls.swift`）。
                 .ccCompactWindowControls()
+                // 打开 closecrab://pair 链接时优先复用已有主窗口，不额外弹出第二个窗口。
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 #endif
+                .onOpenURL { url in
+                    _ = CloseCrabConfig.shared.handleIncomingURL(url)
+                }
+                .alert(
+                    Text(verbatim: "设备配对"),
+                    isPresented: Binding(
+                        get: { config.pendingPairFeedback != nil },
+                        set: { if !$0 { config.pendingPairFeedback = nil } }
+                    )
+                ) {
+                    Button {} label: { Text(verbatim: "好") }
+                } message: {
+                    Text(verbatim: config.pendingPairFeedback?.message ?? "")
+                }
         }
         #if os(macOS)
         // ⛔ 原来是 `900 × 900`。**正方形窗口在 Mac 上是个信号** ——

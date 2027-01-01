@@ -99,6 +99,7 @@ final class CCRoomDirectory {
     /// 上次拉取的错误。留着显示给人看，而不是默默退回缓存 ——
     /// 「列表是旧的」和「列表是新的」长得一模一样，不说没人知道。
     private(set) var lastError: String?
+    private(set) var lastErrorRequiresRepairing = false
 
     /// 房间名 → 服务端注册的显示名（`CCBotName.display` 读它）。缓存在本机，冷启动 / 断网时照样显示中文名。
     /// 一次都没从新签发服务拿到过时是 `CCBotProfileRules.legacySeed`（过渡期垫底，别变回拼音）。
@@ -154,12 +155,8 @@ final class CCRoomDirectory {
             var req = URLRequest(url: url)
             req.timeoutInterval = 10
             req.cachePolicy = .reloadIgnoringLocalCacheData
-            for (k, v) in CCEndpoint.signedHeaders(scope: "rooms") {
-                req.setValue(v, forHTTPHeaderField: k)
-            }
 
-            let (data, response) = try await URLSession.shared.data(for: req)
-            try CCEndpoint.checkStatus(response, body: data, what: "房间列表")
+            let (data, _) = try await CCEndpoint.sendOnlineSigned(req, scope: "rooms", what: "房间列表")
 
             let decoded = try JSONDecoder().decode(RoomsResponse.self, from: data)
             guard !decoded.rooms.isEmpty else {
@@ -170,6 +167,7 @@ final class CCRoomDirectory {
 
             rooms = decoded.rooms
             lastError = nil
+            lastErrorRequiresRepairing = false
 
             // 名片：显示名整份换成服务端的（老签发服务不认识名片时原样保留），头像交给 `CCBotProfileSync` 对齐。
             let profiles = decoded.rooms.map(\.profile)
@@ -199,6 +197,7 @@ final class CCRoomDirectory {
             #endif
         } catch {
             lastError = error.localizedDescription
+            lastErrorRequiresRepairing = (error as? CCTokenError)?.requiresRepairing == true
         }
         #if os(macOS)
             await localProbe.value

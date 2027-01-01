@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// 跟自家后端说话的两件公共事：地址怎么拼、请求怎么签。
@@ -32,42 +31,105 @@ nonisolated enum CCEndpoint {
         return url
     }
 
-    /// 没配密钥就不发这两个头。
-    ///
-    /// 签的是 `<scope>:<秒级时间戳>`，不是密钥本身 —— 密钥不上网，服务端按同样的
-    /// 串重算一遍比对。scope 对 `/api/token` 是房间名，对 `/api/rooms` 是字面量
-    /// `rooms`：把它签进去，抓到的一次 `?room=bunny` 请求就不能改成
-    /// `?room=jarvis` 重放。时间戳服务端只收 ±300 秒。
+    /// 线上请求签名：已配对设备时发 `X-CC-Device` 并签 `<scope>:<ts>:<deviceID>`，否则退回旧共享密钥。
     static func signedHeaders(scope: String) -> [String: String] {
-        signedHeaders(scope: scope, secret: CCStore.sharedSecret)
+        if let creds = CCStore.deviceCredentials {
+            return signedHeaders(scope: scope, deviceID: creds.deviceID, secret: creds.secret)
+        }
+        return signedHeaders(scope: scope, secret: CCStore.sharedSecret)
     }
 
+    /// 旧签法（不发 `X-CC-Device`）。本机一键版固定走这里。
     static func signedHeaders(scope: String, secret: String) -> [String: String] {
-        guard !secret.isEmpty else { return [:] }
-        let ts = String(Int(Date().timeIntervalSince1970))
-        let mac = HMAC<SHA256>.authenticationCode(
-            for: Data("\(scope):\(ts)".utf8),
-            using: SymmetricKey(data: Data(secret.utf8))
-        )
-        return [
-            "X-CC-Ts": ts,
-            "X-CC-Sig": mac.map { String(format: "%02x", $0) }.joined(),
-        ]
+        signedHeaders(scope: scope, deviceID: nil, secret: secret)
     }
 
-    /// 非 2xx 时把响应正文一起抛出来。
-    ///
-    /// 后端的失败信息是有内容的（"room not allowed: xxx"、"缺少 X-CC-Ts / X-CC-Sig"、
-    /// "时间戳超出 ±300 秒，检查设备时钟"），吞掉就只剩一个光秃秃的状态码 ——
-    /// 等于把排查成本原样丢给下一个人。
-    static func checkStatus(_ response: URLResponse, body: Data, what: String) throws {
+    static func signedHeaders(scope: String, deviceID: String?, secret: String, now: Date = Date()) -> [String: String] {
+        CCDeviceAuthRules.signHeaders(
+            scope: scope,
+            timestamp: Int(now.timeIntervalSince1970),
+            deviceID: deviceID,
+            secret: secret
+        )
+    }
+
+    /// 发送线上签名请求：优先按设备签发；若服务端回 503「设备表未配置」且存在旧共享密钥，退回旧签法重试一次。
+    static func sendOnlineSigned(
+        _ baseRequest: URLRequest,
+        scope: String,
+        what: String,
+        session: URLSession = .shared
+    ) async throws -> (Data, HTTPURLResponse) {
+        let creds = CCStore.deviceCredentials
+        var req = baseRequest
+        req.setValue(nil, forHTTPHeaderField: "X-CC-Device")
+        let usedDeviceAuth: Bool
+        if let creds {
+            for (k, v) in signedHeaders(scope: scope, deviceID: creds.deviceID, secret: creds.secret) {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+            usedDeviceAuth = true
+        } else {
+            for (k, v) in signedHeaders(scope: scope, secret: CCStore.sharedSecret) {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+            usedDeviceAuth = false
+        }
+
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw CCTokenError("\(what)没给出 HTTP 响应")
+        }
+
+        if usedDeviceAuth {
+            let text = String(data: data, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if CCDeviceAuthRules.shouldFallbackToLegacy(statusCode: http.statusCode, body: text) {
+                let legacy = CCStore.sharedSecret
+                if !legacy.isEmpty {
+                    var retry = baseRequest
+                    retry.setValue(nil, forHTTPHeaderField: "X-CC-Device")
+                    for (k, v) in signedHeaders(scope: scope, secret: legacy) {
+                        retry.setValue(v, forHTTPHeaderField: k)
+                    }
+                    let (retryData, retryResponse) = try await session.data(for: retry)
+                    let retryHTTP = try checkStatus(retryResponse, body: retryData, what: what, usedDeviceAuth: false)
+                    return (retryData, retryHTTP)
+                }
+            }
+        }
+
+        let checked = try checkStatus(response, body: data, what: what, usedDeviceAuth: usedDeviceAuth)
+        return (data, checked)
+    }
+
+    @discardableResult
+    static func checkStatus(
+        _ response: URLResponse,
+        body: Data,
+        what: String,
+        usedDeviceAuth: Bool = false
+    ) throws -> HTTPURLResponse {
         guard let http = response as? HTTPURLResponse else {
             throw CCTokenError("\(what)没给出 HTTP 响应")
         }
         guard (200 ..< 300).contains(http.statusCode) else {
             let text = String(data: body, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            throw CCTokenError("\(what)返回 \(http.statusCode)\(text.isEmpty ? "" : "：\(text)")")
+            let info = CCDeviceAuthRules.classifyHTTPError(
+                statusCode: http.statusCode,
+                body: text,
+                what: what,
+                usedDeviceAuth: usedDeviceAuth
+            )
+            throw CCTokenError(
+                info.message,
+                statusCode: http.statusCode,
+                kind: info.kind,
+                shouldRetry: info.shouldRetry,
+                requiresRepairing: info.requiresRepairing
+            )
         }
+        return http
     }
 }

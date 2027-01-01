@@ -57,6 +57,7 @@ final class CCBotProfileSync {
 
     /// App 回前台：拉一次名单（节流）。
     func foreground() {
+        guard !CCRoomDirectory.shared.lastErrorRequiresRepairing else { return }
         let now = Date()
         if let last = lastForegroundPull, now.timeIntervalSince(last) < Self.foregroundPullGap { return }
         lastForegroundPull = now
