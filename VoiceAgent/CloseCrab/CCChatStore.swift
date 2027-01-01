@@ -55,6 +55,10 @@ nonisolated struct CCChatItem: Codable, Equatable, Sendable {
     var uiTemplate: String? = nil
     /// 这张卡当前的完整 A2UI 消息数组 JSON（同 `cc.ui` 正文 / `cc.history` `ui.msgs`），重启后直接重建 Surface。
     var uiPayload: String? = nil
+    /// `show` 卡片的动态画板元数据 JSON（`row.ui["stage"]`），可选以兼容老快照。
+    var uiStage: String? = nil
+    /// 服务端因 15 KiB RPC 预算裁掉 `ui.msgs` 时置为 true；不得用它覆盖本地已有的 `uiPayload`。
+    var uiTrimmed: Bool? = nil
 
     var isPending: Bool { key == nil }
     var isNotice: Bool { side == .notice }
@@ -99,6 +103,8 @@ nonisolated struct CCServerLine: Equatable, Sendable {
     var uiPlace: String? = nil
     var uiTemplate: String? = nil
     var uiPayload: String? = nil
+    var uiStage: String? = nil
+    var uiTrimmed: Bool = false
 
     /// `cc.history` / `cc.line.get` 回包里的一行（服务端影子行）。
     static func parse(_ d: [String: Any]) -> CCServerLine? {
@@ -133,7 +139,9 @@ nonisolated struct CCServerLine: Equatable, Sendable {
         let uiState = (ui?["state"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let uiPlace = (ui?["place"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let uiTemplate = (ui?["template"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let uiPayload = jsonString(ui?["msgs"]) ?? jsonString(d["ui_payload"])
+        let uiTrimmed = (ui?["ui_trimmed"] as? Bool) == true
+        let uiPayload = uiTrimmed ? nil : (jsonString(ui?["msgs"]) ?? jsonString(d["ui_payload"]))
+        let uiStage = jsonString(ui?["stage"])
 
         return CCServerLine(id: id, side: side, text: text, cut: d["cut"] as? Bool ?? false,
                             atts: CCAttachMeta.parseList(d["atts"]), quote: CCQuoteRef.parse(d["quote"]),
@@ -142,7 +150,8 @@ nonisolated struct CCServerLine: Equatable, Sendable {
                             oseq: int("oseq"), trev: int("trev"), rrev: int("rrev"),
                             ts: (d["ts"] as? NSNumber)?.doubleValue,
                             uiSid: uiSid, uiKind: uiKind, uiState: uiState, uiPlace: uiPlace,
-                            uiTemplate: uiTemplate, uiPayload: uiPayload)
+                            uiTemplate: uiTemplate, uiPayload: uiPayload,
+                            uiStage: uiStage, uiTrimmed: uiTrimmed)
     }
 
     /// 实时 `lk.transcription` 一行：正文 ＋ 属性 `cc.oseq` / `cc.trev` / `cc.rrev` / `cc.ts` / `cc.log` / `cc.state`（S7）。
@@ -439,8 +448,9 @@ final class CCChatStore {
             if it.quote == nil, let q = l.quote { it.quote = q; height = true; any = true }
             if it.turnLog == nil, let g = l.log { it.turnLog = g; any = true }
             if it.voiceRef == nil, let v = l.voiceRef { it.voiceRef = v; any = true }
-            // A2UI 卡片组：同一行按 trev 覆盖（>= 放行，同号重放无妨，旧号丢弃；见 docs/a2ui-app-handoff.md §3）
-            if l.uiSid != nil || l.uiPayload != nil || l.uiState != nil {
+            // A2UI 卡片组：同一行按 trev 覆盖（>= 放行，同号重放无妨，旧号丢弃；见 docs/a2ui-app-handoff.md §3）。
+            // `ui_trimmed: true` 的降级行不得覆盖本地已有的完整 `uiPayload`；`stage` 合并保留已有完整 `table`。
+            if l.uiSid != nil || l.uiPayload != nil || l.uiState != nil || l.uiStage != nil || l.uiTrimmed {
                 let incomingTrev = l.trev ?? it.trev
                 if incomingTrev >= it.trev {
                     if incomingTrev > it.trev { it.trev = incomingTrev; any = true }
@@ -449,7 +459,19 @@ final class CCChatStore {
                     if let st = l.uiState, !st.isEmpty, st != it.uiState { it.uiState = st; height = true; any = true }
                     if let pl = l.uiPlace, !pl.isEmpty, pl != it.uiPlace { it.uiPlace = pl; any = true }
                     if let tpl = l.uiTemplate, !tpl.isEmpty, tpl != it.uiTemplate { it.uiTemplate = tpl; any = true }
-                    if let p = l.uiPayload, !p.isEmpty, p != it.uiPayload { it.uiPayload = p; height = true; any = true }
+                    if !l.uiTrimmed, let p = l.uiPayload, !p.isEmpty, p != it.uiPayload {
+                        it.uiPayload = p
+                        it.uiTrimmed = nil
+                        height = true
+                        any = true
+                    } else if l.uiTrimmed, (it.uiPayload?.isEmpty ?? true), it.uiTrimmed != true {
+                        it.uiTrimmed = true
+                        any = true
+                    }
+                    if let incomingStage = l.uiStage, !incomingStage.isEmpty {
+                        let merged = Self.mergeStageJSON(existing: it.uiStage, incoming: incomingStage)
+                        if merged != it.uiStage { it.uiStage = merged; any = true }
+                    }
                 }
             }
             // 回执 / 第一次见到服务端版本：拿到 oseq，从待发尾段移进已确认段（§4.6 规则 4）
@@ -487,12 +509,13 @@ final class CCChatStore {
             return [.update(id: l.id, height: height)]
         }
         // 新行
-        let hasUI = l.uiSid != nil || l.uiPayload != nil
+        let hasUI = l.uiSid != nil || l.uiPayload != nil || l.uiStage != nil
         guard let text = l.text, !text.isEmpty || l.atts != nil || hasUI else {
             if hasUI {
                 let oseq = l.oseq ?? l.ts.map { Int($0 * 1000) } ?? Int(Date().timeIntervalSince1970 * 1000)
                 var it = CCChatItem(id: l.id, side: l.side ?? CCChatItem.side(forID: l.id), text: "",
                                     ts: l.ts ?? Date().timeIntervalSince1970)
+                it.turnLog = l.log
                 it.oseq = oseq
                 it.key = oseq
                 it.trev = l.trev ?? oseq
@@ -502,7 +525,9 @@ final class CCChatStore {
                 it.uiState = l.uiState
                 it.uiPlace = l.uiPlace
                 it.uiTemplate = l.uiTemplate
-                it.uiPayload = l.uiPayload
+                it.uiPayload = l.uiTrimmed ? nil : l.uiPayload
+                it.uiStage = l.uiStage
+                it.uiTrimmed = l.uiTrimmed ? true : nil
                 mergeParked(&it)
                 items[l.id] = it
                 let at = insertionIndex(key: oseq, id: l.id)
@@ -531,7 +556,9 @@ final class CCChatStore {
         it.uiState = l.uiState
         it.uiPlace = l.uiPlace
         it.uiTemplate = l.uiTemplate
-        it.uiPayload = l.uiPayload
+        it.uiPayload = l.uiTrimmed ? nil : l.uiPayload
+        it.uiStage = l.uiStage
+        it.uiTrimmed = l.uiTrimmed ? true : nil
         if it.side == .mine, let s = sendState(l.state) {
             it.send = (s == .failed || s == .queued || s == .cancelled) ? s : .none
         }
@@ -675,6 +702,37 @@ final class CCChatStore {
     private func emit(_ c: [Change]) {
         guard !c.isEmpty else { return }
         onChange?(c)
+    }
+
+    /// 合并同一张 `show` 卡的 `stage` JSON：保留本地已有完整 `table`（当新包 `table_cut == true` 或实时 `cc.ui` 暂缺 `table`），
+    /// 并优先采用非空字段。不依赖 `CCLectureStageRules`，保持已有离线单测脚本独立可编。
+    nonisolated static func mergeStageJSON(existing: String?, incoming: String) -> String {
+        guard let existing, !existing.isEmpty,
+              let ed = existing.data(using: .utf8),
+              let id = incoming.data(using: .utf8),
+              let old = (try? JSONSerialization.jsonObject(with: ed)) as? [String: Any],
+              var cur = (try? JSONSerialization.jsonObject(with: id)) as? [String: Any]
+        else { return incoming }
+        let oldDeck = old["deck"] as? String ?? ""
+        let curDeck = cur["deck"] as? String ?? ""
+        let oldFid = old["fid"] as? String ?? ""
+        let curFid = cur["fid"] as? String ?? ""
+        let sameCard = (curDeck.isEmpty || oldDeck.isEmpty || curDeck == oldDeck)
+            && (curFid.isEmpty || oldFid.isEmpty || curFid == oldFid)
+        if sameCard {
+            let incomingCut = (cur["table_cut"] as? Bool) == true
+            if (incomingCut || cur["table"] == nil), let oldTable = old["table"] {
+                cur["table"] = oldTable
+                cur.removeValue(forKey: "table_cut")
+            }
+            for k in ["deck", "fid", "kind", "title", "section", "caption", "src"] {
+                let cv = (cur[k] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if cv.isEmpty, let ov = old[k] as? String, !ov.isEmpty { cur[k] = ov }
+            }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: cur, options: [.sortedKeys]),
+              let s = String(data: data, encoding: .utf8) else { return incoming }
+        return s
     }
 }
 

@@ -157,6 +157,7 @@ final class CCRoomSlot: Identifiable {
         quickReply.feed = feed
         feed.onReplyLogs = { [weak bs = botStatus] pairs in bs?.noteReplyLogs(pairs) }
         feed.onUILines = { [weak ui = uiStore] items in ui?.reconcileFromHistory(items) }
+        botStatus.onProfileAttributesChanged = { [weak self] in self?.refreshProfileAttributes() }
         feed.replayPersistedUILines()
         if CCChatPipeline.enabled {
             // 附件消息（托盘）仍走 `CCAttachSender` 的上传 / `cc.post`，本机那一行同时进仓库
@@ -350,6 +351,36 @@ final class CCRoomSlot: Identifiable {
     /// 自己连（`connectWithoutMic`）失败的原因。不走 `session.start()` 之后
     /// `session.error` 不再被写，错误条改读这一份。
     private var connectFailure: Error?
+    /// `<room>-speaker` 参与者属性镜像（变了才写，供 `@Observable` 精确追踪 `cc.caps` / `cc.lecture_media`）。
+    private(set) var serverCapsRaw: String = ""
+    private(set) var serverLectureMediaAttr: String = ""
+    /// 切换多媒体讲课模式时的轻提示文案（自动消失）。
+    private(set) var lectureToast: String?
+    @ObservationIgnored private var lectureToastTask: Task<Void, Never>?
+
+    func refreshProfileAttributes() {
+        let id = Participant.Identity(from: CCVoiceNoteRules.speakerIdentity(room: name))
+        let attrs = session.room.remoteParticipants[id]?.attributes
+        let caps = attrs?[CCQuoteRules.capsAttr] ?? ""
+        if caps != serverCapsRaw { serverCapsRaw = caps }
+        let lm = attrs?[CCBotProfileRules.lectureMediaAttr] ?? ""
+        if lm != serverLectureMediaAttr { serverLectureMediaAttr = lm }
+    }
+
+    func applyLectureMediaLocal(_ enabled: Bool) {
+        let raw = enabled ? "1" : "0"
+        if serverLectureMediaAttr != raw { serverLectureMediaAttr = raw }
+    }
+
+    func showLectureToast(_ message: String) {
+        lectureToast = message
+        lectureToastTask?.cancel()
+        lectureToastTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2.6))
+            guard !Task.isCancelled, self?.lectureToast == message else { return }
+            self?.lectureToast = nil
+        }
+    }
 
     /// 同一批事件只干一次活。
     ///
@@ -576,6 +607,7 @@ final class CCRoomSlot: Identifiable {
             }
         #endif
         // bot 那张嘴刚进房间（连上 / 重连 / 服务端重启回来）→ 补拉断线期间的聊天记录。
+        refreshProfileAttributes()
         if CCChatPipeline.enabled { feed.observe() } else { chatSync.observe() }
 
         let ac = session.agent.isConnected

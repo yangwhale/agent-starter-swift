@@ -512,5 +512,42 @@ do {
     check("投屏卡按排序位置插入", s.ids == ["ccr-talk", "cck-1", "cck-2", "ccr-new"], "\(s.ids)")
 }
 
+do {
+    let s = CCChatStore()
+    let fullStage: [String: Any] = [
+        "deck": "log1", "fid": "f1", "idx": 1, "total": 2, "kind": "table", "title": "表1",
+        "table": ["columns": ["A"], "rows": [["1"]], "n_rows": 1, "n_cols": 1],
+    ]
+    let fullRow: [String: Any] = [
+        "id": "cck-t1", "side": "bot", "text": "md", "log": "log1", "oseq": 100, "trev": 100, "ts": 1.0,
+        "ui": ["sid": "t1", "kind": "ui_card", "state": "open", "template": "show", "msgs": [["a": 1]], "stage": fullStage],
+    ]
+    s.apply(CCServerLine.parse(fullRow)!)
+    check("完整卡片写入 uiPayload 与 uiStage", s.item("cck-t1")?.uiPayload != nil && s.item("cck-t1")?.uiStage != nil && s.item("cck-t1")?.turnLog == "log1", "got=\(String(describing: s.item("cck-t1")))")
+
+    let trimmedRow: [String: Any] = [
+        "id": "cck-t1", "side": "bot", "text": "md", "log": "log1", "oseq": 100, "trev": 200, "ts": 1.0,
+        "ui": ["sid": "t1", "kind": "ui_card", "state": "open", "template": "show", "ui_trimmed": true, "msgs": [["b": 2]],
+               "stage": ["deck": "log1", "fid": "f1", "idx": 1, "total": 2, "kind": "table", "title": "表1", "table_cut": true]],
+    ]
+    s.apply(CCServerLine.parse(trimmedRow)!)
+    let after = s.item("cck-t1")
+    check("ui_trimmed 不覆盖已有完整 uiPayload", after?.uiPayload?.contains("\"a\"") == true && after?.uiTrimmed != true, "payload=\(after?.uiPayload ?? "nil") trimmed=\(String(describing: after?.uiTrimmed))")
+    check("table_cut 不覆盖已有完整 stage.table", after?.uiStage?.contains("\"columns\"") == true && after?.uiStage?.contains("table_cut") == false, "stage=\(after?.uiStage ?? "nil")")
+
+    let freshTrimmed: [String: Any] = [
+        "id": "cck-t2", "side": "bot", "text": "降级文本", "log": "log1", "oseq": 101, "trev": 101, "ts": 1.0,
+        "ui": ["sid": "t2", "kind": "ui_card", "state": "open", "template": "show", "ui_trimmed": true,
+               "stage": ["deck": "log1", "fid": "f2", "idx": 2, "total": 2, "kind": "table", "title": "表2"]],
+    ]
+    s.apply(CCServerLine.parse(freshTrimmed)!)
+    let ft = s.item("cck-t2")
+    check("本地缺卡时 ui_trimmed 正常插入并保留 stage", ft?.uiTrimmed == true && ft?.uiPayload == nil && ft?.uiStage?.contains("表2") == true, "ft=\(String(describing: ft))")
+
+    let emptyTextCard = CCServerLine(id: "cck-t3", side: .bot, text: nil, log: "log9", oseq: 102, trev: 102, ts: 1.0, uiSid: "t3", uiTemplate: "show", uiPayload: "[]")
+    s.apply(emptyTextCard)
+    check("无正文新卡片保留 turnLog", s.item("cck-t3")?.turnLog == "log9", "log=\(s.item("cck-t3")?.turnLog ?? "nil")")
+}
+
 print("CCChatStoreTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

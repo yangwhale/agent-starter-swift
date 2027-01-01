@@ -494,11 +494,37 @@ nonisolated enum CCPlaySync {
         }
     }
 
-    /// RPC 方法名（不带 `cc.playback.` 前缀）和入参。`ptt` ＝ 按住说话自动发的：暂停 / 继续带 `reason:"ptt"`。
-    static func rpc(_ c: Command, ptt: Bool = false) -> (method: String, payload: [String: Any]) {
+    /// RPC 方法名（不带 `cc.playback.` 前缀）和入参。
+    /// - `ptt`：按住说话自动发的，暂停 / 继续带 `reason:"ptt"`。
+    /// - `skipScope`：可选 `"section"` 只跳过当前 1 节；默认 nil/空沿用服务端 `"turn"`（整轮跳过）。
+    /// - `replayQueue`：可选后续连播 fid 列表（最多 16 个非空、去重、不含首项 fid）。
+    static func rpc(_ c: Command, ptt: Bool = false, skipScope: String? = nil,
+                    replayQueue: [String]? = nil) -> (method: String, payload: [String: Any]) {
         var r = plainRPC(c)
         if ptt, r.method == "pause" || r.method == "resume" { r.payload["reason"] = reasonPTT }
+        if case .skip = c, let scope = skipScope, scope == "section" || scope == "turn" {
+            r.payload["scope"] = scope
+        }
+        if case let .replay(head) = c {
+            let clean = sanitizeReplayQueue(replayQueue, excluding: head)
+            if !clean.isEmpty { r.payload["queue"] = clean }
+        }
         return r
+    }
+
+    static let replayQueueMax = 16
+
+    static func sanitizeReplayQueue(_ queue: [String]?, excluding head: String) -> [String] {
+        guard let queue else { return [] }
+        var seen: Set<String> = [head.trimmingCharacters(in: .whitespacesAndNewlines)]
+        var out: [String] = []
+        for raw in queue {
+            let f = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !f.isEmpty, seen.insert(f).inserted else { continue }
+            out.append(f)
+            if out.count >= replayQueueMax { break }
+        }
+        return out
     }
 
     private static func plainRPC(_ c: Command) -> (method: String, payload: [String: Any]) {

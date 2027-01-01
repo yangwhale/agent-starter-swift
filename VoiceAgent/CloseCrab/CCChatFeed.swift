@@ -189,6 +189,20 @@ final class CCChatFeed {
         if present && !speakerWasPresent { sync(reason: "bot 进房间") }
     }
 
+    /// 单行按需拉取（例如实时 `show` 表格卡补拿完整 `stage.table`）；失败静默，已有完整卡片不被 `ui_trimmed` 覆盖。
+    func fetchLine(_ id: String) {
+        guard CCChatPipeline.enabled, !id.isEmpty, room.remoteParticipants[target] != nil else { return }
+        Task { @MainActor [weak self] in
+            guard let self, let d = try? await self.rpc("cc.line.get", ["id": id]),
+                  d["status"] as? String == "line",
+                  let row = d["line"] as? [String: Any],
+                  let line = CCServerLine.parse(row) else { return }
+            self.store.apply(line)
+            self.noteLogs([line])
+            self.notifyUILines(ids: [line.id])
+        }
+    }
+
     /// 补拉一次。正在拉 ⇒ 记下来，跑完再补跑一次（不丢触发，G9）。
     func sync(reason: String) {
         guard CCChatPipeline.enabled, room.remoteParticipants[target] != nil else { return }

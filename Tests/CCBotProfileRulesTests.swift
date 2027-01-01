@@ -147,5 +147,34 @@ check("名单内或空返回 nil",
       && R.unlistedCurrentVoice(current: nil, in: decodedCatalog) == nil
       && R.unlistedCurrentVoice(current: "  ", in: decodedCatalog) == nil, true)
 
+// ── 多媒体讲课模式（lecture_media / caps）──────────────────────────────────
+
+check("cc.caps 含 lecture_mode / live_stage",
+      R.supportsLectureMode(capsRaw: #"["voice","lecture_mode","live_stage"]"#)
+      && R.supportsLiveStage(capsRaw: #"["voice","lecture_mode","live_stage"]"#), true)
+check("cc.caps 缺 lecture_mode / 非法 JSON → false",
+      !R.supportsLectureMode(capsRaw: #"["voice"]"#) && !R.supportsLiveStage(capsRaw: nil) && !R.supportsLectureMode(capsRaw: "{"), true)
+check("cc.lecture_media 属性解析",
+      R.parseLectureMediaAttr("1") == true
+      && R.parseLectureMediaAttr("0") == false
+      && R.parseLectureMediaAttr("") == nil
+      && R.parseLectureMediaAttr(nil) == nil
+      && R.parseLectureMediaAttr("true") == nil, true)
+check("lectureMediaPayload 为严格 JSON bool",
+      R.lectureMediaPayload(true) == #"{"lecture_media":true,"v":1}"#
+      && R.lectureMediaPayload(false) == #"{"lecture_media":false,"v":1}"#, true)
+check("parseLectureMediaSetReply 成功取回包值",
+      R.parseLectureMediaSetReply(#"{"ok":true,"applied":true,"profile":{"lecture_media":false}}"#, requested: true) == .applied(false), true)
+check("parseLectureMediaSetReply applied=false 或 ok=false → unsupported",
+      R.parseLectureMediaSetReply(#"{"ok":true,"applied":false}"#, requested: true) == .unsupported
+      && R.parseLectureMediaSetReply(#"{"ok":false,"error":"bad_request"}"#, requested: true) == .unsupported, true)
+let lmRooms = [
+    R.ServerRoom(name: "tommy", displayName: nil, avatar: .unknown, lectureMedia: .value(false)),
+    R.ServerRoom(name: "hulk", displayName: nil, avatar: .unknown, lectureMedia: .unknown),
+    R.ServerRoom(name: "bunny", displayName: nil, avatar: .unknown, lectureMedia: .unset),
+]
+check("mergeLectureMedia：value 写入、unknown 保留、unset 清除",
+      R.mergeLectureMedia(cached: ["hulk": false, "bunny": false], from: lmRooms) == ["tommy": false, "hulk": false], true)
+
 print("\n\(pass) 通过，\(fail) 失败")
 exit(fail == 0 ? 0 : 1)

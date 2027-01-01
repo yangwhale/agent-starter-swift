@@ -1455,6 +1455,14 @@ struct CCChatRowView: View {
             let _ = slot.uiStore.revision
             if let vm = slot.uiStore.surface(for: sid), vm.rootNode != nil {
                 CCUISurfaceRow(surfaceID: sid, viewModel: vm, slot: slot, chatWidth: chatWidth)
+            } else if item.uiTemplate == "show", item.uiStage != nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    agentBubble
+                    #if os(iOS) || os(macOS)
+                    CCTrimmedStageButton(slot: slot, lineID: item.id, surfaceID: sid)
+                        .padding(.leading, Self.avatarSide + Self.avatarGap)
+                    #endif
+                }
             } else {
                 agentBubble
             }

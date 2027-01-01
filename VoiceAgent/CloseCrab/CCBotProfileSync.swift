@@ -109,6 +109,55 @@ final class CCBotProfileSync {
         }
     }
 
+    /// 立刻给房间 bot 发 `cc.profile.set {v:1, lecture_media}`（严格 bool）；返回 `nil` 表示成功，否则返回提示文案。
+    func setLectureMedia(_ enabled: Bool, for room: String) async -> String? {
+        guard let rooms else { return "房间没连上，连上后再试" }
+        guard let slot = rooms.slots.first(where: { $0.name == room }) else { return "找不到这个房间" }
+        let lk = slot.session.room
+        let target = Participant.Identity(from: CCVoiceNoteRules.speakerIdentity(room: room))
+        guard lk.connectionState == .connected, lk.remoteParticipants[target] != nil else {
+            return "房间没连上，连上后再试"
+        }
+        guard slot.serverSupportsLectureMode else {
+            return CCBotProfileRules.lectureModeUnsupportedMessage
+        }
+        let raw: String
+        do {
+            CCPowerCount.rpc(room, CCBotProfileRules.rpc)
+            raw = try await lk.localParticipant.performRpc(
+                destinationIdentity: target,
+                method: CCBotProfileRules.rpc,
+                payload: CCBotProfileRules.lectureMediaPayload(enabled),
+                responseTimeout: 10
+            )
+        } catch {
+            let ns = error as NSError
+            if ns.code == 1400 || "\(error)".contains("1400") {
+                return CCBotProfileRules.lectureModeUnsupportedMessage
+            }
+            return "切换讲课模式失败：\(error.localizedDescription)"
+        }
+        switch CCBotProfileRules.parseLectureMediaSetReply(raw, requested: enabled) {
+        case let .applied(saved):
+            CCRoomDirectory.shared.applyLectureMedia(saved, for: room)
+            slot.applyLectureMediaLocal(saved)
+            return nil
+        case .unsupported:
+            return CCBotProfileRules.lectureModeUnsupportedMessage
+        }
+    }
+
+    func toggleLectureMedia(for slot: CCRoomSlot) {
+        let next = !slot.lectureMediaEnabled
+        Task { @MainActor in
+            if let err = await self.setLectureMedia(next, for: slot.name) {
+                slot.showLectureToast(err)
+            } else {
+                slot.showLectureToast(next ? "已切换多媒体讲课模式，下一轮生效" : "已切换普通讲课模式，下一轮生效")
+            }
+        }
+    }
+
     /// 拉到名单了（`CCRoomDirectory.refresh` 成功后调）：逐个房间对齐，再把待推的推一遍。
     func didLoad(_ profiles: [CCBotProfileRules.ServerRoom]) {
         var changed = false
@@ -190,9 +239,34 @@ final class CCBotProfileSync {
 }
 
 extension CCRoomSlot {
-    /// bot 那张嘴的 `cc.caps` 里有没有 `voice`。没有 ⇒ 不显示「换声音」菜单。每次现读，同 `serverSupportsReact`。
+    /// bot 那张嘴的 `cc.caps` 里有没有 `voice`。没有 ⇒ 不显示「换声音」菜单。
     var serverSupportsVoice: Bool {
         let id = Participant.Identity(from: CCVoiceNoteRules.speakerIdentity(room: name))
-        return CCBotProfileRules.supportsVoice(capsRaw: session.room.remoteParticipants[id]?.attributes[CCQuoteRules.capsAttr])
+        let raw = session.room.remoteParticipants[id]?.attributes[CCQuoteRules.capsAttr] ?? serverCapsRaw
+        return CCBotProfileRules.supportsVoice(capsRaw: raw.isEmpty ? nil : raw)
+    }
+
+    var serverSupportsLectureMode: Bool {
+        let id = Participant.Identity(from: CCVoiceNoteRules.speakerIdentity(room: name))
+        let raw = serverCapsRaw.isEmpty ? session.room.remoteParticipants[id]?.attributes[CCQuoteRules.capsAttr] : serverCapsRaw
+        return CCBotProfileRules.supportsLectureMode(capsRaw: raw)
+    }
+
+    var serverSupportsLiveStage: Bool {
+        let id = Participant.Identity(from: CCVoiceNoteRules.speakerIdentity(room: name))
+        let raw = serverCapsRaw.isEmpty ? session.room.remoteParticipants[id]?.attributes[CCQuoteRules.capsAttr] : serverCapsRaw
+        return CCBotProfileRules.supportsLiveStage(capsRaw: raw)
+    }
+
+    /// 优先读 LiveKit 参与者属性 `cc.lecture_media`（实时跨端对齐），缺失时退回 `/api/rooms` 缓存（缺省 true）。
+    var lectureMediaEnabled: Bool {
+        if let attr = CCBotProfileRules.parseLectureMediaAttr(serverLectureMediaAttr) { return attr }
+        let id = Participant.Identity(from: CCVoiceNoteRules.speakerIdentity(room: name))
+        if let live = CCBotProfileRules.parseLectureMediaAttr(
+            session.room.remoteParticipants[id]?.attributes[CCBotProfileRules.lectureMediaAttr]
+        ) {
+            return live
+        }
+        return CCRoomDirectory.shared.lectureMedia(for: name)
     }
 }

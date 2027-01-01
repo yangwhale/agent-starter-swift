@@ -17,8 +17,35 @@
         static func handles(_ content: Node) -> Bool { content.id == "z_col" }
 
         func open(_ content: Node, environment: EnvironmentValues) {
+            if let slot = environment.ccA2UISlot,
+               let sid = environment.ccA2UISurfaceID,
+               let model = CCLectureStageView.makeModel(slot: slot, surfaceID: sid, fallbackNode: content) {
+                openStage(model, fallbackNode: content, environment: environment)
+                return
+            }
             let zoom = CCImageZoom()
             let root = CCProjectorView(content: content, zoom: zoom).environment(\.self, environment)
+            presentWindow(root: AnyView(root), title: Self.title(content), zoom: zoom, stageModel: nil)
+        }
+
+        func openStage(slot: CCRoomSlot, lineID: String, surfaceID: String?, environment: EnvironmentValues) {
+            guard let model = CCLectureStageView.makeModel(slot: slot, surfaceID: surfaceID, lineID: lineID) else { return }
+            openStage(model, fallbackNode: nil, environment: environment)
+        }
+
+        private func openStage(_ model: CCLectureStageModel, fallbackNode: Node?, environment: EnvironmentValues) {
+            let zoom = CCImageZoom()
+            let title = model.visibleSlide?.title.isEmpty == false ? model.visibleSlide!.title : "讲课画板"
+            let root = CCLectureStageView(model: model, fallbackNode: fallbackNode, zoom: zoom, onTitleChange: { [weak self] t in
+                self?.window?.title = t
+            }) { [weak self] in
+                self?.window?.performClose(nil)
+            }
+            .environment(\.self, environment)
+            presentWindow(root: AnyView(root), title: title, zoom: zoom, stageModel: model)
+        }
+
+        private func presentWindow(root: AnyView, title: String, zoom: CCImageZoom, stageModel: CCLectureStageModel?) {
             let main = NSApp.mainWindow.flatMap { $0 === window ? nil : $0 } ?? NSApp.windows.first { $0.isVisible && $0.canBecomeMain && $0 !== window }
 
             let w = window ?? CCProjectorWindow(
@@ -34,8 +61,11 @@
             }
             w.collectionBehavior = main?.styleMask.contains(.fullScreen) == true ? [.fullScreenAuxiliary, .moveToActiveSpace] : [.fullScreenPrimary, .moveToActiveSpace]
             w.appearance = main?.effectiveAppearance
-            w.title = Self.title(content)
+            w.title = title
             w.zoom = zoom
+            w.onPrevSlide = stageModel.map { m in { if let i = m.visibleIndex, i > 0 { m.userPaged(to: i - 1) } } }
+            w.onNextSlide = stageModel.map { m in { if let i = m.visibleIndex, i + 1 < m.slides.count { m.userPaged(to: i + 1) } } }
+            w.onTogglePlay = stageModel.map { m in { m.primaryPlayPause() } }
             let frame = w.frame
             let host = NSHostingView(rootView: root)
             host.sizingOptions = []
@@ -54,11 +84,20 @@
     /// 快捷键在窗口这一层接：菜单里的 ⌘W 会去关主窗口的侧栏标签，要抢在它前面。
     final class CCProjectorWindow: NSWindow {
         var zoom: CCImageZoom?
+        var onPrevSlide: (() -> Void)?
+        var onNextSlide: (() -> Void)?
+        var onTogglePlay: (() -> Void)?
 
         override func cancelOperation(_: Any?) { performClose(nil) }
 
         override func keyDown(with event: NSEvent) {
-            if event.keyCode == 53 { performClose(nil) } else { super.keyDown(with: event) }
+            switch event.keyCode {
+            case 53: performClose(nil)
+            case 123: onPrevSlide?()
+            case 124: onNextSlide?()
+            case 49: onTogglePlay?()
+            default: super.keyDown(with: event)
+            }
         }
 
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -79,6 +118,9 @@
             super.close()
             contentView = NSView()   // 视频停掉、图片内存放掉
             zoom = nil
+            onPrevSlide = nil
+            onNextSlide = nil
+            onTogglePlay = nil
         }
     }
 

@@ -176,6 +176,14 @@ struct CCChatListView: View {
                                 Label("换声音", systemImage: "waveform")
                             }
                         }
+                        if slot.serverSupportsLectureMode {
+                            Button {
+                                CCBotProfileSync.shared.toggleLectureMedia(for: slot)
+                            } label: {
+                                Label(slot.lectureMediaEnabled ? "关闭多媒体讲课模式" : "开启多媒体讲课模式",
+                                      systemImage: slot.lectureMediaEnabled ? "play.rectangle.fill" : "play.rectangle")
+                            }
+                        }
                     }
                     // 最后一行底下也要线（Chris 12-09 09:29：白行和灰底之间要有那条线）。
                     // plain 列表最后一行的系统分隔线不一定画，所以最后一行自己在行背景底边画一条通栏细线。
@@ -721,6 +729,8 @@ struct CCChatMenu: View {
     /// 手机导航栏那颗交给系统的工具栏按钮管点击区，不撑。
     var inHeader = false
     @State private var showPopover = false
+    @State private var lectureSaving = false
+    @State private var lectureNotice: String?
     #if os(macOS)
         /// Mac 没有标题栏工具按钮了，诊断窗口（⌘⌥D）的鼠标入口放这个弹出层里。
         @Environment(\.openWindow) private var openDiagWindow
@@ -771,6 +781,37 @@ struct CCChatMenu: View {
             // 静音走顶部头像双击（iOS）/ 右键（Mac）、挂断全部走主界面右下角，
             // 这里只留三档模式选择器、头部控制四手势勾选和一行说明；每点一下就地刷新、不收起。
             CCVoiceModeControl()
+
+            if slot.serverSupportsLectureMode {
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(isOn: Binding(
+                        get: { slot.lectureMediaEnabled },
+                        set: { next in
+                            guard !lectureSaving else { return }
+                            lectureSaving = true
+                            lectureNotice = nil
+                            Task { @MainActor in
+                                let err = await CCBotProfileSync.shared.setLectureMedia(next, for: slot.name)
+                                lectureSaving = false
+                                let msg = err ?? (next ? "已切换多媒体讲课模式，下一轮生效" : "已切换普通讲课模式，下一轮生效")
+                                lectureNotice = msg
+                                slot.showLectureToast(msg)
+                            }
+                        }
+                    )) {
+                        Text(verbatim: "多媒体讲课模式")
+                            .font(.system(size: 13, weight: .medium))
+                    }
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(lectureSaving)
+                    Text(verbatim: lectureNotice ?? "开启：按节弹图/动画 + 动态画板；关闭：纯语音，下一轮生效")
+                        .font(.system(size: 11))
+                        .foregroundStyle(lectureNotice != nil ? Color.accentColor : Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
 
             #if os(macOS)
             Divider()

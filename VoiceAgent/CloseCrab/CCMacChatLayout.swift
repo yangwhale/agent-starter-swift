@@ -334,6 +334,14 @@ struct CCMacChatList: View {
                     Label("换声音", systemImage: "waveform")
                 }
             }
+            if slot.serverSupportsLectureMode {
+                Button {
+                    CCBotProfileSync.shared.toggleLectureMedia(for: slot)
+                } label: {
+                    Label(slot.lectureMediaEnabled ? "关闭多媒体讲课模式" : "开启多媒体讲课模式",
+                          systemImage: slot.lectureMediaEnabled ? "play.rectangle.fill" : "play.rectangle")
+                }
+            }
         }
     }
 }
@@ -514,6 +522,21 @@ struct CCMacChatHeader: View {
                 }
                 .buttonStyle(.plain)
                 .help(Text(verbatim: localMedia.isMicrophoneEnabled ? "挂断语音通话" : "语音通话"))
+            }
+
+            if slot.serverSupportsLectureMode {
+                let on = slot.lectureMediaEnabled
+                Button {
+                    CCBotProfileSync.shared.toggleLectureMedia(for: slot)
+                } label: {
+                    Image(systemName: on ? "play.rectangle.fill" : "play.rectangle")
+                        .font(.system(size: 16, weight: .regular))
+                        .foregroundStyle(on ? Color.accentColor : CCMacLook.icon)
+                        .ccHitArea(CCHitRules.Header.layout, hover: true)
+                }
+                .buttonStyle(.plain)
+                .help(Text(verbatim: on ? "多媒体讲课模式：已开启（点击切为纯语音，下一轮生效）" : "多媒体讲课模式：已关闭（点击开启，下一轮生效）"))
+                .accessibilityLabel(Text(verbatim: on ? "多媒体讲课模式已开启" : "多媒体讲课模式已关闭"))
             }
 
             // 点击区在 label 上撑（`inHeader`）：plain 风格按钮外层 frame / contentShape 管不到点击区。

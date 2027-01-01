@@ -13,6 +13,10 @@ struct CCZoomImage {
     var zoom: CCImageZoom?
     /// 没放大时往下拖关掉（只有手机用）。
     var onClose: (() -> Void)?
+    /// 单击（排除了双击）回调：动态讲课画板用来切换 HUD 显隐。
+    var onSingleTap: (() -> Void)?
+    /// 缩放态变化（`zoomScale > 1.01`）：用于放大时禁用外层水平翻页（只有手机用）。
+    var onZoomStateChange: ((Bool) -> Void)?
 }
 
 /// 真正的倍数在滚动视图上，这里只传命令、回显百分比。
@@ -42,15 +46,19 @@ private let ccMaxDecode = 8192
                 DispatchQueue.main.async { if let zoom, zoom.percent != p { zoom.percent = p } }
             }
             zoom?.view = v
+            v.onSingleTap = onSingleTap
             return v
         }
 
-        func updateNSView(_: CCZoomScrollView, context _: Context) {}
+        func updateNSView(_ v: CCZoomScrollView, context _: Context) {
+            v.onSingleTap = onSingleTap
+        }
     }
 
     /// 没手动缩放过就一直适合窗口；双击在「适合窗口 / 原图大小」之间切；按住拖动平移。
     final class CCZoomScrollView: NSScrollView {
         var onZoom: ((CGFloat) -> Void)?
+        var onSingleTap: (() -> Void)?
         private var fits = true
         private let pixels: NSSize
 
@@ -74,6 +82,7 @@ private let ccMaxDecode = 8192
                 guard let self else { return }
                 if fits { zoom(to: 1) } else { fit() }
             }
+            v.onSingleClick = { [weak self] in self?.onSingleTap?() }
             documentView = v
             let size = pixels
             Task { [weak v] in
@@ -128,17 +137,27 @@ private let ccMaxDecode = 8192
 
         private final class PanImageView: NSImageView {
             var onDoubleClick: (() -> Void)?
+            var onSingleClick: (() -> Void)?
             private var last: NSPoint?
+            private var down: NSPoint?
+            private var dragged = false
+            private var singleClickTask: Task<Void, Never>?
 
             override func mouseDown(with event: NSEvent) {
+                singleClickTask?.cancel()
+                singleClickTask = nil
                 if event.clickCount == 2 { onDoubleClick?(); return }
-                last = event.locationInWindow
+                let p = event.locationInWindow
+                last = p
+                down = p
+                dragged = false
                 NSCursor.closedHand.push()
             }
 
             override func mouseDragged(with event: NSEvent) {
                 guard let last, let scroll = enclosingScrollView else { return }
                 let p = event.locationInWindow, m = scroll.magnification, clip = scroll.contentView
+                if let d = down, hypot(p.x - d.x, p.y - d.y) > 4 { dragged = true }
                 let o = clip.bounds.origin
                 var r = clip.bounds
                 r.origin = NSPoint(x: o.x - (p.x - last.x) / m, y: o.y - (p.y - last.y) / m * (clip.isFlipped ? -1 : 1))
@@ -147,9 +166,18 @@ private let ccMaxDecode = 8192
                 self.last = p
             }
 
-            override func mouseUp(with _: NSEvent) {
+            override func mouseUp(with event: NSEvent) {
                 if last != nil { NSCursor.pop() }
+                let shouldSingle = event.clickCount == 1 && !dragged && down != nil
                 last = nil
+                down = nil
+                if shouldSingle, let cb = onSingleClick {
+                    singleClickTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(220))
+                        guard !Task.isCancelled else { return }
+                        cb()
+                    }
+                }
             }
         }
     }
@@ -161,15 +189,24 @@ private let ccMaxDecode = 8192
         func makeUIView(context _: Context) -> CCZoomScrollView {
             let v = CCZoomScrollView(url: url)
             v.onClose = onClose
+            v.onSingleTap = onSingleTap
+            v.onZoomStateChange = onZoomStateChange
             return v
         }
 
-        func updateUIView(_ v: CCZoomScrollView, context _: Context) { v.onClose = onClose }
+        func updateUIView(_ v: CCZoomScrollView, context _: Context) {
+            v.onClose = onClose
+            v.onSingleTap = onSingleTap
+            v.onZoomStateChange = onZoomStateChange
+        }
     }
 
     /// 1 倍 ＝ 整张图适合屏幕。双指放大跟着两指中点，双击在原位放大 2.5 倍 / 还原，没放大时往下拖关掉。
     final class CCZoomScrollView: UIScrollView, UIScrollViewDelegate {
         var onClose: (() -> Void)?
+        var onSingleTap: (() -> Void)?
+        var onZoomStateChange: ((Bool) -> Void)?
+        private var lastZoomed = false
         private let url: URL
         private let pixels: CGSize
         private let imageView = UIImageView()
@@ -204,6 +241,10 @@ private let ccMaxDecode = 8192
             let tap = UITapGestureRecognizer(target: self, action: #selector(doubleTapped(_:)))
             tap.numberOfTapsRequired = 2
             addGestureRecognizer(tap)
+            let single = UITapGestureRecognizer(target: self, action: #selector(singleTapped))
+            single.numberOfTapsRequired = 1
+            single.require(toFail: tap)
+            addGestureRecognizer(single)
             closePan.addTarget(self, action: #selector(closePanned(_:)))
             closePan.maximumNumberOfTouches = 1
             closeGate.allows = { [weak self] v in
@@ -227,6 +268,7 @@ private let ccMaxDecode = 8192
                 // 至少能放大 4 倍；大图能放到一个图像像素占两个屏幕像素
                 maximumZoomScale = max(4, 2 / (s * traitCollection.displayScale))
                 contentOffset = .zero
+                reportZoomState()
                 load(Int(max(bounds.width, bounds.height) * traitCollection.displayScale))
             }
             imageView.center = CGPoint(x: max(contentSize.width, bounds.width) / 2, y: max(contentSize.height, bounds.height) / 2)
@@ -263,9 +305,22 @@ private let ccMaxDecode = 8192
         func viewForZooming(in _: UIScrollView) -> UIView? { imageView }
         func scrollViewWillBeginZooming(_: UIScrollView, with _: UIView?) { frames.start() }
         func scrollViewWillBeginDragging(_: UIScrollView) { frames.start() }
-        func scrollViewDidEndZooming(_: UIScrollView, with _: UIView?, atScale _: CGFloat) { if !isDragging { settled() } }
+        func scrollViewDidZoom(_: UIScrollView) { reportZoomState() }
+        func scrollViewDidEndZooming(_: UIScrollView, with _: UIView?, atScale _: CGFloat) {
+            reportZoomState()
+            if !isDragging { settled() }
+        }
         func scrollViewDidEndDragging(_: UIScrollView, willDecelerate d: Bool) { if !d { settled() } }
         func scrollViewDidEndDecelerating(_: UIScrollView) { settled() }
+
+        private func reportZoomState() {
+            let zoomed = zoomScale > 1.01
+            guard zoomed != lastZoomed else { return }
+            lastZoomed = zoomed
+            onZoomStateChange?(zoomed)
+        }
+
+        @objc private func singleTapped() { onSingleTap?() }
 
         @objc private func doubleTapped(_ g: UITapGestureRecognizer) {
             if zoomScale > 1.01 {

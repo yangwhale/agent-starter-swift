@@ -1,0 +1,460 @@
+import A2UICore
+import A2UISwiftUI
+import SwiftUI
+
+/// 多媒体讲课模式全屏动态画板（iPhone 与 Mac 共用）。
+/// - 支持自动锁步翻页（投影 `STATE.fid`）、本机手动左右翻页（进入 `Browsing` 不打断音频）、
+///   前言导语过渡页、原生静音循环动图、不截断全量表格与单音频通道约束（绝不渲染 A2UI `AudioPlayer`）。
+struct CCLectureStageView: View {
+    let model: CCLectureStageModel
+    var fallbackNode: Node?
+    var safeInsets: EdgeInsets = EdgeInsets()
+    var zoom: CCImageZoom?
+    var onTitleChange: ((String) -> Void)?
+    let onClose: () -> Void
+
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var hudVisible = true
+    @State private var isScrubbing = false
+    @State private var isZoomed = false
+    @State private var hideTask: Task<Void, Never>?
+    #if os(iOS)
+    @State private var scrolledID: String?
+    @State private var syncingScroll = false
+    #endif
+
+    private var hudPinned: Bool {
+        CCStageHUDRules.shouldPinHUD(
+            st: model.deckActive ? model.playStatus : .idle,
+            isPTTActive: model.slot.isHoldingToTalk,
+            isScrubbing: isScrubbing,
+            isVoiceOver: voiceOver
+        )
+    }
+
+    private var showsZoom: Bool {
+        #if os(macOS)
+        return !model.isPreamble && model.visibleSlide?.kind == "image"
+        #else
+        return false
+        #endif
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let compactLandscape = geo.size.width > geo.size.height && geo.size.height < 480
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if model.isPreamble {
+                    preambleView
+                        .contentShape(Rectangle())
+                        .onTapGesture { toggleHUD() }
+                } else {
+                    #if os(iOS)
+                    iosPager
+                    #else
+                    macStage
+                    #endif
+                }
+                CCStageHUDView(
+                    model: model,
+                    visible: hudVisible || hudPinned,
+                    isCompactLandscape: compactLandscape,
+                    safeInsets: safeInsets,
+                    isScrubbing: $isScrubbing,
+                    zoom: zoom,
+                    showsZoom: showsZoom,
+                    onInteract: { noteInteraction() },
+                    onClose: onClose
+                )
+            }
+        }
+        .environment(\.ccA2UISlot, model.slot)
+        .onAppear {
+            model.start()
+            #if os(iOS)
+            scrolledID = model.visibleSlide?.id
+            #endif
+            scheduleHideIfNeeded()
+        }
+        .onDisappear {
+            hideTask?.cancel()
+            hideTask = nil
+            model.stop()
+        }
+        .onChange(of: hudPinned) { _, pinned in
+            if pinned {
+                hideTask?.cancel()
+                hideTask = nil
+                hudVisible = true
+            } else {
+                scheduleHideIfNeeded()
+            }
+        }
+        .onChange(of: model.visibleSlide?.id) { _, newID in
+            isZoomed = false
+            let t = model.isPreamble ? "本轮导语" : (model.visibleSlide?.title.isEmpty == false ? model.visibleSlide!.title : "讲课画板")
+            onTitleChange?(t)
+            #if os(iOS)
+            guard let newID, scrolledID != newID else { return }
+            syncingScroll = true
+            withAnimation(.easeInOut(duration: 0.25)) { scrolledID = newID }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(280))
+                syncingScroll = false
+            }
+            #endif
+        }
+    }
+
+    // MARK: - iPhone 横向分页
+
+    #if os(iOS)
+    private var iosPager: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: 0) {
+                ForEach(Array(model.slides.enumerated()), id: \.element.id) { idx, slide in
+                    slideContent(slide, isActive: model.visibleIndex == idx)
+                        .containerRelativeFrame([.horizontal, .vertical])
+                        .id(slide.id)
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.paging)
+        .scrollPosition(id: $scrolledID)
+        .scrollDisabled(isZoomed || model.slides.count <= 1)
+        .scrollEdgeEffectHidden(true, for: .all)
+        .onChange(of: scrolledID) { _, newID in
+            guard !syncingScroll, let newID,
+                  let idx = model.slides.firstIndex(where: { $0.id == newID }),
+                  idx != model.visibleIndex else { return }
+            model.userPaged(to: idx)
+            noteInteraction()
+        }
+    }
+    #endif
+
+    // MARK: - Mac 独立窗
+
+    #if os(macOS)
+    private var macStage: some View {
+        ZStack {
+            if let slide = model.visibleSlide {
+                slideContent(slide, isActive: true)
+                    .id(slide.id)
+            }
+            if model.slides.count > 1 && (hudVisible || hudPinned) {
+                HStack {
+                    if let i = model.visibleIndex, i > 0 {
+                        navArrow("chevron.left", label: "上一张") {
+                            noteInteraction()
+                            model.userPaged(to: i - 1)
+                        }
+                    }
+                    Spacer()
+                    if let i = model.visibleIndex, i + 1 < model.slides.count {
+                        navArrow("chevron.right", label: "下一张") {
+                            noteInteraction()
+                            model.userPaged(to: i + 1)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
+    private func navArrow(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 40, height: 56)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.black.opacity(0.6)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: label))
+    }
+    #endif
+
+    // MARK: - 内容渲染（严禁渲染 A2UI AudioPlayer）
+
+    @ViewBuilder
+    private func slideContent(_ slide: CCLectureSlide, isActive: Bool) -> some View {
+        switch slide.kind {
+        case "video":
+            if let fid = slide.fileID {
+                CCFileMediaView(id: fid, large: true) { url in
+                    CCLoopingVideo(url: url, large: true, isPlaying: isActive, onTap: { toggleHUD() })
+                        .id(url)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                missingMediaView(slide.title)
+            }
+        case "table":
+            tableView(slide)
+        default:
+            if let fid = slide.fileID {
+                CCFileMediaView(id: fid, large: true) { url in
+                    CCZoomImage(
+                        url: url,
+                        zoom: zoom,
+                        onClose: { onClose() },
+                        onSingleTap: { toggleHUD() },
+                        onZoomStateChange: { zoomed in
+                            if isActive { isZoomed = zoomed }
+                        }
+                    )
+                    .id(url)
+                    .ignoresSafeArea()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let fb = fallbackNode, model.slides.count == 1 {
+                fallbackTableNode(fb)
+            } else {
+                missingMediaView(slide.title)
+            }
+        }
+    }
+
+    private func tableView(_ slide: CCLectureSlide) -> some View {
+        Group {
+            if let table = slide.table {
+                ScrollView([.horizontal, .vertical]) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if slide.tableCut {
+                            Text(verbatim: "超大表已截断，完整表见文字版")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.orange)
+                        }
+                        Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+                            if !table.columns.isEmpty {
+                                GridRow {
+                                    ForEach(Array(table.columns.enumerated()), id: \.offset) { _, col in
+                                        Text(verbatim: col)
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 9)
+                                            .frame(minWidth: 96, maxWidth: 320, alignment: .topLeading)
+                                            .background(Color.white.opacity(0.12))
+                                            .border(Color.white.opacity(0.18), width: 0.5)
+                                    }
+                                }
+                            }
+                            ForEach(Array(table.rows.enumerated()), id: \.offset) { rIdx, row in
+                                GridRow {
+                                    ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
+                                        Text(verbatim: cell.isEmpty ? "—" : cell)
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(.white.opacity(0.92))
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 8)
+                                            .frame(minWidth: 96, maxWidth: 320, alignment: .topLeading)
+                                            .background(rIdx % 2 == 1 ? Color.white.opacity(0.04) : Color.clear)
+                                            .border(Color.white.opacity(0.14), width: 0.5)
+                                    }
+                                }
+                            }
+                        }
+                        .textSelection(.enabled)
+                        if let note = table.note, !note.isEmpty {
+                            Text(verbatim: note)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.white.opacity(0.68))
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 88)
+                }
+                .ccNoScrollEdgeEffect()
+            } else if let fb = fallbackNode, model.slides.count == 1 {
+                fallbackTableNode(fb)
+            } else if let vm = model.slot.uiStore.surface(for: slide.surfaceID),
+                      let grid = Self.findNode(id: "z_col", in: vm.rootNode) ?? Self.findNode(id: "v_grid", in: vm.rootNode) {
+                fallbackTableNode(grid)
+            } else {
+                ScrollView(.vertical) {
+                    Text(verbatim: slide.fallbackText.isEmpty ? "表格加载中…" : slide.fallbackText)
+                        .font(.system(size: 14))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 96)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { toggleHUD() }
+    }
+
+    private func fallbackTableNode(_ node: Node) -> some View {
+        ScrollView(.vertical) {
+            ComponentNodeView(node: node)
+                .textSelection(.enabled)
+                .environment(\.ccA2UIHideAudio, true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(20)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white))
+                .environment(\.colorScheme, .light)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 84)
+        }
+        .ccNoScrollEdgeEffect()
+    }
+
+    private var preambleView: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "waveform")
+                .font(.system(size: 36, weight: .light))
+                .foregroundStyle(.white.opacity(0.8))
+            Text(verbatim: "本轮导语 · 即将进入第 1/\(max(1, model.totalCount)) 节")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+            Text(verbatim: "讲解进入第一节时将自动翻页")
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.65))
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func missingMediaView(_ title: String) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: "photo").font(.system(size: 34)).foregroundStyle(.white.opacity(0.45))
+            Text(verbatim: title.isEmpty ? "媒体暂不可用" : title).font(.system(size: 14)).foregroundStyle(.white.opacity(0.75))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture { toggleHUD() }
+    }
+
+    // MARK: - HUD 显隐定时器
+
+    private func toggleHUD() {
+        if hudPinned {
+            hudVisible = true
+            return
+        }
+        hudVisible.toggle()
+        if hudVisible { scheduleHideIfNeeded() } else { hideTask?.cancel(); hideTask = nil }
+    }
+
+    private func noteInteraction() {
+        hudVisible = true
+        scheduleHideIfNeeded()
+    }
+
+    private func scheduleHideIfNeeded() {
+        hideTask?.cancel()
+        hideTask = nil
+        guard !hudPinned, hudVisible else { return }
+        hideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(CCLectureStageRules.hudHideDelay))
+            guard !Task.isCancelled, !hudPinned else { return }
+            hudVisible = false
+        }
+    }
+
+    private static func findNode(id: String, in root: Node?) -> Node? {
+        guard let root else { return nil }
+        if root.id == id { return root }
+        for c in root.allChildNodes {
+            if let hit = findNode(id: id, in: c) { return hit }
+        }
+        return nil
+    }
+
+    /// 依据当前点击的 `show` 卡构造画板模型；若为无 `stage` 元数据的老卡，则优雅降级为单卡静图/表格查看。
+    static func makeModel(
+        slot: CCRoomSlot,
+        surfaceID: String?,
+        lineID: String? = nil,
+        fallbackNode: Node? = nil,
+        fallbackFileID: String? = nil,
+        fallbackTitle: String? = nil
+    ) -> CCLectureStageModel? {
+        let resolvedLine = lineID
+            ?? surfaceID.flatMap { slot.uiStore.lineID(for: $0) }
+            ?? surfaceID.map { "cck-\($0)" }
+        let item = resolvedLine.flatMap { slot.feed.store.item($0) }
+        let meta = CCStageMeta.parse(item?.uiStage)
+        let deck = (meta?.deck.isEmpty == false ? meta?.deck : nil) ?? item?.turnLog ?? ""
+        if let meta, !deck.isEmpty {
+            let fb = CCLectureSlide(
+                id: item?.id ?? resolvedLine ?? "single", surfaceID: surfaceID ?? item?.effectiveUISid ?? "",
+                idx: meta.idx, total: meta.total, fid: meta.fid, kind: meta.kind,
+                title: meta.title, section: meta.section, caption: meta.caption,
+                src: meta.src, table: meta.table, tableCut: meta.tableCut,
+                oseq: item?.oseq ?? item?.key ?? 0, fallbackText: item?.text ?? ""
+            )
+            return CCLectureStageModel(slot: slot, deck: deck, tappedLineID: item?.id ?? resolvedLine, staticFallback: fb)
+        }
+        // 老服务端单卡降级
+        let children = fallbackNode?.children(for: "children") ?? []
+        let title = (children.first { $0.id == "z_title" }?.string(for: "text") ?? fallbackTitle ?? "")
+            .replacingOccurrences(of: "**", with: "")
+        let caption = children.first { $0.id == "z_cap" }?.string(for: "text")
+        var kind = "image"
+        var src = fallbackFileID.map { "\(CCA2UICatalogs.fileScheme)\($0)" }
+        if let v = children.first(where: { $0.type == "Video" }), let u = v.string(for: "url") {
+            kind = "video"; src = u
+        } else if let im = children.first(where: { $0.type == "Image" }), let u = im.string(for: "url") {
+            kind = "image"; src = u
+        } else if fallbackNode != nil && src == nil {
+            kind = "table"
+        }
+        guard src != nil || kind == "table" || meta != nil else { return nil }
+        let single = CCLectureSlide(
+            id: resolvedLine ?? UUID().uuidString, surfaceID: surfaceID ?? "",
+            idx: 1, total: 1, fid: meta?.fid ?? "", kind: meta?.kind ?? kind,
+            title: meta?.title.isEmpty == false ? meta!.title : title,
+            section: meta?.section, caption: meta?.caption ?? caption,
+            src: meta?.src ?? src, table: meta?.table, tableCut: meta?.tableCut ?? false,
+            oseq: item?.oseq ?? 0, fallbackText: item?.text ?? ""
+        )
+        return CCLectureStageModel(slot: slot, deck: deck, tappedLineID: single.id, staticFallback: single)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func ccNoScrollEdgeEffect() -> some View {
+        #if os(iOS)
+        self.scrollEdgeEffectHidden(true, for: .all)
+        #else
+        self
+        #endif
+    }
+}
+
+#if os(iOS) || os(macOS)
+/// `ui_trimmed: true` 且本地没有完整 `Surface` 的降级 `show` 卡行：提供直接打开画板入口。
+struct CCTrimmedStageButton: View {
+    let slot: CCRoomSlot
+    let lineID: String
+    let surfaceID: String
+    @Environment(\.self) private var environment
+
+    var body: some View {
+        Button {
+            #if os(macOS)
+            CCProjector.shared.openStage(slot: slot, lineID: lineID, surfaceID: surfaceID, environment: environment)
+            #else
+            CCPhoneProjector.openStage(slot: slot, surfaceID: surfaceID, lineID: lineID, environment: environment)
+            #endif
+        } label: {
+            Label { Text(verbatim: "打开讲课画板") } icon: { Image(systemName: "play.rectangle") }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Color.accentColor.opacity(0.12)))
+        }
+        .buttonStyle(.plain)
+    }
+}
+#endif

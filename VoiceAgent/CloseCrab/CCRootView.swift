@@ -889,7 +889,20 @@ private struct CCShell: View {
                     // 点开就在按钮那儿往下弹一个菜单（正常的「⋯」逻辑），不再从底下弹面板。
                     // Chris 2026-12-08 10:23。
                     ToolbarItem(placement: .topBarTrailing) {
-                        CCChatMenu(rooms: rooms, slot: slot, localMedia: slot.localMedia)
+                        HStack(spacing: 12) {
+                            if slot.serverSupportsLectureMode {
+                                let on = slot.lectureMediaEnabled
+                                Button {
+                                    CCBotProfileSync.shared.toggleLectureMedia(for: slot)
+                                } label: {
+                                    Image(systemName: on ? "play.rectangle.fill" : "play.rectangle")
+                                        .font(.system(size: 16, weight: .regular))
+                                        .foregroundStyle(on ? Color.accentColor : .fg0)
+                                }
+                                .accessibilityLabel(Text(verbatim: on ? "多媒体讲课模式已开启" : "多媒体讲课模式已关闭"))
+                            }
+                            CCChatMenu(rooms: rooms, slot: slot, localMedia: slot.localMedia)
+                        }
                     }
                     .sharedBackgroundVisibility(.hidden)
                 }

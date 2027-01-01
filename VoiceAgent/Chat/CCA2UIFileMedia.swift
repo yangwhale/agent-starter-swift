@@ -19,7 +19,7 @@ enum CCA2UICatalogs {
             c.components["Video"] = ComponentImplementation(api: video) { CCA2UIVideo(node: $0) }
         }
         if let audio = base.components["AudioPlayer"] {
-            c.components["AudioPlayer"] = ComponentImplementation(api: audio) { CCA2UIAudio(node: $0) }
+            c.components["AudioPlayer"] = ComponentImplementation(api: audio) { CCA2UIStageSafeAudio(node: $0) }
         }
         #if os(macOS) || os(iOS)
         if let modal = base.components["Modal"] {
@@ -41,6 +41,21 @@ enum CCA2UICatalogs {
 extension EnvironmentValues {
     /// 这张卡属于哪个房间：`cc-file://` 取文件要用。
     @Entry var ccA2UISlot: CCRoomSlot?
+    /// 当前 A2UI Surface ID：投屏卡「放大看」/ 点图打开动态画板定位用。
+    @Entry var ccA2UISurfaceID: String?
+    /// 动态画板内禁止渲染 A2UI `AudioPlayer`（单音频通道约束，避免与 TTS 双重出声）。
+    @Entry var ccA2UIHideAudio: Bool = false
+}
+
+private struct CCA2UIStageSafeAudio: View {
+    let node: Node
+    @Environment(\.ccA2UIHideAudio) private var hideAudio
+
+    var body: some View {
+        if !hideAudio {
+            CCA2UIAudio(node: node)
+        }
+    }
 }
 
 #if os(macOS) || os(iOS)
@@ -70,7 +85,7 @@ private struct CCA2UIImage: View {
         if let id = CCA2UICatalogs.fileID(node.string(for: "url")) {
             let large = node.string(for: "variant") == "largeFeature"
             CCFileMediaView(id: id, large: large) { url in
-                CCFileImage(url: url, label: node.string(for: "description") ?? "", large: large)
+                CCFileImage(url: url, fileID: id, label: node.string(for: "description") ?? "", large: large)
             }
         } else {
             A2UIImage(node: node)
@@ -80,12 +95,30 @@ private struct CCA2UIImage: View {
 
 private struct CCA2UIVideo: View {
     let node: Node
+    #if os(iOS)
+    @Environment(\.ccA2UISlot) private var slot
+    @Environment(\.ccA2UISurfaceID) private var surfaceID
+    @Environment(\.self) private var environment
+    #endif
 
     var body: some View {
         if let id = CCA2UICatalogs.fileID(node.string(for: "url")) {
             // `Video` 没有 variant，弹窗里那份靠服务端给的 id（`z_vid`，§13.1）认
             let large = node.id.hasPrefix("z_")
-            CCFileMediaView(id: id, large: large) { CCLoopingVideo(url: $0, large: large) }
+            CCFileMediaView(id: id, large: large) { url in
+                #if os(iOS)
+                let tapAction: (() -> Void)? = (!large && slot != nil && surfaceID != nil && slot?.uiStore.template(for: surfaceID!) == "show")
+                    ? {
+                        if let slot, let surfaceID {
+                            CCPhoneProjector.openStage(slot: slot, surfaceID: surfaceID, fallbackFileID: id, environment: environment)
+                        }
+                    }
+                    : nil
+                CCLoopingVideo(url: url, large: large, onTap: tapAction)
+                #else
+                CCLoopingVideo(url: url, large: large)
+                #endif
+            }
         } else {
             A2UIVideo(node: node)
         }
@@ -196,11 +229,15 @@ enum CCFileFetch {
 /// 本地图片：后台线程解码并按需缩小（讲义图是 2× 大图，在主线程解会卡滚动），解好的留在内存里。
 private struct CCFileImage: View {
     let url: URL
+    var fileID: String? = nil
     let label: String
     let large: Bool
 
     @State private var image: CGImage?
     #if os(iOS)
+    @Environment(\.ccA2UISlot) private var slot
+    @Environment(\.ccA2UISurfaceID) private var surfaceID
+    @Environment(\.self) private var environment
     @State private var viewer: CCAttachViewerItem?
     #endif
 
@@ -222,9 +259,15 @@ private struct CCFileImage: View {
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityAddTraits(.isImage)
         #if os(iOS)
-        // 手机上卡片和弹窗差不多宽，图里的小字要能双指放大：点图开全屏看图，跟图片附件一样
+        // 手机上卡片和弹窗差不多宽，图里的小字要能双指放大：投屏 show 卡直接进动态画板，其余走全屏看图。
         .contentShape(Rectangle())
-        .onTapGesture { viewer = CCAttachViewerItem(url: url, name: url.lastPathComponent, thumbOnly: false) }
+        .onTapGesture {
+            if let slot, let surfaceID, slot.uiStore.template(for: surfaceID) == "show",
+               CCPhoneProjector.openStage(slot: slot, surfaceID: surfaceID, fallbackFileID: fileID, fallbackTitle: label, environment: environment) {
+                return
+            }
+            viewer = CCAttachViewerItem(url: url, name: url.lastPathComponent, thumbOnly: false)
+        }
         .fullScreenCover(item: $viewer) { CCAttachViewer(item: $0) }
         #endif
         .task(id: url) {
@@ -286,6 +329,10 @@ enum CCFileImageCache {
 struct CCLoopingVideo: View {
     let url: URL
     let large: Bool
+    /// 外部控制是否播放（动态画板里仅当前页播放，相邻页暂停并复位第 0 帧以省电）。
+    var isPlaying: Bool = true
+    /// 提供时单击交由外部处理（如画板切换 HUD 显隐），不拦截为本地暂停。
+    var onTap: (() -> Void)? = nil
 
     @State private var player: AVQueuePlayer?
     @State private var looper: AVPlayerLooper?
@@ -296,7 +343,7 @@ struct CCLoopingVideo: View {
         ZStack {
             Color.black
             if let player { A2UIPlayerLayerView(player: player) }
-            if paused {
+            if paused && onTap == nil {
                 Image(systemName: "play.circle.fill")
                     .font(.system(size: 46))
                     .foregroundStyle(.white.opacity(0.9))
@@ -306,11 +353,24 @@ struct CCLoopingVideo: View {
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture {
+            if let onTap {
+                onTap()
+                return
+            }
             paused.toggle()
             if paused { player?.pause() } else { player?.play() }
         }
         .accessibilityLabel(Text(verbatim: paused ? "播放动画" : "暂停动画"))
         .accessibilityAddTraits(.isButton)
+        .onChange(of: isPlaying) { _, active in
+            guard let player else { return }
+            if active {
+                if !paused { player.play() }
+            } else {
+                player.pause()
+                player.seek(to: .zero)
+            }
+        }
         .task(id: url) {
             let asset = AVURLAsset(url: url)
             if let track = try? await asset.loadTracks(withMediaType: .video).first,
@@ -324,7 +384,7 @@ struct CCLoopingVideo: View {
             q.preventsDisplaySleepDuringVideoPlayback = false
             looper = AVPlayerLooper(player: q, templateItem: AVPlayerItem(asset: asset))
             player = q
-            if !paused { q.play() }
+            if isPlaying && !paused { q.play() }
         }
         .onDisappear {
             player?.pause()

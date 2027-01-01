@@ -150,6 +150,10 @@ final class CCUISurfaceStore {
         templateBySurface[surfaceID] ?? ""
     }
 
+    func lineID(for surfaceID: String) -> String? {
+        lineBySurface[surfaceID]
+    }
+
     var serverSupportsA2UI: Bool {
         guard let raw = room.remoteParticipants[target]?.attributes[CCQuoteRules.capsAttr] else { return false }
         return raw.split(separator: ",").contains { $0.trimmingCharacters(in: .whitespaces) == "a2ui" }
@@ -182,6 +186,13 @@ final class CCUISurfaceStore {
         let template = a["cc.template"] ?? ""
         let state = a["cc.state"] ?? ""
         let place = a["cc.place"] ?? "inline"
+        let log = a["cc.log"] ?? ""
+        let stageFid = a["cc.fid"] ?? ""
+        let stageIdx = a["cc.stage_idx"].flatMap(Int.init)
+        let stageTotal = a["cc.stage_total"].flatMap(Int.init)
+        let liveStageJSON: String? = template == "show"
+            ? CCLectureStageRules.stageJSONFromLive(msgsJSON: text, deck: log, fid: stageFid, idx: stageIdx, total: stageTotal)
+            : nil
 
         // 第一次见到，或者历史补拉已经带来过、现在念到它了（同 trev 重推）；状态变化（trev 变大）不算到达
         let arrives = place != "sheet" && (trevByLine[line].map { $0 == trev } ?? true)
@@ -195,9 +206,14 @@ final class CCUISurfaceStore {
         let ok = applySnapshot(
             line: line, oseq: oseq, trev: trev, ts: ts,
             sid: sid, kind: kind, template: template, state: state, place: place,
+            log: log.isEmpty ? nil : log, uiStage: liveStageJSON,
             msgsJSON: text, isMock: false, isLivePush: true,
             upsertToChatStore: true
         )
+        if template == "show", let sj = liveStageJSON,
+           let meta = CCStageMeta.parse(sj), meta.kind == "table", meta.table == nil, !meta.tableCut {
+            feed?.fetchLine(line)
+        }
         if ok {
             CCDiagLog.log("CCUISurfaceStore", "\(roomName) 收到 cc.ui line=\(line) sid=\(sid) kind=\(kind) template=\(template) state=\(state) trev=\(trev)")
         }
@@ -207,8 +223,9 @@ final class CCUISurfaceStore {
 
     func reconcileFromHistory(_ items: [CCChatItem]) {
         for item in items {
-            guard let payload = item.uiPayload, !payload.isEmpty,
-                  let sid = item.effectiveUISid else { continue }
+            guard let sid = item.effectiveUISid else { continue }
+            if item.uiTrimmed == true, surface(for: sid)?.rootNode != nil { continue }
+            guard let payload = item.uiPayload, !payload.isEmpty else { continue }
             let oseq = item.oseq ?? item.key ?? Int(item.ts * 1000)
             let trev = item.trev > 0 ? item.trev : oseq
             let isMock = sid.hasPrefix("ccui_demo_") || sid.hasPrefix("demo-")
@@ -228,6 +245,7 @@ final class CCUISurfaceStore {
     private func applySnapshot(
         line: String, oseq: Int, trev: Int, ts: Double,
         sid: String, kind: String, template: String = "", state: String, place: String,
+        log: String? = nil, uiStage: String? = nil,
         msgsJSON: String, isMock: Bool, isLivePush: Bool,
         upsertToChatStore: Bool
     ) -> Bool {
@@ -235,9 +253,12 @@ final class CCUISurfaceStore {
         if let have = prevTrev, trev < have {
             return false
         }
-        // 同 trev 且已有有效 Surface 时避免重复重建
+        // 同 trev 且已有有效 Surface 时避免重复重建（但仍补写新到的 stage/log 元数据）
         if let have = prevTrev, trev == have,
            !sid.isEmpty, let existing = surface(for: sid), existing.rootNode != nil {
+            if upsertToChatStore, let feed, (log != nil || uiStage != nil) {
+                feed.store.apply(CCServerLine(id: line, log: log, trev: trev, uiSid: sid, uiStage: uiStage))
+            }
             return false
         }
 
@@ -273,6 +294,7 @@ final class CCUISurfaceStore {
                 id: line,
                 side: .bot,
                 text: feed.store.item(line)?.text ?? "",
+                log: log,
                 oseq: oseq,
                 trev: trev,
                 ts: ts,
@@ -281,7 +303,8 @@ final class CCUISurfaceStore {
                 uiState: state.isEmpty ? nil : state,
                 uiPlace: place.isEmpty ? nil : place,
                 uiTemplate: template.isEmpty ? nil : template,
-                uiPayload: msgsJSON
+                uiPayload: msgsJSON,
+                uiStage: uiStage
             )
             feed.store.apply(serverLine)
         }

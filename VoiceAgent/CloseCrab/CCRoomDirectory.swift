@@ -18,12 +18,15 @@ struct CCRoom: Identifiable, Equatable, Decodable {
     let avatar: CCBotProfileRules.ServerAvatar
     /// 服务端 TTS 音色。**`.unknown` ＝ 这一项没有 `voice` 键**（老签发服务），不覆盖本机缓存。
     let voice: CCBotProfileRules.ServerVoice
+    /// 服务端多媒体讲课模式开关。**`.unknown` ＝ 这一项没有 `lecture_media` 键**（老签发服务），不覆盖本机缓存。
+    let lectureMedia: CCBotProfileRules.ServerLectureMedia
 
     var id: String { name }
 
     init(name: String, online: Bool? = nil, ready: Bool? = nil, participants: Int? = nil,
          displayName: String? = nil, avatar: CCBotProfileRules.ServerAvatar = .unknown,
-         voice: CCBotProfileRules.ServerVoice = .unknown) {
+         voice: CCBotProfileRules.ServerVoice = .unknown,
+         lectureMedia: CCBotProfileRules.ServerLectureMedia = .unknown) {
         self.name = name
         self.online = online
         self.ready = ready
@@ -31,12 +34,14 @@ struct CCRoom: Identifiable, Equatable, Decodable {
         self.displayName = displayName
         self.avatar = avatar
         self.voice = voice
+        self.lectureMedia = lectureMedia
     }
 
     private enum CodingKeys: String, CodingKey {
         case name, online, ready, participants
         case displayName = "display_name"
         case avatar, voice
+        case lectureMedia = "lecture_media"
     }
 
     init(from decoder: any Decoder) throws {
@@ -62,10 +67,17 @@ struct CCRoom: Identifiable, Equatable, Decodable {
         } else {
             voice = .none
         }
+        if !c.contains(.lectureMedia) {
+            lectureMedia = .unknown
+        } else if let b = try? c.decodeIfPresent(Bool.self, forKey: .lectureMedia) {
+            lectureMedia = .value(b)
+        } else {
+            lectureMedia = .unset
+        }
     }
 
     var profile: CCBotProfileRules.ServerRoom {
-        .init(name: name, displayName: displayName, avatar: avatar, voice: voice)
+        .init(name: name, displayName: displayName, avatar: avatar, voice: voice, lectureMedia: lectureMedia)
     }
 }
 
@@ -95,12 +107,28 @@ final class CCRoomDirectory {
     /// 房间名 → 当前 TTS 音色（来自 `/api/rooms` 的 `voice` 字段，或本机 `cc.profile.set` 成功回包）。
     private(set) var voices: [String: String]
     private static let voicesKey = "cc.botVoices"
+    /// 房间名 → 多媒体讲课模式开关缓存（缺省 true，实时值优先读 LiveKit 参与者属性 `cc.lecture_media`）。
+    private(set) var lectureMediaMap: [String: Bool]
+    private static let lectureMediaKey = "cc.botLectureMedia"
 
     private init() {
         rooms = CCStore.rooms.map { CCRoom(name: $0) }
         displayNames = UserDefaults.standard.dictionary(forKey: Self.namesKey) as? [String: String]
             ?? CCBotProfileRules.legacySeed
         voices = UserDefaults.standard.dictionary(forKey: Self.voicesKey) as? [String: String] ?? [:]
+        lectureMediaMap = UserDefaults.standard.dictionary(forKey: Self.lectureMediaKey) as? [String: Bool] ?? [:]
+    }
+
+    func lectureMedia(for room: String) -> Bool {
+        lectureMediaMap[room] ?? true
+    }
+
+    func applyLectureMedia(_ enabled: Bool, for room: String) {
+        guard lectureMediaMap[room] != enabled else { return }
+        var next = lectureMediaMap
+        next[room] = enabled
+        lectureMediaMap = next
+        UserDefaults.standard.set(next, forKey: Self.lectureMediaKey)
     }
 
     func applyVoice(_ voice: String, for room: String) {
@@ -151,6 +179,11 @@ final class CCRoomDirectory {
             if mergedVoices != voices {
                 voices = mergedVoices
                 UserDefaults.standard.set(mergedVoices, forKey: Self.voicesKey)
+            }
+            let mergedLecture = CCBotProfileRules.mergeLectureMedia(cached: lectureMediaMap, from: profiles)
+            if mergedLecture != lectureMediaMap {
+                lectureMediaMap = mergedLecture
+                UserDefaults.standard.set(mergedLecture, forKey: Self.lectureMediaKey)
             }
             CCBotProfileSync.shared.didLoad(profiles)
 

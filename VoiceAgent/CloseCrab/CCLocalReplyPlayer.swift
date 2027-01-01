@@ -419,7 +419,7 @@ extension CCLocalReplyPlayer {
     ///   理由见 `CCNowPlaying.toggle(via:)`；气泡上点的、本地没装着这段时也会自动先拉。
     /// - Parameter fromPTT: 按住说话自己发的暂停 / 继续（`CCPTTPause`）。其余都是用户按的：暂停 / 停止 / 跳过记一笔，松手时不继续。
     func perform(_ intent: CCPlaybackRules.Intent, slot: CCRoomSlot, fid: String?, refreshFirst: Bool = false,
-                 fromPTT: Bool = false) async {
+                 fromPTT: Bool = false, skipScope: String? = nil, replayQueue: [String]? = nil) async {
         if !fromPTT { CCPTTPause.shared.noteManual(room: slot.name, intent) }
         var reclaimedFromYield = false
         #if os(iOS) || os(visionOS)
@@ -456,7 +456,8 @@ extension CCLocalReplyPlayer {
         if !synced { synced = await driver.pull(slot) }      // 还没收到过状态：先拉一次
         if CCPlaySync.route(synced: synced, legacy: driver.isLegacy(slot.name)) == .state {
             await driver.perform(intent, slot: slot, fid: fid, refreshFirst: refreshFirst,
-                                 fromPTT: fromPTT, reclaimedFromYield: reclaimedFromYield)
+                                 fromPTT: fromPTT, reclaimedFromYield: reclaimedFromYield,
+                                 skipScope: skipScope, replayQueue: replayQueue)
             return
         }
         var intent = intent

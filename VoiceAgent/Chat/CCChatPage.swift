@@ -39,6 +39,20 @@ struct CCChatPage<Composer: View>: View {
         .sheet(item: $missing) { item in
             CCQuoteMissingSheet(slot: slot, quote: item.quote)
         }
+        .overlay(alignment: .top) {
+            if let toast = slot.lectureToast {
+                Text(verbatim: toast)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(Color.black.opacity(0.82)))
+                    .padding(.top, 10)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: slot.lectureToast)
         #if os(macOS)
             .sheet(item: Bindable(slot.uiStore).activeConfirmSheet) { item in
                 CCUIConfirmSheet(slot: slot, item: item)

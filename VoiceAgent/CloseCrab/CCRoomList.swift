@@ -232,6 +232,13 @@ private struct CCRoomListRow: View {
                     Text(verbatim: "换声音…")
                 }
             }
+            if slot.serverSupportsLectureMode {
+                Button {
+                    CCBotProfileSync.shared.toggleLectureMedia(for: slot)
+                } label: {
+                    Text(verbatim: slot.lectureMediaEnabled ? "关闭多媒体讲课模式" : "开启多媒体讲课模式")
+                }
+            }
         }
         .sheet(isPresented: $iconPicking) {
             // 房间方块那套选择器，key 就是房间名。

@@ -25,7 +25,7 @@ struct CCUISurfaceRow: View {
         HStack(alignment: .top, spacing: CCChatRowView.avatarGap) {
             CCChatRowView.botAvatarView(room: slot.name)
             VStack(alignment: .leading, spacing: 6) {
-                CCUISurfaceCardBody(viewModel: viewModel, slot: slot, submitting: submitting)
+                CCUISurfaceCardBody(surfaceID: surfaceID, viewModel: viewModel, slot: slot, submitting: submitting)
                     .equatable()
                     .overlay {
                         // 刚到达：描一圈边再淡掉，提示「讲到这张了」
@@ -49,12 +49,13 @@ struct CCUISurfaceRow: View {
 
     /// 隔离 `Surface` 子树：只要 `viewModel` 实例与提交态未变，外层列表或兄弟行刷新时直接跳过整棵卡片 diff。
     private struct CCUISurfaceCardBody: View, Equatable {
+        let surfaceID: String
         let viewModel: SurfaceViewModel
         let slot: CCRoomSlot
         let submitting: Bool
 
         nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.viewModel === rhs.viewModel && lhs.slot === rhs.slot && lhs.submitting == rhs.submitting
+            lhs.surfaceID == rhs.surfaceID && lhs.viewModel === rhs.viewModel && lhs.slot === rhs.slot && lhs.submitting == rhs.submitting
         }
 
         var body: some View {
@@ -63,6 +64,7 @@ struct CCUISurfaceRow: View {
                 catalogs: CCA2UICatalogs.all
             )
             .ccA2UIStyling(slot: slot)
+            .environment(\.ccA2UISurfaceID, surfaceID)
             .id(ObjectIdentifier(viewModel))
             .disabled(submitting)
             .opacity(submitting ? 0.65 : 1.0)

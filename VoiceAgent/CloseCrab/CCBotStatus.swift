@@ -178,6 +178,9 @@ final class CCBotStatus {
     /// 卡片流水只画这么多条，本地也只攒这么多（同一个数，见 `CCWorkingCardRules`）。
     private static let maxSteps = CCWorkingCardRules.maxStepLines
 
+    /// 每次收到 `cc.caps` / `cc.lecture_media` 参与者属性变化时通知槽位刷新镜像。
+    @ObservationIgnored var onProfileAttributesChanged: (() -> Void)?
+
     /// **强持有，而且一辈子只有这一个。** 换掉它就是上面 ⛔ 那条里的 bug。
     private var delegate: Delegate?
     private weak var room: Room?
@@ -214,6 +217,9 @@ final class CCBotStatus {
             },
             onBoot: { [weak self] raw in
                 Task { @MainActor in self?.noteBoot(raw) }
+            },
+            onProfileAttr: { [weak self] in
+                Task { @MainActor in self?.onProfileAttributesChanged?() }
             })
         delegate = fwd
         room.add(delegate: fwd)
@@ -846,6 +852,7 @@ final class CCBotStatus {
         private let onReplyMeta: @Sendable (Data) -> Void
         private let onAttention: @Sendable (String?) -> Void
         private let onBoot: @Sendable (String?) -> Void
+        private let onProfileAttr: @Sendable () -> Void
 
         init(speakerIdentity: String,
              onState: @escaping @Sendable (String?) -> Void,
@@ -853,7 +860,8 @@ final class CCBotStatus {
              onLine: @escaping @Sendable (String?) -> Void,
              onReplyMeta: @escaping @Sendable (Data) -> Void,
              onAttention: @escaping @Sendable (String?) -> Void,
-             onBoot: @escaping @Sendable (String?) -> Void) {
+             onBoot: @escaping @Sendable (String?) -> Void,
+             onProfileAttr: @escaping @Sendable () -> Void) {
             self.speakerIdentity = speakerIdentity
             self.onState = onState
             self.onStep = onStep
@@ -861,6 +869,7 @@ final class CCBotStatus {
             self.onReplyMeta = onReplyMeta
             self.onAttention = onAttention
             self.onBoot = onBoot
+            self.onProfileAttr = onProfileAttr
             super.init()
         }
 
@@ -876,6 +885,9 @@ final class CCBotStatus {
             if let raw = attributes[CCStatusLine.attr] { onLine(raw) }
             if let raw = attributes[CCAttentionRules.attr] { onAttention(raw) }
             if let raw = attributes[CCBotAttr.boot] { onBoot(raw) }
+            if attributes[CCQuoteRules.capsAttr] != nil || attributes[CCBotProfileRules.lectureMediaAttr] != nil {
+                onProfileAttr()
+            }
         }
 
         nonisolated func room(_ room: Room, participant: RemoteParticipant?,

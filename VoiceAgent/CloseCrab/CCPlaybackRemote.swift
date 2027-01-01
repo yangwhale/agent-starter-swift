@@ -114,9 +114,11 @@ final class CCPlaybackRemote {
     func stop() async { await call("stop") }
 
     /// 跳过本段（2026-12-14 22:49）：`fid` 那段结束（可重播），服务端队列里的下一段立刻开播；暂停着按也一样。
-    /// 空串 ＝ 当前段。老服务端没有这个方法：报 unsupported method，写进 `lastError`。
-    func skip(fid: String) async {
-        await call("skip", payload: fid.isEmpty ? [:] : ["fid": fid])
+    /// `scope` 为 `"section"` 时只跳当前 1 节；默认 nil 沿用服务端 `"turn"`（整轮跳过）。
+    func skip(fid: String, scope: String? = nil) async {
+        var payload: [String: Any] = fid.isEmpty ? [:] : ["fid": fid]
+        if let scope, scope == "section" || scope == "turn" { payload["scope"] = scope }
+        await call("skip", payload: payload)
     }
 
     /// 重播当前这一段。**不传 fid** —— 服务端会自己查当前段，
@@ -124,8 +126,13 @@ final class CCPlaybackRemote {
     func replay() async { await call("replay") }
 
     /// 重播**指定的那一段**（聊天框里点哪条回复就重播哪条，Chris 12-08 22:29）。
-    /// 服务端 replay RPC 认 payload 里的 fid（`livekit_out._replay`）。
-    func replay(fid: String) async { await call("replay", payload: ["fid": fid]) }
+    /// `queue` 可选后续连播 fid 列表（最多 16 个非空）。
+    func replay(fid: String, queue: [String]? = nil) async {
+        var payload: [String: Any] = ["fid": fid]
+        let clean = CCPlaySync.sanitizeReplayQueue(queue, excluding: fid)
+        if !clean.isEmpty { payload["queue"] = clean }
+        await call("replay", payload: payload)
+    }
 
     /// 同 `replay(fid:)`，但告诉你服务端认不认（回执 `ok`）。服务端重播缓存没了（7 天）或播放器不在时是 false ——
     /// 历史回复行这时改走 `cc.audio` 取音频（`CCLocalReplyPlayer.replayOrFetch`，2026-12-10）。

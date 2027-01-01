@@ -509,5 +509,18 @@ do {
           S.settle(offlinePend, by: newerAction, localNow: 9000, serverNow: now + 4000) == .superseded)
 }
 
+do {
+    let skDef = S.rpc(.skip("f1"))
+    check("skip 默认不带 scope", skDef.method == "skip" && skDef.payload["scope"] == nil && skDef.payload["fid"] as? String == "f1")
+    let skSec = S.rpc(.skip("f1"), skipScope: "section")
+    check("skip 带 scope=section", skSec.payload["scope"] as? String == "section")
+    let skBad = S.rpc(.skip("f1"), skipScope: "bogus")
+    check("skip 忽略非法 scope", skBad.payload["scope"] == nil)
+    let rpQ = S.rpc(.replay("f1"), replayQueue: ["f1", " f2 ", "", "f3", "f2"])
+    check("replay queue 去重/去空/去首项", (rpQ.payload["queue"] as? [String]) == ["f2", "f3"])
+    let rpCap = S.sanitizeReplayQueue((1...25).map { "x\($0)" }, excluding: "head")
+    check("replay queue 上限 16", rpCap.count == 16 && rpCap.first == "x1" && rpCap.last == "x16")
+}
+
 print("CCPlaySync: \(passed) 通过, \(failed) 失败")
 if failed > 0 { exit(1) }

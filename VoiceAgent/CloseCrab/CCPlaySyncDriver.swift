@@ -53,6 +53,27 @@ final class CCPlaySyncDriver {
     /// 委托挂在哪个 `LiveKit.Room` 上。槽位重建（Mac 侧栏里把房间勾掉再勾上）会换一个新的 Room 对象，要挂到新的上。
     private var attached: [String: ObjectIdentifier] = [:]
     private var ticker: Task<Void, Never>?
+    private var stateListeners: [UUID: (String) -> Void] = [:]
+
+    @discardableResult
+    func addStateListener(_ handler: @escaping (String) -> Void) -> UUID {
+        let id = UUID()
+        stateListeners[id] = handler
+        return id
+    }
+
+    func removeStateListener(_ id: UUID) {
+        stateListeners.removeValue(forKey: id)
+    }
+
+    private func notifyListeners(_ room: String) {
+        for fn in stateListeners.values { fn(room) }
+    }
+
+    func serverNow(_ room: String) -> Double {
+        let now = Self.nowMs()
+        return rooms[room]?.link.clock.serverNow(local: now) ?? now
+    }
 
     /// 一个房间挂一次（`CCRoomSlot.init` → `CCReplyQueue.register` 里调）。
     func register(slot: CCRoomSlot) {
@@ -209,6 +230,7 @@ final class CCPlaySyncDriver {
             if !s.fid.isEmpty { slot.botStatus.clearQueued(fid: s.fid) }
         }
         reconcile(name, explicitSeek: explicitSeek)
+        notifyListeners(name)
         startTicker()
         #if os(iOS)
             HeadGestureDetector.shared.botOrAudioStateChanged()
@@ -265,6 +287,7 @@ final class CCPlaySyncDriver {
            CCPlaySync.position(pd.predicted, serverNow: sn) >= d - 0.05 {
             rooms[name]?.pending = nil
             if let v = view(name) { slot.playback.applySynced(v) }
+            notifyListeners(name)
         }
         guard let r = rooms[name], let s = effective(name) else { return }
         defer { applySuppression(name) }
@@ -401,7 +424,8 @@ final class CCPlaySyncDriver {
     /// `fromPTT` ＝ 按住说话自动发的（`CCPTTPause`）：RPC 带 `reason:"ptt"`，服务端据此区分「松手就接着放」和
     /// 「用户手动停的」（后者来了新消息就把旧段搁置、先放新回复，2026-12-22）。
     func perform(_ intent: CCPlaybackRules.Intent, slot: CCRoomSlot, fid: String?, refreshFirst: Bool,
-                 fromPTT: Bool = false, reclaimedFromYield: Bool = false) async {
+                 fromPTT: Bool = false, reclaimedFromYield: Bool = false,
+                 skipScope: String? = nil, replayQueue: [String]? = nil) async {
         let name = slot.name
         let local = CCLocalReplyPlayer.shared
         let ownsCurrent = effective(name).map { !$0.fid.isEmpty && local.isLoaded(room: name, fid: $0.fid) } ?? false
@@ -425,7 +449,7 @@ final class CCPlaySyncDriver {
             CCPTTTrace.mark("播放控制 \(intent) \(fid ?? "当前段")：状态 \(s.fid) \(s.st.rawValue)，没事可做")
             return
         }
-        let (method, payload) = CCPlaySync.rpc(cmd, ptt: fromPTT)
+        let (method, payload) = CCPlaySync.rpc(cmd, ptt: fromPTT, skipScope: skipScope, replayQueue: replayQueue)
         // 要换到别的段（重播 / 接着放搁置的段）：哪段、从几秒起。服务端明确放不了时退回本机自己放。
         let switching: (fid: String, at: Double)? = switch cmd {
         case let .replay(f): (fid: f, at: 0)
@@ -448,6 +472,7 @@ final class CCPlaySyncDriver {
             CCPTTTrace.mark("播放控制 \(intent) \(fid ?? "当前段") → \(method) \(payload)：\(target) 在本机，本地先动")
             if let v = view(name) { p.applySynced(v) }
             reconcile(name, explicitSeek: predicted.op == "seek" || predicted.op == "start")
+            notifyListeners(name)
             startTicker()
         } else {
             CCPTTTrace.mark("播放控制 \(intent) \(fid ?? "当前段") → \(method) \(payload)")
@@ -470,6 +495,7 @@ final class CCPlaySyncDriver {
                 rooms[name]?.pending = nil
                 CCPTTTrace.mark("播放控制 \(method)：服务端不认（\(json?["error"] as? String ?? "")），本机回到服务端状态")
                 reconcile(name)
+                notifyListeners(name)
             } else {
                 rooms[name]?.pending?.rpcDone = true
                 if let st = rooms[name]?.link.state, st.ver > baseVer { settlePending(name, by: st); reconcile(name) }

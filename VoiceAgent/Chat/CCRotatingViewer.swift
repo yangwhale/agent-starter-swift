@@ -109,15 +109,60 @@
         }
     }
 
-    /// iPhone / iPad 上投屏卡「放大看」：全屏打开，图直接能双指缩放，表格横过来看更宽。
+    /// iPhone / iPad 上投屏卡「放大看」：全屏打开动态讲课画板（自动跟播 / 手动翻页 / 缩放 / 表格全量）。
     enum CCPhoneProjector {
         /// 服务端 `show` 模板里「放大看」的内容节点（`docs/a2ui-app-handoff.md` §13.1）。
         static func open(_ content: Node, environment: EnvironmentValues) -> Bool {
             guard content.id == "z_col", let top = topController() else { return false }
+            if let slot = environment.ccA2UISlot,
+               let sid = environment.ccA2UISurfaceID,
+               let model = CCLectureStageView.makeModel(slot: slot, surfaceID: sid, fallbackNode: content) {
+                return presentStage(model, fallbackNode: content, environment: environment, over: top)
+            }
             let box = Box()
             let host = UIHostingController(rootView: CCPhoneProjectorView(content: content, environment: environment) { box.vc?.dismiss(animated: true) })
             box.vc = host
             host.modalPresentationStyle = .fullScreen
+            top.present(host, animated: true)
+            return true
+        }
+
+        @discardableResult
+        static func openStage(
+            slot: CCRoomSlot,
+            surfaceID: String?,
+            lineID: String? = nil,
+            fallbackFileID: String? = nil,
+            fallbackTitle: String? = nil,
+            environment: EnvironmentValues
+        ) -> Bool {
+            guard let top = topController(),
+                  let model = CCLectureStageView.makeModel(
+                      slot: slot, surfaceID: surfaceID, lineID: lineID,
+                      fallbackFileID: fallbackFileID, fallbackTitle: fallbackTitle
+                  ) else { return false }
+            return presentStage(model, fallbackNode: nil, environment: environment, over: top)
+        }
+
+        private static func presentStage(
+            _ model: CCLectureStageModel,
+            fallbackNode: Node?,
+            environment: EnvironmentValues,
+            over top: UIViewController
+        ) -> Bool {
+            let box = Box()
+            let view = CCRotating { insets in
+                CCLectureStageView(model: model, fallbackNode: fallbackNode, safeInsets: insets) {
+                    box.vc?.dismiss(animated: true)
+                }
+                .environment(\.self, environment)
+            }
+            .ignoresSafeArea()
+            .background(Color.black.ignoresSafeArea())
+            let host = UIHostingController(rootView: view)
+            box.vc = host
+            host.modalPresentationStyle = .fullScreen
+            host.view.backgroundColor = .black
             top.present(host, animated: true)
             return true
         }

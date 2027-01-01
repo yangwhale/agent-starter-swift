@@ -59,6 +59,8 @@ nonisolated enum CCBotProfileRules {
         var avatar: ServerAvatar
         /// `.unknown` ＝ 这一项**没有 `voice` 键**（老签发服务），不能拿来清本机音色缓存。
         var voice: ServerVoice = .unknown
+        /// `.unknown` ＝ 这一项**没有 `lecture_media` 键**（老签发服务），不能拿来覆盖本机缓存。
+        var lectureMedia: ServerLectureMedia = .unknown
     }
 
     enum ServerAvatar: Equatable, Sendable {
@@ -71,6 +73,12 @@ nonisolated enum CCBotProfileRules {
         case unknown
         case none
         case name(String)
+    }
+
+    enum ServerLectureMedia: Equatable, Sendable {
+        case unknown
+        case unset
+        case value(Bool)
     }
 
     /// 签发服务是新版（认识名片）吗：任何一项带了 `avatar` 键就算。
@@ -168,6 +176,7 @@ nonisolated enum CCBotProfileRules {
         var avatar: String?
         var displayName: String?
         var voice: String? = nil
+        var lectureMedia: Bool? = nil
         var error: String?
     }
 
@@ -179,10 +188,12 @@ nonisolated enum CCBotProfileRules {
         let av = (prof["avatar"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let dn = (prof["display_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let vo = (prof["voice"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lm = prof["lecture_media"] as? Bool
         return Reply(ok: ok, applied: o["applied"] as? Bool ?? false,
                      avatar: (av?.isEmpty ?? true) ? nil : av,
                      displayName: (dn?.isEmpty ?? true) ? nil : dn,
                      voice: (vo?.isEmpty ?? true) ? nil : vo,
+                     lectureMedia: lm,
                      error: o["error"] as? String)
     }
 
@@ -202,13 +213,66 @@ nonisolated enum CCBotProfileRules {
     // MARK: - 声音（TTS 音色）
 
     static let capVoice = "voice"
+    static let capLectureMode = "lecture_mode"
+    static let capLiveStage = "live_stage"
+    static let lectureMediaAttr = "cc.lecture_media"
     static let voiceUnsupportedMessage = "这个 bot 还不支持换声音"
+    static let lectureModeUnsupportedMessage = "这个 bot 还不支持切换多媒体讲课模式"
+
+    /// `cc.caps` JSON 数组属性里有没有指定能力名。没有 / 解不出来 ⇒ false。
+    static func hasCap(_ cap: String, capsRaw: String?) -> Bool {
+        guard let raw = capsRaw, let d = raw.data(using: .utf8),
+              let arr = try? JSONSerialization.jsonObject(with: d) as? [Any] else { return false }
+        return arr.contains { ($0 as? String) == cap }
+    }
 
     /// `cc.caps` 属性原文里有没有 `voice`。没有 / 解不出来 ⇒ false（不显示「换声音」入口）。
     static func supportsVoice(capsRaw: String?) -> Bool {
-        guard let raw = capsRaw, let d = raw.data(using: .utf8),
-              let arr = try? JSONSerialization.jsonObject(with: d) as? [Any] else { return false }
-        return arr.contains { ($0 as? String) == capVoice }
+        hasCap(capVoice, capsRaw: capsRaw)
+    }
+
+    static func supportsLectureMode(capsRaw: String?) -> Bool {
+        hasCap(capLectureMode, capsRaw: capsRaw)
+    }
+
+    static func supportsLiveStage(capsRaw: String?) -> Bool {
+        hasCap(capLiveStage, capsRaw: capsRaw)
+    }
+
+    /// LiveKit 参与者属性 `cc.lecture_media`（`"1"` / `"0"`）。缺失或空串返回 nil（走目录缓存，缺省 true）。
+    static func parseLectureMediaAttr(_ raw: String?) -> Bool? {
+        switch raw?.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "1": true
+        case "0": false
+        default: nil
+        }
+    }
+
+    enum LectureMediaSetResult: Equatable, Sendable {
+        case applied(Bool)
+        case unsupported
+    }
+
+    /// 严格 bool JSON（服务端 `clean_lecture_media` 拒绝字符串/数字）。
+    static func lectureMediaPayload(_ enabled: Bool) -> String {
+        #"{"lecture_media":\#(enabled ? "true" : "false"),"v":1}"#
+    }
+
+    static func parseLectureMediaSetReply(_ raw: String, requested: Bool) -> LectureMediaSetResult {
+        guard let r = parseReply(raw), r.ok, r.applied else { return .unsupported }
+        return .applied(r.lectureMedia ?? requested)
+    }
+
+    static func mergeLectureMedia(cached: [String: Bool], from rooms: [ServerRoom]) -> [String: Bool] {
+        var out = cached
+        for r in rooms {
+            switch r.lectureMedia {
+            case .unknown: break
+            case .unset: out.removeValue(forKey: r.name)
+            case let .value(v): out[r.name] = v
+            }
+        }
+        return out
     }
 
     struct VoiceOption: Codable, Equatable, Identifiable, Sendable {
