@@ -20,14 +20,19 @@ import SwiftUI
 /// （`ChatInputView` 的 `onDismiss`），两个 sheet 不能叠着弹。
 struct CCPlusPanel: View {
     var onPick: (CCAttachPick) -> Void
-    init(onPick: @escaping (CCAttachPick) -> Void = { _ in }) {
+    var onEmoji: () -> Void
+    init(onPick: @escaping (CCAttachPick) -> Void = { _ in },
+         onEmoji: @escaping () -> Void = {})
+    {
         self.onPick = onPick
+        self.onEmoji = onEmoji
     }
 
     static let height: CGFloat = 260
 
     @Environment(CCRoomSlot.self) private var slot
     @EnvironmentObject private var localMedia: LocalMedia
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 4)
@@ -58,6 +63,13 @@ struct CCPlusPanel: View {
                 onPick(.location)
                 dismiss()
             }
+            // SF Symbols 的 face.smiling 在深色模式下会自动反转为实心圆；换用 .inverse 保持与旁侧图标一致的描边样式。
+            item("表情", colorScheme == .dark ? "face.smiling.inverse" : "face.smiling") {
+                onEmoji()
+                dismiss()
+            }
+            .accessibilityLabel(Text(verbatim: "插入表情"))
+            .accessibilityIdentifier("cc.emoji")
             // 剪贴板里有图（截图、别的 App 里拷的图）才出这一格。`hasImages` 不触发系统的「允许粘贴」询问，
             // 真去读 `images` 时才问 —— 那是用户自己点的，问一下合理。
             if UIPasteboard.general.hasImages {

@@ -21,6 +21,7 @@ struct ChatInputView: View {
     @State private var plusPresented = false
     #if os(iOS)
         @State private var emojiPresented = false
+        @State private var pendingEmoji = false
         @State private var emojiTarget = CCEmojiTarget()
         @State private var resumeTyping = false
         @State private var composing = false
@@ -35,7 +36,6 @@ struct ChatInputView: View {
     @State private var pendingPick: CCAttachPick?
     /// 宽屏（iPad 两栏）也用这条 iOS 输入行，但那边底部状态行在标题栏右侧（`CCMacChatHeader`），这里不画。
     @Environment(\.ccWide) private var wide
-    @Environment(\.colorScheme) private var colorScheme
     #if os(iOS)
         /// 软键盘在不在屏幕上。**看系统键盘通知，不看 `keyboardFocus`**：
         /// 文字模式下点了别处、输入法自己收起、外接键盘时只剩一条候选栏 —— 这几种情况焦点和键盘对不上，
@@ -94,23 +94,6 @@ struct ChatInputView: View {
                     }
                     CCActiveTurnsButton(style: .phone) { setTyping(false) }
                         .padding(.bottom, 5)
-                    Button {
-                        resumeTyping = typing
-                        emojiTarget.capture()
-                        setTyping(false)
-                        emojiPresented = true
-                    } label: {
-                        // SF Symbols 的 face.smiling 在深色模式下会自动反转为实心圆；换用 .inverse 保持与旁侧按钮一致的描边样式。
-                        Image(systemName: colorScheme == .dark ? "face.smiling.inverse" : "face.smiling")
-                            .font(.system(size: 29, weight: .light))
-                            .foregroundStyle(.fg0)
-                            .frame(width: CCHitRules.Phone.emojiWidth, height: 30)
-                            .ccHitOutset(CCHitRules.Phone.emoji)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.bottom, 5)
-                    .accessibilityLabel(Text(verbatim: "插入表情"))
-                    .accessibilityIdentifier("cc.emoji")
                     plusButton()
                         .padding(.bottom, 5)
                 }
@@ -153,13 +136,18 @@ struct ChatInputView: View {
                 keyboardUp = false
             }
             .sheet(isPresented: $plusPresented, onDismiss: {
-                // 面板关干净了再弹相册 / 相机 / 文件（直接在面板里弹会撞上「已经在展示一个 sheet」）。
-                if let p = pendingPick {
-                    pendingPick = nil
-                    attachPick = p
+                // 面板关干净了再弹相册 / 相机 / 文件 / 表情（直接在面板里弹会撞上「已经在展示一个 sheet」）。
+                let openEmoji = pendingEmoji
+                let pick = pendingPick
+                pendingEmoji = false
+                pendingPick = nil
+                if openEmoji {
+                    emojiPresented = true
+                } else if let pick {
+                    attachPick = pick
                 }
             }) {
-                CCPlusPanel(onPick: { pendingPick = $0 })
+                CCPlusPanel(onPick: { pendingPick = $0 }, onEmoji: { pendingEmoji = true })
                     .presentationDetents([.height(CCPlusPanel.height)])
             }
             .modifier(CCAttachPickers(sender: slot.attach, pick: $attachPick, onSendLocation: { sendLocationMessage($0) }))
@@ -227,6 +215,11 @@ struct ChatInputView: View {
     /// 「＋」：微信那样的功能面板（`CCPlusPanel`）。
     private func plusButton() -> some View {
         Button {
+            #if os(iOS)
+                resumeTyping = typing
+                emojiTarget.capture()
+                pendingEmoji = false
+            #endif
             setTyping(false)
             plusPresented = true
         } label: {
@@ -235,11 +228,11 @@ struct ChatInputView: View {
                 .foregroundStyle(.fg0)
                 .frame(width: 30, height: 30)
                 .overlay(Circle().strokeBorder(Color.fg0, lineWidth: 1.4))
-                // 左边跟笑脸对半分空隙（原来各扩 7 重叠 4pt），右边扩到行尾内边距里补回 44（`CCHitRules.Phone`）。
                 .ccHitOutset(CCHitRules.Phone.plus)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: "更多功能"))
+        .accessibilityIdentifier("cc.plus")
     }
 
     /// 打字 ⇄ 语音。切到打字直接弹键盘，切回语音收键盘。

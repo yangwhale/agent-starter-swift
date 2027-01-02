@@ -41,15 +41,22 @@ final class CCChatUITests: XCTestCase {
         try XCTSkipUnless(key.waitForExistence(timeout: 5), "需要苹果英文软键盘")
         key.tap()
         let draft = try XCTUnwrap(input.value as? String)
-        let picker = app.buttons["cc.emoji"]
-        picker.tap()
+        func openEmojiPicker() {
+            let plus = app.buttons["cc.plus"]
+            XCTAssertTrue(plus.waitForExistence(timeout: 5))
+            plus.tap()
+            let picker = app.buttons["cc.emoji"]
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            picker.tap()
+        }
+        openEmojiPicker()
         let witty = app.buttons["cc.emoji.😏"]
         XCTAssertTrue(witty.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["常用短句"].exists)
         witty.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(input.value as? String, draft + "😏")
-        picker.tap()
+        openEmojiPicker()
         let people = app.buttons["cc.emoji.category.手势与人物"]
         XCTAssertTrue(people.waitForExistence(timeout: 5))
         people.tap()
@@ -58,7 +65,7 @@ final class CCChatUITests: XCTestCase {
         wave.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(input.value as? String, draft + "😏👋🏽")
-        picker.tap()
+        openEmojiPicker()
         app.buttons["取消"].firstMatch.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(input.value as? String, draft + "😏👋🏽")
