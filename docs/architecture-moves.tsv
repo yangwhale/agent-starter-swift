@@ -17,9 +17,7 @@ VoiceAgent/Chat/CCA2UIFileMedia.swift	CrabCards	6	VoiceAgent/Modules/CrabCards/V
 VoiceAgent/Chat/CCA2UIRemoteImageRules.swift	CrabCards	6	VoiceAgent/Modules/CrabCards/Rules/CCA2UIRemoteImageRules.swift	move	95	A2UI 外链图点击放大与缓存文件名纯逻辑规则
 VoiceAgent/Chat/CCA2UITheme.swift	CrabCards	6	VoiceAgent/Modules/CrabCards/Views/CCA2UITheme.swift	move	157	
 VoiceAgent/Chat/CCActiveTurnsButton.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/CCActiveTurnsButton.swift	move	264	
-VoiceAgent/Chat/CCBubbleText.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/CCBubbleText.swift	split	1250	样式与测量 / iOS 实现 / Mac 实现 / 表格 / 代码块五个文件；CCWindowMenu → CrabDesign。见 4.3.6
 VoiceAgent/Chat/CCCardAudio.swift	CrabCards	6	VoiceAgent/Modules/CrabCards/Views/CCCardAudio.swift	move	111	
-VoiceAgent/Chat/CCChatList.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/CCChatList.swift	split	1105	CCChatLayout / CCChatListController / CCChatTimelineView 三个文件（控制器本身 900 行，先不拆内部）
 VoiceAgent/Chat/CCChatPage.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/CCChatPage.swift	move	752	
 VoiceAgent/Chat/CCChatType.swift	CrabDesign	1	VoiceAgent/Modules/CrabDesign/Views/CCChatType.swift	move	195	
 VoiceAgent/Chat/CCLectureStageView.swift	CrabLectureUI	8	VoiceAgent/Modules/CrabLectureUI/Views/CCLectureStageView.swift	keep	613	CCStageCompactShowRow / CCTrimmedStageButton 已于第 5 批拆出至 CrabChatUI（R8）
@@ -32,12 +30,10 @@ VoiceAgent/Chat/CCQuoteViews.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Vi
 VoiceAgent/Chat/CCRotatingViewer.swift	CrabLectureUI	8	VoiceAgent/Modules/CrabLectureUI/Views/CCRotatingViewer.swift	move	277	
 VoiceAgent/Chat/CCStageHUDView.swift	CrabLectureUI	8	VoiceAgent/Modules/CrabLectureUI/Views/CCStageHUDView.swift	move	372	
 VoiceAgent/Chat/CCStageTranscriptView.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/CCStageTranscriptView.swift	move	223	
-VoiceAgent/Chat/CCStepsView.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/CCStepsView.swift	split	1398	步骤页 / 终端块 / iPhone 页 / 入口按钮四个文件。见 4.3.6
 VoiceAgent/Chat/CCUISurfaceRow.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/CCUISurfaceRow.swift	move	102	
 VoiceAgent/Chat/CCWorkingCard.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/CCWorkingCard.swift	move	239	
 VoiceAgent/Chat/CCZoomImage.swift	CrabDesign	1	VoiceAgent/Modules/CrabDesign/Views/CCZoomImage.swift	move	397	
 VoiceAgent/Chat/ChatInputView.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/ChatInputView.swift	move	471	
-VoiceAgent/Chat/ChatView.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/ChatView.swift	split	1196	CCChatLook / CCBubbleTail / Color.ccAdaptive 已于第 5 批拆出；剩余行与气泡件待第 6 批拆
 VoiceAgent/Chat/UITest/CCLaunchRoot.swift	DevOnly	10	VoiceAgent/DevOnly/CCLaunchRoot.swift	keep	74	界面回归（XCUITest）入口，只在启动参数下生效；搬到 DevOnly，后续包 #if DEBUG
 VoiceAgent/Chat/UITest/CCSpikeMarker.swift	DevOnly	10	VoiceAgent/DevOnly/CCSpikeMarker.swift	keep	50	界面回归（CCUITestScreen）的 UIKit 位置探针；第 1 批删 Spike/ 时保留
 VoiceAgent/Chat/UITest/CCUITestResponderProbe.swift	DevOnly	10	VoiceAgent/DevOnly/CCUITestResponderProbe.swift	keep	70	界面回归（XCUITest）入口，只在启动参数下生效；搬到 DevOnly，后续包 #if DEBUG
@@ -176,11 +172,9 @@ VoiceAgent/CloseCrab/CCRoomListView.swift	CrabRoomList	8	VoiceAgent/Modules/Crab
 VoiceAgent/CloseCrab/CCRoomSelection.swift	CrabRooms	5	VoiceAgent/Modules/CrabRooms/Rules/CCRoomSelection.swift	move	127	
 VoiceAgent/CloseCrab/CCRoomTileRow.swift	CrabRoomList	8	VoiceAgent/Modules/CrabRoomList/Views/CCRoomTileRow.swift	move	411	
 VoiceAgent/CloseCrab/CCRooms.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/CCRooms.swift	split	1628	拆三份：CCRoomSlot 的连接 / 探活 / 重连 / 在线点 → CrabTransport/Live/CCRoomConnection.swift；CCRoomSlot 剩下的装配（持有各功能对象）→ CrabAppShell/Live/CCRoomSlot.swift；CCRooms 槽位管理 → CrabAppShell/Live/CCRooms.swift；extension Session → CrabTransport。见 architecture.md 4.3.1（R1）
-VoiceAgent/CloseCrab/CCRootView.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/CCRootView.swift	split	1353	按布局拆：CCRootView（路由）/ 宽屏布局 / 触屏布局 / 方块布局 / 分页器 / 横幅，各一个文件，仍在 CrabAppShell/Views/Root/。见 4.3.3
 VoiceAgent/CloseCrab/CCSelectMenuRules.swift	CrabChat	4	VoiceAgent/Modules/CrabChat/Rules/CCSelectMenuRules.swift	move	92	
 VoiceAgent/CloseCrab/CCSendFeedback.swift	CrabAudio	3	VoiceAgent/Modules/CrabAudio/Views/CCSendFeedback.swift	move	55	
 VoiceAgent/CloseCrab/CCSendFeedbackRules.swift	CrabVoiceCore	1	VoiceAgent/Modules/CrabVoiceCore/Rules/CCSendFeedbackRules.swift	move	96	
-VoiceAgent/CloseCrab/CCSettingsPages.swift	CrabSettings	8	VoiceAgent/Modules/CrabSettings/Views/CCSettingsPages.swift	split	809	CCVoiceModeControl / CCVoiceModePalette 已于第 5 批拆出；各节待第 6 批拆
 VoiceAgent/CloseCrab/CCSettingsPresenter.swift	CrabSettings	8	VoiceAgent/Modules/CrabSettings/Views/CCSettingsPresenter.swift	move	54	
 VoiceAgent/CloseCrab/CCSidebarContent.swift	CrabSidebar	8	VoiceAgent/Modules/CrabSidebar/Views/CCSidebarContent.swift	keep	703	CCQuickLookView 已于第 5 批拆出至 CrabFiles（R9）
 VoiceAgent/CloseCrab/CCSidebarEnv.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/CCSidebarEnv.swift	move	19	
@@ -216,7 +210,7 @@ VoiceAgent/CloseCrab/CCWorkingCardRules.swift	CrabChat	4	VoiceAgent/Modules/Crab
 VoiceAgent/CloseCrab/CloseCrabConfig.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/CloseCrabConfig.swift	invert	225	R2：同 CCStore，界面观察层按模块拆 extension；副作用（改闲置档要通知 CCIdleSleep 等）改成订阅
 VoiceAgent/CloseCrab/CloseCrabSettingsView.swift	CrabSettings	8	VoiceAgent/Modules/CrabSettings/Views/CloseCrabSettingsView.swift	move	91	
 VoiceAgent/CloseCrab/CloseCrabTokenSource.swift	CrabTransport	2	VoiceAgent/Modules/CrabTransport/Live/CloseCrabTokenSource.swift	keep	116	CCTokenError 已于第 5 批拆出至 CrabContract
-VoiceAgent/CloseCrab/HeadGestureDetector.swift	CrabGestureCore	1	VoiceAgent/Modules/CrabGestureCore/Views/HeadGestureDetector.swift	split	2895	第 1–2054 行（配置、滤波、分类器、答题臂、遥测、提示音规则，全 nonisolated 纯逻辑）→ CrabGestureCore/Rules/ 按类型拆 6 个文件；第 2055 行起的 HeadGestureEarcon ＋ HeadGestureDetector 运行时 → CrabAppShell/Live/HeadGesture/（它同时驱动播放、按住说话、闲置休眠，R4）。见 4.3.4
+VoiceAgent/CloseCrab/HeadGestureDetector.swift	CrabGestureCore	1	VoiceAgent/Modules/CrabGestureCore/Views/HeadGestureDetector.swift	move	852	纯逻辑（前 2044 行）已于第 6 批拆入 CrabGestureCore/Rules/ 6 文件；运行时留待第 7 批迁入 CrabAppShell/Live/HeadGesture/（R4）
 VoiceAgent/ControlBar/ControlBar.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Live/ControlBar.swift	move	354	
 VoiceAgent/ControlBar/VideoDeviceSelector.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/VideoDeviceSelector.swift	move	32	
 VoiceAgent/Helpers/CCColorPrimitives.swift	CrabDesign	1	VoiceAgent/Modules/CrabDesign/Views/CCColorPrimitives.swift	keep	115	扩展 target 也编译
@@ -253,3 +247,39 @@ VoiceAgent/Modules/CrabChatUI/Views/macOS/CCMacComposer.swift	CrabChatUI	7	Voice
 VoiceAgent/Modules/CrabChatUI/Views/macOS/CCMacTextView.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/macOS/CCMacTextView.swift	keep	307	从 CCMacChatLayout 拆出（第 5 批 R9）
 VoiceAgent/Modules/CrabRoomList/Views/CCIconPickerSheet.swift	CrabRoomList	8	VoiceAgent/Modules/CrabRoomList/Views/CCIconPickerSheet.swift	keep	347	从 CCRoomIcons 拆出（第 5 批 R9）
 VoiceAgent/Modules/CrabRoomList/Views/macOS/CCMacChatList.swift	CrabRoomList	8	VoiceAgent/Modules/CrabRoomList/Views/macOS/CCMacChatList.swift	keep	380	从 CCMacChatLayout 拆出 CCMacMyAvatar / CCMacRail / CCMacChatList / CCMacChatRow（第 5 批 R9）
+VoiceAgent/Modules/CrabGestureCore/Rules/HeadGestureConfig.swift	CrabGestureCore	1	VoiceAgent/Modules/CrabGestureCore/Rules/HeadGestureConfig.swift	keep	103	从 HeadGestureDetector 拆出纯逻辑配置（第 6 批）
+VoiceAgent/Modules/CrabGestureCore/Rules/HeadGestureFilters.swift	CrabGestureCore	1	VoiceAgent/Modules/CrabGestureCore/Rules/HeadGestureFilters.swift	keep	198	从 HeadGestureDetector 拆出重力投影/1-Euro 滤波/样本（第 6 批）
+VoiceAgent/Modules/CrabGestureCore/Rules/HeadGestureGait.swift	CrabGestureCore	1	VoiceAgent/Modules/CrabGestureCore/Rules/HeadGestureGait.swift	keep	170	从 HeadGestureDetector 拆出走路状态/步态缓冲（第 6 批）
+VoiceAgent/Modules/CrabGestureCore/Rules/HeadGestureClassifier.swift	CrabGestureCore	1	VoiceAgent/Modules/CrabGestureCore/Rules/HeadGestureClassifier.swift	keep	804	从 HeadGestureDetector 拆出分类器/画圈跟踪/事件类型（第 6 批）
+VoiceAgent/Modules/CrabGestureCore/Rules/HeadGestureAnswer.swift	CrabGestureCore	1	VoiceAgent/Modules/CrabGestureCore/Rules/HeadGestureAnswer.swift	keep	385	从 HeadGestureDetector 拆出答题臂/开关/模式（第 6 批）
+VoiceAgent/Modules/CrabGestureCore/Rules/HeadGestureTelemetry.swift	CrabGestureCore	1	VoiceAgent/Modules/CrabGestureCore/Rules/HeadGestureTelemetry.swift	keep	389	从 HeadGestureDetector 拆出速率审计/遥测/调试行/提示音规则（第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/Rows/CCChatRowView.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/Rows/CCChatRowView.swift	keep	522	从 ChatView 拆出（第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/Rows/CCVoiceBubbles.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/Rows/CCVoiceBubbles.swift	keep	170	从 ChatView 拆出 CCRemoteVoiceBubble/CCVoiceBubbleBody/CCVoiceResendClock（第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/Rows/CCReplyControls.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/Rows/CCReplyControls.swift	keep	227	从 ChatView 拆出 CCReplyControls/CCHoverReader（第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/Rows/CCRowBadges.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/Rows/CCRowBadges.swift	keep	279	从 ChatView 拆出气泡徽章/ccBubble/CCMaxWidth/CCCachedFrame（第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/BubbleText/CCBubbleTextStyle.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/BubbleText/CCBubbleTextStyle.swift	keep	238	从 CCBubbleText 拆出样式/富文本/CCTextMeasurer/选区（第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/BubbleText/CCBubbleText.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/BubbleText/CCBubbleText.swift	keep	112	从 CCBubbleText 拆出正文容器与 ccSelectableBubble（第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/BubbleText/CCCodeBlockView.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/BubbleText/CCCodeBlockView.swift	keep	75	从 CCBubbleText 拆出代码块视图（第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/BubbleText/CCMarkdownTableView.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/BubbleText/CCMarkdownTableView.swift	keep	230	从 CCBubbleText 拆出 Markdown 表格视图与布局（第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/BubbleText/iOS/CCBubbleTextCoreiOS.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/BubbleText/iOS/CCBubbleTextCoreiOS.swift	keep	337	从 CCBubbleText 拆出 iOS 文本控件（保持全仓文件名唯一，第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/BubbleText/macOS/CCBubbleTextCoreMac.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/BubbleText/macOS/CCBubbleTextCoreMac.swift	keep	217	从 CCBubbleText 拆出 macOS 文本控件与 CCBubbleNSTextView（保持全仓文件名唯一，第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/BubbleText/iOS/CCWindowMenu.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/BubbleText/iOS/CCWindowMenu.swift	keep	54	从 CCBubbleText 拆出；因依赖 CCMessageMenuHost/Overlay 留在 CrabChatUI（第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/Steps/CCStepsPage.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/Steps/CCStepsPage.swift	keep	518	从 CCStepsView 拆出步骤页与 CCStepsRoute/CCStepsLook（第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/Steps/CCStepsTerminal.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/Steps/CCStepsTerminal.swift	keep	617	从 CCStepsView 拆出终端块/CCTermLook/CCTermDot/CCJobElapsed（第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/Steps/CCStepsPhonePage.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/Steps/CCStepsPhonePage.swift	keep	45	从 CCStepsView 拆出 iPhone 推入页（第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/Steps/CCStepsEntry.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/Steps/CCStepsEntry.swift	keep	220	从 CCStepsView 拆出入口按钮与 CCTurnHeading/Dot/TitleLine（第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/ChatList/CCChatLayout.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/ChatList/CCChatLayout.swift	keep	74	从 CCChatList 拆出自定义集合视图布局（第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/ChatList/CCChatListController.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/ChatList/CCChatListController.swift	keep	925	从 CCChatList 拆出列表控制器（内部约 920 行暂不拆，第 6 批）
+VoiceAgent/Modules/CrabChatUI/Views/ChatList/CCChatTimelineView.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/ChatList/CCChatTimelineView.swift	keep	106	从 CCChatList 拆出 SwiftUI 包装/CCChatEnv/注册表（第 6 批）
+VoiceAgent/Modules/CrabAppShell/Views/Root/CCRootView.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/Root/CCRootView.swift	keep	443	从 CCRootView 拆出路由与 CCShell 主体（第 6 批）
+VoiceAgent/Modules/CrabAppShell/Views/Root/CCShell+Wide.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/Root/CCShell+Wide.swift	keep	307	从 CCRootView 拆出 wideLayout（第 6 批）
+VoiceAgent/Modules/CrabAppShell/Views/Root/CCShell+Touch.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/Root/CCShell+Touch.swift	keep	181	从 CCRootView 拆出 touchLayout（第 6 批）
+VoiceAgent/Modules/CrabAppShell/Views/Root/CCShell+Tiles.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/Root/CCShell+Tiles.swift	keep	176	从 CCRootView 拆出 tileLayout/pager/pages（第 6 批）
+VoiceAgent/Modules/CrabAppShell/Views/Root/CCShell+Chrome.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/Root/CCShell+Chrome.swift	keep	205	从 CCRootView 拆出 menuButton/bottomBar/errors/样式（第 6 批）
+VoiceAgent/Modules/CrabAppShell/Views/Root/CCRootBanners.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/Root/CCRootBanners.swift	keep	70	从 CCRootView 拆出 CCAudioRecoveryBanner/CCMicOnlyNoticeBanner（第 6 批）
+VoiceAgent/Modules/CrabSettings/Views/Sections/CCSettingsHome.swift	CrabSettings	8	VoiceAgent/Modules/CrabSettings/Views/Sections/CCSettingsHome.swift	keep	67	从 CCSettingsPages 拆出首页/路由/CCAppVersion（第 6 批）
+VoiceAgent/Modules/CrabSettings/Views/Sections/CCAppearanceSection.swift	CrabSettings	8	VoiceAgent/Modules/CrabSettings/Views/Sections/CCAppearanceSection.swift	keep	127	从 CCSettingsPages 拆出外观/CCBackdropPicker/CCAppearanceForm（第 6 批）
+VoiceAgent/Modules/CrabSettings/Views/Sections/CCSoundSection.swift	CrabSettings	8	VoiceAgent/Modules/CrabSettings/Views/Sections/CCSoundSection.swift	keep	63	从 CCSettingsPages 拆出声音与触感（第 6 批）
+VoiceAgent/Modules/CrabSettings/Views/Sections/CCIdleSleepSection.swift	CrabSettings	8	VoiceAgent/Modules/CrabSettings/Views/Sections/CCIdleSleepSection.swift	keep	28	从 CCSettingsPages 拆出后台闲置休眠（第 6 批）
+VoiceAgent/Modules/CrabSettings/Views/Sections/CCConnectionSection.swift	CrabSettings	8	VoiceAgent/Modules/CrabSettings/Views/Sections/CCConnectionSection.swift	keep	367	从 CCSettingsPages 拆出连接状态与表单（第 6 批）
+VoiceAgent/Modules/CrabSettings/Views/Sections/CCAdvancedSection.swift	CrabSettings	8	VoiceAgent/Modules/CrabSettings/Views/Sections/CCAdvancedSection.swift	keep	156	从 CCSettingsPages 拆出高级/CCAdvancedForm/CCLocalStackSection（第 6 批）

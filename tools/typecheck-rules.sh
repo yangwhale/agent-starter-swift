@@ -107,6 +107,12 @@ FILES=(
   CCWittyTips.swift
   CCWittyTipsRules.swift
   CCWorkingCardRules.swift
+  HeadGestureAnswer.swift
+  HeadGestureClassifier.swift
+  HeadGestureConfig.swift
+  HeadGestureFilters.swift
+  HeadGestureGait.swift
+  HeadGestureTelemetry.swift
 )
 
 list_only=0

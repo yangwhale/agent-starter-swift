@@ -12,7 +12,7 @@ CrabCards	CrabLectureUI	2
 CrabChat	CrabAppShell	2
 CrabChat	CrabPlayback	1
 CrabChat	CrabVoiceInput	1
-CrabChatUI	CrabAppShell	13
+CrabChatUI	CrabAppShell	20
 CrabChatUI	CrabLectureUI	4
 CrabChatUI	CrabRoomList	2
 CrabChatUI	CrabSidebar	2
@@ -40,7 +40,7 @@ CrabGestureCore	CrabPlayback	2
 CrabGestureCore	CrabVoiceInput	2
 CrabLecture	CrabAppShell	1
 CrabLecture	CrabFiles	1
-CrabLectureUI	CrabAppShell	3
+CrabLectureUI	CrabAppShell	4
 CrabLiveActivity	CrabAppShell	2
 CrabLiveActivity	CrabRooms	2
 CrabLocation	CrabAppShell	1
@@ -51,7 +51,7 @@ CrabRoomList	CrabDiagnostics	1
 CrabRoomList	CrabSettings	4
 CrabRooms	CrabAppShell	4
 CrabRooms	CrabWatchLink	1
-CrabSettings	CrabAppShell	3
+CrabSettings	CrabAppShell	8
 CrabSettings	CrabDiagnostics	1
 CrabSidebar	CrabAppShell	3
 CrabTransport	CrabRooms	1
