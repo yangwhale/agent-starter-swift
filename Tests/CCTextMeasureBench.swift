@@ -11,11 +11,10 @@
 // 正文按真实比例合成（约 64% 汉字、每 60 字左右一个换行）—— 不把聊天原文放进仓库。
 // 传一个 JSON 字符串数组的文件做参数，就改用那份真实原文。
 //
-// 跑法：
-//   mkdir -p /tmp/swbench && cp VoiceAgent/CloseCrab/CCTextFitRules.swift /tmp/swbench/
-//   cp Tests/CCTextMeasureBench.swift /tmp/swbench/main.swift
-//   docker run --rm -v /tmp/swbench:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -O -swift-version 6 -default-isolation MainActor CCTextFitRules.swift main.swift -o b && ./b [texts.json]'
+// 跑法：python3 tools/run-offline-tests.py CCTextMeasureBench
+// deps: CCTextFitRules.swift
+// swiftc: -O
+// kind: bench
 
 import Foundation
 

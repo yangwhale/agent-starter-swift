@@ -1,6 +1,7 @@
 import Foundation
 
-// 离线单元测试：cat VoiceAgent/CloseCrab/CCVoiceMeterRules.swift Tests/CCVoiceMeterRulesTests.swift | swift -
+// 跑法：python3 tools/run-offline-tests.py CCVoiceMeterRulesTests
+// deps: CCVoiceMeterRules.swift
 
 private var passed = 0
 private var failed = 0

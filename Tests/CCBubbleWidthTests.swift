@@ -12,12 +12,8 @@
 //      Mac 行里别的 ＝ 40 ＋ 36 ＋ 14 ＋ 48 ＝ 138、iOS ＝ 24 ＋ 36 ＋ 8 ＋ 48 ＝ 116（`CCChatRowView.bubbleRowReserve`，按字面写）；
 //      iPhone 393 ⇒ 277、Mac 1278 ⇒ 730、Mac 360 ⇒ 222；永远不超过封顶值、也不超过行里剩的；没量到退回封顶值。
 //
-// 跑法：
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCBubbleWidth.swift /tmp/swtest/
-//   cp Tests/CCBubbleWidthTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCBubbleWidth.swift main.swift -o t && ./t'
+// 跑法：python3 tools/run-offline-tests.py CCBubbleWidthTests
+// deps: CCBubbleWidth.swift
 
 import Foundation
 

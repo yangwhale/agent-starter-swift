@@ -1,3 +1,5 @@
+// 跑法：python3 tools/run-offline-tests.py CCRoomSelectionTests
+// deps: CCRoomSelection.swift
 // 房间选择纯逻辑回归。**在 Linux 上真编真跑**，不是纸面 review。
 import Foundation
 

@@ -1,5 +1,6 @@
 // 离线单元测试：音频激活失败指数退避重试、中断/恢复模拟、后台挂麦短重试、挂断全部释放与重连恢复闸门。
-// 运行：cat VoiceAgent/CloseCrab/CCAudioRecoveryRules.swift Tests/CCAudioRecoveryRulesTests.swift | xcrun swift -
+// 跑法：python3 tools/run-offline-tests.py CCAudioRecoveryRulesTests
+// deps: CCAudioRecoveryRules.swift
 
 import Foundation
 

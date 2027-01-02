@@ -10,12 +10,8 @@
 //      iPhone 一行能给的宽、Mac / iPad 封顶宽都能顶满，短消息仍然只有自己那么宽；
 //   ⑦ 跨重建的尺寸缓存 `SizeCache`：同段同提议命中、颜色不进键、按段数封顶先进先出、单段提议种类封顶。
 //
-// 跑法：
-//   mkdir -p /tmp/swtest-fit && cp VoiceAgent/CloseCrab/CCTextFitRules.swift VoiceAgent/CloseCrab/CCBubbleWidth.swift /tmp/swtest-fit/
-//   cp Tests/CCTextFitRulesTests.swift /tmp/swtest-fit/main.swift
-//   docker run --rm -v /tmp/swtest-fit:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCTextFitRules.swift CCBubbleWidth.swift main.swift -o t && ./t'
+// 跑法：python3 tools/run-offline-tests.py CCTextFitRulesTests
+// deps: CCTextFitRules.swift CCBubbleWidth.swift
 
 import Foundation
 

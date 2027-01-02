@@ -9,12 +9,9 @@
 //   ④ 菜单：整条 ＋ 能点 ⇒ 引用 · 表情回应 · 拷贝；一段只有拷贝；老调用不受影响
 //   ⑤ 补拉：bot 行缺 `reactions` ＝ []（撤光了），user 行 nil；聊天记录合并时实时那条（nil）不冲掉表情、[] 能撤
 //
-// 跑法（同 Tests/README.md）：
+// 跑法：python3 tools/run-offline-tests.py CCReactionRulesTests
+// deps: CCReactionRules.swift CCSelectMenuRules.swift CCMessageMenuRules.swift CCChatSyncRules.swift CCChatHistory.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/{CCReactionRules,CCSelectMenuRules,CCMessageMenuRules,CCChatSyncRules,CCChatHistory}.swift /tmp/swtest/
-//   cp Tests/CCReactionRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//     CCReactionRules.swift CCSelectMenuRules.swift CCMessageMenuRules.swift CCChatSyncRules.swift CCChatHistory.swift main.swift -o t && ./t'
 
 import Foundation
 

@@ -82,23 +82,47 @@
 
 ## 怎么跑
 
-本机没装 Swift 工具链，走 docker：
+一条命令全跑（Linux 走 docker `swift:6.2-noble`，macOS 走本机 `xcrun swiftc`）：
 
 ```bash
-mkdir -p /tmp/swtest
-cp VoiceAgent/CloseCrab/CCLook.swift /tmp/swtest/
-cp Tests/CCLookTests.swift /tmp/swtest/main.swift
-docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-  bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-             CCLook.swift main.swift -o t && ./t'
+python3 tools/run-offline-tests.py                 # 全部，汇总通过 / 失败 / 需要 Mac
+python3 tools/run-offline-tests.py CCLook CCChat   # 只跑名字里含这些子串的
+python3 tools/run-offline-tests.py --list          # 只看每个测试解析到哪些源文件
 ```
 
-两件事不能省：
+基线结果在 [`docs/test-baseline.md`](../docs/test-baseline.md)。
+
+**每个测试文件头上写机器可读的几行**，脚本靠它们编译，不写路径（文件搬了目录照样找得到，文件名全仓库唯一）：
+
+```swift
+// 跑法：python3 tools/run-offline-tests.py CCChatStoreTests
+// deps: CCChatHistory.swift CCReactionRules.swift CCChatStore.swift   // 被测源文件，只写文件名；没有就写 -
+// swiftc: -O -D DEBUG          // 可选：额外编译参数
+// args: VoiceAgent             // 可选：运行参数，仓库内相对路径
+// needs-mac: 用 CryptoKit       // 可选：Linux 上跳过，记为「需要 Mac」
+// kind: bench                  // 可选：基准程序，跑完退出 0 就算过
+```
+
+脚本做的事等价于手动：
+
+```bash
+mkdir -p /tmp/swtest && cp <deps 里的文件> /tmp/swtest/ && cp Tests/CCLookTests.swift /tmp/swtest/main.swift
+docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
+  bash -c 'swiftc -swift-version 6 -default-isolation MainActor *.swift -o t && ./t'
+```
+
+几件事不能省：
 
 - **`-default-isolation MainActor`** —— 工程开了
   `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`。不加这个标志，编过了不等于
   Xcode 里编得过：漏标的 `nonisolated` 只有加上它才会报出来。
 - **文件名必须是 `main.swift`** 才能写顶层语句。
+- **用 `swiftc` 编，不要 `cat … | swift -` 解释运行**：解释运行默认 Swift 5 模式，Swift 6 的并发检查不报（`CCDiagUploadTests` 就这样藏过一个 `stderr` 错误）。
+- Linux 上没有 zlib / CoreGraphics 模块，脚本会加 `-I tools/linux-shims` 补上（见那里的 `module.modulemap`）。
+- 依赖写全：被测文件后来用上了别的文件，`deps` 要跟着加（第 0 批就查出 6 个测试因此编不过）。
+
+另有一道**纯逻辑类型检查关卡**：`tools/typecheck-rules.sh` 把全部只 import Foundation 的源文件一起 `swiftc -typecheck`，
+谁让纯逻辑文件用上了界面 / LiveKit / 非纯文件里的名字就报错。新写的纯逻辑文件要加进它的清单。
 
 ## 全绿不算数，要做变异测试
 

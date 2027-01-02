@@ -1,6 +1,7 @@
 // bot 名片（显示名 ＋ 头像 emoji）同步规则回归（Chris 2026-12-20 20:26 / 20:30）。**在 Linux 上真编真跑。**
 //
-// 跑法见 Tests/README.md：被测 CCBotProfileRules.swift，本文件拷成 main.swift。
+// 跑法：python3 tools/run-offline-tests.py CCBotProfileRulesTests
+// deps: CCBotProfileRules.swift
 import Foundation
 
 var pass = 0, fail = 0

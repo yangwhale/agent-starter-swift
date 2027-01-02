@@ -1,5 +1,6 @@
 // 耳机静音手势 ＝ 按住说话（`CCHeadsetMuteRules`，Chris 2026-12-22 17:42 / 17:46）。跑法见 Tests/README.md：
-//   只依赖 CCHeadsetMuteRules.swift。
+// 跑法：python3 tools/run-offline-tests.py CCHeadsetMuteRulesTests
+// deps: CCHeadsetMuteRules.swift
 import Foundation
 
 var passed = 0, failed = 0

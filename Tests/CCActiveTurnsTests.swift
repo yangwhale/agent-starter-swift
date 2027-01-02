@@ -10,12 +10,9 @@
 //   ⑥ 拿不到状态的不算在跑：没有快照、快照里 unknown / completed、重开 App 后内存里没有记录；
 //   ⑦ 读屏「在跑的任务，3 个」、角标 9+。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCActiveTurnsTests
+// deps: CCActiveTurns.swift CCStepsTabs.swift CCTurnSteps.swift CCTurnTitle.swift CCTermLines.swift CCChatText.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/{CCActiveTurns,CCStepsTabs,CCTurnSteps,CCTurnTitle,CCTermLines,CCChatText}.swift /tmp/swtest/
-//   cp Tests/CCActiveTurnsTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor *.swift -o t && ./t'
 
 import Foundation
 

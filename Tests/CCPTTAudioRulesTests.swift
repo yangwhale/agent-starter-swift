@@ -4,13 +4,9 @@
 //   这个房间在放（服务端说在放，或本机正放着这个房间的段）⇒ 按下等于点「暂停」、松手等于点「播放」；没在放两头都不点；
 //   唯一例外：按住期间手动点了暂停 / 停止 / 跳过，松手不点播放；远程音量 静音 × 时移 × 按住说话 叠加。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCPTTAudioRulesTests
+// deps: CCPTTAudioRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCPTTAudioRules.swift /tmp/swtest/
-//   cp Tests/CCPTTAudioRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCPTTAudioRules.swift main.swift -o t && ./t'
 
 import Foundation
 

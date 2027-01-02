@@ -10,13 +10,9 @@
 //   ⑥ 回复 ↔ 哪一轮：取窗口里最后一条、没调工具的轮次不挂、下一轮开始就截止、3 分钟宽限；只留最近 20 轮；
 //   ⑦ 字：入口「18 步 · 1分12秒 ›」、状态字、面包屑折叠。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCTurnStepsTests
+// deps: CCTurnSteps.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCTurnSteps.swift /tmp/swtest/
-//   cp Tests/CCTurnStepsTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCTurnSteps.swift main.swift -o t && ./t'
 
 import Foundation
 

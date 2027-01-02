@@ -10,12 +10,9 @@
 //   ⑦ 文字段去首尾空行、全空的段丢掉；多个代码块顺序对；\r\n 也认；
 //   ⑧ nonisolated（气泡、量高都会调）。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCMarkdownBlocksTests
+// deps: CCMarkdownBlocks.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCMarkdownBlocks.swift /tmp/swtest/
-//   cp Tests/CCMarkdownBlocksTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor CCMarkdownBlocks.swift main.swift -o t && ./t'
 
 import Foundation
 

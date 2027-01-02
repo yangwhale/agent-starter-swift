@@ -9,12 +9,9 @@
 //      ``` 代码块里不动；
 //   ③ nonisolated（列表预览、气泡都会调）。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCChatTextTests
+// deps: CCChatText.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCChatText.swift /tmp/swtest/
-//   cp Tests/CCChatTextTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor CCChatText.swift main.swift -o t && ./t'
 
 import Foundation
 

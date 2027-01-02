@@ -6,13 +6,9 @@
 //   ③ 刚连上质量未知 → 绿，不能是橙（否则每次连接都闪一下橙）；
 //   ④ SDK 自己在重连 → 黄，不能是红（它很可能几秒就自己好了）。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCPresenceTests
+// deps: CCPresence.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCPresence.swift /tmp/swtest/
-//   cp Tests/CCPresenceTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCPresence.swift main.swift -o t && ./t'
 
 import Foundation
 

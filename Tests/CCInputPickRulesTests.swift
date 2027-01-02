@@ -1,11 +1,7 @@
 // 按住说话选哪个麦克风（`CCInputPickRules`）—— 2026-12-21 Chris：插了外接麦就优先用它，拔掉回手机麦。
 //
-// 跑法：
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCInputPickRules.swift /tmp/swtest/
-//   cp Tests/CCInputPickRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCInputPickRules.swift main.swift -o t && ./t'
+// 跑法：python3 tools/run-offline-tests.py CCInputPickRulesTests
+// deps: CCInputPickRules.swift
 
 import Foundation
 

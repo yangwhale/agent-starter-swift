@@ -10,13 +10,9 @@
 //   ⑤ 「咻」只在 sent 时出现 —— 点了没发出去绝不响；
 //   ⑥ 除手表转发外，结果不看前台 / 耳机；nonisolated。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCSendFeedbackRulesTests
+// deps: CCSendFeedbackRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCSendFeedbackRules.swift /tmp/swtest/
-//   cp Tests/CCSendFeedbackRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCSendFeedbackRules.swift main.swift -o t && ./t'
 
 import Foundation
 

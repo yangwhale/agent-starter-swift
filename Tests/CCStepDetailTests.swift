@@ -14,12 +14,9 @@
 //      中文 / emoji / tab 原样，结尾半截的 ESC 不崩；
 //   ⑥ 小字：结果行数说明、失败原因。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCStepDetailTests
+// deps: CCStepDetail.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCStepDetail.swift /tmp/swtest/
-//   cp Tests/CCStepDetailTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor CCStepDetail.swift main.swift -o t && ./t'
 
 import Foundation
 

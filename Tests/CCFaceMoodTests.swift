@@ -9,13 +9,9 @@
 //   ④ 叮声只认边沿：刚连上的第一份状态不叮，wait 一直挂着不重复叮；
 //   ⑤ 同一事件 3 秒内只叮一次，不同房间/不同事件互不挡。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCFaceMoodTests
+// deps: CCPresence.swift CCFaceMood.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCPresence.swift VoiceAgent/CloseCrab/CCFaceMood.swift /tmp/swtest/
-//   cp Tests/CCFaceMoodTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCPresence.swift CCFaceMood.swift main.swift -o t && ./t'
 
 import Foundation
 

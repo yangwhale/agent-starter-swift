@@ -4,10 +4,9 @@
 // **测试先行**：第 1 步写下时它在现有代码上必然失败（G1–G9 还没删），第 4 步删完之后必须全过，
 // 之后任何人把这些写法加回来都会被它拦下。
 //
-// 跑法（参数是 App 源码目录）：
-//   mkdir -p /tmp/swtest-guard && cp Tests/CCChatGuardTests.swift /tmp/swtest-guard/main.swift
-//   docker run --rm -v /tmp/swtest-guard:/w -v $PWD/VoiceAgent:/src:ro -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 main.swift -o t && ./t /src'
+// 跑法：python3 tools/run-offline-tests.py CCChatGuardTests
+// deps: -
+// args: VoiceAgent
 
 import Foundation
 

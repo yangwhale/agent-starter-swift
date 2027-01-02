@@ -1,7 +1,9 @@
+// 跑法：python3 tools/run-offline-tests.py CCPhoneTextViewTests
+// deps: CCPhoneTextView.swift
 import CoreGraphics
 import Foundation
 
-// 独立离线测试（编译时与 VoiceAgent/Chat/CCPhoneTextView.swift 拼接运行）
+// 独立离线测试（和 CCPhoneTextView.swift 一起编）
 // 覆盖：1–5 行自适应高度与超 5 行内滚判定、删字缩回、发送恢复单行、
 // 宽度探测 0/极窄/NaN/∞ 免疫、队列按钮/键盘引起 bounds 变化时的 textContainer 宽同步、
 // 输入法拼字与外接键盘换行判定。

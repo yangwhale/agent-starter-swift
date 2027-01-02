@@ -1,6 +1,7 @@
 import Foundation
 
-// 独立运行：cat VoiceAgent/CloseCrab/CCDiagLogRules.swift VoiceAgent/CloseCrab/CCDiagUploadRules.swift Tests/CCDiagUploadTests.swift | xcrun swift -
+// 跑法：python3 tools/run-offline-tests.py CCDiagUploadTests
+// deps: CCDiagLogRules.swift CCDiagUploadRules.swift
 
 private var passed = 0
 private var failed = 0
@@ -10,7 +11,7 @@ private func check(_ cond: Bool, _ msg: String, line: Int = #line) {
         passed += 1
     } else {
         failed += 1
-        fputs("FAIL [L\(line)]: \(msg)\n", stderr)
+        print("FAIL [L\(line)]: \(msg)")
     }
 }
 

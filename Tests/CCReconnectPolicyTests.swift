@@ -4,14 +4,9 @@
 //   ① 不能有上限 —— 有上限就是把「断了不再连」换个时长再犯一次；
 //   ② SDK 自己在重连时 isConnected 仍为 true，这时 app 不能插手，否则两层抢着连。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCReconnectPolicyTests
+// deps: CCReconnectPolicy.swift CCPresence.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCReconnectPolicy.swift \
-//       VoiceAgent/CloseCrab/CCPresence.swift /tmp/swtest/
-//   cp Tests/CCReconnectPolicyTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCReconnectPolicy.swift CCPresence.swift main.swift -o t && ./t'
 
 import Foundation
 

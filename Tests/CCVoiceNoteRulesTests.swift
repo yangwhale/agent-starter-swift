@@ -9,13 +9,9 @@
 //      Mac 热键 / 手表按着开麦时显示「松开结束」不显示「按住说话」；
 //   ⑤ 脸「在听」认准备中＋在录（跟原来按下即算一样），结果提示不算。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCVoiceNoteRulesTests
+// deps: CCVoiceNoteRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCVoiceNoteRules.swift /tmp/swtest/
-//   cp Tests/CCVoiceNoteRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCVoiceNoteRules.swift main.swift -o t && ./t'
 
 import Foundation
 

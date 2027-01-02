@@ -12,12 +12,9 @@
 //   ⑥ 打断后清空：排着的全丢、正在放的停播放器
 //   ⑦ 过期：排了 120 秒没开始的丢掉
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCReplyQueueRulesTests
+// deps: CCReplyQueueRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCReplyQueueRules.swift /tmp/swtest/
-//   cp Tests/CCReplyQueueRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor CCReplyQueueRules.swift main.swift -o t && ./t'
 
 import Foundation
 

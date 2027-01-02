@@ -7,11 +7,8 @@
 //      段与段之间独立随机、长跑下来每句都会轮到；
 //   ④ 标题 ＝ 「帧 空格 句」，跟飞书 `_make_header` 同样子；时钟往回拨 / 非有限值不崩、当 0。
 //
-// 跑法：
-//   mkdir -p /tmp/swtest-witty && cp VoiceAgent/CloseCrab/CCWittyTips.swift VoiceAgent/CloseCrab/CCWittyTipsRules.swift /tmp/swtest-witty/
-//   cp Tests/CCWittyTipsTests.swift /tmp/swtest-witty/main.swift
-//   docker run --rm -v /tmp/swtest-witty:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor CCWittyTips.swift CCWittyTipsRules.swift main.swift -o t && ./t'
+// 跑法：python3 tools/run-offline-tests.py CCWittyTipsTests
+// deps: CCWittyTips.swift CCWittyTipsRules.swift
 
 import Foundation
 

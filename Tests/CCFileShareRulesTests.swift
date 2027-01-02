@@ -1,3 +1,6 @@
+// 跑法：python3 tools/run-offline-tests.py CCFileShareRulesTests
+// deps: CCFileShareRules.swift
+// needs-mac: 用 CryptoKit、UniformTypeIdentifiers（Linux 没有）
 import Foundation
 
 // 离线单测：CCFileShareRules（PDF / 图片 / docx 原文件名与扩展名保真、零拷贝直返、staging 物化与清理）

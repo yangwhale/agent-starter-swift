@@ -1,0 +1,16 @@
+// 只给 Linux 上的离线测试和类型检查用（tools/run-offline-tests.py、tools/typecheck-rules.sh 在非 macOS 上加 -I 这个目录）。
+// macOS 上系统自带这两个模块，不用它。
+//
+// zlib：Apple 平台可以直接 `import zlib`，Linux 的 Foundation 不带这个模块，这里指向系统的 zlib.h（swift 镜像里有）。
+module zlib [system] {
+    header "/usr/include/zlib.h"
+    link "z"
+    export *
+}
+
+// CoreGraphics：Linux 没有。纯逻辑文件 import 它只为了 CGFloat / CGSize / CGRect，
+// 这几个在 Linux 的 Foundation 里已经有，所以这里给一个空模块让 import 通过；真用到别的 CoreGraphics API 照样编不过。
+module CoreGraphics {
+    header "CoreGraphics-empty.h"
+    export *
+}

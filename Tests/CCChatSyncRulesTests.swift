@@ -8,13 +8,9 @@
 //   ④ 去重：本地有这个 clip 的语音不画；App 自己打的字在 10 分钟内有同句就不画（id 对不上）；
 //   ⑤ 画法：bot 左、user 右、notice / tally 居中灰字；截短的加省略号；没本地 clip 的语音画成「🎤 文字」。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCChatSyncRulesTests
+// deps: CCChatSyncRules.swift CCChatHistory.swift CCReactionRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCChatSyncRules.swift VoiceAgent/CloseCrab/CCChatHistory.swift /tmp/swtest/
-//   cp Tests/CCChatSyncRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCChatSyncRules.swift CCChatHistory.swift main.swift -o t && ./t'
 
 import Foundation
 

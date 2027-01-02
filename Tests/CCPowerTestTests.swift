@@ -7,13 +7,10 @@
 //      当前房间不在名单里挪到名单第一个；输出按服务端名单顺序；
 //   ④ tag 只收 [A-Za-z0-9_-] 且 ≤40 字符（它进文件名）。
 //
-// 跑法（-D DEBUG 不影响这里：被测的 parse / resolve 不看编译条件）：
+// 跑法：python3 tools/run-offline-tests.py CCPowerTestTests
+// deps: CCPowerTest.swift
+// swiftc: -D DEBUG
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCPowerTest.swift /tmp/swtest/
-//   cp Tests/CCPowerTestTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor -D DEBUG \
-//                CCPowerTest.swift main.swift -o t && ./t'
 
 import Foundation
 

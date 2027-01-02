@@ -11,14 +11,9 @@
 //   ⑧ 影子行 atts 往返、存盘往返（老数据无 atts 照读）、record 不让后来没带 atts 的版本把图冲掉；
 //   ⑨ nonisolated 编译期断言。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCAttachRulesTests
+// deps: CCAttachRules.swift CCChatHistory.swift CCChatText.swift CCChatSyncRules.swift CCReactionRules.swift
 //
-//   mkdir -p /tmp/swtest && cd ~/agent-starter-swift
-//   cp VoiceAgent/CloseCrab/{CCAttachRules,CCChatHistory,CCChatText,CCChatSyncRules}.swift /tmp/swtest/
-//   cp Tests/CCAttachRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCAttachRules.swift CCChatHistory.swift CCChatText.swift CCChatSyncRules.swift main.swift -o t && ./t'
 
 import Foundation
 

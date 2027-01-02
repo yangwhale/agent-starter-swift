@@ -2,13 +2,9 @@
 // HID 键码可读名、修饰键、字符不写原文、UIPress 相位 / 类型、各类行格式、音量、路由口、最近 30 条、滚轮攒批。
 // 顺带钉住：这些行过一遍 `CCDiagLogRules.line` 不会被抹凭据的正则误伤（`keyCode=` 不是 `key=`）。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCInputLogRulesTests
+// deps: CCInputLogRules.swift CCDiagLogRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCInputLogRules.swift VoiceAgent/CloseCrab/CCDiagLogRules.swift /tmp/swtest/
-//   cp Tests/CCInputLogRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCInputLogRules.swift CCDiagLogRules.swift main.swift -o t && ./t'
 
 import Foundation
 

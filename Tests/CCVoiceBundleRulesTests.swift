@@ -1,11 +1,8 @@
 // 按住说话带上输入框里的附件和字（`CCVoiceBundleRules`）。Chris 12-21 13:08：先把图拖进去、再按住说话，
 // 一松手语音就单独出去了 —— 要图和语音一块发出去。
 //
-// 跑法：
-//   mkdir -p /tmp/swtest-vbundle && cp VoiceAgent/CloseCrab/{CCChatHistory,CCChatText,CCAttachRules,CCVoiceBundleRules}.swift /tmp/swtest-vbundle/
-//   cp Tests/CCVoiceBundleRulesTests.swift /tmp/swtest-vbundle/main.swift
-//   docker run --rm -v /tmp/swtest-vbundle:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor *.swift -o t && ./t'
+// 跑法：python3 tools/run-offline-tests.py CCVoiceBundleRulesTests
+// deps: CCChatHistory.swift CCChatText.swift CCAttachRules.swift CCVoiceBundleRules.swift
 
 import Foundation
 

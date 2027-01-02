@@ -1,6 +1,7 @@
 // 外观纯逻辑回归。**在 Linux 上真编真跑**，不是纸面 review。
 //
-// 跑法见 Tests/README.md。文件名必须是 main.swift 才能写顶层语句。
+// 跑法：python3 tools/run-offline-tests.py CCLookTests
+// deps: CCLook.swift
 import Foundation
 
 var pass = 0, fail = 0

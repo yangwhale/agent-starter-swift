@@ -1,7 +1,8 @@
 import Foundation
 
 // 运动采集模式纯逻辑离线单测（CCMotionCaptureRules）：
-//   (cat VoiceAgent/CloseCrab/CCMotionCaptureRules.swift; echo ""; sed '/^import Foundation$/d' Tests/CCMotionCaptureTests.swift) | xcrun swift -
+// 跑法：python3 tools/run-offline-tests.py CCMotionCaptureTests
+// deps: CCMotionCaptureRules.swift
 
 private var passed = 0
 private var failed = 0

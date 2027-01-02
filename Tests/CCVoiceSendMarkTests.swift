@@ -1,10 +1,7 @@
 // 按住说话气泡左边挂什么（`CCVoiceSendMark`，CCChatStore.swift）。Chris 12-21 00:07：发出去以后一直转圈，像没发出去。
 //
-// 跑法：
-//   mkdir -p /tmp/swtest-vmark && cp VoiceAgent/CloseCrab/{CCChatHistory,CCReactionRules,CCChatStore}.swift /tmp/swtest-vmark/
-//   cp Tests/CCVoiceSendMarkTests.swift /tmp/swtest-vmark/main.swift
-//   docker run --rm -v /tmp/swtest-vmark:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor *.swift -o t && ./t'
+// 跑法：python3 tools/run-offline-tests.py CCVoiceSendMarkTests
+// deps: CCChatHistory.swift CCReactionRules.swift CCChatStore.swift
 
 import Foundation
 

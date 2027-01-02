@@ -11,13 +11,9 @@
 //   ⑥ 行内标记（12-15）：`代码` / **粗体** 拆段、去标记，配不上的原样留；
 //   ⑦ 相邻几行说的话拼成一个 ⏺ 块（12-14 晚，tommy 真实样本 61 行碎片 → 1 块），工具 / 卡片 / 省略行隔开。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCTermLinesTests
+// deps: CCTurnSteps.swift CCTermLines.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCTurnSteps.swift VoiceAgent/CloseCrab/CCTermLines.swift /tmp/swtest/
-//   cp Tests/CCTermLinesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCTurnSteps.swift CCTermLines.swift main.swift -o t && ./t'
 
 import Foundation
 

@@ -1,5 +1,7 @@
 // CCLocationRules 离线单测
-// 运行方式：cat VoiceAgent/CloseCrab/CCLocationRules.swift Tests/CCLocationTests.swift | xcrun swift -
+// 跑法：python3 tools/run-offline-tests.py CCLocationTests
+// deps: CCLocationRules.swift
+import Foundation
 
 private var passed = 0
 private var failed = 0

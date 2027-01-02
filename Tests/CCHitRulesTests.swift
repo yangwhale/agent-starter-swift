@@ -12,12 +12,9 @@
 //      不越过输入框、不越出输入行内边距；
 //   ⑥ nonisolated 编译期断言。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCHitRulesTests
+// deps: CCHitRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCHitRules.swift /tmp/swtest/
-//   cp Tests/CCHitRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor CCHitRules.swift main.swift -o t && ./t'
 
 import Foundation
 

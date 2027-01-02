@@ -11,15 +11,9 @@
 //   ⑦ 数据包 / 影子行解析；CCChatSyncRules 带上 quote、本机 cca- 纯文字也跳过；聊天记录合并不丢 quote
 //   ⑧ 跳回：按 id、按开头 40 字（只限自己打的字）
 //
-// 跑法（同 Tests/README.md）：
+// 跑法：python3 tools/run-offline-tests.py CCQuoteRulesTests
+// deps: CCQuoteRules.swift CCChatHistory.swift CCChatSyncRules.swift CCAttachRules.swift CCChatText.swift CCReactionRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/{CCQuoteRules,CCChatHistory,CCChatSyncRules,CCAttachRules,CCChatText}.swift /tmp/swtest/
-//   cp Tests/CCQuoteRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCQuoteRules.swift CCChatHistory.swift CCChatSyncRules.swift CCAttachRules.swift CCChatText.swift \
-//                main.swift -o t && ./t'
-//   Mac 上：同样五份 ＋ main.swift，`xcrun swiftc -swift-version 6 -default-isolation MainActor … -o t && ./t`
 
 import Foundation
 

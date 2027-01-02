@@ -1,5 +1,7 @@
 // 按设备签发取票规则回归（CCDeviceAuthRules.swift）。
-// 只依赖 Foundation 与 CryptoKit，可用 xcrun swift 直接解释运行。
+// 跑法：python3 tools/run-offline-tests.py CCDeviceAuthRulesTests
+// deps: CCDeviceAuthRules.swift
+// needs-mac: 用 CryptoKit（Linux 没有）
 import CryptoKit
 import Foundation
 

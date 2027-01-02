@@ -8,13 +8,9 @@
 //      松手后手机一断也得看见结果；文案跟手机说话条同一套（「松开发送」「已发给 jarvis」）、
 //      失败时按钮上只写「没发出去」、原因放下一行并截断；准备中就显示「松开发送」（手指一接触就变绿）。
 //
-// 跑法（Tests/README.md 同一套）：
+// 跑法：python3 tools/run-offline-tests.py CCWatchVoiceTests
+// deps: CCVoiceNoteRules.swift CCWatchProtocol.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCVoiceNoteRules.swift VoiceAgent/CloseCrab/CCWatchProtocol.swift /tmp/swtest/
-//   cp Tests/CCWatchVoiceTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCVoiceNoteRules.swift CCWatchProtocol.swift main.swift -o t && ./t'
 
 import Foundation
 

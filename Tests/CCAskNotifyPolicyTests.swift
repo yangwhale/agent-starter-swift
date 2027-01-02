@@ -10,14 +10,9 @@
 //   ⑦ 按钮跟 app 主界面同一份（推荐答案 / 固定两句），按下标从 userInfo 取回完整原句；
 //      category id 只跟按钮内容有关、换一组就换、字段边界不会撞。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCAskNotifyPolicyTests
+// deps: CCPresence.swift CCFaceMood.swift CCQuickReply.swift CCAskNotifyPolicy.swift
 //
-//   mkdir -p /tmp/swt-notif && cd VoiceAgent/CloseCrab && cp CCPresence.swift CCFaceMood.swift \
-//     CCQuickReply.swift CCAskNotifyPolicy.swift /tmp/swt-notif/
-//   cp Tests/CCAskNotifyPolicyTests.swift /tmp/swt-notif/main.swift
-//   docker run --rm -v /tmp/swt-notif:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCPresence.swift CCFaceMood.swift CCQuickReply.swift CCAskNotifyPolicy.swift main.swift -o t && ./t'
 
 import Foundation
 

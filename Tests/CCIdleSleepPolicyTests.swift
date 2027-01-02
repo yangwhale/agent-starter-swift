@@ -7,14 +7,9 @@
 //   ④ 睡了以后只有回前台能叫醒；
 //   ⑤ 「永不」就永远不睡。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCIdleSleepPolicyTests
+// deps: CCIdleSleepPolicy.swift CCAttentionRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCIdleSleepPolicy.swift \
-//       VoiceAgent/CloseCrab/CCAttentionRules.swift /tmp/swtest/
-//   cp Tests/CCIdleSleepPolicyTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCIdleSleepPolicy.swift CCAttentionRules.swift main.swift -o t && ./t'
 
 import Foundation
 

@@ -8,11 +8,8 @@
 //   ⑤ 标题条（12-19 21:47，飞书 turquoise 那种浅青绿）：四种状态配色各不相同、在忙是青绿（G 最大）在等人是橘（R 最大）、
 //      浅色底很浅深色底很暗、左右渐变两端接近；标题字对底 ≥ 4.5、灰字对底 ≥ 4.0（WCAG 对比度）；标题条上下内边距是常数。
 //
-// 跑法：
-//   mkdir -p /tmp/swtest-card && cp VoiceAgent/CloseCrab/CCWorkingCardRules.swift /tmp/swtest-card/
-//   cp Tests/CCWorkingCardRulesTests.swift /tmp/swtest-card/main.swift
-//   docker run --rm -v /tmp/swtest-card:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor CCWorkingCardRules.swift main.swift -o t && ./t'
+// 跑法：python3 tools/run-offline-tests.py CCWorkingCardRulesTests
+// deps: CCWorkingCardRules.swift
 
 import Foundation
 

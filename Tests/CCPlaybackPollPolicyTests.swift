@@ -6,13 +6,9 @@
 //   ③ 后台正在放这个房间的语音（锁屏在听）：仍 1 秒；
 //   ④ 回前台立刻刷一次、恢复每秒一次，不等后台那 10 秒睡完；进后台不额外刷。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCPlaybackPollPolicyTests
+// deps: CCPlaybackPollPolicy.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCPlaybackPollPolicy.swift /tmp/swtest/
-//   cp Tests/CCPlaybackPollPolicyTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCPlaybackPollPolicy.swift main.swift -o t && ./t'
 
 import Foundation
 

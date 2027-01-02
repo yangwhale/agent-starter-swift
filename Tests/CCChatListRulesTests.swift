@@ -12,11 +12,8 @@
 //   ⑨ 「处理中」卡片是列表最后一行（Chris 12-19 22:02）：出现 / 换步骤 / 回复插在上面 / 消失，贴底跟、读历史不拉回；
 //   ⑩ 卡片这一行在列表里的位置（`rowIDs`）与拖动中先不提交（`workingToCommit`）。
 //
-// 跑法：
-//   mkdir -p /tmp/swtest-list && cp VoiceAgent/CloseCrab/CCChatListRules.swift /tmp/swtest-list/
-//   cp Tests/CCChatListRulesTests.swift /tmp/swtest-list/main.swift
-//   docker run --rm -v /tmp/swtest-list:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor CCChatListRules.swift main.swift -o t && ./t'
+// 跑法：python3 tools/run-offline-tests.py CCChatListRulesTests
+// deps: CCChatListRules.swift
 
 import Foundation
 

@@ -7,12 +7,9 @@
 //   ④ UTF-16 下标：emoji、中文不错位
 //   ⑤ Mac 右键：点在选区里保持，否则全选
 //
-// 跑法（同 Tests/README.md）：
+// 跑法：python3 tools/run-offline-tests.py CCSelectMenuRulesTests
+// deps: CCSelectMenuRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCSelectMenuRules.swift /tmp/swtest/
-//   cp Tests/CCSelectMenuRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor CCSelectMenuRules.swift main.swift -o t && ./t'
 
 import Foundation
 

@@ -8,13 +8,9 @@
 //      这 3 秒里不管还等不等都显示它、不出按钮；过了 3 秒还在等就重新出按钮；
 //   ④ 按钮上方那句 = wait 去空白、按字符截到 40（含省略号）。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCQuickReplyTests
+// deps: CCPresence.swift CCFaceMood.swift CCQuickReply.swift
 //
-//   mkdir -p /tmp/swtest && cd VoiceAgent/CloseCrab && cp CCPresence.swift CCFaceMood.swift CCQuickReply.swift /tmp/swtest/
-//   cp Tests/CCQuickReplyTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCPresence.swift CCFaceMood.swift CCQuickReply.swift main.swift -o t && ./t'
 
 import Foundation
 

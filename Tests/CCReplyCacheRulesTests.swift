@@ -11,13 +11,9 @@
 //   ④ 外观：只由「在不在本地」决定，读屏 / 悬停文字齐全且互异、描边细且半透明、减弱动态效果时不做动画；
 //   ⑤ nonisolated 编译期断言（字节流 handler 在后台调 `fids`）。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCReplyCacheRulesTests
+// deps: CCReplyCacheRules.swift CCHistoryAudioRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCReplyCacheRules.swift VoiceAgent/CloseCrab/CCHistoryAudioRules.swift /tmp/swtest/
-//   cp Tests/CCReplyCacheRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCReplyCacheRules.swift CCHistoryAudioRules.swift main.swift -o t && ./t'
 
 import Foundation
 

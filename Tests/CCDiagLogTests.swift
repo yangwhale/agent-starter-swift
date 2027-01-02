@@ -3,13 +3,9 @@
 //
 // 写盘器也只依赖 Foundation，所以在 Linux docker 里直接往临时目录真写文件。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCDiagLogTests
+// deps: CCDiagLogRules.swift CCDiagLog.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCDiagLogRules.swift VoiceAgent/CloseCrab/CCDiagLog.swift /tmp/swtest/
-//   cp Tests/CCDiagLogTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCDiagLogRules.swift CCDiagLog.swift main.swift -o t && ./t'
 
 import Foundation
 

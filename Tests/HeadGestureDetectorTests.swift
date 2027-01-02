@@ -1,6 +1,8 @@
+// 跑法：python3 tools/run-offline-tests.py HeadGestureDetectorTests
+// deps: HeadGestureDetector.swift
 import Foundation
 
-// 独立离线测试（编译时与 VoiceAgent/CloseCrab/HeadGestureDetector.swift 拼接运行）
+// 独立离线测试（和 HeadGestureDetector.swift 一起编）
 // 覆盖：1-Euro Filter 平滑、重力对齐 3D 正交投影与奇异点保护、极简四步判定（平视/低头 30°–60° 摇头、慢摇不漏、
 // 轻幅点头/摆头、三轴防串类、0.8s 统一冷却）、单一走路总开关与高速甩头防误触、冻结保留的一圈半画圈、
 // 默认模式与无手模式一统一映射、DEBUG 引用气泡与提示音。

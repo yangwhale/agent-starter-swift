@@ -7,16 +7,9 @@
 //   ③ 另一台设备的语音：去掉存盘的「🎤 」前缀；只有前缀没有字不拷；
 //   ④ 菜单名「拷贝」；nonisolated（Mac 菜单回调之外也可能从后台调）。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCCopyRulesTests
+// deps: CCCopyRules.swift CCVoiceNoteRules.swift CCHistoryAudioRules.swift CCChatSyncRules.swift CCChatHistory.swift CCReactionRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCCopyRules.swift VoiceAgent/CloseCrab/CCVoiceNoteRules.swift \
-//     VoiceAgent/CloseCrab/CCHistoryAudioRules.swift VoiceAgent/CloseCrab/CCChatSyncRules.swift \
-//     VoiceAgent/CloseCrab/CCChatHistory.swift /tmp/swtest/
-//   cp Tests/CCCopyRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCCopyRules.swift CCVoiceNoteRules.swift CCHistoryAudioRules.swift CCChatSyncRules.swift \
-//                CCChatHistory.swift main.swift -o t && ./t'
 
 import Foundation
 

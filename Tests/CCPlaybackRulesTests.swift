@@ -18,12 +18,9 @@
 //      暂停着按 ＝ 跳过＋继续；耳机「下一曲」＝ 跳过；气泡 ⏭ 只画在当前段
 //   ⑪ Chris 12-21 13:49：⏭ 哪一段都能按，最后一段 ＝ 直接播完、结束播放（不重播、不跳到别处）
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCPlaybackRulesTests
+// deps: CCPlaybackRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCPlaybackRules.swift /tmp/swtest/
-//   cp Tests/CCPlaybackRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor CCPlaybackRules.swift main.swift -o t && ./t'
 
 import Foundation
 

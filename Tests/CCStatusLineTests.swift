@@ -8,13 +8,9 @@
 //   ③ 耗时 = 现在 − started_at，手机时钟慢了不出负数；不忙时就算带了 started_at 也不算耗时；
 //   ④ 手机安全区够不够放：34pt 放、20pt（iPad 窄窗口）和 0（Home 键机型）不放。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCStatusLineTests
+// deps: CCStatusLine.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCStatusLine.swift /tmp/swtest/
-//   cp Tests/CCStatusLineTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCStatusLine.swift main.swift -o t && ./t'
 
 import Foundation
 

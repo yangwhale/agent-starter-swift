@@ -12,13 +12,9 @@
 //   ⑩ 回复气泡上「步骤」图标的角标（12-15）：一轮结束后子助手还在跑才画蓝底数字，绝不误显示成在跑。
 //   ⑪ 角标和步骤页同一套归属（12-14 16:13 / 16:24 真实数据）：这一轮没派过的子助手不出 tab、不进计数、不画卡片。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCStepsTabsTests
+// deps: CCTurnSteps.swift CCTermLines.swift CCStepsTabs.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCTurnSteps.swift VoiceAgent/CloseCrab/CCTermLines.swift VoiceAgent/CloseCrab/CCStepsTabs.swift /tmp/swtest/
-//   cp Tests/CCStepsTabsTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCTurnSteps.swift CCTermLines.swift CCStepsTabs.swift main.swift -o t && ./t'
 
 import Foundation
 

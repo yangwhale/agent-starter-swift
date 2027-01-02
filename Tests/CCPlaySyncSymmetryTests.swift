@@ -18,12 +18,9 @@
 // 两种出声方式都跑：local（每台都有文件、各自本地放）、live（有一台没文件，服务端推流；2026-12-18 起有文件的设备接管后放本地、
 // 直播流在本端拧到 0，没文件的听流）。⑦ 是 Chris 12-18「小方块出来以后所有控制都作用在本地文件上」的场景。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCPlaySyncSymmetryTests
+// deps: CCPlaySync.swift CCPlaybackRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCPlaySync.swift VoiceAgent/CloseCrab/CCPlaybackRules.swift /tmp/swtest/
-//   cp Tests/CCPlaySyncSymmetryTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor CCPlaySync.swift CCPlaybackRules.swift main.swift -o t && ./t'
 
 import Foundation
 

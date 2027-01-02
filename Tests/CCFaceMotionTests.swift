@@ -11,14 +11,9 @@
 //   ⑦ 头饰坐标逐字对原固件；颜色不搬（材质用柱子那块金属），层次变成遮罩不透明度；
 //      金属的三道阴影跟声音柱子共用一份（CCMetalGlowSpec）。
 //
-// 跑法见 Tests/README.md：
-//
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/{CCPresence,CCFaceMood,CCFaceMotion,CCFaceGrokEyes,CCMetalGlow}.swift /tmp/swtest/
-//   cp Tests/CCFaceMotionTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -O -swift-version 6 -default-isolation MainActor \
-//                CCPresence.swift CCFaceMood.swift CCFaceMotion.swift CCFaceGrokEyes.swift \
-//                CCMetalGlow.swift main.swift -o t && ./t'
+// 跑法：python3 tools/run-offline-tests.py CCFaceMotionTests
+// deps: CCPresence.swift CCFaceMood.swift CCFaceMotion.swift CCFaceGrokEyes.swift CCMetalGlow.swift
+// swiftc: -O
 //
 // （`-O` 只是为了快：几条断言按 1 ms 步长扫几分钟的时间轴。不加也能过，慢一些。）
 

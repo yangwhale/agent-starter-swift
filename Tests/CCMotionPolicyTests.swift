@@ -4,13 +4,9 @@
 // 开发、演示、给人看 demo 的时候永远走不到那条分支 —— 写反了没有任何人会发现，
 // 直到一个真正需要它的人装上 app，发现要么界面在硬跳、要么转圈停了像卡死。
 //
-// 跑法见 Tests/README.md，被测文件只依赖 Foundation：
+// 跑法：python3 tools/run-offline-tests.py CCMotionPolicyTests
+// deps: CCMotionPolicy.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCMotionPolicy.swift /tmp/swtest/
-//   cp Tests/CCMotionPolicyTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCMotionPolicy.swift main.swift -o t && ./t'
 
 import Foundation
 

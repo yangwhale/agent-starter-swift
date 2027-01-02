@@ -10,13 +10,9 @@
 //
 // 样本照 jarvis 12-14 的 Firestore 日志 `user` 原文抄（带标记的老格式）。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCTurnTitleTests
+// deps: CCTurnTitle.swift CCTurnSteps.swift CCTermLines.swift CCChatText.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCTurnTitle.swift VoiceAgent/CloseCrab/CCTurnSteps.swift \
-//     VoiceAgent/CloseCrab/CCTermLines.swift VoiceAgent/CloseCrab/CCChatText.swift /tmp/swtest/
-//   cp Tests/CCTurnTitleTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor *.swift -o t && ./t'
 
 import Foundation
 

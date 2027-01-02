@@ -9,15 +9,9 @@
 //   ⑤ 断线时状态行、子任务数不用 bot 状态的残值（跟活脸同一条规矩）；
 //   ⑥ 认不出的心情字符串不能让整份卡片解码失败（新 app ＋ 旧扩展）。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCLiveActivityPolicyTests
+// deps: CCPresence.swift CCFaceMood.swift CCFaceMotion.swift CCFaceGrokEyes.swift CCQuickReply.swift CCLiveActivityState.swift CCLiveActivityPolicy.swift
 //
-//   mkdir -p /tmp/swtest && cd VoiceAgent/CloseCrab && cp CCPresence.swift CCFaceMood.swift \
-//     CCFaceMotion.swift CCFaceGrokEyes.swift CCQuickReply.swift CCLiveActivityState.swift CCLiveActivityPolicy.swift /tmp/swtest/
-//   cp Tests/CCLiveActivityPolicyTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCPresence.swift CCFaceMood.swift CCFaceMotion.swift CCFaceGrokEyes.swift CCQuickReply.swift \
-//                CCLiveActivityState.swift CCLiveActivityPolicy.swift main.swift -o t && ./t'
 
 import Foundation
 

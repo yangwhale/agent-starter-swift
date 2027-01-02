@@ -10,14 +10,9 @@
 //      折行开关、HTML 文件的 CSP 插在最前面；
 //   ⑤ 跳转：about: 放行、点了的 http(s)/mailto/tel 交给系统、没点的（自动跳转）和 file/data/javascript 一律拦。
 //
-// 跑法（见 Tests/README.md）：
+// 跑法：python3 tools/run-offline-tests.py CCFileViewerRulesTests
+// deps: CCFileViewerRules.swift
 //
-//   mkdir -p /tmp/swtest && cd ~/agent-starter-swift
-//   cp VoiceAgent/CloseCrab/CCFileViewerRules.swift /tmp/swtest/
-//   cp Tests/CCFileViewerRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCFileViewerRules.swift main.swift -o t && ./t'
 
 import Foundation
 

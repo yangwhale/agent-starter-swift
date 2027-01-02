@@ -8,12 +8,8 @@
 //   ⑤ 步骤详情页：聊天页够 360 ＋ 320 才并排，带回差，边界附近来回拖不跳；
 //   ⑥ 窗口最小宽 = 图标栏 ＋ 360。
 //
-// 跑法：
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCMacColumns.swift /tmp/swtest/
-//   cp Tests/CCMacColumnsTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCMacColumns.swift main.swift -o t && ./t'
+// 跑法：python3 tools/run-offline-tests.py CCMacColumnsTests
+// deps: CCMacColumns.swift
 
 import Foundation
 

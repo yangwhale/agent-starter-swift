@@ -14,12 +14,9 @@
 //      服务端放完时本地剩一点让它放完；直播途中文件到了不自动切
 //   ⑥ 操作：每颗键都只发改状态的 RPC（Mac 上点重播不在本地先放）
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCPlaySyncTests
+// deps: CCPlaySync.swift CCPlaybackRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCPlaySync.swift VoiceAgent/CloseCrab/CCPlaybackRules.swift /tmp/swtest/
-//   cp Tests/CCPlaySyncTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor CCPlaySync.swift CCPlaybackRules.swift main.swift -o t && ./t'
 
 import Foundation
 

@@ -12,12 +12,8 @@
 //   ⑥ 后台任务分组（在跑只认快照、子助手 / 后台命令分开、跑完的最新在前）；
 //   ⑦ 网页视图池：最多 3 个活着、正显示的不睡、最久没看的先睡、内存警告全睡、进程被杀重载。
 //
-// 跑法：
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCSidebarRules.swift /tmp/swtest/
-//   cp Tests/CCSidebarRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCSidebarRules.swift main.swift -o t && ./t'
+// 跑法：python3 tools/run-offline-tests.py CCSidebarRulesTests
+// deps: CCSidebarRules.swift
 
 import Foundation
 

@@ -1,4 +1,5 @@
-// Compile with CCEmojiData.swift + CCEmojiCatalog.swift + this file as main.swift.
+// 跑法：python3 tools/run-offline-tests.py CCEmojiCatalogTests
+// deps: CCEmojiData.swift CCEmojiCatalog.swift
 import Foundation
 
 var passed = 0

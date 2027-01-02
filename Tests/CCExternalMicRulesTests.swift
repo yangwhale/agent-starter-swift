@@ -1,16 +1,11 @@
 // 外接麦物理静音键 ＝ 按住说话（`CCExternalMicRules`）—— 2026-12-21 Chris 15:01 / 15:06。
 // 连带：闲置休眠让路（`CCIdleSleepPolicy.Clock.setKeepAwake`）、按钮文案（`CCVoiceNoteRules.look` 的外接麦参数）。
 //
-// 跑法：
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/{CCExternalMicRules,CCInputPickRules,CCIdleSleepPolicy,CCVoiceNoteRules}.swift /tmp/swtest/
-//   cp Tests/CCExternalMicRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCExternalMicRules.swift CCInputPickRules.swift CCIdleSleepPolicy.swift CCVoiceNoteRules.swift \
-//                main.swift -o t && ./t'
+// 跑法：python3 tools/run-offline-tests.py CCExternalMicRulesTests
+// deps: CCExternalMicRules.swift CCInputPickRules.swift CCIdleSleepPolicy.swift CCVoiceNoteRules.swift
 //
 // 可选：拿 Chris 12-21 14:58 那段真录音再跑一遍（48 kHz 16 位单声道 wav，0–4.5 开、4.5–8.7 关、8.7–12.7 开、之后关）：
-//   cp ~/voice-regression/audio/app-20261221/041.wav /tmp/swtest/ && ... && CC_EXTMIC_WAV=041.wav ./t
+//   手动编（deps ＋ 本文件改名 main.swift，参数同 Tests/README.md），再 CC_EXTMIC_WAV=<wav 路径> ./t
 
 import Foundation
 

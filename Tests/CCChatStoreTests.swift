@@ -1,10 +1,7 @@
 // CCChatStore（设计稿 CloseCrab docs/app-chat-pipeline-design.md §4.6 / §4.7 / §4.9）的纯逻辑。
 //
-// 跑法：
-//   mkdir -p /tmp/swtest-store && cp VoiceAgent/CloseCrab/{CCChatHistory,CCReactionRules,CCChatStore}.swift /tmp/swtest-store/
-//   cp Tests/CCChatStoreTests.swift /tmp/swtest-store/main.swift
-//   docker run --rm -v /tmp/swtest-store:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor *.swift -o t && ./t'
+// 跑法：python3 tools/run-offline-tests.py CCChatStoreTests
+// deps: CCChatHistory.swift CCReactionRules.swift CCChatStore.swift
 
 import Foundation
 

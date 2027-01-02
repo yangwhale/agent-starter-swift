@@ -12,15 +12,9 @@
 //      去掉标签后的 token 序列跟原文一致；
 //   ⑦ 拼页：CSP 在、没有 <script>、行号用 CSS 计数器（不进正文）、表头吸顶。
 //
-// 跑法（见 Tests/README.md）：
+// 跑法：python3 tools/run-offline-tests.py CCFileViewerSyntaxTests
+// deps: CCFileViewerSyntax.swift CCFileViewerRules.swift CCHighlightJS.swift
 //
-//   mkdir -p /tmp/swtest && cd ~/agent-starter-swift
-//   cp VoiceAgent/CloseCrab/CCFileViewerRules.swift VoiceAgent/CloseCrab/CCFileViewerSyntax.swift \
-//      VoiceAgent/CloseCrab/CCHighlightJS.swift /tmp/swtest/
-//   cp Tests/CCFileViewerSyntaxTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCFileViewerRules.swift CCFileViewerSyntax.swift CCHighlightJS.swift main.swift -o t && ./t'
 
 import Foundation
 

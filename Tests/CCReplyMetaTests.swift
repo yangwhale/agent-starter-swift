@@ -13,13 +13,9 @@
 //   ④ 待播：没说排着 / 本地有音频 / 正在放 / 后排的已经轮到过 / 排太久 / 时钟倒退 都不是待播
 //   ⑤ 补拉行：解析 `log`、只取 `ccr-` 行
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCReplyMetaTests
+// deps: CCReplyMeta.swift CCTurnSteps.swift CCChatSyncRules.swift CCChatHistory.swift CCReactionRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/{CCReplyMeta,CCTurnSteps,CCChatSyncRules,CCChatHistory}.swift /tmp/swtest/
-//   cp Tests/CCReplyMetaTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCReplyMeta.swift CCTurnSteps.swift CCChatSyncRules.swift CCChatHistory.swift main.swift -o t && ./t'
 
 import Foundation
 

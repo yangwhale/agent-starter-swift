@@ -6,11 +6,8 @@
 // 「本机 600 秒内有同一句我说的话就跳过」），这几条必然失败——这就是 Chris 看到的「连发同样的 hi 被吞」。
 // 第 3–4 步换成 `CCChatStore` 后，只改下面 `visible(…)` 这一个适配函数，断言一条不动，必须全过。
 //
-// 跑法：
-//   mkdir -p /tmp/swtest-same && cp VoiceAgent/CloseCrab/{CCChatSyncRules,CCChatHistory,CCReactionRules,CCChatStore}.swift /tmp/swtest-same/
-//   cp Tests/CCSameTextTests.swift /tmp/swtest-same/main.swift
-//   docker run --rm -v /tmp/swtest-same:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor *.swift -o t && ./t'
+// 跑法：python3 tools/run-offline-tests.py CCSameTextTests
+// deps: CCChatSyncRules.swift CCChatHistory.swift CCReactionRules.swift CCChatStore.swift
 
 import Foundation
 

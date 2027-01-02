@@ -1,5 +1,6 @@
 // 多媒体讲课模式「动态画板」P0 纯逻辑回归测试。
-// 跑法：CCLectureStageRules.swift + 本文件经 `xcrun swift -swift-version 6 -default-isolation MainActor` 运行。
+// 跑法：python3 tools/run-offline-tests.py CCLectureStageRulesTests
+// deps: CCLectureStageRules.swift
 import Foundation
 
 var pass = 0, fail = 0

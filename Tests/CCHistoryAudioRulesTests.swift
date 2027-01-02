@@ -9,14 +9,9 @@
 //   ④ **本地只留最近 20 段，按最后取回 / 播放时间**（Chris 12-10 补充），删最旧的、结果稳定；
 //   ⑤ 补拉规则把 voice_ref 带进聊天记录、存盘往返不丢、老数据（没这个键）照样读。
 //
-// 跑法见 Tests/README.md：
+// 跑法：python3 tools/run-offline-tests.py CCHistoryAudioRulesTests
+// deps: CCHistoryAudioRules.swift CCChatSyncRules.swift CCChatHistory.swift CCReactionRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCHistoryAudioRules.swift VoiceAgent/CloseCrab/CCChatSyncRules.swift \
-//     VoiceAgent/CloseCrab/CCChatHistory.swift /tmp/swtest/
-//   cp Tests/CCHistoryAudioRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor \
-//                CCHistoryAudioRules.swift CCChatSyncRules.swift CCChatHistory.swift main.swift -o t && ./t'
 
 import Foundation
 

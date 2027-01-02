@@ -8,12 +8,9 @@
 //   ⑤ 卡片宽度封顶 / 保底
 //   ⑥ cc.caps 里有没有 react
 //
-// 跑法（同 Tests/README.md）：
+// 跑法：python3 tools/run-offline-tests.py CCMessageMenuRulesTests
+// deps: CCMessageMenuRules.swift
 //
-//   mkdir -p /tmp/swtest && cp VoiceAgent/CloseCrab/CCMessageMenuRules.swift /tmp/swtest/
-//   cp Tests/CCMessageMenuRulesTests.swift /tmp/swtest/main.swift
-//   docker run --rm -v /tmp/swtest:/w -w /w swift:6.2-noble \
-//     bash -c 'swiftc -swift-version 6 -default-isolation MainActor CCMessageMenuRules.swift main.swift -o t && ./t'
 
 import Foundation
 

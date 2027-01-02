@@ -1,5 +1,6 @@
 // 本机发现与密钥解析规则回归（CCLocalStackRules.swift）。
-// 只依赖 Foundation，可用 xcrun swift 直接解释运行。
+// 跑法：python3 tools/run-offline-tests.py CCLocalStackRulesTests
+// deps: CCLocalStackRules.swift
 import Foundation
 
 var pass = 0, fail = 0
