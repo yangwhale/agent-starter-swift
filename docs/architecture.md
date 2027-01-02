@@ -514,8 +514,8 @@ python3 tools/arch-deps.py check                                      # 和 docs
 | 2 | 完成（已合入 `main`，待实机交互冒烟） | `refactor/batch2-20270102`（ff `aee0d1c..35548ba`） | 底层 6 个模块共 46 个文件 `git mv` 至 `VoiceAgent/Modules/`，更新工程 12 条成员例外与旧路径文档；见下方「第 2 批」 |
 | 3 | 完成（已合入 `main`，待实机短版音频冒烟） | `refactor/batch3-20270102`（ff `35548ba..16ef0eb`） | 领域层 12 个模块（`CrabTransport`～`CrabCards`）共 98 个文件 `git mv` 至 `VoiceAgent/Modules/`，更新生成脚本输出路径与旧路径文档；见下方「第 3 批」 |
 | 4 | 完成（已合入 `main`，待实机短版音频冒烟与 XCUITest） | `refactor/batch4-20270102`（ff `16ef0eb..1c7e885`） | 界面层、壳、`DevOnly` 与 `CrabGestureCore` 共 77 个文件 `git mv`；补齐 27 份模块 `README.md` 与工程排除；重写根目录 `README.md`；见下方「第 4 批」 |
-| 5 | 完成（已合入 `main`，待双端解锁人工点验） | `refactor/batch5-20270102`（`bc12970`、`e58dcf3`、`7c5d1fa` 等） | 小拆分（R6/R7/R8/R9）、`CCMacChatLayout` 拆 5 文件、`CCVoiceModeControl` 下沉 `CrabAudio`；违规 **72 → 57**（168 → 143 对文件）；见下方「第 5 批」 |
-| 6 | 未开始 | | |
+| 5 | 完成（已合入 `main`，待双端解锁人工点验） | `refactor/batch5-20270102`（ff `a9ad001..8726001`） | 小拆分（R6/R7/R8/R9）、`CCMacChatLayout` 拆 5 文件、`CCVoiceModeControl` 下沉 `CrabAudio`；违规 **72 → 57**（168 → 143 对文件）；见下方「第 5 批」 |
+| 6 | 完成（已合入 `main`，待人工点验长按/步骤/布局与 Mac 解锁交互） | `refactor/batch6-20270102`（`9523266`、`2cc65ae`、`d7970f5`、`795d4ae` 等） | 7 个非热路径大文件拆分（含 `HeadGestureDetector` 纯逻辑 6 文件，运行时留待第 7 批）；刷新 57 条基线（参考文件对 143 → 156）；iPhone XCUITest U5/U6 5/5 通过；见下方「第 6 批」 |
 | 7 | 未开始 | | |
 | 8～13 | 未开始 | | |
 | 14 起 | 未开始 | | |
@@ -631,3 +631,31 @@ python3 tools/arch-deps.py check                                      # 和 docs
   - iPhone 17 Pro Max：14 个 Mach-O + 4 个 bundle 验签通过，`VoiceAgent`（PID `63170`）与 `CloseCrabActivity.appex`（PID `63171`）存活。
   - Mac：`/Applications/CloseCrab.app` `rsync` 覆盖（保持 ad-hoc 未签名，启动壳 SHA-256 一致），PID `13998` 存活；主窗口（1254×734）与经菜单栏「Settings…」打开的设置窗口（550×812）均正常渲染无崩溃；8 个房间均连接至 `excellent`，诊断日志自 `21:30` 起 0 报错。因 Mac 当前锁屏（`CGSSessionScreenIsLocked=1`），macOS 屏蔽了窗口内 `AXUIElement` 子树枚举，且 iPhone 处于锁屏状态，设置页内部切 tab / 会话列表 / 聊天头 / 输入框逐项人工点验待双端解锁后确认。
   - `tommy` 日志确认双端于 `21:30:32` 与 `21:31:01` 重连并完成 `cc.history` 补拉。
+
+### 第 6 批（2027-01-02）
+
+从 `main`（`8726001`）切出 `refactor/batch6-20270102`，按 §4.3.2–4.3.6 与 §6.2 拆分 7 个非热路径大文件（仅按既有类型 / 布局 / 分节 / `MARK` 边界机械拆分，按需放宽跨文件 `private` 为 `internal`，不改函数体与类型名）：
+
+- **`HeadGestureDetector` 纯逻辑（`9523266`）**：
+  - 将前 2,044 行 `nonisolated` 纯逻辑拆入 `CrabGestureCore/Rules/` 6 个文件：`HeadGestureConfig.swift`、`HeadGestureFilters.swift`、`HeadGestureGait.swift`、`HeadGestureClassifier.swift`、`HeadGestureAnswer.swift`、`HeadGestureTelemetry.swift`。
+  - `HeadGestureDetector.swift` 保留 `HeadGestureEarcon` 与 `HeadGestureDetector` 运行时（852 行），严格按 §6.2 留待第 7 批迁入 `CrabAppShell/Live/HeadGesture/`（R4）。
+  - 同步更新 `Tests/HeadGestureDetectorTests.swift` 依赖头为上述 6 个纯逻辑文件（断言未改）。
+- **`CrabChatUI` 四个大文件（`2cc65ae`）**：
+  - `ChatView.swift` → `Views/Rows/`：`CCChatRowView.swift`、`CCVoiceBubbles.swift`、`CCReplyControls.swift`、`CCRowBadges.swift`（4 文件）。
+  - `CCBubbleText.swift` → `Views/BubbleText/`：`CCBubbleTextStyle.swift`、`CCBubbleText.swift`、`CCCodeBlockView.swift`、`CCMarkdownTableView.swift`、`iOS/CCBubbleTextCoreiOS.swift`、`macOS/CCBubbleTextCoreMac.swift`、`iOS/CCWindowMenu.swift`（7 文件；因 `arch-deps.py` / `typecheck-rules.sh` 要求全仓文件名唯一，iOS/macOS 文本控件分别命名为 `CCBubbleTextCoreiOS.swift` / `CCBubbleTextCoreMac.swift`；`CCWindowMenu` 因依赖 `CCMessageMenuHost` / `CCMessageMenuOverlay` 留在 `CrabChatUI`）。
+  - `CCStepsView.swift` → `Views/Steps/`：`CCStepsPage.swift`、`CCStepsTerminal.swift`、`CCStepsPhonePage.swift`、`CCStepsEntry.swift`（4 文件）。
+  - `CCChatList.swift` → `Views/ChatList/`：`CCChatLayout.swift`、`CCChatListController.swift`（925 行，内部暂不拆）、`CCChatTimelineView.swift`（3 文件）。
+- **`CCRootView` 与 `CCSettingsPages`（`d7970f5`）**：
+  - `CCRootView.swift` → `CrabAppShell/Views/Root/`：`CCRootView.swift`、`CCShell+Wide.swift`、`CCShell+Touch.swift`、`CCShell+Tiles.swift`、`CCShell+Chrome.swift`、`CCRootBanners.swift`（6 文件）。
+  - `CCSettingsPages.swift` → `CrabSettings/Views/Sections/`：`CCSettingsHome.swift`、`CCAppearanceSection.swift`、`CCSoundSection.swift`、`CCIdleSleepSection.swift`、`CCConnectionSection.swift`、`CCAdvancedSection.swift`（6 文件）。
+- **元数据与基线（`795d4ae`）**：更新 `docs/architecture-moves.tsv`（登记 36 个新文件、更新 `HeadGestureDetector.swift` 行数与备注、移除 6 个已拆原文件条目）、`tools/typecheck-rules.sh`（纳入 6 个 `HeadGesture*` 纯 Foundation 文件）、刷新 4 个受影响模块 `README.md` 文件清单，并以 `arch-deps.py check --update` 刷新第 6 批分层基线。
+- **验证**：
+  - `python3 tools/arch-deps.py stats`：全仓 **280 个 Swift 文件**（77,885 行，**0 重名**），`≥1000` 行文件仅剩 4 个：`CCAudioSessionPolicy.swift`（2,179）、`CCRooms.swift`（1,628，第 7 批）、`CCHighlightJS.swift`（1,488，不拆）、`CCFaceMotion.swift`（1,065，不拆）。
+  - `python3 tools/arch-deps.py check`：违规模块对保持 **57 条**（新增 0、消掉 0，搬迁表缺 0 个）；参考文件对因同模块内单文件拆多文件由 143 增至 **156**（仅 `CrabChatUI → CrabAppShell` 13→20、`CrabLectureUI → CrabAppShell` 3→4、`CrabSettings → CrabAppShell` 3→8 三项）。
+  - iOS 构建（`-scheme VoiceAgent -destination 'generic/platform=iOS'`）：通过，覆盖 `VoiceAgent`、`CloseCrabActivity`、`CloseCrabWatch`、`CloseCrabWatchWidget`；`.app` 内 `README.md` 为 **0**。
+  - macOS 构建（`-scheme VoiceAgent -destination 'platform=macOS'`）：通过，启动壳 `Contents/MacOS/VoiceAgent` SHA-256 保持 `6f4a7b8674baa5a77bc10e99f755071617123d059dc70a21f3341c7cdde38cc7` 不变；`.app` 内 `README.md` 为 **0**。
+  - `tools/typecheck-rules.sh`：纳入 **87 个文件（23,201 行）**，排除 3 个（`CCEndpoint.swift`、`CCPTTPause.swift`、`CCTokenError.swift`），**0 错误**。
+  - `python3 tools/run-offline-tests.py`：**77/77 通过**（含基准程序 1，失败 0、编不过 0、需要 Mac 0）；其中 `HeadGestureDetectorTests` 全量通过（**188 passed, 0 failed**）。
+- **安装与回归（覆盖安装，未卸载）**：
+  - Mac：`/Applications/CloseCrab.app` `rsync` 覆盖（保持 ad-hoc 未签名，启动壳 SHA-256 一致），PID `21006` 存活，主窗口（1254×734）正常显示，8 个房间全部连接至 `excellent`，诊断日志自 `21:36:49` 起 0 报错；`tommy` 日志确认 `21:36:56` 完成 `cc.history` 补拉。因 Mac 处于锁屏状态（`CGSSessionScreenIsLocked=1`），macOS 屏蔽了窗口内 `AXUIElement` 子树，Mac 界面逐项交互点验待解锁后确认。
+  - iPhone 17 Pro Max：14 个 Mach-O + 4 个 bundle 验签通过，已完成覆盖安装（版本 `1.0 (1)`，Apple Watch Ultra 查见 `1.0 (1)`）；解锁后成功拉起并于 `21:38:22–21:38:23` 完成 `cc.history` 补拉。随后实跑真机 XCUITest `CCChatUITests/testU5BlankIphone5Rounds`：**5/5 通过**（`61.020s`，`** TEST EXECUTE SUCCEEDED **`；U6 冷启动首次进 213–225 ms / 300 ms，U5 切走切回 71–92 ms / 150 ms，全程 0 帧空白）。测试后已按正常模式重启 `VoiceAgent`（PID `63275`）与 `CloseCrabActivity.appex`（PID `63276` / `63278`），无残留 `CCChatUITests-Runner`。长按菜单、步骤页与三种布局的目视交互待真机人工顺手确认。

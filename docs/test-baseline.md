@@ -63,7 +63,7 @@ python3 tools/arch-deps.py check            # 分层违规不比基线多
 | `CCExternalMicRulesTests` | 通过 | 196 | CCExternalMicRules.swift CCInputPickRules.swift CCIdleSleepPolicy.swift CCVoiceNoteRules.swift |
 | `CCFaceMoodTests` | 通过 | 320 | CCPresence.swift CCFaceMood.swift |
 | `CCFaceMotionTests` | 通过 | 279 | CCPresence.swift CCFaceMood.swift CCFaceMotion.swift CCFaceGrokEyes.swift CCMetalGlow.swift |
-| `CCFileShareRulesTests` | 通过（Mac） | 23 | CCFileShareRules.swift CCAttachRules.swift CCChatHistory.swift CCChatText.swift CCChatSyncRules.swift CCReactionRules.swift CCSidebarRules.swift |
+| `CCFileShareRulesTests` | 通过（Mac） | 23 | CCFileShareRules.swift CCAttachRules.swift CCChatHistory.swift CCChatText.swift CCChatSyncRules.swift CCReactionRules.swift CCLinkSafetyRules.swift CCSidebarRules.swift |
 | `CCFileViewerRulesTests` | 通过 | 127 | CCFileViewerRules.swift |
 | `CCFileViewerSyntaxTests` | 通过 | 175 | CCFileViewerSyntax.swift CCFileViewerRules.swift CCHighlightJS.swift |
 | `CCHeadsetMuteRulesTests` | 通过 | 61 | CCHeadsetMuteRules.swift |
@@ -101,7 +101,7 @@ python3 tools/arch-deps.py check            # 分层违规不比基线多
 | `CCSameTextTests` | 通过 | 5 | CCChatSyncRules.swift CCChatHistory.swift CCReactionRules.swift CCChatStore.swift |
 | `CCSelectMenuRulesTests` | 通过 | 34 | CCSelectMenuRules.swift |
 | `CCSendFeedbackRulesTests` | 通过 | 183 | CCSendFeedbackRules.swift |
-| `CCSidebarRulesTests` | 通过 | 214 | CCSidebarRules.swift |
+| `CCSidebarRulesTests` | 通过 | 214 | CCLinkSafetyRules.swift CCSidebarRules.swift |
 | `CCStatusLineTests` | 通过 | 26 | CCStatusLine.swift |
 | `CCStepDetailTests` | 通过 | 56 | CCStepDetail.swift |
 | `CCStepsTabsTests` | 通过 | 96 | CCTurnSteps.swift CCTermLines.swift CCStepsTabs.swift |
@@ -117,4 +117,4 @@ python3 tools/arch-deps.py check            # 分层违规不比基线多
 | `CCWatchVoiceTests` | 通过 | 165 | CCVoiceNoteRules.swift CCWatchProtocol.swift |
 | `CCWittyTipsTests` | 通过 | 82 | CCWittyTips.swift CCWittyTipsRules.swift |
 | `CCWorkingCardRulesTests` | 通过 | 90 | CCWorkingCardRules.swift |
-| `HeadGestureDetectorTests` | 通过 | 188 | HeadGestureDetector.swift |
+| `HeadGestureDetectorTests` | 通过 | 188 | HeadGestureConfig.swift HeadGestureFilters.swift HeadGestureGait.swift HeadGestureClassifier.swift HeadGestureAnswer.swift HeadGestureTelemetry.swift |
