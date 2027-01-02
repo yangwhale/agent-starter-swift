@@ -1,5 +1,5 @@
 // 跑法：python3 tools/run-offline-tests.py HeadGestureDetectorTests
-// deps: HeadGestureDetector.swift
+// deps: HeadGestureConfig.swift HeadGestureFilters.swift HeadGestureGait.swift HeadGestureClassifier.swift HeadGestureAnswer.swift HeadGestureTelemetry.swift
 import Foundation
 
 // 独立离线测试（和 HeadGestureDetector.swift 一起编）
