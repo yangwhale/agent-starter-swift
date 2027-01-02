@@ -1,5 +1,5 @@
 // 跑法：python3 tools/run-offline-tests.py CCFileShareRulesTests
-// deps: CCFileShareRules.swift CCAttachRules.swift CCChatHistory.swift CCChatText.swift CCChatSyncRules.swift CCReactionRules.swift CCSidebarRules.swift
+// deps: CCFileShareRules.swift CCAttachRules.swift CCChatHistory.swift CCChatText.swift CCChatSyncRules.swift CCReactionRules.swift CCLinkSafetyRules.swift CCSidebarRules.swift
 // needs-mac: 用 CryptoKit、UniformTypeIdentifiers（Linux 没有）
 import Foundation
 

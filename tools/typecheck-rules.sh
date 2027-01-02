@@ -21,7 +21,8 @@ FLAGS=(-typecheck -swift-version 6 -default-isolation MainActor)
 #                       还引用了 CCStore（配置层）、CCTokenError、CCDeviceAuthRules（用 CryptoKit），都不在纯逻辑层。
 #   CCPTTPause.swift —— 按住说话时暂停播放，直接点名 CCRoomSlot、CCLocalReplyPlayer、CCCardAudio、CCPlaySyncDriver 等，
 #                       这正是反向依赖 R3；R3 做完（第 10 批）应该能纳入。
-EXCLUDED=(CCEndpoint.swift CCPTTPause.swift)
+#   CCTokenError.swift —— 引用 CCDeviceAuthRules.ErrorKind（该文件 import CryptoKit，Linux 未纳入）。
+EXCLUDED=(CCEndpoint.swift CCPTTPause.swift CCTokenError.swift)
 
 # 纳入的 74 个（2027-01-02 基线：一起类型检查 0 个错误）
 FILES=(
@@ -38,6 +39,7 @@ FILES=(
   CCChatStore.swift
   CCChatSyncRules.swift
   CCChatText.swift
+  CCChatTime.swift
   CCContract.swift
   CCCopyRules.swift
   CCDiagLog.swift
@@ -59,6 +61,7 @@ FILES=(
   CCInputLogRules.swift
   CCInputPickRules.swift
   CCLectureStageRules.swift
+  CCLinkSafetyRules.swift
   CCLiveActivityPolicy.swift
   CCLiveActivityState.swift
   CCLocalStackRules.swift
@@ -73,6 +76,7 @@ FILES=(
   CCPlaySync.swift
   CCPlaybackPollPolicy.swift
   CCPlaybackRules.swift
+  CCPowerCount.swift
   CCPowerTest.swift
   CCPresence.swift
   CCQuickReply.swift
@@ -99,6 +103,7 @@ FILES=(
   CCVoiceMeterRules.swift
   CCVoiceNoteRules.swift
   CCWatchProtocol.swift
+  CCWindowID.swift
   CCWittyTips.swift
   CCWittyTipsRules.swift
   CCWorkingCardRules.swift

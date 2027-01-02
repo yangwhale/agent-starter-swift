@@ -13,7 +13,7 @@
 //   ⑦ 网页视图池：最多 3 个活着、正显示的不睡、最久没看的先睡、内存警告全睡、进程被杀重载。
 //
 // 跑法：python3 tools/run-offline-tests.py CCSidebarRulesTests
-// deps: CCSidebarRules.swift
+// deps: CCLinkSafetyRules.swift CCSidebarRules.swift
 
 import Foundation
 
