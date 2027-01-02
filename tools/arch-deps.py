@@ -12,6 +12,8 @@
   python3 tools/arch-deps.py files [--top N]               # 文件级出度入度
   python3 tools/arch-deps.py cycles                        # 文件级强连通分量
   python3 tools/arch-deps.py modules --planned docs/architecture-moves.tsv   # 按搬迁表预演模块级依赖与违规
+  python3 tools/arch-deps.py check                         # 和 docs/architecture-baseline.tsv 比，违规模块对变多就退出 1（每批的关卡）
+  python3 tools/arch-deps.py check --update                # 违规变少后重写基线
   python3 tools/arch-deps.py why <文件A> <文件B>            # A 用到了 B 的哪些名字
 """
 import argparse
@@ -221,6 +223,8 @@ def tarjan(nodes, adj):
 
 
 def load_moves(path):
+    """old_path / new_path / 文件名 → 目标模块。按文件名也认，所以搬完家（git mv 到 new_path 或别处）照样对得上；
+    文件名在全仓库唯一（run-offline-tests.py、typecheck-rules.sh 也靠这一点）。拆出来的新文件要在表里加一行。"""
     m = {}
     for line in open(path, encoding="utf-8"):
         if line.startswith("#") or not line.strip():
@@ -228,7 +232,11 @@ def load_moves(path):
         parts = line.rstrip("\n").split("\t")
         if parts[0] == "old_path":
             continue
-        m[parts[0]] = parts[1]  # old_path -> module
+        old, mod = parts[0], parts[1]
+        new = parts[3] if len(parts) > 3 else ""
+        for k in (old, new, os.path.basename(old), os.path.basename(new) if new else ""):
+            if k:
+                m.setdefault(k, mod)
     return m
 
 
@@ -270,18 +278,30 @@ def cmd_cycles(info, edges):
         print(f"- {len(c)} 个文件，{sum(info[f]['lines'] for f in c)} 行：" + ", ".join(os.path.basename(f) for f in c[:40]) + (" …" if len(c) > 40 else ""))
 
 
-def cmd_modules(info, edges, planned, show_edges):
+def module_graph(info, edges, planned):
+    """按搬迁表把文件映射到模块，返回 (mod_of, 模块间边, 违规列表)。违规 = 下层 → 上层，或同层互相引用（SAME_LAYER_OK 除外）。"""
     moves = load_moves(planned)
-    missing = [f for f in info if f not in moves]
-    if missing:
-        print(f"⚠️ 搬迁表里缺 {len(missing)} 个文件：", ", ".join(missing[:20]))
-    mod_of = {f: moves.get(f, "?") for f in info}
+    mod_of = {f: moves.get(f) or moves.get(os.path.basename(f), "?") for f in info}
     medges = defaultdict(lambda: defaultdict(list))
     for f, outs in edges.items():
         for g, names in outs.items():
             a, b = mod_of[f], mod_of[g]
             if a != b:
                 medges[a][b].append((f, g, names))
+    violations = []
+    for a, outs in sorted(medges.items()):
+        for b, lst in sorted(outs.items()):
+            la, lb = LAYERS.get(a, 99), LAYERS.get(b, 99)
+            if lb > la or (lb == la and (a, b) not in SAME_LAYER_OK):
+                violations.append((a, b, lst))
+    return mod_of, medges, violations
+
+
+def cmd_modules(info, edges, planned, show_edges):
+    mod_of, medges, violations = module_graph(info, edges, planned)
+    missing = [f for f, m in mod_of.items() if m == "?"]
+    if missing:
+        print(f"⚠️ 搬迁表里缺 {len(missing)} 个文件：", ", ".join(missing[:20]))
     size = defaultdict(int)
     for f, m in mod_of.items():
         size[m] += info[f]["lines"]
@@ -292,26 +312,86 @@ def cmd_modules(info, edges, planned, show_edges):
     comps = tarjan(sorted(size), {a: set(b) for a, b in medges.items()})
     print(f"\n模块级环：{len(comps)} 组", *["  " + " ⇄ ".join(c) for c in comps], sep="\n")
     print("\n违规（下层 → 上层 / 同层）：")
-    n = 0
-    for a, outs in sorted(medges.items()):
-        for b, lst in sorted(outs.items()):
-            la, lb = LAYERS.get(a, 99), LAYERS.get(b, 99)
-            if lb > la or (lb == la and (a, b) not in SAME_LAYER_OK):
-                n += 1
-                print(f"  {a}[{la}] → {b}[{lb}]：{len(lst)} 对文件")
-                if show_edges:
-                    for f, g, names in lst[:show_edges]:
-                        print(f"      {os.path.basename(f)} → {os.path.basename(g)}: {', '.join(sorted(names)[:6])}")
-    print(f"共 {n} 条")
+    for a, b, lst in violations:
+        print(f"  {a}[{LAYERS.get(a, 99)}] → {b}[{LAYERS.get(b, 99)}]：{len(lst)} 对文件")
+        if show_edges:
+            for f, g, names in lst[:show_edges]:
+                print(f"      {os.path.basename(f)} → {os.path.basename(g)}: {', '.join(sorted(names)[:6])}")
+    print(f"共 {len(violations)} 条（{sum(len(v[2]) for v in violations)} 对文件）")
+
+
+BASELINE_HEADER = """# 分层违规基线：tools/arch-deps.py check 对照的就是这份。
+# 一行一对违规的模块（下层 → 上层 / 同层），第三列是当时涉及的文件对数，只作参考（拆文件会让它变，不拿来判失败）。
+# 规矩：违规模块对只许减少不许增加。消掉一条（B 阶段每条 R 做完）就跑 `python3 tools/arch-deps.py check --update` 重写这份并一起提交。
+# 生成时的依据：docs/architecture-moves.tsv ＋ tools/arch-deps.py 顶部的 LAYERS / SAME_LAYER_OK。
+"""
+
+
+def load_baseline(path):
+    base = {}
+    for line in open(path, encoding="utf-8"):
+        if line.startswith("#") or not line.strip():
+            continue
+        a, b, n = line.rstrip("\n").split("\t")
+        base[(a, b)] = int(n)
+    return base
+
+
+def cmd_check(info, edges, planned, baseline, update, show_edges):
+    """按搬迁表和分层规则数违规，和基线比：出现基线里没有的违规模块对、或总数变多，就返回 1。"""
+    mod_of, _medges, violations = module_graph(info, edges, planned)
+    missing = sorted(f for f, m in mod_of.items() if m == "?")
+    unknown = sorted({m for m in mod_of.values() if m not in LAYERS and m != "?"})
+    now = {(a, b): len(lst) for a, b, lst in violations}
+    pairs = sum(now.values())
+    print(f"违规模块对 {len(now)} 条（{pairs} 对文件）；文件 {len(info)} 个，搬迁表缺 {len(missing)} 个")
+    rc = 0
+    if missing:
+        rc = 1
+        print("❌ 搬迁表里缺这些文件（新加的文件要在 docs/architecture-moves.tsv 里登记目标模块）：")
+        for f in missing:
+            print(f"     {f}")
+    if unknown:
+        rc = 1
+        print(f"❌ 搬迁表里有 LAYERS 不认识的模块：{', '.join(unknown)}")
+    if update:
+        with open(baseline, "w", encoding="utf-8") as fh:
+            fh.write(BASELINE_HEADER)
+            for (a, b), n in sorted(now.items()):
+                fh.write(f"{a}\t{b}\t{n}\n")
+        print(f"已重写基线 {os.path.relpath(baseline, ROOT)}（{len(now)} 条）")
+        return rc
+    if not os.path.exists(baseline):
+        print(f"❌ 没有基线文件 {os.path.relpath(baseline, ROOT)}，先跑 --update 生成")
+        return 1
+    base = load_baseline(baseline)
+    added = sorted(set(now) - set(base))
+    gone = sorted(set(base) - set(now))
+    by = {(a, b): lst for a, b, lst in violations}
+    print(f"基线 {len(base)} 条：新增 {len(added)}、消掉 {len(gone)}")
+    for a, b in added:
+        print(f"  ❌ 新增 {a}[{LAYERS.get(a, 99)}] → {b}[{LAYERS.get(b, 99)}]：{now[(a, b)]} 对文件")
+        for f, g, names in by[(a, b)][:max(show_edges, 3)]:
+            print(f"      {os.path.basename(f)} → {os.path.basename(g)}: {', '.join(sorted(names)[:6])}")
+    for a, b in gone:
+        print(f"  ✅ 消掉 {a} → {b}（记得 --update 把基线改小）")
+    if added or len(now) > len(base):
+        rc = 1
+        print("❌ 分层违规比基线多了")
+    elif rc == 0:
+        print("✅ 没有比基线多的违规")
+    return rc
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["stats", "files", "cycles", "modules", "why"])
+    ap.add_argument("cmd", choices=["stats", "files", "cycles", "modules", "check", "why"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--top", type=int, default=30)
     ap.add_argument("--planned", default=os.path.join(ROOT, "docs/architecture-moves.tsv"))
-    ap.add_argument("--edges", type=int, default=0, help="modules：每条违规列出前 N 对文件和用到的名字")
+    ap.add_argument("--edges", type=int, default=0, help="modules / check：每条违规列出前 N 对文件和用到的名字")
+    ap.add_argument("--baseline", default=os.path.join(ROOT, "docs/architecture-baseline.tsv"), help="check：基线文件")
+    ap.add_argument("--update", action="store_true", help="check：用当前结果重写基线（只在违规变少时用）")
     a = ap.parse_args()
     info, edges = scan()
     if a.cmd == "stats":
@@ -322,6 +402,8 @@ def main():
         cmd_cycles(info, edges)
     elif a.cmd == "modules":
         cmd_modules(info, edges, a.planned, a.edges)
+    elif a.cmd == "check":
+        sys.exit(cmd_check(info, edges, a.planned, a.baseline, a.update, a.edges))
     elif a.cmd == "why":
         src, dst = a.args
         fs = [f for f in info if f.endswith(src)], [f for f in info if f.endswith(dst)]
