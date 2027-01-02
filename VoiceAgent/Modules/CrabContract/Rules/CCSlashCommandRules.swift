@@ -32,9 +32,11 @@ nonisolated enum CCSlashCommandRules {
         let commands: [CCSlashCommand]?
     }
 
-    struct CompletionResult: Equatable, Sendable {
-        let text: String
-        let cursorUTF16: Int
+    enum SelectionAction: Equatable, Sendable {
+        /// 可用命令：直接发送主名 `name`（含需要 `<...>` 参数的裸命令），并清空输入框前缀。
+        case send(String)
+        /// 不可用命令：不发送、不清空输入框，弹提示显示 `reason`（或兜底文案）。
+        case unavailable(String)
     }
 
     /// `cc.caps` 属性原文里是否包含 `"commands"`（缺省 / 非法 JSON / 非数组 / 大小写不符均为 false）。
@@ -89,21 +91,12 @@ nonisolated enum CCSlashCommandRules {
         }
     }
 
-    /// 将 `/` 到光标的前缀替换为主名 `name` 并补一个空格（若光标后已有前导空格则不重复），返回新文本与光标位置。
-    static func applyCompletion(text: String, cursorUTF16: Int? = nil, command: CCSlashCommand) -> CompletionResult {
-        let utf16 = text.utf16
-        let clamped = max(0, min(cursorUTF16 ?? utf16.count, utf16.count))
-        let splitUTF16 = utf16.index(utf16.startIndex, offsetBy: clamped)
-        let split = splitUTF16.samePosition(in: text) ?? text.endIndex
-        let tail = text[split...]
-        let inserted = command.name + " "
-        let newText: String
-        if tail.first == " " {
-            newText = command.name + String(tail)
-        } else {
-            newText = inserted + String(tail)
+    /// 点选（或 Mac 回车）列表中的一项后的动作：可用直接发主名 `name`，不可用弹原因提示。
+    static func selectionAction(for command: CCSlashCommand) -> SelectionAction {
+        guard command.available else {
+            return .unavailable(unavailableMessage(for: command))
         }
-        return CompletionResult(text: newText, cursorUTF16: inserted.utf16.count)
+        return .send(command.name)
     }
 
     /// 方向键移动选中行（循环滚动）。

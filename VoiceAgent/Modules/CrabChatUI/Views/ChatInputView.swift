@@ -299,8 +299,8 @@ struct ChatInputView: View {
         }
 
         private func applySlashCommand(_ command: CCSlashCommand) {
-            guard command.available else {
-                let msg = CCSlashCommandRules.unavailableMessage(for: command)
+            switch CCSlashCommandRules.selectionAction(for: command) {
+            case let .unavailable(msg):
                 slashToast = msg
                 slashToastTask?.cancel()
                 slashToastTask = Task { @MainActor in
@@ -308,13 +308,15 @@ struct ChatInputView: View {
                     guard !Task.isCancelled, slashToast == msg else { return }
                     slashToast = nil
                 }
-                return
+            case let .send(cmdText):
+                CCChatListRegistry.controller(slot.name)?.willSendMine()
+                if slot.feed.send(text: cmdText, quote: nil) {
+                    messageText = ""
+                    slot.draftText = ""
+                    cursorUTF16 = nil
+                    pendingCursor = nil
+                }
             }
-            let res = CCSlashCommandRules.applyCompletion(text: messageText, cursorUTF16: cursorUTF16, command: command)
-            pendingCursor = res.cursorUTF16
-            cursorUTF16 = res.cursorUTF16
-            messageText = res.text
-            typing = true
         }
     #endif
 

@@ -90,18 +90,11 @@ check("第二别名命中", alias3.count == 1 && alias3[0].matchedAlias == "/von
 check("无命中返回空", R.filter(cmds, prefix: "/zzz").isEmpty)
 check("非斜杠前缀返回空", R.filter(cmds, prefix: "lk").isEmpty)
 
-// 5. 补全替换
-let c1 = R.applyCompletion(text: "/mod", command: cmds[3])
-check("替换并补空格", c1 == R.CompletionResult(text: "/model ", cursorUTF16: 7), "\(c1)")
-
-let c2 = R.applyCompletion(text: "/von", command: cmds[4])
-check("别名替换为主名+空格", c2 == R.CompletionResult(text: "/voice-on ", cursorUTF16: 10), "\(c2)")
-
-let c3 = R.applyCompletion(text: "/m pro", cursorUTF16: 2, command: cmds[3])
-check("后方已有空格不重复补", c3 == R.CompletionResult(text: "/model pro", cursorUTF16: 7), "\(c3)")
-
-let c4 = R.applyCompletion(text: "/m", cursorUTF16: 2, command: cmds[0])
-check("无参命令也补空格", c4 == R.CompletionResult(text: "/stop ", cursorUTF16: 6), "\(c4)")
+// 5. 点选动作（直接发送主名，不可用弹原因）
+check("带尖括号参数也直接发裸主名", R.selectionAction(for: cmds[3]) == .send("/model"))
+check("别名命中发主名", R.selectionAction(for: cmds[4]) == .send("/voice-on"))
+check("无参命令直接发主名", R.selectionAction(for: cmds[0]) == .send("/stop"))
+check("不可用返回 unavailable(reason)", R.selectionAction(for: cmds[2]) == .unavailable("没连飞书，拒绝执行"))
 
 // 6. 方向键循环移动
 check("向下移动", R.moveSelection(current: 0, delta: 1, count: 3) == 1)

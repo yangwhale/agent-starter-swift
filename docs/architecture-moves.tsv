@@ -232,6 +232,6 @@ VoiceAgent/Media/LocalParticipantView.swift	CrabAppShell	9	VoiceAgent/Modules/Cr
 VoiceAgent/Media/ScreenShareView.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Live/ScreenShareView.swift	move	21	
 VoiceAgent/VoiceAgentApp.swift	App	10	VoiceAgent/VoiceAgentApp.swift	keep	195	
 VoiceAgent/Modules/CrabContract/Rules/CCContract.swift	CrabContract	1	VoiceAgent/Modules/CrabContract/Rules/CCContract.swift	keep	17	跨端契约 1.1 常量
-VoiceAgent/Modules/CrabContract/Rules/CCSlashCommandRules.swift	CrabContract	1	VoiceAgent/Modules/CrabContract/Rules/CCSlashCommandRules.swift	keep	130	斜杠命令补全纯逻辑与解析
+VoiceAgent/Modules/CrabContract/Rules/CCSlashCommandRules.swift	CrabContract	1	VoiceAgent/Modules/CrabContract/Rules/CCSlashCommandRules.swift	keep	123	斜杠命令补全纯逻辑与解析
 VoiceAgent/Modules/CrabChat/Live/CCSlashCommandStore.swift	CrabChat	4	VoiceAgent/Modules/CrabChat/Live/CCSlashCommandStore.swift	keep	124	单房间 cc.commands 缓存与 RPC 拉取
 VoiceAgent/Modules/CrabChatUI/Views/CCSlashCommandPopup.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/CCSlashCommandPopup.swift	keep	215	iOS / macOS 斜杠命令补全浮层与不可用提示

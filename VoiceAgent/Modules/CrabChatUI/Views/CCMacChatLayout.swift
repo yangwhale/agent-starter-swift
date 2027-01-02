@@ -823,8 +823,8 @@ struct CCMacComposer: View {
     }
 
     private func applySlashCommand(_ command: CCSlashCommand) {
-        guard command.available else {
-            let msg = CCSlashCommandRules.unavailableMessage(for: command)
+        switch CCSlashCommandRules.selectionAction(for: command) {
+        case let .unavailable(msg):
             slashToast = msg
             slashToastTask?.cancel()
             slashToastTask = Task { @MainActor in
@@ -832,14 +832,17 @@ struct CCMacComposer: View {
                 guard !Task.isCancelled, slashToast == msg else { return }
                 slashToast = nil
             }
-            return
+        case let .send(cmdText):
+            if slot.feed.send(text: cmdText, quote: nil) {
+                text = ""
+                slot.draftText = ""
+                cursorUTF16 = nil
+                pendingCursor = nil
+                dismissedSlashPrefix = nil
+                lastSlashPrefix = nil
+                selectedSlashIndex = 0
+            }
         }
-        let res = CCSlashCommandRules.applyCompletion(text: text, cursorUTF16: cursorUTF16, command: command)
-        pendingCursor = res.cursorUTF16
-        cursorUTF16 = res.cursorUTF16
-        dismissedSlashPrefix = nil
-        selectedSlashIndex = 0
-        text = res.text
     }
 
     private func send() {
