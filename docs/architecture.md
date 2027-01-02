@@ -515,8 +515,8 @@ python3 tools/arch-deps.py check                                      # 和 docs
 | 3 | 完成（已合入 `main`，待实机短版音频冒烟） | `refactor/batch3-20270102`（ff `35548ba..16ef0eb`） | 领域层 12 个模块（`CrabTransport`～`CrabCards`）共 98 个文件 `git mv` 至 `VoiceAgent/Modules/`，更新生成脚本输出路径与旧路径文档；见下方「第 3 批」 |
 | 4 | 完成（已合入 `main`，待实机短版音频冒烟与 XCUITest） | `refactor/batch4-20270102`（ff `16ef0eb..1c7e885`） | 界面层、壳、`DevOnly` 与 `CrabGestureCore` 共 77 个文件 `git mv`；补齐 27 份模块 `README.md` 与工程排除；重写根目录 `README.md`；见下方「第 4 批」 |
 | 5 | 完成（已合入 `main`，待双端解锁人工点验） | `refactor/batch5-20270102`（ff `a9ad001..8726001`） | 小拆分（R6/R7/R8/R9）、`CCMacChatLayout` 拆 5 文件、`CCVoiceModeControl` 下沉 `CrabAudio`；违规 **72 → 57**（168 → 143 对文件）；见下方「第 5 批」 |
-| 6 | 完成（已合入 `main`，待人工点验长按/步骤/布局与 Mac 解锁交互） | `refactor/batch6-20270102`（`9523266`、`2cc65ae`、`d7970f5`、`795d4ae` 等） | 7 个非热路径大文件拆分（含 `HeadGestureDetector` 纯逻辑 6 文件，运行时留待第 7 批）；刷新 57 条基线（参考文件对 143 → 156）；iPhone XCUITest U5/U6 5/5 通过；见下方「第 6 批」 |
-| 7 | 未开始 | | |
+| 6 | 完成（已合入 `main`，待人工点验长按/步骤/布局与 Mac 解锁交互） | `refactor/batch6-20270102`（ff `8726001..16acc33`） | 7 个非热路径大文件拆分（含 `HeadGestureDetector` 纯逻辑 6 文件，运行时留待第 7 批）；刷新 57 条基线（参考文件对 143 → 156）；iPhone XCUITest U5/U6 5/5 通过；见下方「第 6 批」 |
+| 7 | 待 Chris 完整实机回归（**未合入 `main`**） | `refactor/batch7-20270102`（`32bd7b5`、`3397447`、`99272dd`、`83f3b1b` 等） | 热路径机械拆分：`HeadGestureDetector` 运行时进 `CrabAppShell`（R4）、`CCAudioSessionPolicy` 拆 5 文件、`CCRooms` 拆 4 文件；违规 **57 → 52**（参考文件对 156 → 169）；双端已覆盖安装；见下方「第 7 批」 |
 | 8～13 | 未开始 | | |
 | 14 起 | 未开始 | | |
 
@@ -659,3 +659,33 @@ python3 tools/arch-deps.py check                                      # 和 docs
 - **安装与回归（覆盖安装，未卸载）**：
   - Mac：`/Applications/CloseCrab.app` `rsync` 覆盖（保持 ad-hoc 未签名，启动壳 SHA-256 一致），PID `21006` 存活，主窗口（1254×734）正常显示，8 个房间全部连接至 `excellent`，诊断日志自 `21:36:49` 起 0 报错；`tommy` 日志确认 `21:36:56` 完成 `cc.history` 补拉。因 Mac 处于锁屏状态（`CGSSessionScreenIsLocked=1`），macOS 屏蔽了窗口内 `AXUIElement` 子树，Mac 界面逐项交互点验待解锁后确认。
   - iPhone 17 Pro Max：14 个 Mach-O + 4 个 bundle 验签通过，已完成覆盖安装（版本 `1.0 (1)`，Apple Watch Ultra 查见 `1.0 (1)`）；解锁后成功拉起并于 `21:38:22–21:38:23` 完成 `cc.history` 补拉。随后实跑真机 XCUITest `CCChatUITests/testU5BlankIphone5Rounds`：**5/5 通过**（`61.020s`，`** TEST EXECUTE SUCCEEDED **`；U6 冷启动首次进 213–225 ms / 300 ms，U5 切走切回 71–92 ms / 150 ms，全程 0 帧空白）。测试后已按正常模式重启 `VoiceAgent`（PID `63275`）与 `CloseCrabActivity.appex`（PID `63276` / `63278`），无残留 `CCChatUITests-Runner`。长按菜单、步骤页与三种布局的目视交互待真机人工顺手确认。
+
+### 第 7 批（2027-01-02，待实机回归，暂未合入 `main`）
+
+从 `main`（`16acc33`）切出 `refactor/batch7-20270102`，按 §4.2、§4.3.1、§4.3.4、§4.3.5 与 §6.2 执行热路径机械拆分（不改业务逻辑与类型名，仅做访问控制放宽、`import` 补齐与 `CCRoomConnection` 同步钩子/转发）：
+
+- **`HeadGestureDetector` 运行时迁移（`32bd7b5`，R4）**：纯 `git mv` 将 `CrabGestureCore/Views/HeadGestureDetector.swift` 迁至 `CrabAppShell/Live/HeadGesture/HeadGestureDetector.swift`（852 行，`+0/-0`，100% 重命名），删除已空的 `CrabGestureCore/Views/` 目录。
+- **`CCAudioSessionPolicy` 按 `MARK` 拆 5 文件（`3397447`）**：
+  - `CrabAudio/Views/CCAudioSessionPolicy.swift`（741 行，主体：状态、配置、切档；因 Swift 限制将 `idleSuspended` 存储属性与 `private init()` 保留在主类体）
+  - `CrabAudio/Views/CCAudioSessionPolicy+PushToTalk.swift`（536 行）
+  - `CrabAudio/Views/CCAudioSessionPolicy+Recovery.swift`（203 行）
+  - `CrabAudio/Views/CCAudioSessionPolicy+Yield.swift`（450 行，含 `CallObserverRelay`）
+  - `CrabAudio/Views/CCAudioSessionPolicy+Observer.swift`（286 行，含 `Observer`）
+  - 归一化逐行比对（去空行 / `import` / `#if` 壳 / 跨文件 `private` 修饰）：`missing=0, extra=0`。
+- **`CCRooms` 按 §4.3.1 拆 4 文件（`99272dd`）**：
+  - `CrabTransport/Live/Session+CloseCrab.swift`（27 行，`extension Session`）
+  - `CrabTransport/Live/CCRoomConnection.swift`（441 行，`@MainActor @Observable CCRoomConnection` ＋ `CCProbeGate`，通过 `onBeforeRefresh` / `onUpdateSpeaking` / `onBotPresentChanged` / `onAfterBotPresence` 4 个同步钩子将业务侧刷新交回 `CCRoomSlot`，不引入 `CrabTransport` 向上依赖）
+  - `CrabAppShell/Live/CCRoomSlot.swift`（557 行，槽位装配、转发属性与静音/压低；对外属性与方法名原样保留，调用方 0 改动；紧跟 `CCRoomConnection` 初始化执行 `reassertMuteMode` 与 `dropAlwaysPrepared`）
+  - `CrabAppShell/Live/CCRooms.swift`（692 行，`CCRooms` 槽位管理、重连、探活与麦克风总闸）
+  - 删除原 `CrabAppShell/Views/CCRooms.swift`；R1（`CCRoomContext`）留待第 11 批。归一化逐行比对仅 3 处闭包内加 `self.` 前缀差异与新增的转发/钩子壳。
+- **元数据与基线（`83f3b1b`）**：更新 `docs/architecture-moves.tsv`（新增 7 条、更新 3 条）、刷新 `CrabGestureCore` / `CrabAudio` / `CrabTransport` / `CrabAppShell` 四份模块 `README.md`，并以 `arch-deps.py check --update` 重写基线。
+- **验证**：
+  - `python3 tools/arch-deps.py stats`：全仓 **287 个 Swift 文件**（78,011 行，**0 重名**），`≥1000` 行文件仅剩 2 个显式不拆的文件：`CCHighlightJS.swift`（1,488）与 `CCFaceMotion.swift`（1,065）。
+  - `python3 tools/arch-deps.py check`：违规模块对 **57 → 52 条**（新增 **0**、消掉 **5** 条：`CrabGestureCore` 向 `CrabAppShell` / `CrabAudio` / `CrabDiagnostics` / `CrabPlayback` / `CrabVoiceInput` 的全部违规；`CrabGestureCore` 移出模块级强连通分量，SCC 由 25 缩至 **24** 个模块；搬迁表缺 0）。参考文件对因单文件拆多文件由 156 变为 **169**。
+  - iOS 构建（`-scheme VoiceAgent -destination 'generic/platform=iOS'`）：通过，覆盖 `VoiceAgent`、`CloseCrabActivity`、`CloseCrabWatch`、`CloseCrabWatchWidget`；`.app` 内 `README.md` 为 **0**。
+  - macOS 构建（`-scheme VoiceAgent -destination 'platform=macOS'`）：通过，启动壳 `Contents/MacOS/VoiceAgent` SHA-256 保持 `6f4a7b8674baa5a77bc10e99f755071617123d059dc70a21f3341c7cdde38cc7` 不变；`.app` 内 `README.md` 为 **0**。
+  - `tools/typecheck-rules.sh`：纳入 **87 个文件（23,201 行）**，排除 3 个（`CCEndpoint.swift`、`CCPTTPause.swift`、`CCTokenError.swift`），**0 错误**。
+  - `python3 tools/run-offline-tests.py`：**77/77 通过**（含基准程序 1，失败 0、编不过 0、需要 Mac 0）；`HeadGestureDetectorTests` 单独复核 **188 passed, 0 failed**。
+- **安装与冒烟（覆盖安装，未卸载；待按 §6.3 完整人工回归）**：
+  - Mac：`/Applications/CloseCrab.app` `rsync` 覆盖（保持 ad-hoc 未签名，启动壳 SHA-256 一致），PID `34177` 存活，主窗口（1254×734）正常显示；诊断日志确认 `CCMacMicRelease` 静音模式 `restart` 与关闭录音预热生效、8 个房间全部连接至 `excellent` 并各自拉取 26 条斜杠命令、位置上报成功，0 报错；`tommy` 日志确认 `21:51:32` 完成 `cc.commands`（26 条）与 `cc.history` 补拉。因 Mac 锁屏（`CGSSessionScreenIsLocked=1`），未做窗口内点击。
+  - iPhone 17 Pro Max：14 个 Mach-O + 4 个 bundle 验签通过，覆盖安装并拉起成功，`VoiceAgent`（PID `63383`）与 `CloseCrabActivity.appex`（PID `63384`）存活，Apple Watch Ultra 查见 `1.0 (1)`；`tommy` 日志确认 `21:51:53` 完成 `cc.history` 与 `cc.commands`（26 条）。拉取真机诊断日志确认 `[CCHeadGesture]` 正常启动并连上耳机运动传感器、`[audio]` 路由变化观察者（`+Recovery`）正常触发、`[CCRooms]` 全部 7 个远端房间建连且 bot 进房；仅见 1 条锁屏期粗定位回调错误 `kCLErrorDomain error 1`（非本批改动）。因涉及真实麦克风、耳朵监听、蓝牙耳机、锁屏/灵动岛与双手操作，且 iPhone 随后处于锁屏状态，发语音/听回复/暂停续播/按住说话/锁屏卡片/外接麦等物理交互项待 Chris 按 §6.3 完整清单实测后合入 `main`。
