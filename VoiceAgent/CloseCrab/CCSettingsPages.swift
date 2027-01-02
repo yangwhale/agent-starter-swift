@@ -997,7 +997,7 @@ private extension View {
     }
 
     func ccCodeField() -> some View {
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             self
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()

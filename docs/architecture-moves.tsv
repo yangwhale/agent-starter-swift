@@ -226,7 +226,6 @@ VoiceAgent/Helpers/CCTheme.swift	CrabDesign	1	VoiceAgent/Modules/CrabDesign/View
 VoiceAgent/Helpers/Environment.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/Environment.swift	split	35	ccDone / ccSubpage（通用导航钩子）→ CrabDesign；上游留下的 voiceEnabled 等留 AppShell
 VoiceAgent/Helpers/Spinner.swift	CrabDesign	1	VoiceAgent/Modules/CrabDesign/Views/Spinner.swift	move	48	
 VoiceAgent/Helpers/Style.swift	CrabDesign	1	VoiceAgent/Modules/CrabDesign/Views/Style.swift	move	164	
-VoiceAgent/Interactions/VisionInteractionView.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/VisionInteractionView.swift	move	45	
 VoiceAgent/Interactions/VoiceInteractionView.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/VoiceInteractionView.swift	move	103	
 VoiceAgent/Media/AgentView.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Live/AgentView.swift	move	114	
 VoiceAgent/Media/LocalParticipantView.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Live/LocalParticipantView.swift	move	33	

@@ -45,7 +45,7 @@ final class CCAttention {
         foregroundTicker = nil
         guard on else { return }
         userAction("回前台")
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             foregroundTicker = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(CCAttentionRules.minSendGap))

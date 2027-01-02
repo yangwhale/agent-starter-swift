@@ -255,7 +255,7 @@ struct CCDiagnosticsView: View {
     @Environment(CCRooms.self) private var rooms
     @State private var diag = CCDiagnostics()
     @Environment(\.dismiss) private var dismiss
-    #if os(iOS) || os(visionOS)
+    #if os(iOS)
         @State private var shareItem: CCDiagShareItem?
     #endif
 
@@ -263,7 +263,7 @@ struct CCDiagnosticsView: View {
         NavigationStack {
             List {
                 Section {
-                    #if os(iOS) || os(visionOS)
+                    #if os(iOS)
                     // 「改了没效果」和「改了但根本没跑到」长得一模一样，
                     // 所以把最后一次实际落下去的配置显示出来。
                     LabeledContent {
@@ -361,7 +361,7 @@ struct CCDiagnosticsView: View {
                 }
 
                 // 诊断日志落盘 ＋ 导出（Chris 12-21：App 自以为连着、其实发不出消息，重启后什么都查不到）
-                #if os(iOS) || os(visionOS)
+                #if os(iOS)
                     CCDiagExportSection(onShare: { shareItem = CCDiagShareItem(url: $0) })
                 #else
                     CCDiagExportSection()
@@ -414,7 +414,7 @@ struct CCDiagnosticsView: View {
                        local: rooms.active?.localMedia.microphoneTrack)
         }
         .onDisappear { diag.stop() }
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             .sheet(item: $shareItem) { item in
                 CCDiagShareSheet(url: item.url)
             }

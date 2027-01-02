@@ -1,4 +1,4 @@
-#if os(iOS) || os(visionOS)
+#if os(iOS)
 import Observation
 import AVFAudio
 import Foundation

@@ -58,12 +58,7 @@ struct ChatInputView: View {
     private let maxLineWidth: CGFloat = 128 * .grid
 
     var body: some View {
-        #if os(visionOS)
-            textRow()
-                .frame(maxWidth: maxLineWidth)
-                .safeAreaPadding(.horizontal, 4 * .grid)
-                .safeAreaPadding(.bottom, 4 * .grid)
-        #elseif os(iOS)
+        #if os(iOS)
             // 手机：**照微信输入行的尺寸比例**（Chris 2026-12-08 07:12「严格对标微信，人家 10 亿人测过」）：
             // 整条一块浅底 ＋ 顶上一根细线；左右是 30pt 描边圆圈图标；中间 40pt 高、6pt 圆角的白条，
             // 语音态是「按住 说话」，打字态是输入框。
@@ -195,14 +190,12 @@ struct ChatInputView: View {
         HStack(alignment: .bottom, spacing: 12) {
             textField()
             // 发送靠键盘上的「发送」键（微信也没有单独的发送箭头）。Chris 2026-12-08：「向上的小箭头用不着」。
-            #if os(visionOS) || os(macOS)
+            #if os(macOS)
                 sendButton()
             #endif
         }
         .frame(minHeight: 12 * .grid)
-        #if !os(visionOS)
             .background(.bg2)
-        #endif
             .clipShape(RoundedRectangle(cornerRadius: 6 * .grid))
     }
 
@@ -283,12 +276,7 @@ struct ChatInputView: View {
         #if os(iOS)
             .focused($keyboardFocus)
         #endif
-        #if os(visionOS)
-        .textFieldStyle(.roundedBorder)
-        .hoverEffectDisabled()
-        #else
         .textFieldStyle(.plain)
-        #endif
         .lineLimit(3)
         .submitLabel(.send)
         .onSubmit {
@@ -305,9 +293,7 @@ struct ChatInputView: View {
                 }
             }
         }
-        #if !os(visionOS)
         .foregroundStyle(.fg1)
-        #endif
         #if os(iOS)
         // 微信输入框：字跟框边留得少，整框 40pt 上下。
         .padding(.horizontal, 10)
@@ -329,11 +315,7 @@ struct ChatInputView: View {
         .padding([.bottom, .trailing], 2 * .grid)
         #endif
         .disabled(messageText.isEmpty)
-        #if os(visionOS)
-            .buttonStyle(.plain)
-        #else
-            .buttonStyle(RoundButtonStyle())
-        #endif
+        .buttonStyle(RoundButtonStyle())
     }
 
     /// 发送：回车 / 发送键里**同步**写进仓库、清空输入框（S10），**不收键盘**（S8，

@@ -124,7 +124,7 @@ final class CCRoomSlot: Identifiable {
         //    `AudioManager` 是单例、`LocalMedia` 是每房间一份，
         //    所以每加一个房间就被覆盖一次。这就是「加第二个 bot 就抢麦」的真因。
         //    详见 `CCAudioSessionPolicy.reassertMuteMode()` 上面那段。
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             CCAudioSessionPolicy.shared.reassertMuteMode()
             // 同一个 `LocalMedia` init 里还异步打开了「录音一直预热」—— 见 `dropAlwaysPrepared`。
             // 它是个排在后面的 Task，这里同步关会被它盖回去，所以也排一个 Task、稍等再关；
@@ -1130,7 +1130,7 @@ final class CCRooms {
     /// 把所有在线房间都连上。启动页那颗按钮走这里。
     func startAll() async {
         CCDiagLog.shared.write("CCRooms", "开始：连全部勾选的房间（\(config.onlineRooms)）")
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             // 若此前点过「挂断全部」，先按用户开关恢复音频会话 / NowPlaying / 耳机模式 / 后台挂麦，再连房间。
             CCAudioSessionPolicy.shared.resumeFromDisconnect()
         #endif
@@ -1164,7 +1164,7 @@ final class CCRooms {
         if CCLocalReplyPlayer.shared.room != nil { CCLocalReplyPlayer.shared.stop() }
         // 2. 退出独占音频 / 无手模式一的实际占用（保留用户开关，重连再恢复）：
         //    退出 CCHeadsetMute（取消系统静音）、停 CCBackgroundMic、撤 NowPlaying 与远程命令。
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             CCAudioSessionPolicy.shared.prepareDisconnect()
         #endif
         // 3. 逐房闭麦并断开连接，让 LiveKit 音频引擎真正停下来
@@ -1174,7 +1174,7 @@ final class CCRooms {
             slot.session.restoreMessageHistory([])
         }
         // 4. 引擎停掉后交还音频会话（setActive false + .notifyOthersOnDeactivation），把音频还给别的 App
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             CCAudioSessionPolicy.shared.releaseForDisconnect()
         #elseif os(macOS)
             await CCMacMicRelease.dropAlwaysPrepared(reason: "挂断全部")
@@ -1218,7 +1218,7 @@ final class CCRooms {
         // 保险：万一 SDK 在连上那一刻还是开了麦，按回去
         // （靠监听连接状态拦不住，见 CCMicPolicy.enforceMutedAfterConnect）。
         await slot.micPolicy.enforceMutedAfterConnect()
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             await CCAudioSessionPolicy.shared.dropAlwaysPrepared(reason: "连上 \(slot.name)")
         #elseif os(macOS)
             await CCMacMicRelease.dropAlwaysPrepared(reason: "连上 \(slot.name)")

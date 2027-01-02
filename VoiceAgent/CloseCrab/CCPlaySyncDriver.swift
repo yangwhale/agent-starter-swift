@@ -200,7 +200,7 @@ final class CCPlaySyncDriver {
         CCPTTTrace.mark("播放状态 \(name) v\(s.ver)（\(via)\(s.op.isEmpty ? "" : ":\(s.op)")）：\(s.fid.isEmpty ? "-" : s.fid) \(s.st.rawValue) \(s.mode)"
             + String(format: " @%.2fs", s.pos) + (s.hold ? " 下一段先停住" : "") + " 排着 \(s.queued)")
         let explicitSeek = rooms[name]?.pending == nil && CCPlaySync.isExplicitPlayingSeek(from: prev, to: s, serverNow: sn)
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             // 服务端转发的用户显式播放操作（resume / replay / seek / 同段重播 start）在非通话态直接结束让出并出声；
             // 自动同步对齐（reanchor / dur / queue / 新回复自动开播）继续留在让出拦截里。
             if CCAudioSessionPolicy.shared.isYielded {
@@ -258,7 +258,7 @@ final class CCPlaySyncDriver {
     func view(_ room: String) -> CCPlaySync.RemoteView? {
         guard let r = rooms[room], let s = effective(room) else { return nil }
         let raw = CCPlaySync.remoteView(s, serverNow: r.link.clock.serverNow(local: Self.nowMs()))
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             let paused = CCAudioRecoveryRules.AudioYield.effectiveDisplayedPaused(
                 active: raw.active,
                 paused: raw.paused,
@@ -300,7 +300,7 @@ final class CCPlaySyncDriver {
                                         lead: Self.outputLatency(), takeover: r.takeover.active(s), tolerance: tol,
                                         explicitSeek: explicitSeek)
         guard !acts.isEmpty else { return }
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             // 已让出给其他 App（如微信输入法 / 来电）：严禁本地播放器 load/resume 隐式激活 AVAudioSession 抢焦点！
             if CCAudioSessionPolicy.shared.isYielded {
                 if local.isPlaying, local.room == name { local.pauseLocal() }

@@ -42,7 +42,7 @@ nonisolated enum CCPTTTrace {
         print("[CCPTTTrace] \(ts) \(line)")
         // 落盘（`CCDiagLog`）：iPhone 和 Mac 都写；转进「音频事件」那张表时不再重复落盘。
         CCDiagLog.shared.write("ptt", line)
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             Task { @MainActor in CCAudioSessionPolicy.shared.log(line, persist: false) }
         #endif
     }

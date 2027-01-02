@@ -50,7 +50,7 @@ struct VoiceAgentApp: App {
         // ⭐ **要在连任何房间之前。** SDK 文档明确说
         //    `isAutomaticConfigurationEnabled` 得在连接前设；而且连上的那一刻
         //    就会开一次麦（见 CCAudioSessionPolicy 的类文档），晚一步就晚了。
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
         // 两件事，**故意分开装**：
         //   install()         接管音频会话（受设置里那个开关控制，可以关掉）
         //   installRecovery() 被打断之后自己爬起来（**永远装**）
@@ -141,11 +141,6 @@ struct VoiceAgentApp: App {
             CommandMenu("sidebar") { CCSidebarMenuCommands(rooms: rooms) }
             CommandGroup(replacing: .saveItem) { CCCloseCommand(rooms: rooms) }
         }
-        #endif
-        #if os(visionOS)
-        .windowStyle(.plain)
-        .windowResizability(.contentMinSize)
-        .defaultSize(width: 1500, height: 500)
         #endif
 
         #if os(macOS)

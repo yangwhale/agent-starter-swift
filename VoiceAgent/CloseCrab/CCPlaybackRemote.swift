@@ -184,7 +184,7 @@ final class CCPlaybackRemote {
         guard let json = await invoke("progress") else { return }
         isActive = json["active"] as? Bool ?? false
         let rawPaused = json["paused"] as? Bool ?? false
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             isPaused = CCAudioRecoveryRules.AudioYield.effectiveDisplayedPaused(
                 active: isActive,
                 paused: rawPaused,
@@ -219,7 +219,7 @@ final class CCPlaybackRemote {
 
     /// 服务端播放状态算出来的远程进度（`CCPlaySyncDriver` 调；收到推送、拉到状态、在放时每秒一次）。
     func applySynced(_ v: CCPlaySync.RemoteView) {
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             let shownPaused = CCAudioRecoveryRules.AudioYield.effectiveDisplayedPaused(
                 active: v.active,
                 paused: v.paused,

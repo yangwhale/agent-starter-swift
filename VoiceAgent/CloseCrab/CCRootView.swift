@@ -205,9 +205,6 @@ private struct CCShell: View {
     private var isWide: Bool {
         #if os(macOS)
             return true
-        #elseif os(visionOS)
-            // visionOS 有自己那条 `VisionInteractionView`，不趟这套。
-            return false
         #else
             return horizontalSizeClass == .regular
         #endif
@@ -433,7 +430,7 @@ private struct CCShell: View {
             CCBackgroundMic.shared.scene(from: old == .active, toActive: phase == .active,
                                          toInactive: phase == .inactive)
             #endif
-            #if os(iOS) || os(visionOS)
+            #if os(iOS)
             // 只记日志：前后台切换时会话 / 路由的样子（会话不跟前后台变，只跟「耳机控制」开关绑定）。
             CCAudioSessionPolicy.shared.setForeground(phase == .active)
             #endif
@@ -961,23 +958,15 @@ private struct CCShell: View {
 
             pager()
         }
-        #if os(visionOS)
-        // visionOS 的控制栏是挂在窗口外面的 ornament，不占布局空间。
-        .ornament(attachmentAnchor: .scene(.bottom)) {
-            bottomBar()
-                .glassBackgroundEffect()
-        }
-        #else
         .safeAreaInset(edge: .bottom) {
-                if !keyboardFocus {
-                    bottomBar()
-                        .transition(.asymmetric(
-                            insertion: .move(edge: .bottom).combined(with: .opacity),
-                            removal: .opacity
-                        ))
-                }
+            if !keyboardFocus {
+                bottomBar()
+                    .transition(.asymmetric(
+                        insertion: .move(edge: .bottom).combined(with: .opacity),
+                        removal: .opacity
+                    ))
             }
-        #endif
+        }
     }
 
     /// 右上角那颗汉堡 —— 房间列表的入口。
@@ -1141,11 +1130,7 @@ private struct CCShell: View {
                     CCQuickReplyBar(slot: active, presence: rooms.presence(for: active))
                     // 开着文字框时说话条并进输入框那一行（左边一个键切打字 / 语音，像微信），
                     // 这里不再单独占一层。Chris 2026-12-07：底部输入框、说话条、控制栏三层太厚。
-                    #if os(visionOS)
-                        CCTalkBar()
-                    #else
-                        if !chat { CCTalkBar() }
-                    #endif
+                    if !chat { CCTalkBar() }
                     ControlBar(chat: $chat)
                 }
             }
@@ -1177,8 +1162,7 @@ private struct CCShell: View {
     /// 媒体错误（麦克风拿不到）不自动清：那个不会自己好。
     @ViewBuilder
     private func errors() -> some View {
-        #if !os(visionOS)
-            VStack(spacing: CC.Space.tight) {
+        VStack(spacing: CC.Space.tight) {
                 // 断线后 app 在自己重试（`CCRooms.retryStatus`）：前几次只显示一行安静的
                 // 「正在重连」，试了一阵还不行才亮红条（`CCReconnectPolicy.showsError`）。
                 if !active.isConnected, let retry = rooms.retryStatus[active.name] {
@@ -1209,7 +1193,6 @@ private struct CCShell: View {
             // 连上那一刻红条要滑走，不要「啪」地消失 —— 突然消失会让人
             // 怀疑自己看错了，滑走才读得出「刚才那个问题解决了」。
             .ccAnimation(CC.Motion.snap, value: active.isConnected)
-        #endif
     }
 
     /// 「第 N 次，X 秒后」。倒计时靠外面那层 `TimelineView` 每秒重算。

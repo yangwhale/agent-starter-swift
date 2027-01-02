@@ -78,10 +78,6 @@ struct StartView: View {
         .frame(maxWidth: Self.columnMax)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, CC.Space.screen)
-        #if os(visionOS)
-        .glassBackgroundEffect()
-        .frame(maxWidth: 175 * .grid)
-        #endif
     }
 
     /// 那五根竖条。**不再是干巴巴五个矩形** —— 包进一块圆形玻璃里，

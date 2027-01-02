@@ -117,7 +117,7 @@ final class CCVoiceNote {
     /// 第几次按下。`start()` 里等权限是异步的，等的时候可能已经 cancel 又按了一次 ——
     /// 旧的那次醒来时靠它认出自己过期了，不然会起两台录音机。
     @ObservationIgnored private var generation = 0
-    #if os(iOS) || os(visionOS)
+    #if os(iOS)
     /// 这一段有没有动过音频会话。动过才还，没动过别乱还。
     @ObservationIgnored private var holdsSession = false
     /// 这一段走的是后台挂着的麦（`CCBackgroundMic`），不是 `AVAudioRecorder`。
@@ -168,7 +168,7 @@ final class CCVoiceNote {
         }
         // 上一段还在松手后的 200 ms 尾巴里：立刻收尾发出去，再开始这一段。
         if recorder != nil, phase == .sending { finish() }
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             CCAudioSessionPolicy.shared.reclaimIfYielded(source: onScreen ? "按住说话" : "语音按键")
         #endif
         CCPTTTrace.begin("按下（\(roomName)）" + (touchLagMs.map { "，触摸发生到回调 \($0) ms" } ?? ""))
@@ -270,7 +270,7 @@ final class CCVoiceNote {
             return
         }
 
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             holdsSession = true
             // 两种模式都常驻，这里一般只是确认一下会话已就绪（主线程同步，真要重设就等它设好）。
             let sessionOK = await CCAudioSessionPolicy.shared.beginVoiceNote()
@@ -531,7 +531,7 @@ final class CCVoiceNote {
             CCHeadsetMute.shared.recordingDidEnd()         // 耳机模式：回到静音，下一次捏才是「开始说」
             HeadGestureDetector.shared.botOrAudioStateChanged()
         #endif
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             if holdsSession {
                 holdsSession = false
                 CCAudioSessionPolicy.shared.endVoiceNote()

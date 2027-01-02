@@ -1195,27 +1195,6 @@ private struct CCTableGridLayout: Layout {
             return lm.characterIndexForGlyph(at: g)
         }
     }
-#else
-    /// 其它平台（visionOS）：照旧 SwiftUI `Text`，没有长按全选。
-    struct CCBubbleTextCore: View {
-        let text: String
-        let style: CCBubbleTextStyle
-        let copyAll: String?
-        let quote: (() -> Void)?
-        /// 表情回应（§13）：nil ＝ 这条不能点（不是 bot 回复 / 服务端不支持）。`reacted` ＝ 已经点了的，浮条上画选中态。
-        var react: ((String) -> Void)? = nil
-        var reacted: [String] = []
-        var claimsBox: Bool = true
-
-        var body: some View {
-            Group {
-                if style.markdown && !style.code { Text(CCChatType.markdown(text, size: style.size)) } else { Text(verbatim: text) }
-            }
-            .font(.system(size: style.size, design: style.code ? .monospaced : .default))
-            .lineSpacing(style.lineSpacing)
-            .foregroundStyle(style.color)
-        }
-    }
 #endif
 
 #if os(iOS)

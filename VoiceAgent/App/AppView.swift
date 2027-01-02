@@ -143,22 +143,18 @@ struct AppView: View {
 
     @ViewBuilder
     private func interactions() -> some View {
-        #if os(visionOS)
-            VisionInteractionView(chat: chat, keyboardFocus: $keyboardFocus)
-        #else
-            if wide {
-                wideInteractions()
+        if wide {
+            wideInteractions()
+        } else {
+            // 手机也叠起来（2026-10-06 起，见 `chatStack`）。原来是二选一：
+            // 「屏幕就那么大，两样并排谁都看不清」—— 但叠起来不是并排，那条理由不成立。
+            if chat {
+                chatStack()
             } else {
-                // 手机也叠起来（2026-10-06 起，见 `chatStack`）。原来是二选一：
-                // 「屏幕就那么大，两样并排谁都看不清」—— 但叠起来不是并排，那条理由不成立。
-                if chat {
-                    chatStack()
-                } else {
-                    VoiceInteractionView()
-                        .environment(\.ccFaceBarsBottomInset, Self.barsInsetPlain)
-                }
+                VoiceInteractionView()
+                    .environment(\.ccFaceBarsBottomInset, Self.barsInsetPlain)
             }
-        #endif
+        }
     }
 
     /// 宽屏：**聊天占满整块，波形浮在它上面那层。**

@@ -115,7 +115,7 @@ final class CCLocalReplyPlayer {
     /// 那时服务端说 local 就不推流，没有要压的；压了反而会让直播时移把下一段的流攒起来晚放。
     @discardableResult
     func play(slot: CCRoomSlot, fid: String, at offset: Double = 0, paused: Bool = false, duck: Bool = true) -> Bool {
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             if !paused, CCAudioSessionPolicy.shared.isYielded {
                 CCAudioSessionPolicy.shared.log("让出期间拦截激活尝试：来源=CCLocalReplyPlayer.play(\(slot.name) \(fid)) → 已拦下")
                 return false
@@ -183,7 +183,7 @@ final class CCLocalReplyPlayer {
 
     /// 本地继续。播到头了再按就从头放。
     func resumeLocal() {
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             if CCAudioSessionPolicy.shared.isYielded {
                 CCAudioSessionPolicy.shared.log("让出期间拦截激活尝试：来源=CCLocalReplyPlayer.resume(\(room ?? "?") \(fid ?? "?")) → 已拦下")
                 return
@@ -422,7 +422,7 @@ extension CCLocalReplyPlayer {
                  fromPTT: Bool = false, skipScope: String? = nil, replayQueue: [String]? = nil) async {
         if !fromPTT { CCPTTPause.shared.noteManual(room: slot.name, intent) }
         var reclaimedFromYield = false
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             if CCAudioSessionPolicy.shared.isYielded {
                 let stateIsPlaying: Bool = {
                     if let st = CCPlaySyncDriver.shared.effective(slot.name)?.st { return st == .playing }

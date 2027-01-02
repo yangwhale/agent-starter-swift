@@ -1,6 +1,6 @@
 import LiveKit
 import SwiftUI
-#if os(iOS) || os(visionOS)
+#if os(iOS)
     import UIKit
 #elseif os(macOS)
     import AppKit
@@ -32,7 +32,7 @@ enum CCDiagBoot {
                 if flush { CCDiagLog.shared.flush() }
             })
         }
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             on(UIApplication.didEnterBackgroundNotification, "进后台", flush: true)
             on(UIApplication.willEnterForegroundNotification, "回前台", flush: false)
             on(UIApplication.willTerminateNotification, "被系统结束（willTerminate）", flush: true)
@@ -70,7 +70,7 @@ enum CCDiagBoot {
 
     /// 导出文件名里的设备段：iPhone / iPad / Mac ＋ 机型。
     static var deviceLabel: String {
-        #if os(iOS) || os(visionOS)
+        #if os(iOS)
             "\(UIDevice.current.model)-\(model)"
         #elseif os(macOS)
             "Mac-\(model)"   // 不用 Host.current().localizedName：它可能去查 DNS，卡住主线程
@@ -111,7 +111,7 @@ extension CCDiagLog {
 
 // MARK: - 诊断页那一节
 
-#if os(iOS) || os(visionOS)
+#if os(iOS)
     struct CCDiagShareItem: Identifiable {
         let id = UUID()
         let url: URL
@@ -123,7 +123,7 @@ extension CCDiagLog {
 struct CCDiagExportSection: View {
     static let copyLines = 300
 
-    #if os(iOS) || os(visionOS)
+    #if os(iOS)
         var onShare: (URL) -> Void = { _ in }
     #endif
     @State private var busy = false
@@ -169,7 +169,7 @@ struct CCDiagExportSection: View {
                 note = "导出失败：日志目录读不到"
                 return
             }
-            #if os(iOS) || os(visionOS)
+            #if os(iOS)
                 onShare(url)
             #elseif os(macOS)
                 CCAttachMac.saveAs(url, name: url.lastPathComponent)
@@ -183,7 +183,7 @@ struct CCDiagExportSection: View {
             let n = Self.copyLines
             let text = await Task.detached(priority: .userInitiated) { CCDiagLog.shared.tail(n) }.value
             busy = false
-            #if os(iOS) || os(visionOS)
+            #if os(iOS)
                 UIPasteboard.general.string = text
             #elseif os(macOS)
                 NSPasteboard.general.clearContents()
@@ -195,7 +195,7 @@ struct CCDiagExportSection: View {
     }
 }
 
-#if os(iOS) || os(visionOS)
+#if os(iOS)
     /// 系统分享面板（存到「文件」、AirDrop 到 Mac、发微信……）。
     struct CCDiagShareSheet: UIViewControllerRepresentable {
         let url: URL
