@@ -18,6 +18,12 @@
 // （`-O` 只是为了快：几条断言按 1 ms 步长扫几分钟的时间轴。不加也能过，慢一些。）
 
 import Foundation
+#if canImport(SwiftUI)
+    import SwiftUI
+    extension View {
+        func ccAnimation<V: Equatable>(_ animation: Animation?, value: V) -> some View { self }
+    }
+#endif
 
 var passed = 0
 var failed = 0

@@ -105,37 +105,46 @@ list_only=0
 [[ "${1:-}" == "--list" ]] && list_only=1
 
 # 仓库里所有源文件（不含测试、界面测试、第三方、工具）
-mapfile -t ALL < <(cd "$REPO" && find . -name '*.swift' \
+# 兼容 macOS 自带的 bash 3.2（不用 mapfile / declare -A）
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/typecheck-rules.XXXXXX")"
+trap 'rm -rf "$TMP_DIR"' EXIT
+INDEX_FILE="$TMP_DIR/index.tsv"
+LISTED_FILE="$TMP_DIR/listed.txt"
+: > "$INDEX_FILE"
+: > "$LISTED_FILE"
+
+ALL=()
+while IFS= read -r p; do
+  [[ -n "$p" ]] || continue
+  ALL+=("$p")
+  printf '%s\t%s\n' "${p##*/}" "$p" >> "$INDEX_FILE"
+done < <(cd "$REPO" && find . -name '*.swift' \
   -not -path './.git/*' -not -path './Tests/*' -not -path './UITests/*' -not -path './Vendor/*' \
   -not -path './tools/*' -not -path './docs/*' -not -path '*/DerivedData/*' -not -path '*/build/*' | sed 's#^\./##' | sort)
 
-declare -A BYNAME=() DUP=()
-for p in "${ALL[@]}"; do
-  b="${p##*/}"
-  if [[ -n "${BYNAME[$b]:-}" ]]; then DUP[$b]=1; fi
-  BYNAME[$b]="$p"
-done
-
 imports_of() { grep -hoE '^[[:space:]]*(@[A-Za-z]+[[:space:]]+)?import[[:space:]]+[A-Za-z_]+' "$REPO/$1" | awk '{print $NF}' | sort -u; }
-is_pure() { local i; for i in $(imports_of "$1"); do [[ "$i" == Foundation ]] || return 1; done; return 0; }
+is_pure() { local i; for i in $(imports_of "$1"); do [[ "$i" == Foundation || "$i" == CoreGraphics ]] || return 1; done; return 0; }
 
 fail=0
 paths=()
-declare -A LISTED=()
 for f in "${FILES[@]}"; do
-  LISTED[$f]=1
-  p="${BYNAME[$f]:-}"
-  if [[ -z "$p" ]]; then echo "❌ 清单里的 $f 在仓库里找不到（改名或删了？同步改清单）"; fail=1; continue; fi
-  if [[ -n "${DUP[$f]:-}" ]]; then echo "❌ $f 有多个同名文件，按文件名找不唯一"; fail=1; continue; fi
+  printf '%s\n' "$f" >> "$LISTED_FILE"
+  matches=()
+  while IFS= read -r mp; do
+    [[ -n "$mp" ]] && matches+=("$mp")
+  done < <(awk -F'\t' -v k="$f" '$1 == k { print $2 }' "$INDEX_FILE")
+  if (( ${#matches[@]} == 0 )); then echo "❌ 清单里的 $f 在仓库里找不到（改名或删了？同步改清单）"; fail=1; continue; fi
+  if (( ${#matches[@]} > 1 )); then echo "❌ $f 有多个同名文件，按文件名找不唯一"; fail=1; continue; fi
+  p="${matches[0]}"
   if ! is_pure "$p"; then echo "❌ $p 不再只 import Foundation：$(imports_of "$p" | paste -sd' ')"; fail=1; fi
   paths+=("$p")
 done
-for f in "${EXCLUDED[@]}"; do LISTED[$f]=1; done
+for f in "${EXCLUDED[@]}"; do printf '%s\n' "$f" >> "$LISTED_FILE"; done
 
 new=()
 for p in "${ALL[@]}"; do
   b="${p##*/}"
-  [[ -n "${LISTED[$b]:-}" ]] && continue
+  grep -Fxq "$b" "$LISTED_FILE" && continue
   is_pure "$p" && new+=("$p")
 done
 

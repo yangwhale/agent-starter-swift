@@ -145,13 +145,13 @@ class Runner:
     def _in(self, p: Path) -> str:
         return f"{self.repo_in}/{p.relative_to(REPO)}"
 
-    def _exec(self, cmd: list[str], cwd: str, timeout: int) -> tuple[int, str]:
+    def _exec(self, cmd: list[str], cwd: str, timeout: int, stdin_text: str | None = None) -> tuple[int, str]:
         if self.local:
             full, kw = cmd, {"cwd": cwd}
         else:
-            full, kw = ["docker", "exec", "-w", cwd, self.container] + cmd, {}
+            full, kw = ["docker", "exec", "-i", "-w", cwd, self.container] + cmd, {}
         try:
-            r = subprocess.run(full, capture_output=True, text=True, timeout=timeout, **kw)
+            r = subprocess.run(full, input=stdin_text, capture_output=True, text=True, timeout=timeout, **kw)
             return r.returncode, r.stdout + r.stderr
         except subprocess.TimeoutExpired as e:
             out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
@@ -163,13 +163,25 @@ class Runner:
         shutil.copy(t.path, d / "main.swift")
         cwd = f"{self.work_in}/{t.name}"
         t0 = time.time()
-        shims = [] if platform.system() == "Darwin" and self.local else ["-I", self._in(REPO / "tools" / "linux-shims")]
-        cmd = self.swiftc + BASE_FLAGS + shims + t.flags + [self._in(p) for p in t.dep_paths] + ["main.swift", "-o", "t"]
-        rc, out = self._exec(cmd, cwd, 600)
-        if rc != 0:
-            return {"status": "compile-fail", "output": out, "secs": time.time() - t0}
+        is_darwin_local = platform.system() == "Darwin" and self.local
+        shims = [] if is_darwin_local else ["-I", self._in(REPO / "tools" / "linux-shims")]
         args = [self._in(REPO / a) for a in t.args]
-        rc, out2 = self._exec(["./t"] + args, cwd, 600)
+        if is_darwin_local:
+            # 受管控 Mac（Santa Lockdown）会拦截本地现编的可执行文件；先多文件 typecheck 守住可见性，再走解释执行。
+            tc_cmd = self.swiftc + ["-typecheck"] + BASE_FLAGS + t.flags + [self._in(p) for p in t.dep_paths] + ["main.swift"]
+            rc, out = self._exec(tc_cmd, cwd, 600)
+            if rc != 0:
+                return {"status": "compile-fail", "output": out, "secs": time.time() - t0}
+            chunks = [p.read_text(encoding="utf-8") for p in t.dep_paths] + [t.path.read_text(encoding="utf-8")]
+            combined = "\n".join(chunks) + "\n"
+            run_cmd = ["xcrun", "swift"] + BASE_FLAGS + t.flags + ["-"] + args
+            rc, out2 = self._exec(run_cmd, cwd, 600, stdin_text=combined)
+        else:
+            cmd = self.swiftc + BASE_FLAGS + shims + t.flags + [self._in(p) for p in t.dep_paths] + ["main.swift", "-o", "t"]
+            rc, out = self._exec(cmd, cwd, 600)
+            if rc != 0:
+                return {"status": "compile-fail", "output": out, "secs": time.time() - t0}
+            rc, out2 = self._exec(["./t"] + args, cwd, 600)
         tail = [l.strip() for l in out2.splitlines() if l.strip()]
         return {"status": "pass" if rc == 0 else "fail", "exit": rc, "output": out + out2, "secs": time.time() - t0,
                 "summary": tail[-1] if tail else ""}

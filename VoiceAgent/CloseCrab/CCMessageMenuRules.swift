@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+    import CoreGraphics
+#endif
 
 /// 长按 / 右键消息浮层的纯逻辑（12-16 二次返工，照飞书；设计见 docs/quote-design.md §11）。
 ///

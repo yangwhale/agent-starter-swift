@@ -1,6 +1,7 @@
 # 离线测试基线
 
 > 2027-01-02，第 0 批（`refactor/batch0-20270102`，App 代码同 `main` 的 `7481712`）。Linux，docker `swift:6.2-noble`。
+> 2027-01-02 第 1 批在 Mac（Xcode 27.0 / Swift 6.4，arm64-apple-macosx27.3.0）补跑全部 74 个测试，包括原 2 个 `needs-mac`。
 > 以后每批跑完和这里比：**通过数不许少，需要 Mac 的不许多**。测试增删时顺手更新这张表。
 
 ## 怎么跑
@@ -16,11 +17,11 @@ python3 tools/arch-deps.py check            # 分层违规不比基线多
 | 项 | 数 |
 |---|---|
 | 测试文件 | 74（73 个测试 ＋ 1 个基准程序 `CCTextMeasureBench`） |
-| 通过 | **72**（含基准程序） |
+| 通过 | **72**（Linux，含基准程序）；**74**（Mac，含基准程序与 2 个 `needs-mac`） |
 | 失败 / 编不过 | 0 / 0 |
-| 需要 Mac | **2**：`CCDeviceAuthRulesTests`、`CCFileShareRulesTests`（被测文件用 CryptoKit，后者还用 UniformTypeIdentifiers，Linux 上没有） |
-| 运行时通过的断言次数 | 8,697（各测试最后一行自报的数相加；循环里的断言按执行次数算，所以比源码里约 4,800 处多） |
-| 纯逻辑类型检查 | 74 个文件、20,802 行一起过，**0 个错误**（排除 `CCEndpoint`、`CCPTTPause`，原因见 `tools/typecheck-rules.sh`） |
+| 需要 Mac | **2**（仅 Linux 跳过）：`CCDeviceAuthRulesTests`（Mac 通过，75 断言）、`CCFileShareRulesTests`（Mac 通过，23 断言；被测文件用 CryptoKit，后者还用 UniformTypeIdentifiers） |
+| 运行时通过的断言次数 | 8,697（Linux 72 个）＋ 98（Mac 补跑 2 个）＝ **8,795**（各测试最后一行自报的数相加） |
+| 纯逻辑类型检查 | 74 个文件一起过，**0 个错误**（Linux 20,802 行 / Mac 20,805 行；排除 `CCEndpoint`、`CCPTTPause`，原因见 `tools/typecheck-rules.sh`） |
 | 分层违规（预演） | **74 对模块**（170 对文件），基线在 `docs/architecture-baseline.tsv` |
 
 ## 这次为了跑通改了什么（只动 `Tests/`，没动 App 代码）
@@ -54,14 +55,14 @@ python3 tools/arch-deps.py check            # 分层违规不比基线多
 | `CCChatSyncRulesTests` | 通过 | 40 | CCChatSyncRules.swift CCChatHistory.swift CCReactionRules.swift |
 | `CCChatTextTests` | 通过 | 41 | CCChatText.swift |
 | `CCCopyRulesTests` | 通过 | 24 | CCCopyRules.swift CCVoiceNoteRules.swift CCHistoryAudioRules.swift CCChatSyncRules.swift CCChatHistory.swift CCReactionRules.swift |
-| `CCDeviceAuthRulesTests` | 需要 Mac | — | CCDeviceAuthRules.swift |
+| `CCDeviceAuthRulesTests` | 通过（Mac） | 75 | CCDeviceAuthRules.swift |
 | `CCDiagLogTests` | 通过 | 95 | CCDiagLogRules.swift CCDiagLog.swift |
 | `CCDiagUploadTests` | 通过 | 30 | CCDiagLogRules.swift CCDiagUploadRules.swift |
 | `CCEmojiCatalogTests` | 通过 | 10 | CCEmojiData.swift CCEmojiCatalog.swift |
 | `CCExternalMicRulesTests` | 通过 | 196 | CCExternalMicRules.swift CCInputPickRules.swift CCIdleSleepPolicy.swift CCVoiceNoteRules.swift |
 | `CCFaceMoodTests` | 通过 | 320 | CCPresence.swift CCFaceMood.swift |
 | `CCFaceMotionTests` | 通过 | 279 | CCPresence.swift CCFaceMood.swift CCFaceMotion.swift CCFaceGrokEyes.swift CCMetalGlow.swift |
-| `CCFileShareRulesTests` | 需要 Mac | — | CCFileShareRules.swift |
+| `CCFileShareRulesTests` | 通过（Mac） | 23 | CCFileShareRules.swift CCAttachRules.swift CCChatHistory.swift CCChatText.swift CCChatSyncRules.swift CCReactionRules.swift CCSidebarRules.swift |
 | `CCFileViewerRulesTests` | 通过 | 127 | CCFileViewerRules.swift |
 | `CCFileViewerSyntaxTests` | 通过 | 175 | CCFileViewerSyntax.swift CCFileViewerRules.swift CCHighlightJS.swift |
 | `CCHeadsetMuteRulesTests` | 通过 | 61 | CCHeadsetMuteRules.swift |

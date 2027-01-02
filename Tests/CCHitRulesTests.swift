@@ -17,6 +17,9 @@
 //
 
 import Foundation
+#if canImport(CoreGraphics)
+    import CoreGraphics
+#endif
 
 var passed = 0
 var failed = 0
