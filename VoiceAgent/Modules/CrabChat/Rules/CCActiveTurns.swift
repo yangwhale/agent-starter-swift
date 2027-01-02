@@ -5,7 +5,7 @@ import Foundation
 //  都有残留的 subagent 还在工作，时间长了我就不知道还有几个 turn 有 subagent 在跑。所以这个按钮一点就展开一个列表，
 //  列出还有几个 turn 正在工作。点其中一个，效果跟点那个 turn 里蓝色带数字的按钮一样……」
 //
-// **只依赖 Foundation，离线可测**（`Tests/CCActiveTurnsTests.swift`）。画法在 `Chat/CCActiveTurnsButton.swift`。
+// **只依赖 Foundation，离线可测**（`Tests/CCActiveTurnsTests.swift`）。画法在 `VoiceAgent/Modules/CrabChatUI/Views/CCActiveTurnsButton.swift`。
 //
 // ## 「在跑」怎么判 —— 跟回复气泡的角标、sidebar 后台任务 tab 是同一条
 //

@@ -640,7 +640,7 @@ Chris 12-16 12:37（语音转写）：「它现在长按的话，弹出的那个
 
 | | 做法 |
 |---|---|
-| 正文控件 | 新 `CCBubbleText`（`VoiceAgent/Chat/CCBubbleText.swift`）：iOS 只读 `UITextView`，Mac 只读 `NSTextView`，都用 TextKit 1、无内边距。尺寸自己量（`CCTextMeasurer`，离屏同一套排版）：宽度取最宽那一行，短消息气泡照样收窄；高度到最后一行字的底，不算末行下面那截行距（跟 SwiftUI `lineSpacing` 一样） |
+| 正文控件 | 新 `CCBubbleText`（`VoiceAgent/Modules/CrabChatUI/Views/CCBubbleText.swift`）：iOS 只读 `UITextView`，Mac 只读 `NSTextView`，都用 TextKit 1、无内边距。尺寸自己量（`CCTextMeasurer`，离屏同一套排版）：宽度取最宽那一行，短消息气泡照样收窄；高度到最后一行字的底，不算末行下面那截行距（跟 SwiftUI `lineSpacing` 一样） |
 | 用在哪 | bot 回复、自己的文字、inbox 提示行、附件消息的配字。四处原来都是 SwiftUI `Text` |
 | iOS 长按 | 整个气泡（正文、边距、播放键那一排）0.35 s，轻震。平时 `isSelectable = false`，不跟列表滚动、播放键抢手势；长按时才打开选择 → 成为第一响应者 → 整条选中 → 下一帧在选区上方弹菜单。已经选着再长按不动它（让系统手势接着调） |
 | 菜单 | 规则在 `CCSelectMenuRules`（纯逻辑，34 条测试）：整条（首尾空白不算）⇒「引用 · 拷贝」；一段 ⇒「拷贝」；不能引的（没发出去）整条也只有拷贝。系统建议项里去掉它自己的「拷贝」（我们那项替它：整条拷原文，跟以前一样带 markdown 原文；一段拷你看见的那段），查询 / 翻译 / 共享 / 全选照留 |
@@ -749,7 +749,7 @@ Chris 12-16 14:42：「长按弹出来可以点引用的那个菜单……再加
 
 Chris 12-16 15:47：「MacBook 的 App OK。iPhone 的 App 上，我点表情回应的时候，它闪一下就没了，不让我点。点后面那个展开更多的箭头也是闪一下就不见……表情竖着排成一列太零散了，别人都是横着排的。」同时 Mac 截图：「是不是有点太宽了？」
 
-**根因（读 e304cfc 的代码定的，不是真机抓的）**：`VoiceAgent/Chat/CCBubbleText.swift`
+**根因（读 e304cfc 的代码定的，不是真机抓的）**：`VoiceAgent/Modules/CrabChatUI/Views/CCBubbleText.swift`
 
 - 长按全选后，`installOutsideTap()`（444–453 行）在**整个窗口**上挂一个不拦事件的点按，用来实现「点别处取消选择」。
 - `gestureRecognizer(_:shouldReceive:)`（499–504 行）只排除了「点在正文控件里 / 正文框外 24pt 以内」，**没有排除编辑菜单本身**。编辑菜单画在同一个窗口里，点它的子菜单「表情回应 ›」或右端的翻页箭头 ›，这个点按照样识别。
@@ -800,7 +800,7 @@ Chris 12-16 16:02：「表情外面套的那个小蓝背景不好看，而且偏
 
 ## 来源
 
-- 本仓库：`VoiceAgent/Chat/ChatView.swift`（气泡、`.textSelection`、`ScrollViewReader`）、`CCChatHistory.swift`（`keep = 200`、`Line`）、`CCAttachSender.swift` / `CCAttachRules.swift`（`cc.post`）、`CCVoiceNote.swift`（`cc.voice`）、`CCAttachViews.swift`（`CCAttachMenu`）、`CCReplyMeta.swift`、`CCCopyRules.swift`；提交 d2a13d3（自己的消息能选中拷贝）
+- 本仓库：`VoiceAgent/Modules/CrabChatUI/Views/ChatView.swift`（气泡、`.textSelection`、`ScrollViewReader`）、`CCChatHistory.swift`（`keep = 200`、`Line`）、`CCAttachSender.swift` / `CCAttachRules.swift`（`cc.post`）、`CCVoiceNote.swift`（`cc.voice`）、`CCAttachViews.swift`（`CCAttachMenu`）、`CCReplyMeta.swift`、`CCCopyRules.swift`；提交 d2a13d3（自己的消息能选中拷贝）
 - CloseCrab：`closecrab/channels/feishu.py`（`_fetch_quoted_message_text` 1270–1353、引用拼接 3965–3979、`raw_content` 3991、急停 4011、命令 4038、`show_user_message` 1864）、`closecrab/channels/livekit.py`（`_deliver_chat` 549–590、`parse_post` / `_rpc_post` / `_do_post` 809–925、`_post_content` 944）、`closecrab/voice/app_chat_shadow.py`（字段、`KEEP_MAX` / `KEEP_DAYS`、`since` 的 15 KiB 预算、`_clean_atts`）、`closecrab/voice/app_files.py`（`find_meta`、`attached_line`、30 天 / 5 GiB）、`docs/livekit-cross-end-contract.md`
 - LiveKit 数据包和 RPC 都是 15 KiB 上限：<https://docs.livekit.io/transport/data/packets/>、<https://docs.livekit.io/transport/data/rpc/>
 - Apple：[`UITextViewDelegate.textView(_:editMenuForTextIn:suggestedActions:)`](https://developer.apple.com/documentation/uikit/uitextviewdelegate/textview%28_:editmenufortextin:suggestedactions:%29)（iOS 16+）、[`NSTextViewDelegate.textView(_:menu:for:at:)`](https://developer.apple.com/documentation/appkit/nstextviewdelegate/textview%28_:menu:for:at:%29)

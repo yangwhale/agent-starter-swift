@@ -4,7 +4,7 @@
 能离线验证的只有纯逻辑，所以规则尽量往只依赖 Foundation 的文件里塞：
 写在 View 里的东西，在真机跑之前没有任何人能说它对不对。
 
-被测文件分布在 `VoiceAgent/Modules/` 与 `VoiceAgent/CloseCrab/` 下（按文件名查找，详见 [`docs/test-baseline.md`](../docs/test-baseline.md)）：
+被测文件均在 `VoiceAgent/Modules/` 下（按文件名查找，详见 [`docs/test-baseline.md`](../docs/test-baseline.md)）：
 
 | 被测 | 测试 | 条数 | 覆盖什么 |
 |---|---|---|---|
@@ -224,7 +224,7 @@ check("三个键能从 nonisolated 上下文读（编译过就算过）",
 
 | 测试（`-only-testing:CCChatUITests/…`） | App 里打开什么 | 测什么 |
 |---|---|---|
-| `CCChatUITests/testU5BlankIphone5Rounds` | `-ccUITest YES` → `Chat/UITest/CCUITestScreen` | U5 / U6（18:29 切走回来黑屏）：真 `ChatView`、200 条，切走 / 切回 6 次；冷启动第一次 ≤ 300 ms、其余 ≤ 150 ms |
+| `CCChatUITests/testU5BlankIphone5Rounds` | `-ccUITest YES` → `VoiceAgent/DevOnly/CCUITestScreen` | U5 / U6（18:29 切走回来黑屏）：真 `ChatView`、200 条，切走 / 切回 6 次；冷启动第一次 ≤ 300 ms、其余 ≤ 150 ms |
 | `CCChatUITests/testU1U11SendIphone5Rounds` | 同上 | U1（18:38 发出去往下沉、消失）＋ U11（18:41 发送后键盘收起）：**真点输入框、真打字回车**连发三条 hi |
 | `CCSpikeUITests/testSpikeR5Iphone10Rounds` 等 | `-ccSpike YES` / `-ccSpikeLegacy YES` | 第 0 步原型自检 / 旧代码校准（原型删掉时一起删） |
 

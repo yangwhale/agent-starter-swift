@@ -10,7 +10,7 @@ struct CCLaunchRoot: View {
     var body: some View {
         #if os(iOS)
             if CCUITest.enabled {
-                // 第 1 步界面回归测试页（`Chat/UITest/`），跑法见 Tests/README.md「界面回归」
+                // 第 1 步界面回归测试页（`VoiceAgent/DevOnly/`），跑法见 Tests/README.md「界面回归」
                 CCUITestScreen()
                     .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
             } else {

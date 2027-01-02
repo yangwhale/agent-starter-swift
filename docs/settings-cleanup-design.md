@@ -21,7 +21,7 @@
 
 ### 0.1 三端拿到的是同一个视图
 
-设置页只有一份代码：`VoiceAgent/CloseCrab/CloseCrabSettingsView.swift`。值存在 `CCStore`（UserDefaults，密钥存 Keychain），界面层经由 `CloseCrabConfig` 双向绑定。三端只在外壳和两个开关上有差别：
+设置页只有一份代码：`VoiceAgent/Modules/CrabSettings/Views/CloseCrabSettingsView.swift`。值存在 `CCStore`（UserDefaults，密钥存 Keychain），界面层经由 `CloseCrabConfig` 双向绑定。三端只在外壳和两个开关上有差别：
 
 | 端 | 怎么进 | 外壳 | 差别 |
 |---|---|---|---|
@@ -233,7 +233,7 @@
 | `CCStore.swift:46-48, 290-310` | `legacyLiveAvatar`、`avatarRoles` 键，`avatarWants` / `setAvatarWants` | ~25 | 低。UserDefaults 里留下的旧键无害，可以不清 |
 | `CCHaptics.swift:56` | `toggleAvatar()`（零调用） | ~5 | 低 |
 | `CCRooms.swift:265, 404-405, 625-650` | `avatarVideoTrack`、`ccAvatarVideoTrack` | ~30 | 低 |
-| `Media/AgentView.swift:55, 74-82`、`Interactions/TextInteractionView.swift:44, 51` | 数字人视频画面、按视频调宽度 | ~20 | 低。没有数字人进房时这两处本来就走另一支 |
+| `VoiceAgent/Modules/CrabAppShell/Live/AgentView.swift:55, 74-82`、`Interactions/TextInteractionView.swift:44, 51` | 数字人视频画面、按视频调宽度 | ~20 | 低。没有数字人进房时这两处本来就走另一支 |
 | `Tests/CCAvatarRolesTests.swift`、`CCAvatarStateTests.swift`、`CCVisibilityPolicyTests.swift` | 对应测试 | — | 低 |
 | CloseCrab 仓库 `docs/livekit-cross-end-contract.md` 属性表三行 | `cc.avatar.want` / `cc.avatar.state` / `cc.client.visible` | 3 | 低。不改的话契约表就跟实际对不上 |
 

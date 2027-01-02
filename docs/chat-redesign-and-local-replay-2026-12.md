@@ -123,9 +123,9 @@ Chris 12-07 23:17 指着微信说「要这样的」。手机上**整套方块行
 
 ### 关键文件
 
-`VoiceAgent/CloseCrab/CCChatListView.swift`（列表、`CCChatHeader`、`CCChatMenu`、`CCSpeakingAvatar`）、
+`VoiceAgent/Modules/CrabRoomList/Views/CCChatListView.swift`（列表、`CCChatHeader`、`CCChatMenu`、`CCSpeakingAvatar`）、
 `CCChatListStyle.swift`（`CCSquareAvatar`、`CCChatTime`、`CCBotName`）、`CCRootView.swift`（两级导航、标签栏）、
-`VoiceAgent/Chat/ChatView.swift`（气泡、时间分隔、`CCChatLook`、`CCBubbleTail`）、`ChatInputView.swift`、
+`VoiceAgent/Modules/CrabChatUI/Views/ChatView.swift`（气泡、时间分隔、`CCChatLook`、`CCBubbleTail`）、`ChatInputView.swift`、
 `CCPlusPanel.swift`（＋ 面板、常用短句）、`CCChatHistory.swift`、`CCRoomSelection.swift`。
 
 ### 坑
@@ -161,7 +161,7 @@ Chris 12-08 22:29：「前进 / 后退没了；按钮只在最后一条上，前
 
 ### 关键文件
 
-`VoiceAgent/Chat/ChatView.swift`（`CCReplyControls`、`fid(of:)`）、`VoiceAgent/Modules/CrabPlayback/Live/CCPlaybackRemote.swift`。
+`VoiceAgent/Modules/CrabChatUI/Views/ChatView.swift`（`CCReplyControls`、`fid(of:)`）、`VoiceAgent/Modules/CrabPlayback/Live/CCPlaybackRemote.swift`。
 
 ### 坑：本地播放时 ±10 秒灰着、进度条没了、图标不换（同一个根因，`125e46b`）
 
@@ -297,7 +297,7 @@ Chris 否掉：**复杂度超标、容易失控，不这么做**。他自己提�
 ### 关键文件
 
 `VoiceAgent/Modules/CrabPlayback/Views/CCLiveTimeshift.swift`（466 行，含 `Recorder`）、`CCLocalReplyPlayer.swift`、
-`CCRooms.swift`（`applySpeakerDuck`、`enforceMute` 里 `trackAppeared`）、`Chat/ChatView.swift`（积压条）。
+`CCRooms.swift`（`applySpeakerDuck`、`enforceMute` 里 `trackAppeared`）、`VoiceAgent/Modules/CrabChatUI/Views/ChatView.swift`（积压条）。
 
 ### 坑
 
@@ -339,7 +339,7 @@ Chris 否掉：**复杂度超标、容易失控，不这么做**。他自己提�
 
 ### 关键文件
 
-`VoiceAgent/CloseCrab/CCRooms.swift`（`updateSpeaking`、`speakingShown`、`speakingShownHold`）、`CCVoiceBars.swift`、
+`VoiceAgent/Modules/CrabAppShell/Views/CCRooms.swift`（`updateSpeaking`、`speakingShown`、`speakingShownHold`）、`CCVoiceBars.swift`、
 `CCChatListView.swift`（`CCSpeakingAvatar`）、`CCLocalReplyPlayer.swift`（`meterTick`）、`CCLiveTimeshift.swift`、`CCLiveActivity.swift`。
 
 ### 坑
@@ -365,7 +365,7 @@ Chris 12-09 08:2x：「一发消息就要看到服务器在干活，像飞书那
 
 ### 关键文件 / 坑
 
-`VoiceAgent/Chat/CCWorkingCard.swift`、`ChatView.swift`、`CCBotStatus.swift`（`busySince`、`roundSteps`、`stepSeq`）、`CCChatHistory.swift`。
+`VoiceAgent/Modules/CrabChatUI/Views/CCWorkingCard.swift`、`ChatView.swift`、`CCBotStatus.swift`（`busySince`、`roundSteps`、`stepSeq`）、`CCChatHistory.swift`。
 
 - `busySince` 按协议里的 `sec` **倒推**，重进页面不归零
 - `CCChatHistory.Line.kind` 是可选字段（缺省 nil），老数据照样解
