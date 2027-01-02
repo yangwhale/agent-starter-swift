@@ -509,8 +509,8 @@ python3 tools/arch-deps.py check                                      # 和 docs
 
 | 批 | 状态 | 分支 / commit | 实际情况 |
 |---|---|---|---|
-| 0 | 完成（Linux 部分） | `refactor/batch0-20270102` | 见下方「第 0 批」 |
-| 1 | 未开始 | | |
+| 0 | 完成（Linux + Mac 补跑） | `refactor/batch0-20270102` | 见下方「第 0 批」；2 个 `needs-mac` 于第 1 批在 Mac 补齐 |
+| 1 | 完成（待实机交互冒烟） | `refactor/batch1-20270102` | 删旧聊天页与第 0 步原型、去 visionOS、删 `BroadcastExtension`、CI 换 `xcode-27` 试跑；见下方「第 1 批」 |
 | 2 | 未开始 | | |
 | 3 | 未开始 | | |
 | 4 | 未开始 | | |
@@ -531,3 +531,14 @@ python3 tools/arch-deps.py check                                      # 和 docs
 - `tools/arch-deps.py check` ＋ `docs/architecture-baseline.tsv`：**74 对模块违规（170 对文件）** 为基线。搬迁表改成按文件名也能对上。
 - `tools/linux-shims/`：Linux 上补 `zlib`、`CoreGraphics` 两个模块，让 `CCMotionCaptureRules`、`CCPhoneTextView` 的测试能在 Linux 跑。
 - 没做：CI 换 runner 重试（可选项，要在 GitHub 上操作，留给有 Mac / 仓库设置权限的人）；Mac 上跑那 2 个需要 Mac 的测试。
+
+### 第 1 批（2027-01-02）
+
+按 09:16 拍板先清理三块旧代码（原计划中的第 1 批 `DevOnly` 归位顺延），分支 `refactor/batch1-20270102`（基于 `refactor/batch0-20270102` `7e37e19`，不动 `main`）：
+
+- **Mac 工具适配（`0c9f57b`）**：`tools/typecheck-rules.sh` 兼容 macOS bash 3.2（去掉 `mapfile` / `declare -A`）并允许 `CoreGraphics`；`tools/run-offline-tests.py` 在 macOS 本地先 `xcrun swiftc -typecheck` 再经 `xcrun swift -` 解释执行（避免 Santa Lockdown 拦截临时二进制）；补齐 `CCFileShareRulesTests` 缺失的 `deps`、`CCFaceMotionTests` 的 `canImport(SwiftUI)` `ccAnimation` 桩，以及 `CCMessageMenuRules` / `CCHitRulesTests` 的 `canImport(CoreGraphics)` 导入；Mac 上全跑 **74/74 通过**（含 `CCDeviceAuthRulesTests` 75 断言、`CCFileShareRulesTests` 23 断言），已补进 `docs/test-baseline.md`。
+- **删旧聊天页与第 0 步原型（`c146f38`）**：删 `VoiceAgent/Chat/Spike/`（6 文件 1,979 行）、`TextInteractionView.swift`、`UITests/CCChatUITests/CCSpikeUITests.swift`（共 8 文件），删 `ChatView.swift` 中的旧 `struct ChatView`（781 行，保留 `CCChatRowView` 与 `CCSpikeMarker` 供 `CCUITestScreen` 使用），移除 `CCChatPipeline` / `cc.chatPipelineOff` 开关及所有旧分支（`+113 / -3,163`）。`arch-deps.py check` 违规从 **74** 降至 **72**（168 对文件；消掉 `CrabChatUI → DevOnly`、`CrabGestureCore → CrabChat`），已 `--update` 更新基线。
+- **移除 visionOS（`13ebbed`）**：删 `VisionInteractionView.swift` 与 `AppIcon.solidimagestack`（共 8 文件），简化 13 个文件 35 处 `#if os(iOS) || os(visionOS)` 为 `#if os(iOS)`，清理独立 `visionOS` 分支与 `CCBubbleText` 的 `#else` 兜底，工程配置去掉 `xros` / `xrsimulator`、`XROS_DEPLOYMENT_TARGET` 与 `TARGETED_DEVICE_FAMILY` 中的 `7`（`+86 / -281`）。
+- **删 `BroadcastExtension`（`64aa18f`）**：删 `BroadcastExtension/` 目录与 `BroadcastExtension.xcscheme`（共 4 文件），从 `project.pbxproj` 移除对应 target / `ReplayKit.framework` / 依赖与配置（保留共享的 `Embed Foundation Extensions` 与 `Frameworks` 组），`CCRooms.swift` 移除硬编码 `useBroadcastExtension: true`，同步更新 `tools/arch-deps.py`、`docs/architecture-moves.tsv` 与 `README.md`（`+3 / -323`）。三块合计删 20 个文件（Swift 源文件 236 → 227），`+197 / -3,762`（净 `-3,565` 行）。
+- **验证与安装**：每删一块均在 Mac 上通过 iOS（含 `CloseCrabActivity`、`CloseCrabWatch`、`CloseCrabWatchWidget`）与 macOS 构建、74/74 离线测试、`typecheck-rules.sh`（74 文件 20,805 行，0 错误）、`arch-deps.py check`（72 条，0 新增）。已覆盖安装（未卸载）Mac（`/Applications/CloseCrab.app`，ad-hoc 启动壳哈希未变）与 iPhone 17 Pro Max（14 个 Mach-O + 4 个 bundle 验签通过，`PlugIns/` 仅剩 `CloseCrabActivity.appex`）。
+- **CI（`1f0dd28`）**：`.github/workflows/ci.yaml` 移除 `visionOS Simulator`，改为 `platform=macOS` 与 `generic/platform=iOS`，`runs-on` 切至 `xcode-27`（去掉写死的 `xcode-version: 26.5`），已触发 `workflow_dispatch`（run `53230641797`）验证能否排上 runner。
