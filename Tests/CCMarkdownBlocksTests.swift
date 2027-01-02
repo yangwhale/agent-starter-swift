@@ -134,5 +134,98 @@ let t = Task.detached { M.split("```\nx\n```").count }
 let n = await t.value
 check("后台调用", n == 1)
 
+// MARK: - ⑨ Markdown 表格
+
+func table(_ headers: [String], _ alignments: [M.Alignment]? = nil, _ rows: [[String]]) -> B {
+    .table(.init(headers: headers, alignments: alignments ?? Array(repeating: .leading, count: headers.count), rows: rows))
+}
+
+eq("正常表格", """
+| 名称 | 状态 |
+|---|---|
+| tommy | **正常** |
+| 大麦 | `ok` |
+""", [table(["名称", "状态"], nil, [["tommy", "**正常**"], ["大麦", "`ok`"]])])
+
+eq("省略首尾竖线", "a | b\n---|---\n1 | 2", [table(["a", "b"], nil, [["1", "2"]])])
+
+eq("对齐标记", """
+| 左 | 中 | 右 | 默认 |
+|:---|:---:|---:|---|
+| 1 | 2 | 3 | 4 |
+""", [table(["左", "中", "右", "默认"], [.leading, .center, .trailing, .leading], [["1", "2", "3", "4"]])])
+
+eq("最短分隔符与对齐", "| a | b | c |\n| - | :-: | -: |\n| 1 | 2 | 3 |",
+   [table(["a", "b", "c"], [.leading, .center, .trailing], [["1", "2", "3"]])])
+
+eq("单元格含转义竖线", """
+| 表达式 | 结果 |
+|---|---|
+| `a \\| b` | x \\| y |
+| c\\\\| d |
+""", [table(["表达式", "结果"], nil, [["`a | b`", "x | y"], ["c\\\\", "d"]])])
+
+eq("行尾转义竖线不当尾分隔符", "| a | b\\|\n|---|---|\n| 1 | 2\\|",
+   [table(["a", "b|"], nil, [["1", "2|"]])])
+
+eq("表格前后夹正文（空行）", "先看汇总：\n\n| 列A | 列B |\n|---|---|\n| 1 | 2 |\n\n以上。",
+   [.text("先看汇总："), table(["列A", "列B"], nil, [["1", "2"]]), .text("以上。")])
+
+eq("表格前后夹正文（紧贴无空行）", "前\n| 列A | 列B |\n|---|---|\n| 1 | 2 |\n后",
+   [.text("前"), table(["列A", "列B"], nil, [["1", "2"]]), .text("后")])
+
+eq("只有表头没分隔行不当表格", "| 名称 | 状态 |\n| tommy | ok |",
+   [.text("| 名称 | 状态 |\n| tommy | ok |")])
+
+eq("单行表头不当表格", "| 名称 | 状态 |", [.text("| 名称 | 状态 |")])
+
+eq("分隔行列数不匹配不当表格", "| a | b |\n|---|\n| 1 | 2 |",
+   [.text("| a | b |\n|---|\n| 1 | 2 |")])
+
+eq("分隔行非法（双冒号/缺横线）", "| a | b |\n| :: | : |\n| 1 | 2 |",
+   [.text("| a | b |\n| :: | : |\n| 1 | 2 |")])
+
+eq("分隔行非法（含字母）", "| a | b |\n| --a | --- |\n| 1 | 2 |",
+   [.text("| a | b |\n| --a | --- |\n| 1 | 2 |")])
+
+eq("普通含竖线句子首尾空行原样", "\n\nA | B 选一个\n\n", [.text("\n\nA | B 选一个\n\n")])
+
+eq("仅转义竖线加横线不当表格", "a \\| b\n---", [.text("a \\| b\n---")])
+
+eq("只有表头与分隔行（空数据行）", "| a | b |\n|---|---|",
+   [table(["a", "b"], nil, [])])
+
+eq("缺列补空与多列截断", """
+| a | b | c |
+|---|---|---|
+| 1 |
+| 1 | 2 | 3 | 4 |
+""", [table(["a", "b", "c"], nil, [["1", "", ""], ["1", "2", "3"]])])
+
+eq("代码块里的表格不切", "```md\n| a | b |\n|---|---|\n| 1 | 2 |\n```",
+   [code("| a | b |\n|---|---|\n| 1 | 2 |", "md")])
+
+eq("四格缩进不当表格", "    | a | b |\n    |---|---|\n    | 1 | 2 |",
+   [.text("    | a | b |\n    |---|---|\n    | 1 | 2 |")])
+
+eq("表格与代码块混排", "说明\n| k | v |\n|---|---|\n| x | 1 |\n```sh\necho hi\n```\n完",
+   [.text("说明"), table(["k", "v"], nil, [["x", "1"]]), code("echo hi", "sh"), .text("完")])
+
+eq("相邻两张表（空行分隔）", "| a |\n|---|\n| 1 |\n\n| b | c |\n|---|---|\n| 2 | 3 |",
+   [table(["a"], nil, [["1"]]), table(["b", "c"], nil, [["2", "3"]])])
+
+eq("表格 CRLF", "前\r\n| a | b |\r\n|:---|---:|\r\n| 1 | 2 |\r\n后",
+   [.text("前"), table(["a", "b"], [.leading, .trailing], [["1", "2"]]), .text("后")])
+
+check("hasTable 真", M.hasTable("| a | b |\n|---|---|"))
+check("hasTable 假", !M.hasTable("| a | b |"))
+check("hasBlock 表格", M.hasBlock("| a | b |\n|---|---|"))
+check("hasBlock 代码", M.hasBlock("```\nx\n```"))
+check("hasBlock 纯文", !M.hasBlock("你好 | 世界"))
+check("hasCode 纯表格为假", !M.hasCode("| a | b |\n|---|---|"))
+
+let tt = Task.detached { M.split("| a | b |\n|---|---|\n| 1 | 2 |").first?.isTable == true }
+check("表格后台调用", await tt.value)
+
 print("\(passed) passed, \(failed) failed")
 if failed > 0 { exit(1) }

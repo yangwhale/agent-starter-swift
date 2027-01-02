@@ -1672,7 +1672,7 @@ struct CCChatRowView: View {
                 botAvatar
                 CCMaxWidth(max: bubbleLimit) {
                     VStack(alignment: .leading, spacing: 2 * .grid) {
-                        if isStagePlaying, let stageHighlight, !item.text.contains("```") {
+                        if isStagePlaying, let stageHighlight, !CCMarkdownBlocks.hasBlock(item.text) {
                             CCStageHighlightedBubbleText(highlight: stageHighlight, text: item.text,
                                                          size: bodySize, lineSpacing: bodyLineSpacing, color: bodyColor)
                         } else {

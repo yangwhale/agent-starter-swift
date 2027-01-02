@@ -33,13 +33,38 @@ nonisolated enum CCMarkdownBlocks {
         var closed: Bool
     }
 
+    nonisolated enum Alignment: Equatable, Sendable {
+        case leading
+        case center
+        case trailing
+    }
+
+    nonisolated struct Table: Equatable, Sendable {
+        var headers: [String]
+        var alignments: [Alignment]
+        var rows: [[String]]
+    }
+
     enum Block: Equatable {
         case text(String)
         case code(Code)
+        case table(Table)
 
         var isCode: Bool {
             if case .code = self { return true }
             return false
+        }
+
+        var isTable: Bool {
+            if case .table = self { return true }
+            return false
+        }
+
+        var isSpecial: Bool {
+            switch self {
+            case .text: return false
+            case .code, .table: return true
+            }
         }
     }
 
@@ -51,6 +76,16 @@ nonisolated enum CCMarkdownBlocks {
     /// 有没有至少一个代码块。
     static func hasCode(_ s: String) -> Bool {
         split(s).contains { $0.isCode }
+    }
+
+    /// 有没有至少一个表格。
+    static func hasTable(_ s: String) -> Bool {
+        s.contains("|") && split(s).contains { $0.isTable }
+    }
+
+    /// 有没有代码块或表格。
+    static func hasBlock(_ s: String) -> Bool {
+        (mayContainFence(s) || s.contains("|")) && split(s).contains { $0.isSpecial }
     }
 
     /// 开围栏：(字符, 个数, 缩进, 语言)。不是开围栏 ⇒ nil。
@@ -78,15 +113,17 @@ nonisolated enum CCMarkdownBlocks {
     }
 
     static func split(_ s: String) -> [Block] {
-        guard mayContainFence(s) else { return [.text(s)] }
+        guard mayContainFence(s) || s.contains("|") else { return [.text(s)] }
         let src = s.replacingOccurrences(of: "\r\n", with: "\n")
         let lines = src.split(separator: "\n", omittingEmptySubsequences: false)
         var out: [Block] = []
         var text: [Substring] = []
         var i = 0
         func flushText() {
-            if let t = trimmedText(text) { out.append(.text(t)) }
-            text = []
+            if !text.isEmpty {
+                out.append(contentsOf: splitTables(text))
+                text = []
+            }
         }
         while i < lines.count {
             guard let f = openFence(lines[i]) else {
@@ -110,9 +147,171 @@ nonisolated enum CCMarkdownBlocks {
             out.append(.code(Code(lang: f.lang, code: body.joined(separator: "\n"), closed: closed)))
         }
         flushText()
-        // 没有切出代码块：原样一段（连首尾空行都不动，跟以前逐字一样）
-        guard out.contains(where: { $0.isCode }) else { return [.text(s)] }
+        // 没有切出代码块或表格：原样一段（连首尾空行都不动，跟以前逐字一样）
+        guard out.contains(where: { $0.isSpecial }) else { return [.text(s)] }
         return out
+    }
+
+    /// 在非围栏行段里识别 GFM 风格表格（首行 + 分隔行 + 数据行）。
+    static func splitTables(_ lines: [Substring]) -> [Block] {
+        var out: [Block] = []
+        var plain: [Substring] = []
+        func flushPlain() {
+            if let t = trimmedText(plain) { out.append(.text(t)) }
+            plain = []
+        }
+        var i = 0
+        while i < lines.count {
+            if i + 1 < lines.count,
+               let headers = tableHeaderCells(lines[i]),
+               let alignments = parseDelimiterRow(lines[i + 1]),
+               headers.count == alignments.count {
+                flushPlain()
+                var rows: [[String]] = []
+                i += 2
+                while i < lines.count {
+                    let line = lines[i]
+                    if isBlank(line) || leadingSpaces(line) > 3 || !hasUnescapedPipe(line) { break }
+                    if i + 1 < lines.count,
+                       let nextHeaders = tableHeaderCells(line),
+                       let nextAlign = parseDelimiterRow(lines[i + 1]),
+                       nextHeaders.count == nextAlign.count {
+                        break
+                    }
+                    var cells = splitTableRow(line)
+                    if cells.count < headers.count {
+                        cells.append(contentsOf: repeatElement("", count: headers.count - cells.count))
+                    } else if cells.count > headers.count {
+                        cells.removeLast(cells.count - headers.count)
+                    }
+                    rows.append(cells)
+                    i += 1
+                }
+                out.append(.table(Table(headers: headers, alignments: alignments, rows: rows)))
+                continue
+            }
+            plain.append(lines[i])
+            i += 1
+        }
+        flushPlain()
+        return out
+    }
+
+    /// 切分表头行；缩进 > 3 或不含未转义 `|` 时返回 nil。
+    private static func tableHeaderCells(_ line: Substring) -> [String]? {
+        guard leadingSpaces(line) <= 3, hasUnescapedPipe(line) else { return nil }
+        let cells = splitTableRow(line)
+        return cells.isEmpty ? nil : cells
+    }
+
+    /// 解析 `|---|:---:|---:|` 分隔行；任一格非法或不含 `|` 返回 nil。
+    static func parseDelimiterRow(_ line: Substring) -> [Alignment]? {
+        guard leadingSpaces(line) <= 3, hasUnescapedPipe(line) else { return nil }
+        let cells = splitTableRow(line)
+        guard !cells.isEmpty else { return nil }
+        var alignments: [Alignment] = []
+        alignments.reserveCapacity(cells.count)
+        for cell in cells {
+            guard !cell.isEmpty else { return nil }
+            var sub = cell[...]
+            let left = sub.first == ":"
+            if left { sub = sub.dropFirst() }
+            let right = sub.last == ":"
+            if right { sub = sub.dropLast() }
+            guard !sub.isEmpty, sub.allSatisfy({ $0 == "-" }) else { return nil }
+            if left && right {
+                alignments.append(.center)
+            } else if right {
+                alignments.append(.trailing)
+            } else {
+                alignments.append(.leading)
+            }
+        }
+        return alignments
+    }
+
+    /// 按未转义的 `|` 切分表格行：去掉首尾可选 `|`，将奇数反斜杠前的 `\|` 反转义为 `|`。
+    static func splitTableRow(_ line: Substring) -> [String] {
+        var trimmed = trimHorizontalWhitespace(line)
+        if trimmed.first == "|" {
+            trimmed = trimmed.dropFirst()
+        }
+        if trimmed.last == "|", !isTrailingPipeEscaped(trimmed) {
+            trimmed = trimmed.dropLast()
+        }
+        var cells: [String] = []
+        var cur = ""
+        var backslashes = 0
+        for ch in trimmed {
+            if ch == "\\" {
+                backslashes += 1
+                continue
+            }
+            if ch == "|" {
+                if backslashes % 2 == 1 {
+                    if backslashes > 1 { cur.append(String(repeating: "\\", count: backslashes - 1)) }
+                    cur.append("|")
+                } else {
+                    if backslashes > 0 { cur.append(String(repeating: "\\", count: backslashes)) }
+                    cells.append(String(trimHorizontalWhitespace(cur[...])))
+                    cur = ""
+                }
+                backslashes = 0
+                continue
+            }
+            if backslashes > 0 {
+                cur.append(String(repeating: "\\", count: backslashes))
+                backslashes = 0
+            }
+            cur.append(ch)
+        }
+        if backslashes > 0 {
+            cur.append(String(repeating: "\\", count: backslashes))
+        }
+        cells.append(String(trimHorizontalWhitespace(cur[...])))
+        return cells
+    }
+
+    private static func hasUnescapedPipe(_ line: Substring) -> Bool {
+        var backslashes = 0
+        for ch in line {
+            if ch == "\\" {
+                backslashes += 1
+            } else if ch == "|" {
+                if backslashes % 2 == 0 { return true }
+                backslashes = 0
+            } else {
+                backslashes = 0
+            }
+        }
+        return false
+    }
+
+    private static func isTrailingPipeEscaped(_ s: Substring) -> Bool {
+        var backslashes = 0
+        for ch in s.dropLast().reversed() {
+            if ch == "\\" { backslashes += 1 } else { break }
+        }
+        return backslashes % 2 == 1
+    }
+
+    private static func leadingSpaces(_ line: Substring) -> Int {
+        line.prefix { $0 == " " }.count
+    }
+
+    private static func isBlank(_ line: Substring) -> Bool {
+        line.allSatisfy { $0 == " " || $0 == "\t" }
+    }
+
+    private static func trimHorizontalWhitespace(_ s: Substring) -> Substring {
+        var start = s.startIndex
+        var end = s.endIndex
+        while start < end, s[start] == " " || s[start] == "\t" { start = s.index(after: start) }
+        while end > start {
+            let prev = s.index(before: end)
+            if s[prev] == " " || s[prev] == "\t" { end = prev } else { break }
+        }
+        return s[start ..< end]
     }
 
     /// 去掉首尾的空行（只含空白的行）；全空 ⇒ nil。
