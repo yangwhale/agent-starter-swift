@@ -184,8 +184,8 @@ extension CCChatType {
             // 点了先弹确认（sidebar 第一期，设计 §6 ③；`CCSidebarLinks.action` 认它）。
             let fakes = a.runs.compactMap { run -> (Range<AttributedString.Index>, URL)? in
                 guard let link = run.link,
-                      let real = CCSidebarRules.deceptiveLink(text: String(a[run.range].characters), url: link),
-                      let warn = CCSidebarRules.warnURL(link, realHost: real) else { return nil }
+                      let real = CCLinkSafetyRules.deceptiveLink(text: String(a[run.range].characters), url: link),
+                      let warn = CCLinkSafetyRules.warnURL(link, realHost: real) else { return nil }
                 return (run.range, warn)
             }
             for (range, warn) in fakes { a[range].link = warn }
