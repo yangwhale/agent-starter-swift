@@ -120,6 +120,8 @@ nonisolated enum CCPhoneInputLayout {
         @Binding var measuredHeight: CGFloat
         let emojiTarget: CCEmojiTarget
         let sender: CCAttachSender
+        var pendingCursor: Binding<Int?> = .constant(nil)
+        var onSelectionChange: ((Int) -> Void)? = nil
         var onSubmit: () -> Void
 
         /// 最多显示几行，再多就在框里滚。
@@ -183,6 +185,12 @@ nonisolated enum CCPhoneInputLayout {
                     tv.text = text
                 }
                 tv.syncContainerWidthIfNeeded(notify: false)
+            }
+            if let pos = pendingCursor.wrappedValue, tv.markedTextRange == nil {
+                let clamped = max(0, min(pos, tv.text.utf16.count))
+                tv.selectedRange = NSRange(location: clamped, length: 0)
+                let binding = pendingCursor
+                DispatchQueue.main.async { binding.wrappedValue = nil }
             }
             context.coordinator.syncMetrics(for: tv, asyncStateUpdate: true)
             // 焦点：异步改，别在 SwiftUI 更新视图的当中触发 begin / end editing 回调去改状态。
@@ -265,11 +273,20 @@ nonisolated enum CCPhoneInputLayout {
 
             func textViewDidChange(_ textView: UITextView) {
                 parent.text = textView.text
+                if textView.markedTextRange == nil {
+                    parent.onSelectionChange?(textView.selectedRange.location)
+                }
                 if let tv = textView as? CCPasteTextView {
                     updateComposing(tv.markedTextRange != nil)
                     tv.syncContainerWidthIfNeeded(notify: false)
                     syncMetrics(for: tv, asyncStateUpdate: false)
                 }
+            }
+
+            func textViewDidChangeSelection(_ textView: UITextView) {
+                guard textView.markedTextRange == nil, let cb = parent.onSelectionChange else { return }
+                let loc = textView.selectedRange.location
+                DispatchQueue.main.async { cb(loc) }
             }
 
             func textViewDidBeginEditing(_ textView: UITextView) {

@@ -38,6 +38,7 @@ FILES=(
   CCChatStore.swift
   CCChatSyncRules.swift
   CCChatText.swift
+  CCContract.swift
   CCCopyRules.swift
   CCDiagLog.swift
   CCDiagLogRules.swift
@@ -85,6 +86,7 @@ FILES=(
   CCSelectMenuRules.swift
   CCSendFeedbackRules.swift
   CCSidebarRules.swift
+  CCSlashCommandRules.swift
   CCStatusLine.swift
   CCStepDetail.swift
   CCStepsTabs.swift

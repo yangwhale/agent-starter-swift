@@ -599,6 +599,13 @@ struct CCMacComposer: View {
     @State private var emojiTarget = CCEmojiTarget()
     /// 回形针选文件（附件第一期）。
     @State private var attachPick: CCAttachPick?
+    @State private var cursorUTF16: Int?
+    @State private var pendingCursor: Int?
+    @State private var selectedSlashIndex = 0
+    @State private var lastSlashPrefix: String?
+    @State private var dismissedSlashPrefix: String?
+    @State private var slashToast: String?
+    @State private var slashToastTask: Task<Void, Never>?
 
     /// 有字，或者托盘里有能发的附件（不在压缩中）。挂着引用时同样要有字或附件（引用本身不算一条消息）。
     private var canSend: Bool {
@@ -606,7 +613,22 @@ struct CCMacComposer: View {
     }
 
     var body: some View {
-        composerBody
+        VStack(spacing: 0) {
+            CCSlashUnavailableToast(message: slashToast)
+            if !composing {
+                CCSlashCommandPanel(
+                    store: slot.slashCommands,
+                    text: text,
+                    cursorUTF16: cursorUTF16,
+                    isMac: true,
+                    dismissedPrefix: dismissedSlashPrefix,
+                    selectedIndex: $selectedSlashIndex,
+                    onSelect: { applySlashCommand($0) }
+                )
+            }
+            composerBody
+        }
+        .animation(.easeOut(duration: 0.16), value: slashToast)
             // 按住 🎤 说话松手时，托盘随语音走的话框里的字也一起带走（12-21，`CCRoomSlot.takeVoiceBundle`）；
             // 同时同步 `slot.draftText`，切换房间带草稿回来不丢失。
             .onAppear {
@@ -623,9 +645,19 @@ struct CCMacComposer: View {
             }
             .onChange(of: text) { _, newValue in
                 if slot.draftText != newValue { slot.draftText = newValue }
+                if newValue.isEmpty { cursorUTF16 = nil }
+                syncSlashPrefixState(text: newValue, cursor: cursorUTF16)
+            }
+            .onChange(of: cursorUTF16) { _, newCursor in
+                syncSlashPrefixState(text: text, cursor: newCursor)
             }
             .onChange(of: slot.name) { _, _ in
                 text = slot.draftText
+                cursorUTF16 = nil
+                selectedSlashIndex = 0
+                lastSlashPrefix = nil
+                dismissedSlashPrefix = nil
+                slashToast = nil
             }
     }
 
@@ -640,6 +672,11 @@ struct CCMacComposer: View {
                 .padding(.top, slot.quote == nil ? 0 : 10)
             ZStack(alignment: .topLeading) {
                 CCMacTextView(text: $text, composing: $composing, emojiTarget: emojiTarget, fontSize: 14,
+                              pendingCursor: $pendingCursor,
+                              onSelectionChange: { loc in
+                                  if cursorUTF16 != loc { cursorUTF16 = loc }
+                              },
+                              onKeyCommand: { handleSlashKey($0) },
                               onPaste: { CCMacPasteboardIntake.take($0, into: slot.attach, prefix: "Pasted") },
                               onDrop: { CCMacPasteboardIntake.take($0, into: slot.attach, prefix: "Dropped") },
                               onDropTargeted: { slot.attach.dropHover = $0 }) { send() }
@@ -743,6 +780,66 @@ struct CCMacComposer: View {
 
     private func sendLocationMessage(_ message: String) {
         _ = slot.feed.send(text: message, quote: nil)
+    }
+
+    private func syncSlashPrefixState(text: String, cursor: Int?) {
+        let prefix = CCSlashCommandRules.activePrefix(text: text, cursorUTF16: cursor)
+        if prefix != dismissedSlashPrefix { dismissedSlashPrefix = nil }
+        if prefix != lastSlashPrefix {
+            lastSlashPrefix = prefix
+            selectedSlashIndex = 0
+        }
+        if prefix != nil { slot.slashCommands.ensureLoaded() }
+    }
+
+    private func activeSlashContext() -> (prefix: String, matches: [CCSlashMatch])? {
+        guard !composing else { return nil }
+        let store = slot.slashCommands
+        guard store.isSupported, store.hasLoaded else { return nil }
+        guard let prefix = CCSlashCommandRules.activePrefix(text: text, cursorUTF16: cursorUTF16),
+              prefix != dismissedSlashPrefix else { return nil }
+        let matches = CCSlashCommandRules.filter(store.commands, prefix: prefix)
+        guard !matches.isEmpty else { return nil }
+        return (prefix, matches)
+    }
+
+    private func handleSlashKey(_ key: CCMacComposerKey) -> Bool {
+        guard let ctx = activeSlashContext() else { return false }
+        switch key {
+        case .moveUp:
+            selectedSlashIndex = CCSlashCommandRules.moveSelection(current: selectedSlashIndex, delta: -1, count: ctx.matches.count)
+            return true
+        case .moveDown:
+            selectedSlashIndex = CCSlashCommandRules.moveSelection(current: selectedSlashIndex, delta: 1, count: ctx.matches.count)
+            return true
+        case .cancel:
+            dismissedSlashPrefix = ctx.prefix
+            return true
+        case .confirm:
+            let idx = min(selectedSlashIndex, ctx.matches.count - 1)
+            applySlashCommand(ctx.matches[idx].command)
+            return true
+        }
+    }
+
+    private func applySlashCommand(_ command: CCSlashCommand) {
+        guard command.available else {
+            let msg = CCSlashCommandRules.unavailableMessage(for: command)
+            slashToast = msg
+            slashToastTask?.cancel()
+            slashToastTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2.8))
+                guard !Task.isCancelled, slashToast == msg else { return }
+                slashToast = nil
+            }
+            return
+        }
+        let res = CCSlashCommandRules.applyCompletion(text: text, cursorUTF16: cursorUTF16, command: command)
+        pendingCursor = res.cursorUTF16
+        cursorUTF16 = res.cursorUTF16
+        dismissedSlashPrefix = nil
+        selectedSlashIndex = 0
+        text = res.text
     }
 
     private func send() {
@@ -1031,11 +1128,18 @@ final class CCComposingTextView: NSTextView {
     }
 }
 
+enum CCMacComposerKey {
+    case moveUp, moveDown, confirm, cancel
+}
+
 struct CCMacTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var composing: Bool
     let emojiTarget: CCEmojiTarget
     var fontSize: CGFloat
+    var pendingCursor: Binding<Int?> = .constant(nil)
+    var onSelectionChange: ((Int) -> Void)? = nil
+    var onKeyCommand: ((CCMacComposerKey) -> Bool)? = nil
     /// ⌘V 先给它（附件托盘），返回 false 才照常粘文字。
     var onPaste: ((NSPasteboard) -> Bool)? = nil
     /// 文件 / 图片拖到输入框上松手（附件托盘）。
@@ -1103,6 +1207,12 @@ struct CCMacTextView: NSViewRepresentable {
             tv.string = text
             tv.syncTextContainerWidth()
         }
+        if let pos = pendingCursor.wrappedValue, !tv.hasMarkedText() {
+            let clamped = max(0, min(pos, tv.string.utf16.count))
+            tv.setSelectedRange(NSRange(location: clamped, length: 0))
+            let binding = pendingCursor
+            DispatchQueue.main.async { binding.wrappedValue = nil }
+        }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -1113,14 +1223,35 @@ struct CCMacTextView: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? NSTextView else { return }
             parent.text = tv.string
+            if !tv.hasMarkedText() {
+                parent.onSelectionChange?(tv.selectedRange().location)
+            }
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let tv = notification.object as? NSTextView,
+                  !tv.hasMarkedText(),
+                  let cb = parent.onSelectionChange else { return }
+            let loc = tv.selectedRange().location
+            DispatchQueue.main.async { cb(loc) }
         }
 
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.moveUp(_:)) {
+                return parent.onKeyCommand?(.moveUp) ?? false
+            }
+            if commandSelector == #selector(NSResponder.moveDown(_:)) {
+                return parent.onKeyCommand?(.moveDown) ?? false
+            }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                return parent.onKeyCommand?(.cancel) ?? false
+            }
             guard commandSelector == #selector(NSResponder.insertNewline(_:)) else { return false }
             if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
                 textView.insertNewlineIgnoringFieldEditor(nil)
                 return true
             }
+            if parent.onKeyCommand?(.confirm) == true { return true }
             parent.onSubmit()
             return true
         }

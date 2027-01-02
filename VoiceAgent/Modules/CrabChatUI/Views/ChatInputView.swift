@@ -25,6 +25,10 @@ struct ChatInputView: View {
         @State private var resumeTyping = false
         @State private var composing = false
         @State private var textHeight: CGFloat = ceil(UIFont.preferredFont(forTextStyle: .body).lineHeight)
+        @State private var cursorUTF16: Int?
+        @State private var pendingCursor: Int?
+        @State private var slashToast: String?
+        @State private var slashToastTask: Task<Void, Never>?
     #endif
     /// 附件选取（＋ 面板里点了「照片 / 拍摄 / 文件」）。面板先关、关完再弹系统界面（两个 sheet 不能叠着弹）。
     @State private var attachPick: CCAttachPick?
@@ -64,8 +68,21 @@ struct ChatInputView: View {
             // 语音态是「按住 说话」，打字态是输入框。
             // 选了附件：输入行上方出一排缩略图托盘（`CCAttachTray`，设计 §4.2），托盘空时不占高度。
             VStack(spacing: 0) {
-                CCAttachTray(sender: slot.attach, onSend: { sendAttachments() })
-                HStack(alignment: .bottom, spacing: CCHitRules.Phone.spacing) {
+                CCSlashUnavailableToast(message: slashToast)
+                if !voiceMode, !composing {
+                    CCSlashCommandPanel(
+                        store: slot.slashCommands,
+                        text: messageText,
+                        cursorUTF16: cursorUTF16,
+                        isMac: false,
+                        dismissedPrefix: nil,
+                        selectedIndex: .constant(0),
+                        onSelect: { applySlashCommand($0) }
+                    )
+                }
+                VStack(spacing: 0) {
+                    CCAttachTray(sender: slot.attach, onSend: { sendAttachments() })
+                    HStack(alignment: .bottom, spacing: CCHitRules.Phone.spacing) {
                     modeButton()
                         .padding(.bottom, 5)
                     if voiceMode {
@@ -123,6 +140,8 @@ struct ChatInputView: View {
                     CCPhoneStatusFootnote(status: slot.botStatus, keyboardUp: keyboardUp)
                 }
             }
+            }
+            .animation(.easeOut(duration: 0.16), value: slashToast)
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 keyboardUp = true
             }
@@ -160,9 +179,15 @@ struct ChatInputView: View {
             }
             .onChange(of: messageText) { _, newValue in
                 if slot.draftText != newValue { slot.draftText = newValue }
+                if newValue.isEmpty { cursorUTF16 = nil }
+                if CCSlashCommandRules.activePrefix(text: newValue, cursorUTF16: cursorUTF16) != nil {
+                    slot.slashCommands.ensureLoaded()
+                }
             }
             .onChange(of: slot.name) { _, _ in
                 messageText = slot.draftText
+                cursorUTF16 = nil
+                slashToast = nil
             }
             .sheet(isPresented: $emojiPresented, onDismiss: {
                 if resumeTyping { setTyping(true) }
@@ -250,7 +275,11 @@ struct ChatInputView: View {
                 composing: $composing,
                 measuredHeight: $textHeight,
                 emojiTarget: emojiTarget,
-                sender: slot.attach
+                sender: slot.attach,
+                pendingCursor: $pendingCursor,
+                onSelectionChange: { loc in
+                    if cursorUTF16 != loc { cursorUTF16 = loc }
+                }
             ) {
                 sendPipeline()
             }
@@ -267,6 +296,25 @@ struct ChatInputView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 9)
+        }
+
+        private func applySlashCommand(_ command: CCSlashCommand) {
+            guard command.available else {
+                let msg = CCSlashCommandRules.unavailableMessage(for: command)
+                slashToast = msg
+                slashToastTask?.cancel()
+                slashToastTask = Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(2.8))
+                    guard !Task.isCancelled, slashToast == msg else { return }
+                    slashToast = nil
+                }
+                return
+            }
+            let res = CCSlashCommandRules.applyCompletion(text: messageText, cursorUTF16: cursorUTF16, command: command)
+            pendingCursor = res.cursorUTF16
+            cursorUTF16 = res.cursorUTF16
+            messageText = res.text
+            typing = true
         }
     #endif
 

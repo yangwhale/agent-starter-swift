@@ -37,6 +37,8 @@ final class CCRoomSlot: Identifiable {
     let feed: CCChatFeed
     /// A2UI Surface 状态仓库（收 `cc.ui` 文本流、发 `cc.ui.action` / `cc.ui.sync` RPC）。**一个槽位一份**。
     let uiStore: CCUISurfaceStore
+    /// 斜杠命令补全缓存（`cc.commands`，契约 1.1）。**一个槽位一份**。
+    let slashCommands: CCSlashCommandStore
 
     /// 输入框上挂着的引用（App「引用」第一期，2026-12-15，`docs/quote-design.md` §2）。**跟着会话走**：
     /// 一个槽位一条，切出去再切回来还在，不会带到别的会话；再点别的「引用」就替换；App 重启不保留（第一期只在内存里）。
@@ -154,6 +156,7 @@ final class CCRoomSlot: Identifiable {
         attach = CCAttachSender(session: session, roomName: name)
         feed = CCChatFeed(room: session.room, roomName: name)
         uiStore = CCUISurfaceStore(room: session.room, roomName: name)
+        slashCommands = CCSlashCommandStore(room: session.room, roomName: name)
         uiStore.feed = feed
         quickReply.feed = feed
         feed.onReplyLogs = { [weak bs = botStatus] pairs in bs?.noteReplyLogs(pairs) }
@@ -372,6 +375,7 @@ final class CCRoomSlot: Identifiable {
         if caps != serverCapsRaw { serverCapsRaw = caps }
         let lm = attrs?[CCBotProfileRules.lectureMediaAttr] ?? ""
         if lm != serverLectureMediaAttr { serverLectureMediaAttr = lm }
+        slashCommands.observe(capsOverride: attrs?[CCContract.capsAttr])
     }
 
     func applyLectureMediaLocal(_ enabled: Bool) {
@@ -616,6 +620,7 @@ final class CCRoomSlot: Identifiable {
         // bot 那张嘴刚进房间（连上 / 重连 / 服务端重启回来）→ 补拉断线期间的聊天记录。
         refreshProfileAttributes()
         feed.observe()
+        slashCommands.observe()
 
         let ac = session.agent.isConnected
         if ac != agentConnected {
@@ -1071,6 +1076,7 @@ final class CCRooms {
             // 方块上的脸会瞪大＋问号，但不该打断你正在听的这一个。
             slot.botStatus.onBoot = { [weak slot] in
                 slot?.feed.sync(reason: "bot 重启过")
+                slot?.slashCommands.forceRefresh(reason: "bot 重启过")
                 slot?.botStatus.rescan(force: true)
             }
             slot.botStatus.onStateStale = { [weak self, weak slot] log in
