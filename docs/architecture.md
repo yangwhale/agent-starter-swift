@@ -512,8 +512,8 @@ python3 tools/arch-deps.py check                                      # 和 docs
 | 0 | 完成（已合入 `main`） | `refactor/batch0-20270102`（随 `aee0d1c` 合入） | 见下方「第 0 批」；2 个 `needs-mac` 于第 1 批在 Mac 补齐 |
 | 1 | 完成（已合入 `main`，待实机交互冒烟） | `refactor/batch1-20270102`（ff `7481712..aee0d1c`） | 删旧聊天页与第 0 步原型、去 visionOS、删 `BroadcastExtension`、CI 换 `xcode-27` 试跑（含 A2UI 外链图放大 `aee0d1c`）；见下方「第 1 批」 |
 | 2 | 完成（已合入 `main`，待实机交互冒烟） | `refactor/batch2-20270102`（ff `aee0d1c..35548ba`） | 底层 6 个模块共 46 个文件 `git mv` 至 `VoiceAgent/Modules/`，更新工程 12 条成员例外与旧路径文档；见下方「第 2 批」 |
-| 3 | 完成（待实机短版音频冒烟） | `refactor/batch3-20270102`（`ec2c1f7`、`fff83d0` 等） | 领域层 12 个模块（`CrabTransport`～`CrabCards`）共 98 个文件 `git mv` 至 `VoiceAgent/Modules/`，更新生成脚本输出路径与旧路径文档；见下方「第 3 批」 |
-| 4 | 未开始 | | |
+| 3 | 完成（已合入 `main`，待实机短版音频冒烟） | `refactor/batch3-20270102`（ff `35548ba..16ef0eb`） | 领域层 12 个模块（`CrabTransport`～`CrabCards`）共 98 个文件 `git mv` 至 `VoiceAgent/Modules/`，更新生成脚本输出路径与旧路径文档；见下方「第 3 批」 |
+| 4 | 完成（待实机短版音频冒烟与 XCUITest） | `refactor/batch4-20270102`（`41103c2`、`7842753`、`7f8c4db` 等） | 界面层、壳、`DevOnly` 与 `CrabGestureCore` 共 77 个文件 `git mv`；补齐 27 份模块 `README.md` 与工程排除；重写根目录 `README.md`；见下方「第 4 批」 |
 | 5 | 未开始 | | |
 | 6 | 未开始 | | |
 | 7 | 未开始 | | |
@@ -581,3 +581,23 @@ python3 tools/arch-deps.py check                                      # 和 docs
   - Mac：`/Applications/CloseCrab.app` `rsync` 覆盖（保持 ad-hoc 未签名，启动壳 SHA-256 一致），PID `57757` 存活。
   - `tommy` 日志确认双端于 `19:40:35` 与 `19:40:59` 重连并完成 `cc.history` 补拉，0 `ERROR` / 0 `WARNING`。
   - 6.3 短版语音交互（发一句语音、听到回复、暂停再继续）待真机人工确认。
+
+### 第 4 批（2027-01-02）
+
+从 `main`（`16ef0eb`）切出 `refactor/batch4-20270102`，完成界面层、装配壳、`DevOnly` 整文件搬迁，补齐全部模块 `README.md` 并重写根目录 `README.md`（不改逻辑、不改类型名）：
+
+- **纯 `git mv`（`41103c2`）**：共 **77 个文件**（77/77 100% 重命名，`+0/-0`）：`CrabChatUI`（21）、`CrabDiagnostics`（9）、`CrabLectureUI`（4）、`CrabRoomList`（4）、`CrabSettings`（5）、`CrabSidebar`（4）、`CrabAppShell`（25）、`DevOnly`（4），并顺手迁入此前未归位的 L1 模块 `CrabGestureCore`（`HeadGestureDetector.swift`，1 个）。迁移后 `VoiceAgent/` 下除 `VoiceAgentApp.swift` 外全部业务/测试源码均在 `Modules/`（217）与 `DevOnly/`（4），并移除 7 个已空旧目录（`App`、`Chat`、`CloseCrab`、`ControlBar`、`Helpers`、`Interactions`、`Media`）。
+- **模块 README 与工程排除 / 旧路径（`7842753`）**：新增 `VoiceAgent/Modules/*/README.md`（26 份）与 `VoiceAgent/DevOnly/README.md`，写明职责边界、层级、文件清单、对应契约章节与测试跑法；在 `VoiceAgent.xcodeproj/project.pbxproj` 的 `VoiceAgent` target `membershipExceptions` 中排除全部 27 份 `README.md`（防止被拷贝进 `.app` 产生同名资源冲突）；同步 `Tests/README.md`、`CCLaunchRoot.swift` / `CCActiveTurns.swift` 注释及 `docs/` 剩余设计文档的已迁路径（保留历史日志夹具 `CCStepsTabsTests.swift:298` 与已删文件引用）。
+- **根目录 README 重写（`7f8c4db`）**：删除已归档的「为什么不用网页版」与过时「还差什么」条目；移除个人域名与负载均衡 / IAP / Caddy 等内部细节，改为占位地址并链接至 CloseCrab 跨端契约 1.0 文档；配对说明更新为按设备签发 `device_hmac`（iPhone App 内扫码 / Mac 手填，Keychain 不同步，旧 `shared_hmac` 标废弃且仅用于本地一键版）；相对上游改动表改为按模块概述；补齐现役功能清单与核实后的部署目标（iOS / macOS / watchOS 26.0）；保留第三方许可（含 AgentTouch PolyForm Noncommercial 1.0.0 Required Notice）。
+- **验证**：
+  - iOS 构建（`-scheme VoiceAgent -destination 'generic/platform=iOS'`）：通过，覆盖 `VoiceAgent`、`CloseCrabActivity`、`CloseCrabWatch`、`CloseCrabWatchWidget`；`.app` 内 `README.md` 数量为 **0**。
+  - macOS 构建（`-scheme VoiceAgent -destination 'platform=macOS'`）：通过，启动壳 `Contents/MacOS/VoiceAgent` SHA-256 保持 `6f4a7b8674baa5a77bc10e99f755071617123d059dc70a21f3341c7cdde38cc7` 不变；`.app` 内 `README.md` 数量为 **0**。
+  - `python3 tools/arch-deps.py check`：违规模块对 **72 条**（168 对文件；文件 228 个，搬迁表缺 0 个），新增 0、消掉 0。
+  - `tools/typecheck-rules.sh`：纳入 **75 个文件（20,900 行）**，排除 2 个（`CCEndpoint.swift`、`CCPTTPause.swift`），**0 错误**。
+  - `python3 tools/run-offline-tests.py`：**75/75 通过**（含基准程序 1，失败 0、编不过 0、需要 Mac 0）。
+  - 界面回归（`CCChatUITests/testU5BlankIphone5Rounds`）：`CCChatUITests-Runner` 于 `19:46:10` 启动进入 `Running tests...`，随后于 `19:47:10` 因 `Timed out while enabling automation mode` 超时（iPhone 已自动锁屏 `passcodeRequired: true`，需人工解锁并确认自动化模式提示，未执行到用例主体）。
+- **安装（覆盖安装，未卸载）**：
+  - iPhone 17 Pro Max：14 个 Mach-O + 4 个 bundle 验签通过，`VoiceAgent`（PID `62272`）与 `CloseCrabActivity.appex`（PID `62273` / `62275`）存活；Apple Watch Ultra 查见手表端 `1.0 (1)`。
+  - Mac：`/Applications/CloseCrab.app` `rsync` 覆盖（保持 ad-hoc 未签名，启动壳 SHA-256 一致），PID `63043` 存活。
+  - `tommy` 日志确认双端于 `19:45:34` 与 `19:45:44` 重连并完成 `cc.history` 补拉，0 `ERROR` / 0 `WARNING`。
+  - 6.3 短版语音交互（发一句语音、听到回复、暂停再继续）与上述 XCUITest 待真机解锁人工配合确认。
