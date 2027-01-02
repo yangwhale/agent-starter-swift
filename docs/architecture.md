@@ -6,6 +6,8 @@
 > 配套文件：
 > - [`tools/arch-deps.py`](../tools/arch-deps.py)：文件级依赖、环、按搬迁表预演模块级依赖与分层违规（只用 Python 标准库，不编译、不执行被分析的代码）
 > - [`docs/architecture-moves.tsv`](architecture-moves.tsv)：逐文件搬迁对照表的机器可读版（236 行，一个源文件一行）
+> - [`docs/architecture-baseline.tsv`](architecture-baseline.tsv)：分层违规基线，`tools/arch-deps.py check` 对照它（第 0 批加）
+> - [`tools/run-offline-tests.py`](../tools/run-offline-tests.py)、[`tools/typecheck-rules.sh`](../tools/typecheck-rules.sh)：离线测试总入口、纯逻辑类型检查关卡（第 0 批加，基线见 [`docs/test-baseline.md`](test-baseline.md)）
 >
 > 服务端（CloseCrab 仓库）去年底做过同样的事，方法照搬：现状依赖 → 目标分层 → 逐文件对照表 → 分批 → 分层检查。
 > 两端接口的正本在 CloseCrab 仓库 [`docs/livekit-cross-end-contract.md`](https://github.com/yangwhale/CloseCrab/blob/main/docs/livekit-cross-end-contract.md)，
@@ -30,7 +32,7 @@
     工程用的是 Xcode 16 的同步文件夹，目录里的文件自动进 target，工程文件只需改 12 条扩展 / 手表的成员例外路径。
   - **B 依赖倒置**（第 8～13 批）：一条反向依赖一批，真重构，碰热路径的要实机回归。
   - **C 切 target**（第 14 批起）：自下而上，某个模块向上的违规清零了才切成静态库，从此由编译器守边界。
-- **按搬迁表预演**：只搬不拆时，模块之间还有 **74 对违规（173 对文件）**。其中 50 对是 R1（`CCRoomSlot`），
+- **按搬迁表预演**：只搬不拆时，模块之间还有 **74 对违规（170 对文件）**。其中 50 对是 R1（`CCRoomSlot`），
   其余按第五节 R2～R11 分批消掉。
 - **验证**：能编译、能装机的只有一台 Mac。Linux 上能做的是纯逻辑：现有 74 个离线测试（docker `swift:6.2-noble`），
   外加本次实测的一条新关卡 —— **74 个只依赖 Foundation 的文件（约 2 万行）可以一起在 Linux 上通过类型检查**（第七节）。
@@ -378,7 +380,7 @@ Modules/CrabPlayback/
 
 ## 五、反向依赖清单
 
-按搬迁表预演（`python3 tools/arch-deps.py modules`），只搬不拆时还有 74 对模块违规、173 对文件。按根因分：
+按搬迁表预演（`python3 tools/arch-deps.py modules`），只搬不拆时还有 74 对模块违规、170 对文件（初稿写成 173，第 0 批用 `check` 复核为 170）。按根因分：
 
 | # | 依赖 | 文件对 | 根因 | 处理 | 批 |
 |---|---|---|---|---|---|
@@ -397,7 +399,7 @@ Modules/CrabPlayback/
 另有几对是搬迁表本身的取舍，拆文件时顺手消掉：`CCEndpoint` → `CCTokenError`（错误码挪进契约）、`CCChatType` → `deceptiveLink`（挪进 Foundation）、
 `CCZoomImage` → `CCFileImageCache`、`CloseCrabTokenSource` → `CCLocalStack`（本机版的密钥改由房间层注入给取票）。
 
-**每批做完跑一次预演，违规数只许降不许升。** 第 6 批以后把当时的违规写成基线（第八节），从此新增的反向依赖直接报出来。
+**每批做完跑一次 `python3 tools/arch-deps.py check`，违规只许降不许升。** 基线第 0 批已经生成（`docs/architecture-baseline.tsv`，第八节），新增的反向依赖直接报出来。
 
 ---
 
@@ -407,7 +409,7 @@ Modules/CrabPlayback/
 
 1. 从最新 `main` 切分支，**一批一天内合回**，避开有并行功能分支的时候（搬家和功能改动同时进行必然冲突）。
 2. 先 `git mv`，再拆，再改引用，分开 commit。commit message 写清是哪一批、哪条 R。
-3. Linux 上跑：`tools/arch-deps.py modules`（违规数不升）、离线测试全跑、纯 Foundation 文件整体类型检查（第七节）。
+3. Linux 上跑三道关卡（第七节）：`python3 tools/run-offline-tests.py`（和 `docs/test-baseline.md` 比，通过数不少）、`tools/typecheck-rules.sh`（0 错误）、`python3 tools/arch-deps.py check`（违规不比基线多）。
 4. Mac 上：编四个 target（主 App 的 iOS 和 macOS、手表、锁屏扩展），两端装机（**只覆盖安装，绝不卸载**，卸载会清掉设置和本地数据），跑本批的回归。
 5. 改文档：本文件第十节打勾；README 和 `docs/*.md`、`Tests/README.md` 里的旧路径当批改掉（`grep -rn "VoiceAgent/CloseCrab/<文件名>" README.md docs Tests tools`）。
 6. 一批单独可回滚：回滚就是 `git revert` 这一批的 commit。
@@ -418,7 +420,7 @@ Modules/CrabPlayback/
 
 | 批 | 内容 | 怎么验证 | 风险 |
 |---|---|---|---|
-| **0** | 准备，不碰 App 代码：本分支的 `tools/arch-deps.py` 和两份文档；加 `tools/run-offline-tests.sh`（解析每个测试头的依赖，**按文件名而不是路径**在仓库里找源文件，docker 里逐个编、逐个跑，汇总）；74 个测试头统一成这种写法，补齐 12 个没写跑法的；跑一遍记基线；把「纯 Foundation 文件整体类型检查」加进脚本。可选：CI 换一个 runner 规格再试一次编译（能排上就多了一道不依赖那台 Mac 的编译关） | Linux：全部离线测试 ＋ 整体类型检查 | 低 |
+| **0** | 准备，不碰 App 代码：本分支的 `tools/arch-deps.py` 和两份文档；加 `tools/run-offline-tests.py`（解析每个测试头的依赖，**按文件名而不是路径**在仓库里找源文件，docker 里逐个编、逐个跑，汇总）；74 个测试头统一成这种写法，补齐 12 个没写跑法的；跑一遍记基线；把「纯 Foundation 文件整体类型检查」加进脚本。可选：CI 换一个 runner 规格再试一次编译（能排上就多了一道不依赖那台 Mac 的编译关） | Linux：全部离线测试 ＋ 整体类型检查 | 低 |
 | **1** | 开发期代码归位：`Chat/Spike/`、`Chat/UITest/` → `VoiceAgent/DevOnly/`；`ChatView`、App 入口里对它们的引用包进 `#if DEBUG`（R10） | Mac 编译；iPhone 上带 `-ccUITest YES` 跑一遍界面回归，确认测试入口还在 | 低 |
 | **2** | 底层整文件搬：`CrabFoundation`、`CrabContract`、`CrabDesign`、`CrabVoiceCore`、`CrabFace`、`CrabActivityShared` 到 `VoiceAgent/Modules/`；改工程文件里手表和锁屏扩展的 12 条成员例外路径（一行一条，改完在 Xcode 里打开确认）；生成脚本改输出路径 | 四个 target 编译；两端装机冒烟：手表按住说话、锁屏卡片和灵动岛出现、活脸在动 | 低（路径错了编译期就报） |
 | **3** | 领域层整文件搬：`CrabTransport` 到 `CrabCards` 共 12 个模块，纯 `git mv` | 编译 ＋ 两端冒烟 ＋ 6.3 的短版（发一句语音、听到回复、暂停继续） | 低：一个模块里搬文件不改语义 |
@@ -455,12 +457,12 @@ Modules/CrabPlayback/
 
 | 在哪 | 能验什么 | 怎么做 |
 |---|---|---|
-| Linux（docker `swift:6.2-noble`） | 纯逻辑正确性；纯逻辑层有没有被界面 / LiveKit 污染 | ① 离线测试：第 0 批以后 `tools/run-offline-tests.sh`；之前照每个测试头的「跑法」手动跑。② **纯 Foundation 文件整体类型检查**（本次实测可行，见下）。③ `tools/arch-deps.py modules` 看违规数 |
+| Linux（docker `swift:6.2-noble`） | 纯逻辑正确性；纯逻辑层有没有被界面 / LiveKit 污染 | ① 离线测试：`python3 tools/run-offline-tests.py`（第 0 批加的，基线见 `docs/test-baseline.md`）。② **纯 Foundation 文件整体类型检查**（本次实测可行，见下）。③ `tools/arch-deps.py modules` 看违规数 |
 | Linux | 工程文件改得对不对 | 只能做文本检查：成员例外里的每条路径都指向存在的文件（`grep` 出路径逐个 `test -f`）。打不打得开只有 Xcode 说了算 |
 | 装机的 Mac | 编译、链接、签名、Santa、真机行为 | 四个 target 编译；两端覆盖安装；iPhone 上 XCUITest 界面回归；热路径批次跑 6.3 |
 | GitHub 托管 macOS | 编译 | 目前 runner 排不上（1.2）。第 0 批可选再试一次；能用的话每批 push 就能先知道编不编得过，不用等那台 Mac |
 
-**整体类型检查的实测**（2027-01-02）：把 76 个只 import Foundation 的文件放进一个目录，
+**整体类型检查的实测**（2027-01-02；第 0 批已做成 `tools/typecheck-rules.sh`，清单和排除原因写在脚本里）：把 76 个只 import Foundation 的文件放进一个目录，
 
 ```bash
 docker run --rm -v "$PWD":/w -w /w swift:6.2-noble \
@@ -479,11 +481,13 @@ docker run --rm -v "$PWD":/w -w /w swift:6.2-noble \
 python3 tools/arch-deps.py modules                                   # 按 docs/architecture-moves.tsv 预演，列模块依赖、环、违规
 python3 tools/arch-deps.py modules --edges 5                          # 每条违规列前 5 对文件和用到的名字
 python3 tools/arch-deps.py cycles                                     # 文件级环（搬家不改变它，R1～R5 做完才会变小）
+python3 tools/arch-deps.py check                                      # 和 docs/architecture-baseline.tsv 比，变多就退出 1（每批的关卡）
 ```
 
 - 分层规则在脚本顶部的 `LAYERS`、`SAME_LAYER_OK`。
 - A 阶段目录就是模块，预演和搬完以后的实际结果应该一致；搬完以后可以把脚本改成直接按 `Modules/<模块>/` 目录判定模块，不再读 tsv。
-- 第 6 批做完把当时的违规写成基线文件，之后只报基线以外的新违规；B 阶段每消掉一条就删基线里对应的行。
+- 基线文件 `docs/architecture-baseline.tsv`（第 0 批生成，74 对模块）。`python3 tools/arch-deps.py check` 出现基线以外的违规模块对、或总数变多就退出 1；B 阶段每消掉一条就跑 `check --update` 重写基线、和代码一起提交。
+- 搬迁表按 `old_path`、`new_path` 或**文件名**都能对上，所以 A 阶段 `git mv` 之后不用改表；拆出来的新文件要在表里加一行，否则 `check` 报「搬迁表缺」。
 - C 阶段切出来的 target 由编译器守边界，这个脚本只管还没切的部分。
 
 ---
@@ -505,7 +509,7 @@ python3 tools/arch-deps.py cycles                                     # 文件�
 
 | 批 | 状态 | 分支 / commit | 实际情况 |
 |---|---|---|---|
-| 0 | 未开始 | | |
+| 0 | 完成（Linux 部分） | `refactor/batch0-20270102` | 见下方「第 0 批」 |
 | 1 | 未开始 | | |
 | 2 | 未开始 | | |
 | 3 | 未开始 | | |
@@ -515,3 +519,15 @@ python3 tools/arch-deps.py cycles                                     # 文件�
 | 7 | 未开始 | | |
 | 8～13 | 未开始 | | |
 | 14 起 | 未开始 | | |
+
+### 第 0 批（2027-01-02）
+
+- `tools/run-offline-tests.py`：自动发现 `Tests/*.swift`，按测试头的 `// deps:`（只写文件名）在仓库里找源文件，docker 里逐个编、逐个跑。
+  74 个测试头全部统一成这种写法，写死 `VoiceAgent/CloseCrab/…` 的旧跑法删掉。
+  **基线：72 通过（含 1 个基准程序）、0 失败、2 个需要 Mac**（`CCDeviceAuthRulesTests`、`CCFileShareRulesTests`，用 CryptoKit）。详见 `docs/test-baseline.md`。
+  顺带查出 6 个测试头的依赖早已过期（`CCChatSyncRules` 后来用上了 `CCReactionRules`），照原跑法编不过；已补。
+- `tools/typecheck-rules.sh`：74 个纯 Foundation 文件（20,802 行）一起 `swiftc -typecheck`，**0 错误**；排除 `CCEndpoint`、`CCPTTPause`（原因在脚本头）。
+  清单按文件名找，搬目录不用改；新的纯 Foundation 文件不在清单里会提醒。
+- `tools/arch-deps.py check` ＋ `docs/architecture-baseline.tsv`：**74 对模块违规（170 对文件）** 为基线。搬迁表改成按文件名也能对上。
+- `tools/linux-shims/`：Linux 上补 `zlib`、`CoreGraphics` 两个模块，让 `CCMotionCaptureRules`、`CCPhoneTextView` 的测试能在 Linux 跑。
+- 没做：CI 换 runner 重试（可选项，要在 GitHub 上操作，留给有 Mac / 仓库设置权限的人）；Mac 上跑那 2 个需要 Mac 的测试。

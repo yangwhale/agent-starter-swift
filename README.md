@@ -67,6 +67,19 @@ Bundle id 是 `com.higcp.closecrab.voice`，没被占用过，自动签名应该
 新增的文件都在 `VoiceAgent/CloseCrab/` 下面，工程用的是 Xcode 16 的
 `PBXFileSystemSynchronizedRootGroup`，目录里的 `.swift` 自动进 target，不用手动加。
 
+## 开发者：怎么跑离线测试和检查
+
+没有 Xcode 也能验纯逻辑（Linux 要有 docker，自动用 `swift:6.2-noble` 镜像；macOS 直接用本机工具链）：
+
+```bash
+python3 tools/run-offline-tests.py   # 全部离线测试（Tests/ 下每个文件一个程序），汇总通过 / 失败 / 需要 Mac
+tools/typecheck-rules.sh             # 只依赖 Foundation 的源文件一起类型检查，不许有错
+python3 tools/arch-deps.py check     # 分层违规不比 docs/architecture-baseline.tsv 多
+```
+
+当前基线见 [`docs/test-baseline.md`](docs/test-baseline.md)。测试文件头怎么写见 [`Tests/README.md`](Tests/README.md)，
+代码结构和分批搬家计划见 [`docs/architecture.md`](docs/architecture.md)。
+
 ## 第一次运行要填什么
 
 只有**一项**必填：抽屉左上角齿轮 → 共享密钥。
