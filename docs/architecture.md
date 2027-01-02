@@ -511,8 +511,8 @@ python3 tools/arch-deps.py check                                      # 和 docs
 |---|---|---|---|
 | 0 | 完成（已合入 `main`） | `refactor/batch0-20270102`（随 `aee0d1c` 合入） | 见下方「第 0 批」；2 个 `needs-mac` 于第 1 批在 Mac 补齐 |
 | 1 | 完成（已合入 `main`，待实机交互冒烟） | `refactor/batch1-20270102`（ff `7481712..aee0d1c`） | 删旧聊天页与第 0 步原型、去 visionOS、删 `BroadcastExtension`、CI 换 `xcode-27` 试跑（含 A2UI 外链图放大 `aee0d1c`）；见下方「第 1 批」 |
-| 2 | 完成（待实机交互冒烟） | `refactor/batch2-20270102`（`3d27de8`、`36e3e84` 等） | 底层 6 个模块共 46 个文件 `git mv` 至 `VoiceAgent/Modules/`，更新工程 12 条成员例外与旧路径文档；见下方「第 2 批」 |
-| 3 | 未开始 | | |
+| 2 | 完成（已合入 `main`，待实机交互冒烟） | `refactor/batch2-20270102`（ff `aee0d1c..35548ba`） | 底层 6 个模块共 46 个文件 `git mv` 至 `VoiceAgent/Modules/`，更新工程 12 条成员例外与旧路径文档；见下方「第 2 批」 |
+| 3 | 完成（待实机短版音频冒烟） | `refactor/batch3-20270102`（`ec2c1f7`、`fff83d0` 等） | 领域层 12 个模块（`CrabTransport`～`CrabCards`）共 98 个文件 `git mv` 至 `VoiceAgent/Modules/`，更新生成脚本输出路径与旧路径文档；见下方「第 3 批」 |
 | 4 | 未开始 | | |
 | 5 | 未开始 | | |
 | 6 | 未开始 | | |
@@ -560,6 +560,24 @@ python3 tools/arch-deps.py check                                      # 和 docs
   - `tools/typecheck-rules.sh`：纳入 **75 个文件（20,900 行）**，排除 2 个（`CCEndpoint.swift`、`CCPTTPause.swift`），**0 错误**。
   - `python3 tools/run-offline-tests.py`：**75/75 通过**（含基准程序 1 个，失败 0、编不过 0、需要 Mac 0）。
 - **安装（覆盖安装，未卸载）**：
-  - iPhone 17 Pro Max：14 个 Mach-O + 4 个 bundle 验签通过（Team `EQHXZ8M8AV`，`PlugIns/` 仅剩 `CloseCrabActivity.appex`，内嵌 `CloseCrabWatch.app` 与 `CloseCrabWatchWidget.appex`），启动后 `VoiceAgent`（PID `61989`）与 `CloseCrabActivity.appex`（PID `61990` / `61993`）均存活；Apple Watch Ultra 查见 `com.higcp.closecrab.voice.watchkitapp` `1.0 (1)`。
+  - iPhone 17 Pro Max：14 个 Mach-O + 4 个 bundle 验签通过（企业开发证书，`PlugIns/` 仅剩 `CloseCrabActivity.appex`，内嵌 `CloseCrabWatch.app` 与 `CloseCrabWatchWidget.appex`），启动后 `VoiceAgent`（PID `61989`）与 `CloseCrabActivity.appex`（PID `61990` / `61993`）均存活；Apple Watch Ultra 查见手表端 `1.0 (1)`。
   - Mac：`/Applications/CloseCrab.app` `rsync` 覆盖（保持 ad-hoc 未签名，启动壳 SHA-256 一致），启动后进程（PID `43882`）存活。
   - 手表按住说话、锁屏卡片 / 灵动岛视觉、活脸动画与按住说话语音回复待真机人工交互确认。
+
+### 第 3 批（2027-01-02）
+
+从 `main`（`35548ba`）切出 `refactor/batch3-20270102`，按第六节将领域层 12 个模块整文件迁入 `VoiceAgent/Modules/`（不改逻辑、不改类型名）：
+
+- **纯 `git mv`（`ec2c1f7`）**：共 **98 个文件**（98/98 100% 重命名，`+0/-0`）：`CrabTransport`（4）、`CrabAudio`（9）、`CrabChat`（31）、`CrabPlayback`（14）、`CrabFiles`（11）、`CrabLecture`（2）、`CrabLiveActivity`（2）、`CrabLocation`（2）、`CrabRooms`（8）、`CrabVoiceInput`（8）、`CrabWatchLink`（1）、`CrabCards`（6）。
+- **生成脚本与引用路径（`fff83d0`）**：更新 `tools/generate-emoji-catalog.py`（`CCEmojiData.swift`）与 `tools/generate-witty-tips.py`（`CCWittyTips.swift`）输出路径至 `VoiceAgent/Modules/CrabChat/Rules/`；同步 `THIRD_PARTY_LICENSES/highlight.js-BSD-3-Clause.txt`、`README.md`、`docs/sidebar-design.md`、`docs/power-background-2026-12.md`、`docs/chat-redesign-and-local-replay-2026-12.md` 及 `CCLocationRules.swift` 文档注释（`+14/-14`）。
+- **验证**：
+  - iOS 构建（`-scheme VoiceAgent -destination 'generic/platform=iOS'`）：通过，覆盖 `VoiceAgent`、`CloseCrabActivity`、`CloseCrabWatch`、`CloseCrabWatchWidget`。
+  - macOS 构建（`-scheme VoiceAgent -destination 'platform=macOS'`）：通过，启动壳 `Contents/MacOS/VoiceAgent` SHA-256 保持 `6f4a7b8674baa5a77bc10e99f755071617123d059dc70a21f3341c7cdde38cc7` 不变。
+  - `python3 tools/arch-deps.py check`：违规模块对 **72 条**（168 对文件；文件 228 个，搬迁表缺 0 个），新增 0、消掉 0。
+  - `tools/typecheck-rules.sh`：纳入 **75 个文件（20,900 行）**，排除 2 个（`CCEndpoint.swift`、`CCPTTPause.swift`），**0 错误**。
+  - `python3 tools/run-offline-tests.py`：**75/75 通过**（含基准程序 1，失败 0、编不过 0、需要 Mac 0）。
+- **安装（覆盖安装，未卸载）**：
+  - iPhone 17 Pro Max：14 个 Mach-O + 4 个 bundle 验签通过，`VoiceAgent`（PID `62226`）与 `CloseCrabActivity.appex`（PID `62229` / `62232`）存活；Apple Watch 同步列表本次 `devicectl` 返回空（内嵌手表与表盘扩展已随包验签）。
+  - Mac：`/Applications/CloseCrab.app` `rsync` 覆盖（保持 ad-hoc 未签名，启动壳 SHA-256 一致），PID `57757` 存活。
+  - `tommy` 日志确认双端于 `19:40:35` 与 `19:40:59` 重连并完成 `cc.history` 补拉，0 `ERROR` / 0 `WARNING`。
+  - 6.3 短版语音交互（发一句语音、听到回复、暂停再继续）待真机人工确认。
