@@ -32,8 +32,8 @@ Fork 自 [livekit-examples/agent-starter-swift](https://github.com/livekit-examp
 
 | 文件 | 改动 |
 |---|---|
-| `VoiceAgent/CloseCrab/CCStore.swift` | 新增。服务器地址 / 信令覆盖 / 房间缓存进 UserDefaults，共享密钥进 Keychain |
-| `VoiceAgent/CloseCrab/CCEndpoint.swift` | 新增。地址拼装 + HMAC 签名，两个调用方共用一份 |
+| `VoiceAgent/Modules/CrabFoundation/Rules/CCStore.swift` | 新增。服务器地址 / 信令覆盖 / 房间缓存进 UserDefaults，共享密钥进 Keychain |
+| `VoiceAgent/Modules/CrabContract/Rules/CCEndpoint.swift` | 新增。地址拼装 + HMAC 签名，两个调用方共用一份 |
 | `VoiceAgent/CloseCrab/CCRoomDirectory.swift` | 新增。拉 `/api/rooms`，本地只留一份缓存垫底 |
 | `VoiceAgent/CloseCrab/CCRoomListView.swift` | 新增。房间抽屉，会话中途可切 |
 | `VoiceAgent/CloseCrab/CloseCrabTokenSource.swift` | 新增。向 `/api/token?room=<bot>` 要 token，每次现读当前房间 |
@@ -61,7 +61,7 @@ Fork 自 [livekit-examples/agent-starter-swift](https://github.com/livekit-examp
 Bundle id 是 `com.higcp.closecrab.voice`，没被占用过，自动签名应该能直接建出来。
 部署目标 iOS 18 / macOS 15。
 
-新增的文件都在 `VoiceAgent/CloseCrab/` 下面，工程用的是 Xcode 16 的
+新增的文件主要在 `VoiceAgent/Modules/`（底层 6 个模块已迁入）与 `VoiceAgent/CloseCrab/` 下面，工程用的是 Xcode 16 的
 `PBXFileSystemSynchronizedRootGroup`，目录里的 `.swift` 自动进 target，不用手动加。
 
 ## 开发者：怎么跑离线测试和检查
@@ -123,12 +123,12 @@ ViewBuilder 那些得到 Xcode 里才知道。
 
 ```bash
 git fetch upstream
-git merge upstream/main    # 改动集中在 VoiceAgent/CloseCrab/，冲突面很小
+git merge upstream/main    # 改动集中在 VoiceAgent/CloseCrab/ 与 VoiceAgent/Modules/，冲突面很小
 ```
 
 ## 第三方
 
-bot「活脸」（`VoiceAgent/CloseCrab/CCFace*.swift`）的眼睛轮廓、眼皮切法、头饰、
+bot「活脸」（`VoiceAgent/Modules/CrabFace/`）的眼睛轮廓、眼皮切法、头饰、
 动作节奏移植自别人的作品，**许可跟本仓库的 MIT 不同**：
 
 | 来源 | 用在哪 | 许可 | 全文 |

@@ -17,7 +17,7 @@
 # 预计时长（默认 4 组、BG 10、冷却 2）：前置约 3 分钟 ＋ S0 约 13 分钟 ＋ 其余每组约 15 分钟（摆场景 1–2.5 ＋ 等 0.5 ＋ 录 10
 #   ＋ 查 0.5 ＋ 冷却 2.5）× 3 − 最后一组不冷却 2.5 ＋ 收尾汇总约 5 分钟 ≈ 63–68 分钟；加 S7-dual ≈ 80 分钟。
 #
-# 场景（App 侧参数见 VoiceAgent/CloseCrab/CCPowerTest.swift；测试见 UITests/CCChatUITests/CCPowerUITests.swift）：
+# 场景（App 侧参数见 VoiceAgent/Modules/CrabFoundation/Rules/CCPowerTest.swift；测试见 UITests/CCChatUITests/CCPowerUITests.swift）：
 #   S0        App 不运行（底数）
 #   S7        连服务端名单里全部房间（-ccPowerRooms all）
 #   S1        只连当前房间（-ccPowerRooms active）

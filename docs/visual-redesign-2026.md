@@ -27,7 +27,7 @@
 <a name="一现状诊断"></a>
 ## 一、现状诊断：为什么现在"太low"
 
-我读了现有代码（`VoiceAgent/Helpers/CCTheme.swift`、`Assets.xcassets/Colors/*`、`CCHoldToTalk.swift`、`CCRoomTileRow.swift`、`CCRootView.swift`、`Media/AgentView.swift`），"low" 不是错觉，有四个可定位的技术原因。
+我读了现有代码（`VoiceAgent/Modules/CrabDesign/Views/CCTheme.swift`、`Assets.xcassets/Colors/*`、`CCHoldToTalk.swift`、`CCRoomTileRow.swift`、`CCRootView.swift`、`Media/AgentView.swift`），"low" 不是错觉，有四个可定位的技术原因。
 
 ### 1. 深色模式几乎是纯黑，直接让 Liquid Glass 失效
 

@@ -11,7 +11,7 @@ import XCTest
 /// - `CC_POWER_DUAL`：1 ＝ 关掉单 PeerConnection
 /// - `CC_POWER_SNAP`：快照名（pre / post）
 ///
-/// App 侧的启动参数见 `VoiceAgent/CloseCrab/CCPowerTest.swift`：`-ccPowerTest YES` 时 App **不写**任何房间 / 休眠设置，
+/// App 侧的启动参数见 `VoiceAgent/Modules/CrabFoundation/Rules/CCPowerTest.swift`：`-ccPowerTest YES` 时 App **不写**任何房间 / 休眠设置，
 /// 所以不存在「测完恢复」这一步；`testPowerSnapshot` 在测前测后各读一次持久化原值，脚本比对两次是否一字不差。
 final class CCPowerUITests: XCTestCase {
     private let hostBundleID = "com.higcp.closecrab.uitesthost"

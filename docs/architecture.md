@@ -509,9 +509,9 @@ python3 tools/arch-deps.py check                                      # 和 docs
 
 | 批 | 状态 | 分支 / commit | 实际情况 |
 |---|---|---|---|
-| 0 | 完成（Linux + Mac 补跑） | `refactor/batch0-20270102` | 见下方「第 0 批」；2 个 `needs-mac` 于第 1 批在 Mac 补齐 |
-| 1 | 完成（待实机交互冒烟） | `refactor/batch1-20270102` | 删旧聊天页与第 0 步原型、去 visionOS、删 `BroadcastExtension`、CI 换 `xcode-27` 试跑；见下方「第 1 批」 |
-| 2 | 未开始 | | |
+| 0 | 完成（已合入 `main`） | `refactor/batch0-20270102`（随 `aee0d1c` 合入） | 见下方「第 0 批」；2 个 `needs-mac` 于第 1 批在 Mac 补齐 |
+| 1 | 完成（已合入 `main`，待实机交互冒烟） | `refactor/batch1-20270102`（ff `7481712..aee0d1c`） | 删旧聊天页与第 0 步原型、去 visionOS、删 `BroadcastExtension`、CI 换 `xcode-27` 试跑（含 A2UI 外链图放大 `aee0d1c`）；见下方「第 1 批」 |
+| 2 | 完成（待实机交互冒烟） | `refactor/batch2-20270102`（`3d27de8`、`36e3e84` 等） | 底层 6 个模块共 46 个文件 `git mv` 至 `VoiceAgent/Modules/`，更新工程 12 条成员例外与旧路径文档；见下方「第 2 批」 |
 | 3 | 未开始 | | |
 | 4 | 未开始 | | |
 | 5 | 未开始 | | |
@@ -545,3 +545,21 @@ python3 tools/arch-deps.py check                                      # 和 docs
   - `Build (iOS)`（`xcode-27`）：排队 10m05s、编译 4m32s → **通过**（日志确认含 `CloseCrabActivity`、`CloseCrabWatch`、`CloseCrabWatchWidget`）。
   - `Build (macOS)`（`xcode-27`）：排队 10m18s、编译 4m13s → **通过**。
   - `Lint`（未改，仍 `macos-latest`）：排队 15m00s 后 `cancelled`（`The job was not acquired by Runner of type hosted even after multiple attempts`，同 2026-12-07 报错）。
+
+### 第 2 批（2027-01-02）
+
+先将 `refactor/batch1-20270102`（含第 0 批与已装机的 A2UI 外链图放大 `aee0d1c`）快进合入 `main`（`7481712..aee0d1c`，合前在 Mac 复跑四 target 编译与三道检查均通过），再从 `main` 切出 `refactor/batch2-20270102` 执行底层 6 个模块搬迁（不改逻辑、不改类型名）：
+
+- **纯 `git mv`（`3d27de8`）**：按 `docs/architecture-moves.tsv` 整文件迁入 `VoiceAgent/Modules/` 共 **46 个文件**（46/46 100% 重命名，`0 insertions / 0 deletions`）：`CrabFoundation`（6）、`CrabContract`（4）、`CrabDesign`（22）、`CrabVoiceCore`（5）、`CrabFace`（6）、`CrabActivityShared`（3）。
+- **工程例外与工具路径（`36e3e84`）**：更新 `VoiceAgent.xcodeproj/project.pbxproj` 中 12 条 `PBXFileSystemSynchronizedBuildFileExceptionSet` `membershipExceptions`（`CloseCrabWatch` 2 条、`CloseCrabActivity` 10 条，一行一条）；同步更新 `tools/facebench/swift/build.sh` 与 `tools/facebench/tools/port_render.py` 中的 `CCPresence` / `CCFace*` 路径。经 `plutil -lint`、`xcodebuild -list -skipPackagePluginValidation` 与四 target 编译确认工程解析正常（未弹窗打开 Xcode GUI）。`tools/generate-emoji-catalog.py`（`CCEmojiData.swift`）与 `tools/generate-witty-tips.py`（`CCWittyTips.swift`）均属 `CrabChat`（第 3 批），本批未迁、保持不变。
+- **文档与注释旧路径（本提交）**：更新 `README.md`、`Tests/README.md`、`UITests/CCChatUITests/CCPowerUITests.swift`、`UITests/run-power-ab.sh`、`docs/visual-redesign-2026.md` 中的已迁文件路径，并补齐本节记录；`Tests/CCStepsTabsTests.swift:298` 为历史日志夹具字符串，保留不动。
+- **验证**：
+  - iOS 构建（`-scheme VoiceAgent -destination 'generic/platform=iOS'`）：通过，覆盖 `VoiceAgent`、`CloseCrabActivity`、`CloseCrabWatch`、`CloseCrabWatchWidget`。
+  - macOS 构建（`-scheme VoiceAgent -destination 'platform=macOS'`）：通过，启动壳 `Contents/MacOS/VoiceAgent` SHA-256 保持 `6f4a7b8674baa5a77bc10e99f755071617123d059dc70a21f3341c7cdde38cc7` 不变。
+  - `python3 tools/arch-deps.py check`：违规模块对 **72 条**（168 对文件；文件 228 个，搬迁表缺 0 个），新增 0、消掉 0，基线无需改动。
+  - `tools/typecheck-rules.sh`：纳入 **75 个文件（20,900 行）**，排除 2 个（`CCEndpoint.swift`、`CCPTTPause.swift`），**0 错误**。
+  - `python3 tools/run-offline-tests.py`：**75/75 通过**（含基准程序 1 个，失败 0、编不过 0、需要 Mac 0）。
+- **安装（覆盖安装，未卸载）**：
+  - iPhone 17 Pro Max：14 个 Mach-O + 4 个 bundle 验签通过（Team `EQHXZ8M8AV`，`PlugIns/` 仅剩 `CloseCrabActivity.appex`，内嵌 `CloseCrabWatch.app` 与 `CloseCrabWatchWidget.appex`），启动后 `VoiceAgent`（PID `61989`）与 `CloseCrabActivity.appex`（PID `61990` / `61993`）均存活；Apple Watch Ultra 查见 `com.higcp.closecrab.voice.watchkitapp` `1.0 (1)`。
+  - Mac：`/Applications/CloseCrab.app` `rsync` 覆盖（保持 ad-hoc 未签名，启动壳 SHA-256 一致），启动后进程（PID `43882`）存活。
+  - 手表按住说话、锁屏卡片 / 灵动岛视觉、活脸动画与按住说话语音回复待真机人工交互确认。

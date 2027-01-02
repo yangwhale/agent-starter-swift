@@ -4,7 +4,7 @@
 能离线验证的只有纯逻辑，所以规则尽量往只依赖 Foundation 的文件里塞：
 写在 View 里的东西，在真机跑之前没有任何人能说它对不对。
 
-目前三个被测文件，都在 `VoiceAgent/CloseCrab/` 下：
+被测文件分布在 `VoiceAgent/Modules/` 与 `VoiceAgent/CloseCrab/` 下（按文件名查找，详见 [`docs/test-baseline.md`](../docs/test-baseline.md)）：
 
 | 被测 | 测试 | 条数 | 覆盖什么 |
 |---|---|---|---|
@@ -274,7 +274,7 @@ r8 对照坐实：App 自己往输入框插字再发（H）、只许苹果键盘
 手机插在 Mac 上、解锁一次之后不用人碰：脚本按场景逐个「冷启动 App（带 `-ccPowerTest` 参数）→ 等房间全连上 →
 把黑屏 host（`CCChatUITestHost -ccPowerHold YES`：全黑、关自动锁屏）拉到前台让 App 进后台 → xctrace 录 10 分钟 →
 看 App 是否被挂起 → 冷却」，最后汇总 `summary.md`。测试在 `UITests/CCChatUITests/CCPowerUITests.swift`，
-App 侧参数在 `VoiceAgent/CloseCrab/CCPowerTest.swift`，每分钟打点在 `CCPowerMeter.swift`，汇总脚本 `UITests/power_summary.py`。
+App 侧参数在 `VoiceAgent/Modules/CrabFoundation/Rules/CCPowerTest.swift`，每分钟打点在 `CCPowerMeter.swift`，汇总脚本 `UITests/power_summary.py`。
 
 - **为什么不锁屏**：锁了要密码，后面的场景就没人能解锁。屏幕一直亮着（黑屏），读数里带一份「屏幕亮着」的系统底噪，各场景相同、对比时抵掉；跟「真锁屏」的差别靠可选的最后一组 `WITH_LOCK=1`（S7-lock）补。
 - **不改用户设置**：`-ccPowerTest YES` 时 `CCStore` 的房间勾选 / 当前房间 / 闲置时长 / 静音名单 setter 一律不写，读按参数覆盖。不用 `-cc.onlineRooms` 这种参数域覆盖 —— 参数域只管读，App 一写就把临时值落进持久域。测前测后各拍一次持久化原值（`testPowerSnapshot`）比对。
