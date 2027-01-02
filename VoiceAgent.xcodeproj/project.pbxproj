@@ -373,8 +373,8 @@
 		CC2B00000000000000000006 /* Exceptions for "VoiceAgent" folder in "CloseCrabWatch" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
-				CloseCrab/CCVoiceNoteRules.swift,
-				CloseCrab/CCWatchProtocol.swift,
+				Modules/CrabVoiceCore/Rules/CCVoiceNoteRules.swift,
+				Modules/CrabVoiceCore/Rules/CCWatchProtocol.swift,
 			);
 			target = CC2B0000000000000000000B /* CloseCrabWatch */;
 		};
@@ -388,16 +388,16 @@
 		CC1A00000000000000000007 /* Exceptions for "VoiceAgent" folder in "CloseCrabActivity" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
-				CloseCrab/CCFaceGlyph.swift,
-				CloseCrab/CCFaceGrokEyes.swift,
-				CloseCrab/CCFaceMood.swift,
-				CloseCrab/CCFaceMotion.swift,
-				CloseCrab/CCLiveActivityAttributes.swift,
-				CloseCrab/CCLiveActivityState.swift,
-				CloseCrab/CCMetalGlow.swift,
-				CloseCrab/CCPresence.swift,
-				CloseCrab/CCQuickReply.swift,
-				Helpers/CCColorPrimitives.swift,
+				Modules/CrabFace/Views/CCFaceGlyph.swift,
+				Modules/CrabFace/Rules/CCFaceGrokEyes.swift,
+				Modules/CrabFace/Rules/CCFaceMood.swift,
+				Modules/CrabFace/Rules/CCFaceMotion.swift,
+				Modules/CrabActivityShared/Live/CCLiveActivityAttributes.swift,
+				Modules/CrabActivityShared/Rules/CCLiveActivityState.swift,
+				Modules/CrabDesign/Views/CCMetalGlow.swift,
+				Modules/CrabDesign/Rules/CCPresence.swift,
+				Modules/CrabActivityShared/Rules/CCQuickReply.swift,
+				Modules/CrabDesign/Views/CCColorPrimitives.swift,
 			);
 			target = CC1A0000000000000000000B /* CloseCrabActivity */;
 		};
