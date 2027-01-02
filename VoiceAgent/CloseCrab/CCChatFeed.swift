@@ -7,13 +7,6 @@ import Observation
     import UIKit
 #endif
 
-/// 新聊天页的开关（设计稿 CloseCrab docs/app-chat-pipeline-design.md）。默认开；出事时回老界面：
-/// 启动参数 `-cc.chatPipelineOff YES`，或 `defaults write <bundle id> cc.chatPipelineOff -bool YES`。
-/// 读一次、整个进程不变（Session 建的时候要定用不用 SDK 默认接收器）。
-enum CCChatPipeline {
-    static let enabled: Bool = !UserDefaults.standard.bool(forKey: "cc.chatPipelineOff")
-}
-
 /// 仓库（`CCChatStore`）和 LiveKit 之间的那一层：**所有入口都写进仓库，界面只读仓库**（§1）。
 ///
 /// - 实时：自己注册 `lk.transcription` 的处理器（Session 建时传 `receivers: []`，不用 SDK 默认接收器，R16），
@@ -69,7 +62,6 @@ final class CCChatFeed {
         load()
         store.onChange = { [weak self] changes in self?.changed(changes) }
         Self.registry[roomName] = self
-        guard CCChatPipeline.enabled else { return }
         let handler = Self.makeHandler(roomName)
         Task {
             do {
@@ -191,7 +183,7 @@ final class CCChatFeed {
 
     /// 单行按需拉取（例如实时 `show` 表格卡补拿完整 `stage.table`）；失败静默，已有完整卡片不被 `ui_trimmed` 覆盖。
     func fetchLine(_ id: String) {
-        guard CCChatPipeline.enabled, !id.isEmpty, room.remoteParticipants[target] != nil else { return }
+        guard !id.isEmpty, room.remoteParticipants[target] != nil else { return }
         Task { @MainActor [weak self] in
             guard let self, let d = try? await self.rpc("cc.line.get", ["id": id]),
                   d["status"] as? String == "line",
@@ -205,7 +197,7 @@ final class CCChatFeed {
 
     /// 补拉一次。正在拉 ⇒ 记下来，跑完再补跑一次（不丢触发，G9）。
     func sync(reason: String) {
-        guard CCChatPipeline.enabled, room.remoteParticipants[target] != nil else { return }
+        guard room.remoteParticipants[target] != nil else { return }
         if syncing { syncAgain = true; return }
         syncing = true
         Task { @MainActor in

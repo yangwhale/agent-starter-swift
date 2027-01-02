@@ -6,7 +6,6 @@
 	objects = {
 /* Begin PBXBuildFile section */
 		AA0000010000000000000001 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000001 /* App.swift */; };
-		AA0000020000000000000002 /* CCSpikeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000020000000000000002 /* CCSpikeUITests.swift */; };
 		AA0000050000000000000005 /* CCChatUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000050000000000000005 /* CCChatUITests.swift */; };
 		AA0000060000000000000006 /* CCUITestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000060000000000000006 /* CCUITestSupport.swift */; };
 		AA0000070000000000000007 /* CCPowerUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000070000000000000007 /* CCPowerUITests.swift */; };
@@ -24,7 +23,6 @@
 
 /* Begin PBXFileReference section */
 		BB0000010000000000000001 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
-		BB0000020000000000000002 /* CCSpikeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CCSpikeUITests.swift; sourceTree = "<group>"; };
 		BB0000050000000000000005 /* CCChatUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CCChatUITests.swift; sourceTree = "<group>"; };
 		BB0000060000000000000006 /* CCUITestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CCUITestSupport.swift; sourceTree = "<group>"; };
 		BB0000070000000000000007 /* CCPowerUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CCPowerUITests.swift; sourceTree = "<group>"; };
@@ -55,7 +53,7 @@
 		};
 		GG0000030000000000000003 /* CCChatUITests */ = {
 			isa = PBXGroup;
-			children = (BB0000060000000000000006 /* CCUITestSupport.swift */, BB0000050000000000000005 /* CCChatUITests.swift */, BB0000020000000000000002 /* CCSpikeUITests.swift */, BB0000070000000000000007 /* CCPowerUITests.swift */,);
+			children = (BB0000060000000000000006 /* CCUITestSupport.swift */, BB0000050000000000000005 /* CCChatUITests.swift */, BB0000070000000000000007 /* CCPowerUITests.swift */,);
 			path = CCChatUITests;
 			sourceTree = "<group>";
 		};
@@ -140,7 +138,7 @@
 		SS0000020000000000000002 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (AA0000060000000000000006 /* CCUITestSupport.swift in Sources */, AA0000050000000000000005 /* CCChatUITests.swift in Sources */, AA0000020000000000000002 /* CCSpikeUITests.swift in Sources */, AA0000070000000000000007 /* CCPowerUITests.swift in Sources */,);
+			files = (AA0000060000000000000006 /* CCUITestSupport.swift in Sources */, AA0000050000000000000005 /* CCChatUITests.swift in Sources */, AA0000070000000000000007 /* CCPowerUITests.swift in Sources */,);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */

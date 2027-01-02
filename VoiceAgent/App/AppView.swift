@@ -117,11 +117,7 @@ struct AppView: View {
     /// - 播放条排在输入框正上方（不再浮在底部盖住输入框）。
     @ViewBuilder
     private func chatStack() -> some View {
-        if CCChatPipeline.enabled {
-            pipelineChatStack()
-        } else {
-            legacyChatStack()
-        }
+        pipelineChatStack()
     }
 
     /// 新聊天页（`feat/chat-pipeline`）：列表只读 `CCChatFeed` 的仓库；iOS 上输入栏交给列表托管、钉在键盘上。
@@ -141,40 +137,6 @@ struct AppView: View {
         .modifier(ChatTopEdge(crisp: inlineQuickReply != nil))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         #if os(iOS) || os(macOS)
-        .modifier(CCAttachDropTarget(sender: slot.attach, botName: CCBotName.display(slot.name), enabled: !attachDropOuter))
-        #endif
-    }
-
-    private func legacyChatStack() -> some View {
-        VStack(spacing: 0) {
-            ChatView()
-                // 手机全屏聊天页（有 inlineQuickReply 的那种）照微信：上沿是一条明确的分隔线，
-                // 不要渐隐、不要 iOS 26 的滚动边缘模糊（Chris 2026-12-08 17:07：上沿要跟下沿对称）。
-                .modifier(ChatTopEdge(crisp: inlineQuickReply != nil))
-                // **显式声明「剩下的空间归我」**（理由见 `wideInteractions`）。
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                #if os(iOS)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    keyboardFocus = false
-                    // 输入框是 UIKit 的（`CCPhoneTextView`），`@FocusState` 收不了它的键盘，直接让第一响应者下台。
-                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                }
-                #endif
-            if let presence = inlineQuickReply {
-                CCQuickReplyBar(slot: slot, presence: presence, compact: true)
-                    .padding(.horizontal, 4 * .grid)
-            } else {
-                // 手机全屏聊天页的播放控制挂在最后一条回复的气泡上（`ChatView.playbackControls`），
-                // 这里不再浮一条；宽屏仍用这条。
-                playbackBar
-            }
-            ChatInputView(keyboardFocus: _keyboardFocus)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        #if os(iOS) || os(macOS)
-        // 把文件 / 图片拖进聊天区（含输入框）就进附件托盘（附件第一期，设计 §4.1：Mac、iPad）。
-        // 宽屏外层（整个聊天页含标题栏）已经挂了一份时让位（`ccAttachDropOuter`）。
         .modifier(CCAttachDropTarget(sender: slot.attach, botName: CCBotName.display(slot.name), enabled: !attachDropOuter))
         #endif
     }

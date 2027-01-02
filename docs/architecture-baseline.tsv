@@ -19,7 +19,6 @@ CrabChatUI	CrabLectureUI	3
 CrabChatUI	CrabRoomList	2
 CrabChatUI	CrabSettings	1
 CrabChatUI	CrabSidebar	2
-CrabChatUI	DevOnly	1
 CrabContract	CrabTransport	1
 CrabDesign	CrabAppShell	2
 CrabDesign	CrabCards	1
@@ -43,7 +42,6 @@ CrabFoundation	CrabRooms	1
 CrabFoundation	CrabTransport	1
 CrabGestureCore	CrabAppShell	2
 CrabGestureCore	CrabAudio	3
-CrabGestureCore	CrabChat	1
 CrabGestureCore	CrabDiagnostics	1
 CrabGestureCore	CrabPlayback	2
 CrabGestureCore	CrabVoiceInput	2

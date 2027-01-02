@@ -539,23 +539,21 @@ struct CCMacChatHeader: View {
                 .help(Text(verbatim: localMedia.isMicrophoneEnabled ? "挂断语音通话" : "语音通话"))
             }
 
-            if CCChatPipeline.enabled {
-                Button {
-                    #if os(macOS)
-                    CCProjector.shared.openRoomStage(slot: slot, environment: environment)
-                    #else
-                    CCPhoneProjector.openRoomStage(slot: slot, environment: environment)
-                    #endif
-                } label: {
-                    Image(systemName: "rectangle.on.rectangle")
-                        .font(.system(size: 16, weight: .regular))
-                        .foregroundStyle(CCMacLook.icon)
-                        .ccHitArea(CCHitRules.Header.layout, hover: true)
-                }
-                .buttonStyle(.plain)
-                .help(Text(verbatim: "打开讲课画板"))
-                .accessibilityLabel(Text(verbatim: "打开讲课画板"))
+            Button {
+                #if os(macOS)
+                CCProjector.shared.openRoomStage(slot: slot, environment: environment)
+                #else
+                CCPhoneProjector.openRoomStage(slot: slot, environment: environment)
+                #endif
+            } label: {
+                Image(systemName: "rectangle.on.rectangle")
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(CCMacLook.icon)
+                    .ccHitArea(CCHitRules.Header.layout, hover: true)
             }
+            .buttonStyle(.plain)
+            .help(Text(verbatim: "打开讲课画板"))
+            .accessibilityLabel(Text(verbatim: "打开讲课画板"))
 
             // 点击区在 label 上撑（`inHeader`）：plain 风格按钮外层 frame / contentShape 管不到点击区。
             CCChatMenu(rooms: rooms, slot: slot, localMedia: localMedia, inHeader: true)
@@ -744,16 +742,12 @@ struct CCMacComposer: View {
     }
 
     private func sendLocationMessage(_ message: String) {
-        if CCChatPipeline.enabled {
-            _ = slot.feed.send(text: message, quote: nil)
-            return
-        }
-        Task { await CCSendFeedback.send(.typed) { await slot.session.send(text: message) != nil } }
+        _ = slot.feed.send(text: message, quote: nil)
     }
 
     private func send() {
-        // 新聊天页：打字一律本机起 cid、同步上屏、走 `cc.post`（R2）。托盘有附件 / 老服务端不认引用时走下面老路。
-        if CCChatPipeline.enabled, slot.attach.tray.isEmpty, slot.quote == nil || slot.serverSupportsQuote {
+        // 打字一律本机起 cid、同步上屏、走 `cc.post`（R2）。托盘有附件 / 老服务端不认引用时走下面老路。
+        if slot.attach.tray.isEmpty, slot.quote == nil || slot.serverSupportsQuote {
             if slot.feed.send(text: text, quote: slot.quote) {
                 text = ""
                 slot.quote = nil
@@ -768,12 +762,7 @@ struct CCMacComposer: View {
         // 托盘里有附件：输入框的字当说明，整组发（`CCAttachSender.send`）。
         if !slot.attach.tray.isEmpty {
             if slot.attach.send(text: text) { text = "" }
-            return
         }
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
-        text = ""
-        Task { await CCSendFeedback.send(.typed) { await slot.session.send(text: t) != nil } }
     }
 }
 

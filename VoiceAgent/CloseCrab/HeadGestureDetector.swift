@@ -2330,7 +2330,7 @@ nonisolated final class HeadGestureDetector: @unchecked Sendable {
     private func appendGestureDebugNotice(event: HeadGestureEvent, actions: [HeadGestureAnswerArmer.Action]) {
         guard HeadGestureDebugLine.shouldAppendBubble(
             debugBubbleEnabled: CCStore.headGestureDebugBubble,
-            chatPipelineEnabled: CCChatPipeline.enabled
+            chatPipelineEnabled: true
         ), let rooms else { return }
         let outcome = HeadGestureDebugLine.summarizeOutcome(kind: event.kind, actions: actions, mode: armer.mode)
         let targetSlot = outcome.room.flatMap { name in rooms.slots.first(where: { $0.name == name }) }

@@ -893,9 +893,7 @@ private struct CCShell: View {
                     // Chris 2026-12-08 10:23。
                     ToolbarItem(placement: .topBarTrailing) {
                         HStack(spacing: 12) {
-                            if CCChatPipeline.enabled {
-                                CCOpenStageToolbarButton(slot: slot)
-                            }
+                            CCOpenStageToolbarButton(slot: slot)
                             CCChatMenu(rooms: rooms, slot: slot, localMedia: slot.localMedia)
                         }
                     }

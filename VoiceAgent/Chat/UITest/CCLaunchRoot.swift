@@ -3,9 +3,7 @@ import SwiftUI
     import UIKit
 #endif
 
-/// App 的根视图入口。iOS 上带启动参数 `-ccSpike YES` 时换成第 0 步原型页（`CCSpikeScreen`），
-/// `-ccSpikeLegacy YES` 时换成旧代码校准页（`CCSpikeLegacyScreen`），
-/// Mac 上 `-ccSpike YES` 换成 Mac 版原型（`CCSpikeMacScreen`，SwiftUI 列表接同一个仓库）；其余情况就是 `CCRootView`。原型验完连同这个分支一起删。
+/// App 的根视图入口。iOS 上带启动参数 `-ccUITest YES` 时换成界面回归测试页；其余情况就是 `CCRootView`。
 struct CCLaunchRoot: View {
     let rooms: CCRooms
 
@@ -14,13 +12,6 @@ struct CCLaunchRoot: View {
             if CCUITest.enabled {
                 // 第 1 步界面回归测试页（`Chat/UITest/`），跑法见 Tests/README.md「界面回归」
                 CCUITestScreen()
-                    .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
-            } else if CCSpikeLegacy.enabled {
-                CCSpikeLegacyScreen()
-                    // 原型自检期间不让手机自动锁屏（r8 / r8b 两次因为中途锁屏导致测试没跑起来）
-                    .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
-            } else if CCSpike.enabled {
-                CCSpikeScreen()
                     .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
             } else {
                 CCRootView(rooms: rooms)
@@ -31,12 +22,6 @@ struct CCLaunchRoot: View {
                     .overlay(alignment: .topLeading) {
                         if CCPowerTest.current.enabled || CCPowerTest.current.report { CCPowerProbe(rooms: rooms) }
                     }
-            }
-        #elseif os(macOS)
-            if CCSpike.enabled {
-                CCSpikeMacScreen()
-            } else {
-                CCRootView(rooms: rooms)
             }
         #else
             CCRootView(rooms: rooms)

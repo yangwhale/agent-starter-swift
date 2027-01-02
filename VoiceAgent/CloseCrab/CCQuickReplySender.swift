@@ -44,7 +44,7 @@ final class CCQuickReplySender {
         repliedAt = at
         lastError = nil
         // 新聊天页：跟打字同一条（`cc.post`，本机同步上屏）。
-        if CCChatPipeline.enabled, let feed { return feed.send(text: text, quote: nil) }
+        if let feed { return feed.send(text: text, quote: nil) }
         guard await session.send(text: text) != nil else {
             // 只撤回自己这一次（这期间又点了一次的话，别把后一次的记录抹掉）。
             if repliedAt == at {
@@ -69,7 +69,7 @@ final class CCQuickReplySender {
         repliedAt = at
         lastError = nil
 
-        if CCChatPipeline.enabled, let feed {
+        if let feed {
             let ok = await feed.sendGesture(text: trimmed, gesture: gesture, label: label)
             if !ok {
                 if repliedAt == at {

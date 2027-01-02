@@ -114,8 +114,8 @@ final class CCRoomSlot: Identifiable {
                 )),
                 preConnectAudio: false
             ),
-            // 新聊天页自己注册 `lk.transcription`（读完整流 ＋ 属性），不用 SDK 默认接收器（R16）；关掉开关回老界面才用它
-            receivers: CCChatPipeline.enabled ? [] : nil
+            // 自己注册 `lk.transcription`（读完整流 ＋ 属性），不用 SDK 默认接收器（R16）
+            receivers: []
         )
         localMedia = LocalMedia(session: session)
         // ⭐ **必须紧跟在这一句后面。** `LocalMedia` 的 init 里会把全局的
@@ -161,42 +161,40 @@ final class CCRoomSlot: Identifiable {
         feed.onUILines = { [weak ui = uiStore] items in ui?.reconcileFromHistory(items) }
         botStatus.onProfileAttributesChanged = { [weak self] in self?.refreshProfileAttributes() }
         feed.replayPersistedUILines()
-        if CCChatPipeline.enabled {
-            // 附件消息（托盘）仍走 `CCAttachSender` 的上传 / `cc.post`，本机那一行同时进仓库
-            attach.onLocalSend = { [weak f = feed] id, text, atts, quote in
-                f?.store.sendLocal(id: id, text: text, quote: quote, atts: atts)
-            }
-            attach.onFinished = { [weak f = feed] id, ok, why in
-                if ok { f?.confirm(id) } else { f?.store.setSend(id, .failed, error: why) }
-            }
-            // 按住说话：录音落盘那一刻上屏一行 `ccv-<clip>`，转写回来改正文，然后跟服务端核对拿 oseq
-            // 本机字节流发完 ≠ 服务端收到（Chris 12-17 13:54）：发完以后跟服务端核对，
-            // 拿到那一行才算送达；15 秒还是没有 ⇒「没有送达」，亮重发键（同一个 clip id）＋「删除」。
-            voiceNote.clips.onAdded = { [weak f = feed] clip in
-                let id = "ccv-\(clip.id)"
-                // 随这段一起带走的输入框附件（12-21）：同一行带 atts，气泡上方画缩略图（`ChatView` 语音 ＋ 附件那一支）
-                f?.store.sendLocal(id: id, text: clip.transcript?.text ?? "", atts: clip.bundle?.atts, voiceRef: clip.id,
-                                   now: clip.date.timeIntervalSince1970)
-                if clip.sent { f?.confirmVoice(id) } else { f?.store.setSend(id, .failed, error: "没发出去") }
-            }
-            voiceNote.clips.onResent = { [weak f = feed] clipID in
-                let id = "ccv-\(clipID)"
-                f?.store.setSend(id, .pending)
-                f?.confirmVoice(id)
-            }
-            voiceNote.clips.onTranscript = { [weak f = feed] t in
-                let id = "ccv-\(t.id)"
-                f?.store.setLocalText(id, t.text)
-                f?.confirmVoice(id, fresh: false)
-            }
-            feed.voiceEcho = { [weak c = voiceNote.clips] clipID in
-                guard let clip = c?.clips.first(where: { $0.id == clipID }) else { return nil }
-                guard let t = clip.transcript else { return (false, false) }
-                return (true, t.status != .ok)
-            }
-            feed.onVoiceUndelivered = { [weak c = voiceNote.clips] clipID in c?.markUnsent(clipID) }
-            feed.onVoiceDelivered = { [weak c = voiceNote.clips] clipID in c?.markSent(clipID) }
+        // 附件消息（托盘）仍走 `CCAttachSender` 的上传 / `cc.post`，本机那一行同时进仓库
+        attach.onLocalSend = { [weak f = feed] id, text, atts, quote in
+            f?.store.sendLocal(id: id, text: text, quote: quote, atts: atts)
         }
+        attach.onFinished = { [weak f = feed] id, ok, why in
+            if ok { f?.confirm(id) } else { f?.store.setSend(id, .failed, error: why) }
+        }
+        // 按住说话：录音落盘那一刻上屏一行 `ccv-<clip>`，转写回来改正文，然后跟服务端核对拿 oseq
+        // 本机字节流发完 ≠ 服务端收到（Chris 12-17 13:54）：发完以后跟服务端核对，
+        // 拿到那一行才算送达；15 秒还是没有 ⇒「没有送达」，亮重发键（同一个 clip id）＋「删除」。
+        voiceNote.clips.onAdded = { [weak f = feed] clip in
+            let id = "ccv-\(clip.id)"
+            // 随这段一起带走的输入框附件（12-21）：同一行带 atts，气泡上方画缩略图（`ChatView` 语音 ＋ 附件那一支）
+            f?.store.sendLocal(id: id, text: clip.transcript?.text ?? "", atts: clip.bundle?.atts, voiceRef: clip.id,
+                               now: clip.date.timeIntervalSince1970)
+            if clip.sent { f?.confirmVoice(id) } else { f?.store.setSend(id, .failed, error: "没发出去") }
+        }
+        voiceNote.clips.onResent = { [weak f = feed] clipID in
+            let id = "ccv-\(clipID)"
+            f?.store.setSend(id, .pending)
+            f?.confirmVoice(id)
+        }
+        voiceNote.clips.onTranscript = { [weak f = feed] t in
+            let id = "ccv-\(t.id)"
+            f?.store.setLocalText(id, t.text)
+            f?.confirmVoice(id, fresh: false)
+        }
+        feed.voiceEcho = { [weak c = voiceNote.clips] clipID in
+            guard let clip = c?.clips.first(where: { $0.id == clipID }) else { return nil }
+            guard let t = clip.transcript else { return (false, false) }
+            return (true, t.status != .ok)
+        }
+        feed.onVoiceUndelivered = { [weak c = voiceNote.clips] clipID in c?.markUnsent(clipID) }
+        feed.onVoiceDelivered = { [weak c = voiceNote.clips] clipID in c?.markSent(clipID) }
         // 补拉来的回复行「属于哪一轮」记进同一本账（步骤图标按它挂，不按先后猜，2026-12-14）。
         chatSync.onReplyLogs = { [weak bs = botStatus] logs in bs?.noteReplyLogs(logs) }
         chatSync.ownCIDs = { [weak a = attach] in a?.ownCIDs ?? [] }
@@ -618,7 +616,7 @@ final class CCRoomSlot: Identifiable {
         #endif
         // bot 那张嘴刚进房间（连上 / 重连 / 服务端重启回来）→ 补拉断线期间的聊天记录。
         refreshProfileAttributes()
-        if CCChatPipeline.enabled { feed.observe() } else { chatSync.observe() }
+        feed.observe()
 
         let ac = session.agent.isConnected
         if ac != agentConnected {

@@ -133,7 +133,7 @@ struct ChatInputView: View {
             }
             // 界面回归对照（r6）：测试页的「按钮发送」——不经过回车（"\n" 被拦下的那条路），直接走同一个发送函数
             .onReceive(NotificationCenter.default.publisher(for: Notification.Name("cc.uitest.sendNow"))) { _ in
-                _ = sendPipeline()
+                sendPipeline()
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                 keyboardUp = false
@@ -259,8 +259,7 @@ struct ChatInputView: View {
                 emojiTarget: emojiTarget,
                 sender: slot.attach
             ) {
-                if sendPipeline() { return }
-                Task { await sendMessage() }
+                sendPipeline()
             }
             .frame(maxWidth: .infinity)
             .frame(height: textHeight)
@@ -337,11 +336,9 @@ struct ChatInputView: View {
         #endif
     }
 
-    /// 新聊天页的发送（`CCChatPipeline`）：回车 / 发送键里**同步**写进仓库、清空输入框（S10），**不收键盘**（S8，
+    /// 发送：回车 / 发送键里**同步**写进仓库、清空输入框（S10），**不收键盘**（S8，
     /// 原来发送路径上的 `setTyping(false)` 就是 18:41「发完键盘自己收回去」）。附件托盘照旧走 `CCAttachSender`。
-    /// 返回 true ＝ 这一条由新路径处理了。
-    private func sendPipeline() -> Bool {
-        guard CCChatPipeline.enabled else { return false }
+    private func sendPipeline() {
         if !slot.attach.tray.isEmpty || (slot.quote != nil && !slot.serverSupportsQuote) {
             // 托盘有附件：整组走附件那条路（说明 ＋ 引用一起）；老服务端不认引用：折进正文那条路
             if slot.quote != nil {
@@ -349,13 +346,13 @@ struct ChatInputView: View {
             } else if slot.attach.send(text: messageText.trimmingCharacters(in: .whitespacesAndNewlines)) {
                 messageText = ""
             }
-            return true
+            return
         }
-        guard !messageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return true }
+        guard !messageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         #if os(iOS)
             if CCPasteTextView.sendClearOnly {   // 界面回归对照（r7 E 组）
                 messageText = ""
-                return true
+                return
             }
             CCChatListRegistry.controller(slot.name)?.willSendMine()
         #endif
@@ -363,42 +360,18 @@ struct ChatInputView: View {
             messageText = ""
             slot.quote = nil
         }
-        return true
     }
 
     private func sendMessage() async {
-        if sendPipeline() { return }
-        // 挂着引用：整条走 `cc.post` 带 quote（老服务端折进正文），跟托盘里的附件合成一条（App 引用第一期）。
-        if slot.quote != nil {
-            if slot.sendQuoted(text: messageText) {
-                messageText = ""
-                setTyping(false)
-            }
-            return
-        }
-        // 托盘里有附件：打的字当说明，整组一起发（设计 §4.2「按发送键整组走」）。
-        if !slot.attach.tray.isEmpty {
-            sendAttachments()
-            return
-        }
-        guard !messageText.isEmpty else { return }
-        let text = messageText
-        messageText = ""
-        setTyping(false)
-        // 按下轻震、发出去响「咻」（Chris 2026-12-14：发送要有反馈）。
-        await CCSendFeedback.send(.typed) { await slot.session.send(text: text) != nil }
+        sendPipeline()
     }
 
     /// 发送已确认的位置文字消息，沿用现有文字发送链路。
     private func sendLocationMessage(_ message: String) {
-        if CCChatPipeline.enabled {
-            #if os(iOS)
-                CCChatListRegistry.controller(slot.name)?.willSendMine()
-            #endif
-            _ = slot.feed.send(text: message, quote: nil)
-            return
-        }
-        Task { await CCSendFeedback.send(.typed) { await slot.session.send(text: message) != nil } }
+        #if os(iOS)
+            CCChatListRegistry.controller(slot.name)?.willSendMine()
+        #endif
+        _ = slot.feed.send(text: message, quote: nil)
     }
 
     /// 托盘整组 ＋ 输入框里的字（当说明）发出去。还在压缩 / 说明太长就不发、不清字（原因写在托盘上方）。

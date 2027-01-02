@@ -37,15 +37,9 @@ VoiceAgent/Chat/CCUISurfaceRow.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/
 VoiceAgent/Chat/CCWorkingCard.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/CCWorkingCard.swift	move	239	
 VoiceAgent/Chat/CCZoomImage.swift	CrabDesign	1	VoiceAgent/Modules/CrabDesign/Views/CCZoomImage.swift	move	397	
 VoiceAgent/Chat/ChatInputView.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/ChatInputView.swift	move	466	
-VoiceAgent/Chat/ChatView.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/ChatView.swift	split	2051	旧聊天列表 ChatView（第 4–787 行，CCChatPipeline 关掉时的后备）→ 待删；CCChatRowView 及气泡件 → CrabChatUI/Views/Rows/；CCChatLook、CCBubbleTail、Color 扩展 → CrabDesign/Views/Chat/（R7）。见 4.3.2
-VoiceAgent/Chat/Spike/CCSpikeLegacy.swift	DevOnly	10	VoiceAgent/DevOnly/CCSpikeLegacy.swift	delete?	186	聊天页第 0 步原型（-ccSpike）；新聊天页稳定后整组删除，待定（第八节）
-VoiceAgent/Chat/Spike/CCSpikeList.swift	DevOnly	10	VoiceAgent/DevOnly/CCSpikeList.swift	delete?	663	聊天页第 0 步原型（-ccSpike）；新聊天页稳定后整组删除，待定（第八节）
-VoiceAgent/Chat/Spike/CCSpikeMac.swift	DevOnly	10	VoiceAgent/DevOnly/CCSpikeMac.swift	delete?	257	聊天页第 0 步原型（-ccSpike）；新聊天页稳定后整组删除，待定（第八节）
-VoiceAgent/Chat/Spike/CCSpikeRow.swift	DevOnly	10	VoiceAgent/DevOnly/CCSpikeRow.swift	delete?	146	聊天页第 0 步原型（-ccSpike）；新聊天页稳定后整组删除，待定（第八节）
-VoiceAgent/Chat/Spike/CCSpikeScreen.swift	DevOnly	10	VoiceAgent/DevOnly/CCSpikeScreen.swift	delete?	549	聊天页第 0 步原型（-ccSpike）；新聊天页稳定后整组删除，待定（第八节）
-VoiceAgent/Chat/Spike/CCSpikeStore.swift	DevOnly	10	VoiceAgent/DevOnly/CCSpikeStore.swift	delete?	178	聊天页第 0 步原型（-ccSpike）；新聊天页稳定后整组删除，待定（第八节）
+VoiceAgent/Chat/ChatView.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/ChatView.swift	split	1269	CCChatRowView 及气泡件 → CrabChatUI/Views/Rows/；CCChatLook、CCBubbleTail、Color 扩展 → CrabDesign/Views/Chat/（R7）。旧 ChatView 列表已于第 1 批删除
 VoiceAgent/Chat/UITest/CCLaunchRoot.swift	DevOnly	10	VoiceAgent/DevOnly/CCLaunchRoot.swift	keep	89	界面回归（XCUITest）入口，只在启动参数下生效；搬到 DevOnly，后续包 #if DEBUG
-VoiceAgent/Chat/UITest/CCSpikeMarker.swift	DevOnly	10	VoiceAgent/DevOnly/CCSpikeMarker.swift	delete?	50	聊天页第 0 步原型（-ccSpike）；新聊天页稳定后整组删除，待定（第八节）
+VoiceAgent/Chat/UITest/CCSpikeMarker.swift	DevOnly	10	VoiceAgent/DevOnly/CCSpikeMarker.swift	keep	50	界面回归（CCUITestScreen）的 UIKit 位置探针；第 1 批删 Spike/ 时保留
 VoiceAgent/Chat/UITest/CCUITestResponderProbe.swift	DevOnly	10	VoiceAgent/DevOnly/CCUITestResponderProbe.swift	keep	70	界面回归（XCUITest）入口，只在启动参数下生效；搬到 DevOnly，后续包 #if DEBUG
 VoiceAgent/Chat/UITest/CCUITestScreen.swift	DevOnly	10	VoiceAgent/DevOnly/CCUITestScreen.swift	keep	629	界面回归（XCUITest）入口，只在启动参数下生效；搬到 DevOnly，后续包 #if DEBUG
 VoiceAgent/CloseCrab/CCActiveTurns.swift	CrabChat	4	VoiceAgent/Modules/CrabChat/Rules/CCActiveTurns.swift	move	183	
@@ -232,7 +226,6 @@ VoiceAgent/Helpers/CCTheme.swift	CrabDesign	1	VoiceAgent/Modules/CrabDesign/View
 VoiceAgent/Helpers/Environment.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/Environment.swift	split	35	ccDone / ccSubpage（通用导航钩子）→ CrabDesign；上游留下的 voiceEnabled 等留 AppShell
 VoiceAgent/Helpers/Spinner.swift	CrabDesign	1	VoiceAgent/Modules/CrabDesign/Views/Spinner.swift	move	48	
 VoiceAgent/Helpers/Style.swift	CrabDesign	1	VoiceAgent/Modules/CrabDesign/Views/Style.swift	move	164	
-VoiceAgent/Interactions/TextInteractionView.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/TextInteractionView.swift	move	52	
 VoiceAgent/Interactions/VisionInteractionView.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/VisionInteractionView.swift	move	45	
 VoiceAgent/Interactions/VoiceInteractionView.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/VoiceInteractionView.swift	move	103	
 VoiceAgent/Media/AgentView.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Live/AgentView.swift	move	114	

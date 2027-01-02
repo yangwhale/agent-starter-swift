@@ -893,7 +893,7 @@ private struct CCSidebarLauncher: View {
         var seen = Set<String>()
         var out: [CCAttachMeta] = []
         // 新聊天页：附件在仓库里（每行自己的字段）
-        if CCChatPipeline.enabled, let store = CCChatFeed.store(room: room) {
+        if let store = CCChatFeed.store(room: room) {
             for id in store.ids.reversed() {
                 for m in store.item(id)?.atts ?? [] where !seen.contains(m.id) {
                     seen.insert(m.id)
