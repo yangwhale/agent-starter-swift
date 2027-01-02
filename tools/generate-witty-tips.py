@@ -1,6 +1,6 @@
 """python3 tools/generate-witty-tips.py [/path/to/CloseCrab/closecrab/channels/feishu.py]
 
-把飞书进度卡片标题用的螃蟹动画帧和俏皮话搬进 App（VoiceAgent/CloseCrab/CCWittyTips.swift）。
+把飞书进度卡片标题用的螃蟹动画帧和俏皮话搬进 App（VoiceAgent/Modules/CrabChat/Rules/CCWittyTips.swift）。
 唯一源头是 CloseCrab 的 feishu.py：`_CRAB_FRAMES` / `_WITTY_TIPS` / `_TIP_CHANGE_EVERY`。
 用 ast 读字面量，不 import 那个模块（它一 import 就要连 Firestore、拉一堆依赖）。
 改了 feishu.py 里的内容就重跑这个脚本，把生成的 Swift 文件一起提交。
@@ -56,6 +56,6 @@ out = [
     '}',
     '',
 ]
-dst = root / 'VoiceAgent/CloseCrab/CCWittyTips.swift'
+dst = root / 'VoiceAgent/Modules/CrabChat/Rules/CCWittyTips.swift'
 dst.write_text('\n'.join(out), encoding='utf-8')
 print(f'{dst.relative_to(root)}: {len(frames)} 帧, {len(tips)} 句, 每 {every} 帧换一句')

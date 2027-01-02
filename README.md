@@ -34,9 +34,9 @@ Fork 自 [livekit-examples/agent-starter-swift](https://github.com/livekit-examp
 |---|---|
 | `VoiceAgent/Modules/CrabFoundation/Rules/CCStore.swift` | 新增。服务器地址 / 信令覆盖 / 房间缓存进 UserDefaults，共享密钥进 Keychain |
 | `VoiceAgent/Modules/CrabContract/Rules/CCEndpoint.swift` | 新增。地址拼装 + HMAC 签名，两个调用方共用一份 |
-| `VoiceAgent/CloseCrab/CCRoomDirectory.swift` | 新增。拉 `/api/rooms`，本地只留一份缓存垫底 |
+| `VoiceAgent/Modules/CrabRooms/Views/CCRoomDirectory.swift` | 新增。拉 `/api/rooms`，本地只留一份缓存垫底 |
 | `VoiceAgent/CloseCrab/CCRoomListView.swift` | 新增。房间抽屉，会话中途可切 |
-| `VoiceAgent/CloseCrab/CloseCrabTokenSource.swift` | 新增。向 `/api/token?room=<bot>` 要 token，每次现读当前房间 |
+| `VoiceAgent/Modules/CrabTransport/Live/CloseCrabTokenSource.swift` | 新增。向 `/api/token?room=<bot>` 要 token，每次现读当前房间 |
 | `VoiceAgent/CloseCrab/CloseCrabConfig.swift` | 新增。给 SwiftUI 用的观察层，持久化仍在 `CCStore` |
 | `VoiceAgent/CloseCrab/CloseCrabSettingsView.swift` | 新增。设置页（房间列表在这里是只读的） |
 | `VoiceAgent/App/AppView.swift` | 连上之后左上角加汉堡菜单 |

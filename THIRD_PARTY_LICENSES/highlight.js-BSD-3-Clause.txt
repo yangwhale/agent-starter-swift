@@ -1,5 +1,5 @@
 highlight.js v11.12.0 — https://github.com/highlightjs/highlight.js
-Embedded in VoiceAgent/CloseCrab/CCHighlightJS.swift (highlight.min.js "common" build + 11 language files
+Embedded in VoiceAgent/Modules/CrabFiles/Rules/CCHighlightJS.swift (highlight.min.js "common" build + 11 language files
 from npm package @highlightjs/cdn-assets@11.12.0, unmodified). Theme colors in CCFileViewerRules.swift are taken
 from styles/github.css and styles/github-dark.css of the same package (Theme: GitHub / GitHub Dark, Author: github.com, Maintainer: @Hirse).
 Bundle header: (c) 2006-2026 Josh Goebel <hello@joshgoebel.com> and other contributors. License: BSD-3-Clause

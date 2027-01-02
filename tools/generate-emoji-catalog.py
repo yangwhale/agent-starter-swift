@@ -43,4 +43,4 @@ for group, section, items in rows:
     for offset in range(0, len(items), 20):
         output += '    ' + '\\t'.join([group, section, *items[offset:offset + 20]]) + '\n'
 output += '    """\n}\n'
-(root / 'VoiceAgent/CloseCrab/CCEmojiData.swift').write_text(output, encoding='utf-8')
+(root / 'VoiceAgent/Modules/CrabChat/Rules/CCEmojiData.swift').write_text(output, encoding='utf-8')

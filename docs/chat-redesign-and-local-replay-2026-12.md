@@ -161,7 +161,7 @@ Chris 12-08 22:29：「前进 / 后退没了；按钮只在最后一条上，前
 
 ### 关键文件
 
-`VoiceAgent/Chat/ChatView.swift`（`CCReplyControls`、`fid(of:)`）、`VoiceAgent/CloseCrab/CCPlaybackRemote.swift`。
+`VoiceAgent/Chat/ChatView.swift`（`CCReplyControls`、`fid(of:)`）、`VoiceAgent/Modules/CrabPlayback/Live/CCPlaybackRemote.swift`。
 
 ### 坑：本地播放时 ±10 秒灰着、进度条没了、图标不换（同一个根因，`125e46b`）
 
@@ -231,7 +231,7 @@ attributes `fid` / `duration`，`destinationIdentities` ＝ 房间里**所有 ap
 
 ### 关键文件
 
-`VoiceAgent/CloseCrab/CCReplyAudioStore.swift`、`CCLocalReplyPlayer.swift`、`CCRooms.swift`（`setSpeakerDucked` / `applySpeakerDuck`）、
+`VoiceAgent/Modules/CrabPlayback/Live/CCReplyAudioStore.swift`、`CCLocalReplyPlayer.swift`、`CCRooms.swift`（`setSpeakerDucked` / `applySpeakerDuck`）、
 `CCPlaybackRemote.swift`（`refresh` 里回调 `remoteDidRefresh`）；服务端 `closecrab/voice/livekit_out.py`（`publish_reply_audio`）、
 `discord_voice_sidecar.py`（`_do_speak` 调度）。
 
@@ -296,7 +296,7 @@ Chris 否掉：**复杂度超标、容易失控，不这么做**。他自己提�
 
 ### 关键文件
 
-`VoiceAgent/CloseCrab/CCLiveTimeshift.swift`（466 行，含 `Recorder`）、`CCLocalReplyPlayer.swift`、
+`VoiceAgent/Modules/CrabPlayback/Views/CCLiveTimeshift.swift`（466 行，含 `Recorder`）、`CCLocalReplyPlayer.swift`、
 `CCRooms.swift`（`applySpeakerDuck`、`enforceMute` 里 `trackAppeared`）、`Chat/ChatView.swift`（积压条）。
 
 ### 坑
@@ -443,7 +443,7 @@ Chris 12-08 20:00：「灵动岛每回嘣一下变巨大、没用，不要弹通
 
 ### 关键文件
 
-`VoiceAgent/CloseCrab/CCVoiceNote.swift`、`CCVoiceNoteRules.swift`（纯 Foundation，有单测）、`CCHoldToTalk.swift`（`CCTalkBar`）、
+`VoiceAgent/Modules/CrabVoiceInput/Views/CCVoiceNote.swift`、`CCVoiceNoteRules.swift`（纯 Foundation，有单测）、`CCHoldToTalk.swift`（`CCTalkBar`）、
 `CCTouchPad.swift`、`CCVoiceClips.swift`、`CCAudioSessionPolicy.swift`（`exclusiveExplanation`、`followOutputForInput`）、
 `CCBackgroundMic.swift`、`CCHaptics.swift`、`CCNowPlaying.swift`、`CCPTTTrace.swift`、`CCAskNotifier.swift`、`CCLiveActivity.swift`。
 测试 `Tests/CCVoiceNoteRulesTests.swift`、`Tests/CCWatchVoiceTests.swift`。
@@ -492,7 +492,7 @@ Chris 12-08 20:00：「灵动岛每回嘣一下变巨大、没用，不要弹通
 ### 关键文件
 
 `CloseCrabWatch/CloseCrabWatchApp.swift`（录音、快通道 ＋ 重试、宽限）、`CloseCrabWatch/CCWatchTalkView.swift`（布局、波形、竖条）、
-`VoiceAgent/CloseCrab/CCWatchLink.swift`（转发、去重、选项推送、遥控执行）、`CCWatchProtocol.swift`。
+`VoiceAgent/Modules/CrabWatchLink/Live/CCWatchLink.swift`（转发、去重、选项推送、遥控执行）、`CCWatchProtocol.swift`。
 
 ### 坑
 

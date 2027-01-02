@@ -2,7 +2,7 @@ import Foundation
 
 /// App 位置功能的纯逻辑规则（粗略位置上报 `cc.loc` ＋ 加号菜单「发送位置」文案）。
 ///
-/// 零 UI / CoreLocation / LiveKit 依赖，可直接 `cat VoiceAgent/CloseCrab/CCLocationRules.swift Tests/CCLocationTests.swift | xcrun swift -` 离线单测。
+/// 零 UI / CoreLocation / LiveKit 依赖，可直接 `cat VoiceAgent/Modules/CrabLocation/Rules/CCLocationRules.swift Tests/CCLocationTests.swift | xcrun swift -` 离线单测。
 enum CCLocationRules {
     /// 服务端注册的 RPC 方法名（CloseCrab 4dd31a5，跨端接口表 `cc.loc`）。
     static let rpcMethod = "cc.loc"
