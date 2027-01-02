@@ -25,6 +25,7 @@ EXCLUDED=(CCEndpoint.swift CCPTTPause.swift)
 
 # 纳入的 74 个（2027-01-02 基线：一起类型检查 0 个错误）
 FILES=(
+  CCA2UIRemoteImageRules.swift
   CCActiveTurns.swift
   CCAskNotifyPolicy.swift
   CCAttachRules.swift

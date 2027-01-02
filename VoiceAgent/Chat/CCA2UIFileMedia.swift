@@ -3,6 +3,7 @@ import A2UISwiftUI
 import AVFoundation
 import BasicCatalog
 import BasicCatalogSwiftUI
+import CryptoKit
 import ImageIO
 import SwiftUI
 
@@ -82,15 +83,180 @@ private struct CCA2UIImage: View {
     let node: Node
 
     var body: some View {
-        if let id = CCA2UICatalogs.fileID(node.string(for: "url")) {
-            let large = node.string(for: "variant") == "largeFeature"
+        let rawURL = node.string(for: "url")
+        let variant = node.string(for: "variant")
+        let description = node.string(for: "description") ?? ""
+        if let id = CCA2UICatalogs.fileID(rawURL) {
+            let large = variant == "largeFeature"
             CCFileMediaView(id: id, large: large) { url in
                 CCFileImage(url: url, fileID: id, isShowPrimary: !large && node.id == "v_img",
-                            label: node.string(for: "description") ?? "", large: large)
+                            zoomable: CCA2UIRemoteImageRules.isZoomableVariant(variant),
+                            label: description, large: large)
             }
+        } else if let remoteURL = CCA2UIRemoteImageRules.zoomableRemoteURL(rawURL, variant: variant),
+                  BasicCatalog.sanitizeMediaURL(rawURL) != nil {
+            CCA2UIRemoteImage(node: node, url: remoteURL, description: description)
         } else {
             A2UIImage(node: node)
         }
+    }
+}
+
+/// 外链图片点击放大：保持官方 `A2UIImage` 原渲染不变，点击时先查轻量磁盘缓存，未命中再下载落盘并复用现有全屏看图器。
+private struct CCA2UIRemoteImage: View {
+    let node: Node
+    let url: URL
+    let description: String
+
+    @State private var loading = false
+    @State private var loadTask: Task<Void, Never>?
+    #if os(iOS)
+    @State private var viewer: CCAttachViewerItem?
+    #elseif os(macOS)
+    @Environment(\.self) private var environment
+    #endif
+
+    private var trimmedDescription: String {
+        description.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        #if os(iOS)
+        content
+            .fullScreenCover(item: $viewer) { item in
+                CCAttachViewer(item: item, title: trimmedDescription.isEmpty ? nil : trimmedDescription)
+            }
+        #elseif os(macOS)
+        content
+            .help(Text(verbatim: "放大看"))
+        #else
+        A2UIImage(node: node)
+        #endif
+    }
+
+    private var content: some View {
+        A2UIImage(node: node)
+            .overlay {
+                if loading {
+                    ProgressView()
+                        .controlSize(.small)
+                        .padding(8)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .allowsHitTesting(false)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { handleTap() }
+            .accessibilityAddTraits(.isButton)
+            .onDisappear {
+                loadTask?.cancel()
+                loadTask = nil
+                loading = false
+            }
+    }
+
+    private func handleTap() {
+        guard !loading else { return }
+        if let hit = CCA2UIRemoteImageCache.cachedFile(for: url) {
+            present(hit)
+            return
+        }
+        loading = true
+        let targetURL = url
+        loadTask = Task { @MainActor in
+            defer {
+                loading = false
+                loadTask = nil
+            }
+            guard let local = await CCA2UIRemoteImageCache.fetch(targetURL), !Task.isCancelled else { return }
+            present(local)
+        }
+    }
+
+    private func present(_ localURL: URL) {
+        let name = CCA2UIRemoteImageRules.displayName(url: url, fallbackExtension: localURL.pathExtension)
+        #if os(iOS)
+        viewer = CCAttachViewerItem(url: localURL, name: name, thumbOnly: false)
+        #elseif os(macOS)
+        let title = trimmedDescription.isEmpty ? name : trimmedDescription
+        CCProjector.shared.openImage(url: localURL, title: title, caption: trimmedDescription, environment: environment)
+        #endif
+    }
+}
+
+/// A2UI 外链原图的轻量磁盘缓存（`Caches/a2ui-remote-images/<sha256>.<ext>`），按 URL 合并并发下载。
+@MainActor
+private enum CCA2UIRemoteImageCache {
+    private static var inFlight: [URL: Task<URL?, Never>] = [:]
+
+    private static var directory: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("a2ui-remote-images", isDirectory: true)
+    }
+
+    private static func digestHex(for url: URL) -> String {
+        SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func cachedFile(for url: URL) -> URL? {
+        let hex = digestHex(for: url)
+        let dir = directory
+        let primary = dir.appendingPathComponent(CCA2UIRemoteImageRules.cacheFileName(digestHex: hex, url: url))
+        if FileManager.default.fileExists(atPath: primary.path) {
+            return primary
+        }
+        let pathExt = url.pathExtension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !CCA2UIRemoteImageRules.allowedExtensions.contains(pathExt),
+              let entries = try? FileManager.default.contentsOfDirectory(atPath: dir.path)
+        else { return nil }
+        let prefix = "\(hex)."
+        if let match = entries.first(where: { $0.hasPrefix(prefix) && !$0.hasSuffix(".tmp") }) {
+            return dir.appendingPathComponent(match)
+        }
+        return nil
+    }
+
+    static func fetch(_ url: URL) async -> URL? {
+        if let hit = cachedFile(for: url) { return hit }
+        if let existing = inFlight[url] { return await existing.value }
+        let hex = digestHex(for: url)
+        let dir = directory
+        let task = Task<URL?, Never> {
+            do {
+                var req = URLRequest(url: url)
+                req.cachePolicy = .returnCacheDataElseLoad
+                req.timeoutInterval = 30
+                let (data, response) = try await URLSession.shared.data(for: req)
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    CCDiagLog.log("CCA2UIImage", "外链图下载 HTTP \(http.statusCode): \(url.host ?? "?")")
+                    return nil
+                }
+                guard !data.isEmpty else { return nil }
+                let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")
+                let ext = CCA2UIRemoteImageRules.fileExtension(url: url, contentType: contentType)
+                if ext != "svg" {
+                    guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+                          CGImageSourceGetCount(src) > 0
+                    else {
+                        CCDiagLog.log("CCA2UIImage", "外链图内容无法解码: \(url.host ?? "?")")
+                        return nil
+                    }
+                }
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let fileName = CCA2UIRemoteImageRules.cacheFileName(digestHex: hex, url: url, contentType: contentType)
+                let dest = dir.appendingPathComponent(fileName)
+                try data.write(to: dest, options: .atomic)
+                return dest
+            } catch {
+                CCDiagLog.log("CCA2UIImage", "外链图下载失败（\(url.host ?? "?")）：\(error.localizedDescription)")
+                return nil
+            }
+        }
+        inFlight[url] = task
+        let result = await task.value
+        inFlight[url] = nil
+        return result
     }
 }
 
@@ -249,6 +415,7 @@ private struct CCFileImage: View {
     let url: URL
     var fileID: String? = nil
     var isShowPrimary: Bool = false
+    var zoomable: Bool = true
     let label: String
     let large: Bool
 
@@ -296,12 +463,25 @@ private struct CCFileImage: View {
                 }
                 .fullScreenCover(item: $viewer) { CCAttachViewer(item: $0) }
             #elseif os(macOS)
-            // Mac 上仅对 show 卡主图（v_img）绑定单击进画板，避免干扰按钮/链接等 A2UI 交互图片。
             if isShowPrimary, let slot, let surfaceID, ccIsShowCard(slot: slot, surfaceID: surfaceID) {
                 imageBody
                     .contentShape(Rectangle())
                     .onTapGesture {
                         CCProjector.shared.openStage(slot: slot, surfaceID: surfaceID, fallbackFileID: fileID, fallbackTitle: label, environment: environment)
+                    }
+                    .help(Text(verbatim: "放大看"))
+                    .accessibilityAddTraits(.isButton)
+            } else if zoomable {
+                imageBody
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+                        CCProjector.shared.openImage(
+                            url: url,
+                            title: trimmed.isEmpty ? url.lastPathComponent : trimmed,
+                            caption: trimmed,
+                            environment: environment
+                        )
                     }
                     .help(Text(verbatim: "放大看"))
                     .accessibilityAddTraits(.isButton)

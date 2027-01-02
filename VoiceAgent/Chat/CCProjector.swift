@@ -44,6 +44,14 @@
             openStage(model, fallbackNode: nil, environment: environment)
         }
 
+        func openImage(url: URL, title: String, caption: String, environment: EnvironmentValues) {
+            let zoom = CCImageZoom()
+            let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let root = CCProjectorImageView(url: url, caption: caption, zoom: zoom)
+                .environment(\.self, environment)
+            presentWindow(root: AnyView(root), title: trimmedTitle.isEmpty ? "放大看" : trimmedTitle, zoom: zoom, stageModel: nil)
+        }
+
         func openRoomStage(slot: CCRoomSlot, environment: EnvironmentValues) {
             let model = CCLectureStageView.makeRoomModel(slot: slot)
             openStage(model, fallbackNode: nil, environment: environment)
@@ -225,7 +233,7 @@
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        footer(showsZoom: !media.isVideo)
+                        CCProjectorFooter(caption: caption, zoom: zoom, showsZoom: !media.isVideo)
                     }
                 } else {
                     ScrollView(.vertical) {
@@ -238,8 +246,29 @@
             }
             .background(Color(nsColor: .windowBackgroundColor))
         }
+    }
 
-        private func footer(showsZoom: Bool) -> some View {
+    private struct CCProjectorImageView: View {
+        let url: URL
+        let caption: String
+        let zoom: CCImageZoom
+
+        var body: some View {
+            VStack(spacing: 0) {
+                CCZoomImage(url: url, zoom: zoom)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                CCProjectorFooter(caption: caption, zoom: zoom, showsZoom: true)
+            }
+            .background(Color(nsColor: .windowBackgroundColor))
+        }
+    }
+
+    private struct CCProjectorFooter: View {
+        let caption: String
+        let zoom: CCImageZoom
+        let showsZoom: Bool
+
+        var body: some View {
             HStack(spacing: 10) {
                 Text(verbatim: caption)
                     .font(.system(size: 13))

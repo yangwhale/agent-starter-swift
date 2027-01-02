@@ -16,12 +16,12 @@ python3 tools/arch-deps.py check            # 分层违规不比基线多
 
 | 项 | 数 |
 |---|---|
-| 测试文件 | 74（73 个测试 ＋ 1 个基准程序 `CCTextMeasureBench`） |
-| 通过 | **72**（Linux，含基准程序）；**74**（Mac，含基准程序与 2 个 `needs-mac`） |
+| 测试文件 | 75（74 个测试 ＋ 1 个基准程序 `CCTextMeasureBench`） |
+| 通过 | **72**（Linux 批 0 实跑，含基准程序）；**75**（Mac 实跑，含基准程序、2 个 `needs-mac` 与新增纯 Foundation `CCA2UIRemoteImageRulesTests`） |
 | 失败 / 编不过 | 0 / 0 |
 | 需要 Mac | **2**（仅 Linux 跳过）：`CCDeviceAuthRulesTests`（Mac 通过，75 断言）、`CCFileShareRulesTests`（Mac 通过，23 断言；被测文件用 CryptoKit，后者还用 UniformTypeIdentifiers） |
-| 运行时通过的断言次数 | 8,697（Linux 72 个）＋ 98（Mac 补跑 2 个）＝ **8,795**（各测试最后一行自报的数相加） |
-| 纯逻辑类型检查 | 74 个文件一起过，**0 个错误**（Linux 20,802 行 / Mac 20,805 行；排除 `CCEndpoint`、`CCPTTPause`，原因见 `tools/typecheck-rules.sh`） |
+| 运行时通过的断言次数 | 8,756（纯逻辑 73 个，含 `CCA2UIRemoteImageRulesTests` 59）＋ 98（Mac 2 个）＝ **8,854**（各测试最后一行自报的数相加） |
+| 纯逻辑类型检查 | 75 个文件一起过，**0 个错误**（Mac 20,900 行；排除 `CCEndpoint`、`CCPTTPause`，原因见 `tools/typecheck-rules.sh`） |
 | 分层违规（预演） | **74 对模块**（170 对文件），基线在 `docs/architecture-baseline.tsv` |
 
 ## 这次为了跑通改了什么（只动 `Tests/`，没动 App 代码）
@@ -43,6 +43,7 @@ python3 tools/arch-deps.py check            # 分层违规不比基线多
 
 | 测试 | 结果 | 断言 | 依赖（按文件名找） |
 |---|---|---|---|
+| `CCA2UIRemoteImageRulesTests` | 通过 | 59 | CCA2UIRemoteImageRules.swift |
 | `CCActiveTurnsTests` | 通过 | 51 | CCActiveTurns.swift CCStepsTabs.swift CCTurnSteps.swift CCTurnTitle.swift CCTermLines.swift CCChatText.swift |
 | `CCAskNotifyPolicyTests` | 通过 | 74 | CCPresence.swift CCFaceMood.swift CCQuickReply.swift CCAskNotifyPolicy.swift |
 | `CCAttachRulesTests` | 通过 | 256 | CCAttachRules.swift CCChatHistory.swift CCChatText.swift CCChatSyncRules.swift CCReactionRules.swift |

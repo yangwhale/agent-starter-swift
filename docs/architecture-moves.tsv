@@ -13,7 +13,8 @@ VoiceAgent/App/AppView.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/View
 VoiceAgent/App/ErrorView.swift	CrabDesign	1	VoiceAgent/Modules/CrabDesign/Views/ErrorView.swift	move	59	
 VoiceAgent/App/StartView.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/StartView.swift	move	197	
 VoiceAgent/AudioOptions/AudioOptions.swift	CrabTransport	2	VoiceAgent/Modules/CrabTransport/Views/AudioOptions.swift	move	117	
-VoiceAgent/Chat/CCA2UIFileMedia.swift	CrabCards	6	VoiceAgent/Modules/CrabCards/Views/CCA2UIFileMedia.swift	split	438	CCFileImageCache → CrabFiles；打开投屏改成环境值注入（R8）
+VoiceAgent/Chat/CCA2UIFileMedia.swift	CrabCards	6	VoiceAgent/Modules/CrabCards/Views/CCA2UIFileMedia.swift	split	618	CCFileImageCache → CrabFiles；打开投屏改成环境值注入（R8）
+VoiceAgent/Chat/CCA2UIRemoteImageRules.swift	CrabCards	6	VoiceAgent/Modules/CrabCards/Rules/CCA2UIRemoteImageRules.swift	move	95	A2UI 外链图点击放大与缓存文件名纯逻辑规则
 VoiceAgent/Chat/CCA2UITheme.swift	CrabCards	6	VoiceAgent/Modules/CrabCards/Views/CCA2UITheme.swift	move	157	
 VoiceAgent/Chat/CCActiveTurnsButton.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/CCActiveTurnsButton.swift	move	264	
 VoiceAgent/Chat/CCBubbleText.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/CCBubbleText.swift	split	1271	样式与测量 / iOS 实现 / Mac 实现 / 表格 / 代码块五个文件；CCWindowMenu → CrabDesign。见 4.3.6
