@@ -23,9 +23,9 @@ import sys
 from collections import defaultdict
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC_DIRS = ["VoiceAgent", "CloseCrabWatch", "CloseCrabWatchWidget", "CloseCrabActivity", "BroadcastExtension"]
+SRC_DIRS = ["VoiceAgent", "CloseCrabWatch", "CloseCrabWatchWidget", "CloseCrabActivity"]
 
-EXT_DIRS = ("CloseCrabActivity/", "CloseCrabWatchWidget/", "BroadcastExtension/")
+EXT_DIRS = ("CloseCrabActivity/", "CloseCrabWatchWidget/")
 DECL_RE = re.compile(
     r"^(?:@[\w()., ]+\s+)*(?:(?:public|private|fileprivate|internal|open|final|nonisolated|indirect)\s+)*"
     r"(class|struct|enum|actor|protocol|typealias|func|let|var)\s+([A-Za-z_]\w*)")
@@ -75,7 +75,6 @@ LAYERS = {
     "App-Watch": 10,
     "Ext-LiveActivity": 10,
     "Ext-WatchWidget": 10,
-    "Ext-Broadcast": 10,
     "DevOnly": 10,
 }
 SAME_LAYER_OK = set()

@@ -45,13 +45,10 @@ Fork 自 [livekit-examples/agent-starter-swift](https://github.com/livekit-examp
 | bundle id / 显示名 / 开发团队 | 换成 `com.higcp.closecrab.voice` / `CloseCrab` / 留空待填 |
 | `VoiceAgent.entitlements` | 去掉 `com.apple.developer.networking.multipath` —— 一行没用到，留着只是给自动签名多一道坎 |
 
-三件**没**动的，都是故意的：
+两件**没**动的，都是故意的：
 
 - **控制栏原样保留**。上游那套（麦克风开关 + 输入设备 + 字幕 + 挂断）比一个光秃秃的
   大按钮好用，尤其字幕 —— 出问题时想知道「它到底听成了什么」全靠它。
-- **`BroadcastExtension` 留着**。它是屏幕共享用的，我们用不上，但删 target 是 Xcode
-  界面上的活儿，命令行改 `.pbxproj` 容易改出一个打不开的工程。签名要是卡在
-  App Group 上，在 Xcode 里右键删掉这个 target 就行。
 - **预连接音频缓冲开着**（上游默认）。点了通话立刻能说，声音先存着、连上再补发。
 
 ## 怎么 build

@@ -3,7 +3,6 @@
 # 动作：move 整文件搬；split 拆（备注写去向）；invert 要做依赖倒置（第五节 R 编号）；keep 不动或只搬不拆；delete? 待定删除
 # 用法：python3 tools/arch-deps.py modules --planned docs/architecture-moves.tsv   # 预演搬完以后的模块依赖与违规
 old_path	module	layer	new_path	kind	lines	note
-BroadcastExtension/SampleHandler.swift	Ext-Broadcast	10	BroadcastExtension/SampleHandler.swift	keep	9	
 CloseCrabActivity/CCActivityShims.swift	Ext-LiveActivity	10	CloseCrabActivity/CCActivityShims.swift	keep	15	
 CloseCrabActivity/CCLiveActivityWidget.swift	Ext-LiveActivity	10	CloseCrabActivity/CCLiveActivityWidget.swift	keep	558	
 CloseCrabActivity/CloseCrabActivityBundle.swift	Ext-LiveActivity	10	CloseCrabActivity/CloseCrabActivityBundle.swift	keep	21	
