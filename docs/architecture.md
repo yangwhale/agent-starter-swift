@@ -513,8 +513,8 @@ python3 tools/arch-deps.py check                                      # 和 docs
 | 1 | 完成（已合入 `main`，待实机交互冒烟） | `refactor/batch1-20270102`（ff `7481712..aee0d1c`） | 删旧聊天页与第 0 步原型、去 visionOS、删 `BroadcastExtension`、CI 换 `xcode-27` 试跑（含 A2UI 外链图放大 `aee0d1c`）；见下方「第 1 批」 |
 | 2 | 完成（已合入 `main`，待实机交互冒烟） | `refactor/batch2-20270102`（ff `aee0d1c..35548ba`） | 底层 6 个模块共 46 个文件 `git mv` 至 `VoiceAgent/Modules/`，更新工程 12 条成员例外与旧路径文档；见下方「第 2 批」 |
 | 3 | 完成（已合入 `main`，待实机短版音频冒烟） | `refactor/batch3-20270102`（ff `35548ba..16ef0eb`） | 领域层 12 个模块（`CrabTransport`～`CrabCards`）共 98 个文件 `git mv` 至 `VoiceAgent/Modules/`，更新生成脚本输出路径与旧路径文档；见下方「第 3 批」 |
-| 4 | 完成（待实机短版音频冒烟与 XCUITest） | `refactor/batch4-20270102`（`41103c2`、`7842753`、`7f8c4db` 等） | 界面层、壳、`DevOnly` 与 `CrabGestureCore` 共 77 个文件 `git mv`；补齐 27 份模块 `README.md` 与工程排除；重写根目录 `README.md`；见下方「第 4 批」 |
-| 5 | 未开始 | | |
+| 4 | 完成（已合入 `main`，待实机短版音频冒烟与 XCUITest） | `refactor/batch4-20270102`（ff `16ef0eb..1c7e885`） | 界面层、壳、`DevOnly` 与 `CrabGestureCore` 共 77 个文件 `git mv`；补齐 27 份模块 `README.md` 与工程排除；重写根目录 `README.md`；见下方「第 4 批」 |
+| 5 | 完成（已合入 `main`，待双端解锁人工点验） | `refactor/batch5-20270102`（`bc12970`、`e58dcf3`、`7c5d1fa` 等） | 小拆分（R6/R7/R8/R9）、`CCMacChatLayout` 拆 5 文件、`CCVoiceModeControl` 下沉 `CrabAudio`；违规 **72 → 57**（168 → 143 对文件）；见下方「第 5 批」 |
 | 6 | 未开始 | | |
 | 7 | 未开始 | | |
 | 8～13 | 未开始 | | |
@@ -601,3 +601,33 @@ python3 tools/arch-deps.py check                                      # 和 docs
   - Mac：`/Applications/CloseCrab.app` `rsync` 覆盖（保持 ad-hoc 未签名，启动壳 SHA-256 一致），PID `63043` 存活。
   - `tommy` 日志确认双端于 `19:45:34` 与 `19:45:44` 重连并完成 `cc.history` 补拉，0 `ERROR` / 0 `WARNING`。
   - 6.3 短版语音交互（发一句语音、听到回复、暂停再继续）与上述 XCUITest 待真机解锁人工配合确认。
+
+### 第 5 批（2027-01-02）
+
+从 `main`（`a9ad001`）切出 `refactor/batch5-20270102`，执行 §4.3.6 末尾小拆分、`CCMacChatLayout` 拆分与 `CCSettingsPages` 语音模式控件下沉（仅机械搬移与必要的调用点/转发桩更新，不改业务逻辑与类型名）：
+
+- **小拆分与 `CCMacFlat` 迁移（`bc12970`）**：
+  - `CCPowerMeter` → `CrabFoundation/Rules/CCPowerCount.swift`（R6）。
+  - `ChatView` → `CrabDesign/Views/Chat/CCChatLook.swift`（`CCChatLook`、`Color.ccAdaptive`、`CCBubbleTail`，R7）。
+  - `CCChatListStyle` → `CrabDesign/Rules/CCChatTime.swift`（纯 Foundation）与 `CrabRooms/Views/CCBotIdentity.swift`（`CCBotName`、`CCAvatarTint`、`CCSquareAvatar`、`CCMyAvatar`，R7；注：`CCSquareAvatar` 依赖 `CCRoomIcons`、`CCAvatarTint` 依赖 `CCWatchProtocol`，放 `CrabRooms` 而非 `CrabDesign` 以免引入 `CrabDesign → CrabRooms / CrabVoiceCore` 新违规）；`CCChatListStyle.swift` 仅留 `CCMyAvatarButton` 与 `CCFeatures`。
+  - `CCMacFlat.swift` 整文件 `git mv` 至 `CrabDesign/Views/macOS/CCMacFlat.swift`（100% 重命名，R7）。
+  - `CCMenuBar` → `CrabDesign/Rules/CCWindowID.swift`（R9）；`Environment` → `CrabDesign/Views/CCNavigationEnv.swift`（`ccDone` / `ccSubpage`，R7）。
+  - `CCVoiceNote` → `CrabAudio/Live/CCPTTSound.swift`；`CCSidebarContent` → `CrabFiles/Views/macOS/CCQuickLookView.swift`（R9）；`CloseCrabTokenSource` → `CrabContract/Rules/CCTokenError.swift`。
+  - `CCSidebarRules` → `CrabFoundation/Rules/CCLinkSafetyRules.swift`（`looksLikeHost`、`deceptiveLink`、`warnScheme`、`warnURL`、`parseWarnURL`）；在 `enum CCSidebarRules` 内保留 5 条一行转发桩（不改测试断言），`CCChatType` 改为直接调用 `CCLinkSafetyRules`。
+  - `CCA2UIFileMedia` → `CrabDesign/Live/CCFileImageCache.swift`（仅依赖 `Foundation` / `ImageIO`，放 `CrabDesign` 而非 `CrabFiles` 以免引入 `CrabDesign → CrabFiles` 新违规，同时消掉 `CrabDesign → CrabCards`）。
+  - `CCLectureStageView` → `CrabChatUI/Views/CCStageCompactRow.swift`（`CCStageCompactShowRow`、`CCStageMiniThumb`、`CCTrimmedStageButton`，R8）；`CCRoomIcons` → `CrabRoomList/Views/CCIconPickerSheet.swift`。
+  - 注：`CCWindowMenu`（位于 `CCBubbleText.swift`）依赖 `CrabChatUI` 的 `CCMessageMenuHost` / `CCMessageMenuOverlay`，下沉 `CrabDesign` 会新增 `CrabDesign → CrabChatUI` 违规，留待第 6 批随 `CCBubbleText` 一并拆留在 `CrabChatUI`。
+- **`CCMacChatLayout` 与 `CCVoiceModeControl`（`e58dcf3`）**：
+  - `CCMacChatLayout.swift` 拆为 5 个文件并删除原文件：`CrabDesign/Views/CCMacLook.swift`（`CCMacLook`、`CCWindowDragArea`）、`CrabRoomList/Views/macOS/CCMacChatList.swift`（`CCMacMyAvatar`、`CCMacRail`、`CCMacChatList`、`CCMacChatRow`）、`CrabChatUI/Views/macOS/CCMacChatHeader.swift`（`CCMacChatHeader`、`CCHeaderStatusLine`）、`CrabChatUI/Views/macOS/CCMacComposer.swift`（`CCMacComposer`、`CCMacMicButton`）、`CrabChatUI/Views/macOS/CCMacTextView.swift`（`CCMacPasteboardIntake`、`CCComposingTextView`、`CCMacComposerKey`、`CCMacTextView`）。
+  - `CCSettingsPages` 拆出 `CrabAudio/Views/CCVoiceModeControl.swift`（`CCVoiceModePalette`、`CCVoiceModeControl`、`CCVoiceModeRow`、`CCGestureCheckChip`，R9）。
+- **元数据与基线（`7c5d1fa`）**：更新 `docs/architecture-moves.tsv`（新增 19 条、移除 `CCMacChatLayout.swift`）、`tools/typecheck-rules.sh`（新增 4 个纯 Foundation 文件：`CCChatTime`、`CCLinkSafetyRules`、`CCPowerCount`、`CCWindowID`；`CCTokenError.swift` 因引用含 `CryptoKit` 的 `CCDeviceAuthRules.ErrorKind` 列入 `EXCLUDED`）、`Tests/CCSidebarRulesTests.swift` 与 `Tests/CCFileShareRulesTests.swift` 依赖头、受影响 12 个模块 `README.md` 文件清单，并以 `arch-deps.py check --update` 重写基线。
+- **验证**：
+  - `python3 tools/arch-deps.py check`：违规模块对 **72 → 57 条**（文件对 **168 → 143**，净降 **15** 条 / **25** 对；Swift 文件 250 个，搬迁表缺 0 个）。消掉 **16** 条：`CrabCards → CrabChatUI`、`CrabChat → CrabDiagnostics`、`CrabChatUI → CrabSettings`、`CrabContract → CrabTransport`、`CrabDesign → CrabCards`、`CrabDesign → CrabSidebar`、`CrabFiles → CrabSidebar`、`CrabLiveActivity → CrabChatUI`、`CrabLocation → CrabChatUI`、`CrabLocation → CrabDiagnostics`、`CrabPlayback → CrabChatUI`、`CrabPlayback → CrabDiagnostics`、`CrabRooms → CrabChatUI`、`CrabRooms → CrabDiagnostics`、`CrabVoiceInput → CrabChatUI`、`CrabWatchLink → CrabChatUI`；迁移 **1** 条同层边：`CrabVoiceInput[5] → CrabRooms[5]`（1 对文件 `CCHoldToTalk → CCBotIdentity: CCBotName`，由原 `CrabVoiceInput[5] → CrabChatUI[7]` 下移而来，待第 11 批 R1 `CCRoomContext` 消除）。
+  - iOS 构建（`-scheme VoiceAgent -destination 'generic/platform=iOS'`）：通过，覆盖 `VoiceAgent`、`CloseCrabActivity`、`CloseCrabWatch`、`CloseCrabWatchWidget`；`.app` 内 `README.md` 为 **0**。
+  - macOS 构建（`-scheme VoiceAgent -destination 'platform=macOS'`）：通过，启动壳 `Contents/MacOS/VoiceAgent` SHA-256 保持 `6f4a7b8674baa5a77bc10e99f755071617123d059dc70a21f3341c7cdde38cc7` 不变；`.app` 内 `README.md` 为 **0**。
+  - `tools/typecheck-rules.sh`：纳入 **81 个文件（21,152 行）**，排除 3 个（`CCEndpoint.swift`、`CCPTTPause.swift`、`CCTokenError.swift`），**0 错误**。
+  - `python3 tools/run-offline-tests.py`：**77/77 通过**（含基准程序 1，失败 0、编不过 0、需要 Mac 0）。
+- **安装与自测（覆盖安装，未卸载）**：
+  - iPhone 17 Pro Max：14 个 Mach-O + 4 个 bundle 验签通过，`VoiceAgent`（PID `63170`）与 `CloseCrabActivity.appex`（PID `63171`）存活。
+  - Mac：`/Applications/CloseCrab.app` `rsync` 覆盖（保持 ad-hoc 未签名，启动壳 SHA-256 一致），PID `13998` 存活；主窗口（1254×734）与经菜单栏「Settings…」打开的设置窗口（550×812）均正常渲染无崩溃；8 个房间均连接至 `excellent`，诊断日志自 `21:30` 起 0 报错。因 Mac 当前锁屏（`CGSSessionScreenIsLocked=1`），macOS 屏蔽了窗口内 `AXUIElement` 子树枚举，且 iPhone 处于锁屏状态，设置页内部切 tab / 会话列表 / 聊天头 / 输入框逐项人工点验待双端解锁后确认。
+  - `tommy` 日志确认双端于 `21:30:32` 与 `21:31:01` 重连并完成 `cc.history` 补拉。
