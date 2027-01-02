@@ -49,7 +49,7 @@ VoiceAgent/CloseCrab/CCAttention.swift	CrabAppShell	9	VoiceAgent/Modules/CrabApp
 VoiceAgent/CloseCrab/CCAttentionRules.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Rules/CCAttentionRules.swift	move	55	
 VoiceAgent/CloseCrab/CCAudioOutput.swift	CrabAudio	3	VoiceAgent/Modules/CrabAudio/Views/CCAudioOutput.swift	move	130	
 VoiceAgent/CloseCrab/CCAudioRecoveryRules.swift	CrabAudio	3	VoiceAgent/Modules/CrabAudio/Rules/CCAudioRecoveryRules.swift	move	871	
-VoiceAgent/CloseCrab/CCAudioSessionPolicy.swift	CrabAudio	3	VoiceAgent/Modules/CrabAudio/Views/CCAudioSessionPolicy.swift	split	2179	按 MARK 拆成同一个类的几个 extension 文件：类别与激活 / 按住说话录音 / 被打断恢复 / 让出麦克风 / 引擎观察者；对播放和外设的直接引用改成登记制（R3）。见 4.3.5
+VoiceAgent/CloseCrab/CCAudioSessionPolicy.swift	CrabAudio	3	VoiceAgent/Modules/CrabAudio/Views/CCAudioSessionPolicy.swift	invert	741	第 7 批已按 MARK 拆为 5 文件；对播放与外设的直接引用待第 10 批 R3 改为登记制
 VoiceAgent/CloseCrab/CCBackdrop.swift	CrabDesign	1	VoiceAgent/Modules/CrabDesign/Views/CCBackdrop.swift	move	245	
 VoiceAgent/CloseCrab/CCBackgroundMic.swift	CrabAudio	3	VoiceAgent/Modules/CrabAudio/Live/CCBackgroundMic.swift	move	445	
 VoiceAgent/CloseCrab/CCBotProfileRules.swift	CrabRooms	5	VoiceAgent/Modules/CrabRooms/Rules/CCBotProfileRules.swift	move	340	
@@ -171,7 +171,7 @@ VoiceAgent/CloseCrab/CCRoomList.swift	CrabRoomList	8	VoiceAgent/Modules/CrabRoom
 VoiceAgent/CloseCrab/CCRoomListView.swift	CrabRoomList	8	VoiceAgent/Modules/CrabRoomList/Views/CCRoomListView.swift	move	277	
 VoiceAgent/CloseCrab/CCRoomSelection.swift	CrabRooms	5	VoiceAgent/Modules/CrabRooms/Rules/CCRoomSelection.swift	move	127	
 VoiceAgent/CloseCrab/CCRoomTileRow.swift	CrabRoomList	8	VoiceAgent/Modules/CrabRoomList/Views/CCRoomTileRow.swift	move	411	
-VoiceAgent/CloseCrab/CCRooms.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/CCRooms.swift	split	1628	拆三份：CCRoomSlot 的连接 / 探活 / 重连 / 在线点 → CrabTransport/Live/CCRoomConnection.swift；CCRoomSlot 剩下的装配（持有各功能对象）→ CrabAppShell/Live/CCRoomSlot.swift；CCRooms 槽位管理 → CrabAppShell/Live/CCRooms.swift；extension Session → CrabTransport。见 architecture.md 4.3.1（R1）
+VoiceAgent/CloseCrab/CCRooms.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Live/CCRooms.swift	keep	692	第 7 批已拆为 CCRoomConnection / Session+CloseCrab / CCRoomSlot / CCRooms（R1 待第 11 批）
 VoiceAgent/CloseCrab/CCSelectMenuRules.swift	CrabChat	4	VoiceAgent/Modules/CrabChat/Rules/CCSelectMenuRules.swift	move	92	
 VoiceAgent/CloseCrab/CCSendFeedback.swift	CrabAudio	3	VoiceAgent/Modules/CrabAudio/Views/CCSendFeedback.swift	move	55	
 VoiceAgent/CloseCrab/CCSendFeedbackRules.swift	CrabVoiceCore	1	VoiceAgent/Modules/CrabVoiceCore/Rules/CCSendFeedbackRules.swift	move	96	
@@ -179,7 +179,7 @@ VoiceAgent/CloseCrab/CCSettingsPresenter.swift	CrabSettings	8	VoiceAgent/Modules
 VoiceAgent/CloseCrab/CCSidebarContent.swift	CrabSidebar	8	VoiceAgent/Modules/CrabSidebar/Views/CCSidebarContent.swift	keep	703	CCQuickLookView 已于第 5 批拆出至 CrabFiles（R9）
 VoiceAgent/CloseCrab/CCSidebarEnv.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/CCSidebarEnv.swift	move	19	
 VoiceAgent/CloseCrab/CCSidebarHost.swift	CrabSidebar	8	VoiceAgent/Modules/CrabSidebar/Views/CCSidebarHost.swift	move	913	
-VoiceAgent/CloseCrab/CCSidebarRules.swift	CrabSidebar	8	VoiceAgent/Modules/CrabSidebar/Rules/CCSidebarRules.swift	keep	645	链接安全判定已于第 5 批下沉至 CCLinkSafetyRules（保留转发桩）
+VoiceAgent/CloseCrab/CCSidebarRules.swift	CrabSidebar	8	VoiceAgent/Modules/CrabSidebar/Rules/CCSidebarRules.swift	keep	649	链接安全判定已于第 5 批下沉至 CCLinkSafetyRules（保留转发桩）
 VoiceAgent/CloseCrab/CCSidebarStore.swift	CrabSidebar	8	VoiceAgent/Modules/CrabSidebar/Views/CCSidebarStore.swift	move	510	
 VoiceAgent/CloseCrab/CCStatusFootnote.swift	CrabChatUI	7	VoiceAgent/Modules/CrabChatUI/Views/CCStatusFootnote.swift	move	34	
 VoiceAgent/CloseCrab/CCStatusLine.swift	CrabContract	1	VoiceAgent/Modules/CrabContract/Rules/CCStatusLine.swift	move	118	
@@ -210,7 +210,7 @@ VoiceAgent/CloseCrab/CCWorkingCardRules.swift	CrabChat	4	VoiceAgent/Modules/Crab
 VoiceAgent/CloseCrab/CloseCrabConfig.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/CloseCrabConfig.swift	invert	225	R2：同 CCStore，界面观察层按模块拆 extension；副作用（改闲置档要通知 CCIdleSleep 等）改成订阅
 VoiceAgent/CloseCrab/CloseCrabSettingsView.swift	CrabSettings	8	VoiceAgent/Modules/CrabSettings/Views/CloseCrabSettingsView.swift	move	91	
 VoiceAgent/CloseCrab/CloseCrabTokenSource.swift	CrabTransport	2	VoiceAgent/Modules/CrabTransport/Live/CloseCrabTokenSource.swift	keep	116	CCTokenError 已于第 5 批拆出至 CrabContract
-VoiceAgent/CloseCrab/HeadGestureDetector.swift	CrabGestureCore	1	VoiceAgent/Modules/CrabGestureCore/Views/HeadGestureDetector.swift	move	852	纯逻辑（前 2044 行）已于第 6 批拆入 CrabGestureCore/Rules/ 6 文件；运行时留待第 7 批迁入 CrabAppShell/Live/HeadGesture/（R4）
+VoiceAgent/CloseCrab/HeadGestureDetector.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Live/HeadGesture/HeadGestureDetector.swift	keep	852	第 7 批迁入 CrabAppShell/Live/HeadGesture/（R4，纯逻辑已于第 6 批留在 CrabGestureCore/Rules/）
 VoiceAgent/ControlBar/ControlBar.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Live/ControlBar.swift	move	354	
 VoiceAgent/ControlBar/VideoDeviceSelector.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Views/VideoDeviceSelector.swift	move	32	
 VoiceAgent/Helpers/CCColorPrimitives.swift	CrabDesign	1	VoiceAgent/Modules/CrabDesign/Views/CCColorPrimitives.swift	keep	115	扩展 target 也编译
@@ -283,3 +283,10 @@ VoiceAgent/Modules/CrabSettings/Views/Sections/CCSoundSection.swift	CrabSettings
 VoiceAgent/Modules/CrabSettings/Views/Sections/CCIdleSleepSection.swift	CrabSettings	8	VoiceAgent/Modules/CrabSettings/Views/Sections/CCIdleSleepSection.swift	keep	28	从 CCSettingsPages 拆出后台闲置休眠（第 6 批）
 VoiceAgent/Modules/CrabSettings/Views/Sections/CCConnectionSection.swift	CrabSettings	8	VoiceAgent/Modules/CrabSettings/Views/Sections/CCConnectionSection.swift	keep	367	从 CCSettingsPages 拆出连接状态与表单（第 6 批）
 VoiceAgent/Modules/CrabSettings/Views/Sections/CCAdvancedSection.swift	CrabSettings	8	VoiceAgent/Modules/CrabSettings/Views/Sections/CCAdvancedSection.swift	keep	156	从 CCSettingsPages 拆出高级/CCAdvancedForm/CCLocalStackSection（第 6 批）
+VoiceAgent/Modules/CrabAudio/Views/CCAudioSessionPolicy+PushToTalk.swift	CrabAudio	3	VoiceAgent/Modules/CrabAudio/Views/CCAudioSessionPolicy+PushToTalk.swift	keep	536	从 CCAudioSessionPolicy 拆出按住说话与生命周期 extension（第 7 批）
+VoiceAgent/Modules/CrabAudio/Views/CCAudioSessionPolicy+Recovery.swift	CrabAudio	3	VoiceAgent/Modules/CrabAudio/Views/CCAudioSessionPolicy+Recovery.swift	keep	203	从 CCAudioSessionPolicy 拆出自愈恢复 extension（第 7 批）
+VoiceAgent/Modules/CrabAudio/Views/CCAudioSessionPolicy+Yield.swift	CrabAudio	3	VoiceAgent/Modules/CrabAudio/Views/CCAudioSessionPolicy+Yield.swift	keep	450	从 CCAudioSessionPolicy 拆出已让出状态与 CallObserverRelay（第 7 批）
+VoiceAgent/Modules/CrabAudio/Views/CCAudioSessionPolicy+Observer.swift	CrabAudio	3	VoiceAgent/Modules/CrabAudio/Views/CCAudioSessionPolicy+Observer.swift	keep	286	从 CCAudioSessionPolicy 拆出 AudioEngineObserver（第 7 批）
+VoiceAgent/Modules/CrabTransport/Live/CCRoomConnection.swift	CrabTransport	2	VoiceAgent/Modules/CrabTransport/Live/CCRoomConnection.swift	keep	441	从 CCRooms 拆出 CCRoomConnection 与 CCProbeGate（第 7 批 §4.3.1）
+VoiceAgent/Modules/CrabTransport/Live/Session+CloseCrab.swift	CrabTransport	2	VoiceAgent/Modules/CrabTransport/Live/Session+CloseCrab.swift	keep	27	从 CCRooms 拆出 extension Session（第 7 批 §4.3.1）
+VoiceAgent/Modules/CrabAppShell/Live/CCRoomSlot.swift	CrabAppShell	9	VoiceAgent/Modules/CrabAppShell/Live/CCRoomSlot.swift	keep	557	从 CCRooms 拆出 CCRoomSlot 装配与转发（第 7 批 §4.3.1，R1 待第 11 批）
